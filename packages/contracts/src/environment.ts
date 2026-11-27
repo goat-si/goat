@@ -181,6 +181,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   offeredSourceControlProviders: Schema.optionalKey(Schema.Boolean),
   /** Server honors `codexAppServerIsolation` for new Codex threads. */
   codexAppServerIsolation: Schema.optionalKey(Schema.Boolean),
+  /** The server can read and dispatch project Super room messages. */
+  superRoom: Schema.optionalKey(Schema.Boolean),
   projectSettingsOverrides: Schema.optionalKey(Schema.Boolean),
   /** Hide the switch when absent; older servers silently drop per-project provider patches. */
   projectProviderInstanceOverrides: Schema.optionalKey(Schema.Boolean),

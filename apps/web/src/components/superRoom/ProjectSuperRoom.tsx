@@ -1,6 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@goat/contracts";
 import { useGT } from "gt-react";
 import { lazy, Suspense, useState } from "react";
+import { serverEnvironment } from "../../state/server";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -13,6 +15,27 @@ import {
 
 const RoomPanel = lazy(() => import("./RoomPanel"));
 type Target = { environmentId: EnvironmentId; projectId: ProjectId };
+
+function RoomContent({ environmentId, projectId, close }: Target & { close: () => void }) {
+  const gt = useGT();
+  const supported = useAtomValue(serverEnvironment.configValueAtom(environmentId), (config) =>
+    config ? config.environment.capabilities.superRoom === true : null,
+  );
+  const loading = <DialogPanel role="status">{gt("Loading…")}</DialogPanel>;
+  if (supported === null) return loading;
+  if (!supported) {
+    return (
+      <DialogPanel role="status">
+        {gt("Update this environment’s GOAT server to use Super room.")}
+      </DialogPanel>
+    );
+  }
+  return (
+    <Suspense fallback={loading}>
+      <RoomPanel environmentId={environmentId} projectId={projectId} close={close} />
+    </Suspense>
+  );
+}
 
 export function ProjectSuperRoom({ environmentId, projectId, title }: Target & { title: string }) {
   const gt = useGT();
@@ -31,14 +54,12 @@ export function ProjectSuperRoom({ environmentId, projectId, title }: Target & {
           </DialogTitle>
         </DialogHeader>
         {open && (
-          <Suspense fallback={<DialogPanel role="status">{gt("Loading…")}</DialogPanel>}>
-            <RoomPanel
-              key={environmentId + ":" + projectId}
-              environmentId={environmentId}
-              projectId={projectId}
-              close={() => setOpen(false)}
-            />
-          </Suspense>
+          <RoomContent
+            key={environmentId + ":" + projectId}
+            environmentId={environmentId}
+            projectId={projectId}
+            close={() => setOpen(false)}
+          />
         )}
       </DialogPopup>
     </Dialog>
