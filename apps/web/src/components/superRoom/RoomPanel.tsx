@@ -88,18 +88,21 @@ export default function RoomPanel({
     lock.current = true;
     setBusy(true);
     setError("");
+    let sent = false;
     try {
       const result = await change({ environmentId, input: { projectId, change: c } });
-      if (result._tag !== "Success") {
+      if (result._tag === "Success") {
+        await refresh(before);
+        sent = true;
+      } else {
         setError(String(squashAtomCommandFailure(result)));
-        return false;
       }
-      await refresh(before);
-      return true;
-    } finally {
-      lock.current = false;
-      setBusy(false);
+    } catch (error) {
+      setError(String(error));
     }
+    lock.current = false;
+    setBusy(false);
+    return sent;
   }
   const disabled = !canWrite || busy;
   const handles = data?.providers.map((p) => p.handle) ?? [];
@@ -244,10 +247,12 @@ export default function RoomPanel({
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!text.trim() || unknown || disabled || !data.enabled) return;
+                const requestId = request.current ?? randomUUID();
+                request.current = requestId;
                 if (
                   await submit({
                     kind: "post",
-                    requestId: (request.current ??= randomUUID()),
+                    requestId,
                     text: text.trim(),
                   })
                 ) {
