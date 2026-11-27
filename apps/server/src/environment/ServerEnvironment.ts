@@ -328,6 +328,7 @@ export const make = Effect.gen(function* () {
         ? { codexTurnSurvival: true, codexAppServerIsolation: true }
         : {}),
       superRoom: true,
+      superRoomDirectory: true,
       projectSettingsOverrides: true,
       projectProviderInstanceOverrides: true,
       providerInstancePreconditions: true,

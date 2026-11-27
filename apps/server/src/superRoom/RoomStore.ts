@@ -268,7 +268,24 @@ export const makeRoomStore = Effect.gen(function* () {
       `;
     }
   });
+  const directory = Effect.gen(function* () {
+    const rows = yield* sql<{ project: ProjectId; thread: ThreadId | null }>`
+      SELECT r.project, m.thread FROM super_rooms r
+      LEFT JOIN super_room_members m ON m.project = r.project
+      ORDER BY r.rowid DESC, m.rowid`;
+    const rooms = new Map<ProjectId, ThreadId[]>();
+    for (const row of rows) {
+      let members = rooms.get(row.project);
+      if (!members) {
+        members = [];
+        rooms.set(row.project, members);
+      }
+      if (row.thread !== null) members.push(row.thread);
+    }
+    return Array.from(rooms, ([projectId, memberThreadIds]) => ({ projectId, memberThreadIds }));
+  });
   return {
+    directory,
     read: (p: ProjectId, before?: number) => sql.withTransaction(read(p, before)),
     change: (p: ProjectId, c: SuperRoomChange, providers: readonly RoomProvider[]) =>
       sql.withTransaction(change(p, c, providers)),

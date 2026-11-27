@@ -1617,6 +1617,8 @@ export const layerWsRpc = (
         message: "Super rooms are unavailable on this server.",
       });
       const roomHandlers = WsSuperRoomRpcGroup.middleware(RpcInstrumentation).toLayer({
+        [WS_METHODS.superRoomDirectory]: () =>
+          Option.isSome(roomService) ? roomService.value.directory : Stream.fail(unavailableRoom),
         [WS_METHODS.superRoomRead]: (input) =>
           Option.isSome(roomService)
             ? roomService.value.read(input.projectId, input.before)

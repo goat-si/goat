@@ -4,6 +4,7 @@ import { expect, it } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
 import { RoomProviderInput } from "./RoomProviderInput";
+import { roomAddresses } from "./roomAddresses";
 
 function Composer() {
   const [value, setValue] = useState("");
@@ -13,7 +14,13 @@ function Composer() {
     modelSelection: { instanceId: ProviderInstanceId.make(id), model: "model" },
   }));
   return (
-    <RoomProviderInput value={value} onChange={setValue} disabled={false} providers={providers} />
+    <RoomProviderInput
+      value={value}
+      onChange={setValue}
+      disabled={false}
+      providers={providers}
+      address={roomAddresses(providers).name}
+    />
   );
 }
 
@@ -24,5 +31,5 @@ it("selects a specific account by name in the message and continues typing its i
   await expect.element(screen.getByRole("option", { name: /Work account/ })).toBeVisible();
   await userEvent.keyboard("{Enter}");
   await userEvent.keyboard("review only");
-  await expect.element(input).toHaveValue("Please @codex-work review only");
+  await expect.element(input).toHaveValue("Please @Work account review only");
 });

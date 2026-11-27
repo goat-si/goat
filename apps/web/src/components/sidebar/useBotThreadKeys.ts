@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import * as Schema from "effect/Schema";
+import { useSuperRoomMemberKeys } from "../superRoom/roomDirectory";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { environmentThreadShells } from "../../state/threads";
@@ -14,5 +15,7 @@ export const useShowBotThreads = () => useLocalStorage(SHOW_BOT_THREADS_KEY, fal
 export function useBotThreadKeys() {
   const [shown] = useShowBotThreads();
   const observation = useAtomValue(environmentThreadShells.goatBotObservationThreadKeysAtom);
-  return { observation, hidden: shown ? NO_KEYS : observation };
+  const members = useSuperRoomMemberKeys();
+  const hiddenBots = shown ? NO_KEYS : observation;
+  return { observation, hidden: members.size ? new Set([...hiddenBots, ...members]) : hiddenBots };
 }

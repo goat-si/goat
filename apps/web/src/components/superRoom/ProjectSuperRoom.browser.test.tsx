@@ -1,8 +1,8 @@
 import { EnvironmentId, ProjectId } from "@goat/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
-import { ProjectSuperRoom } from "./ProjectSuperRoom";
+import { RoomContent } from "./ProjectSuperRoom";
 
 vi.mock("../../state/server", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -12,7 +12,12 @@ vi.mock("../../state/server", async () => {
         Atom.make(
           id === "pending"
             ? undefined
-            : { environment: { capabilities: id === "supported" ? { superRoom: true } : {} } },
+            : {
+                environment: {
+                  capabilities:
+                    id === "supported" ? { superRoom: true, superRoomDirectory: true } : {},
+                },
+              },
         ),
       ),
     },
@@ -24,14 +29,9 @@ vi.mock("./RoomPanel", () => ({
 
 it("waits for the selected server to advertise room support before mounting its RPC panel", async () => {
   const room = (id: string) => (
-    <ProjectSuperRoom
-      environmentId={EnvironmentId.make(id)}
-      projectId={ProjectId.make("demo")}
-      title="Demo"
-    />
+    <RoomContent environmentId={EnvironmentId.make(id)} projectId={ProjectId.make("demo")} />
   );
   await using screen = await render(room("pending"));
-  await userEvent.click(screen.getByRole("button", { name: "Super room" }));
   await expect.element(page.getByText("Loading…")).toBeVisible();
   await screen.rerender(room("older"));
   await expect

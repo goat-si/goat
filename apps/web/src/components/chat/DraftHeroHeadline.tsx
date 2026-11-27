@@ -416,7 +416,6 @@ export function DraftHeroHeadline({
         <ProjectSuperRoom
           environmentId={activeProjectRef.environmentId}
           projectId={activeProjectRef.projectId}
-          title={activeProjectTitle ?? gt("No project")}
         />
       )}
     </div>

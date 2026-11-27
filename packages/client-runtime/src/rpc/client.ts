@@ -75,6 +75,7 @@ export type EnvironmentRpcTag = keyof EnvironmentProtocolClient & string;
 type RpcMethod<TTag extends EnvironmentRpcTag> = EnvironmentProtocolClient[TTag];
 
 export type EnvironmentSubscriptionRpcTag =
+  | typeof WS_METHODS.superRoomDirectory
   | typeof WS_METHODS.browserClaimsSubscribe
   | typeof WS_METHODS.notesSubscribe
   | typeof WS_METHODS.memoryChanges

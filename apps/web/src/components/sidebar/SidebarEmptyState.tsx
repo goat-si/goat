@@ -1,13 +1,18 @@
 import { PlusIcon } from "~/components/solar";
+import { useSuperRooms } from "../superRoom/roomDirectory";
 
 export function SidebarEmptyState(props: {
   hasProjects: boolean;
+  scope?: ReadonlySet<string> | null;
   scopeCount: number;
   scopeName: string | undefined;
   hasSettled: boolean;
   onAddProject: () => void;
   onShowAll: () => void;
 }) {
+  const rooms = useSuperRooms();
+  if (rooms.some((r) => !props.scope || props.scope.has(r.environmentId + ":" + r.projectId)))
+    return null;
   const buttonClass =
     "inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sidebar-border px-2.5 py-1 text-2xs font-medium text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground";
   return (

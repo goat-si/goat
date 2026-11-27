@@ -51,6 +51,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.hubMachinesList]: "hubMachines",
   [WS_METHODS.notesList]: "notes",
   [WS_METHODS.superRoomRead]: "orchestration",
+  [WS_METHODS.superRoomDirectory]: "orchestration",
   [WS_METHODS.superRoomChange]: "orchestration",
   [WS_METHODS.notesRead]: "notes",
   [WS_METHODS.notesWrite]: "notes",

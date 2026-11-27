@@ -8,11 +8,13 @@ export function RoomProviderInput({
   value,
   disabled,
   providers,
+  address,
   onChange,
 }: {
   value: string;
   disabled: boolean;
   providers: readonly RoomProvider[];
+  address: (handle: string) => string;
   onChange: (value: string) => void;
 }) {
   const gt = useGT();
@@ -21,7 +23,7 @@ export function RoomProviderInput({
   const [caret, setCaret] = useState(0);
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
-  const token = /(?:^|[^a-zA-Z0-9_.@+-])@([a-zA-Z0-9_-]*)$/u.exec(value.slice(0, caret))?.[1];
+  const token = /(?:^|[^a-zA-Z0-9_.@+-])@([\p{L}\p{N}_ -]*)$/u.exec(value.slice(0, caret))?.[1];
   const query = token?.toLowerCase();
   const candidates =
     !disabled && !dismissed && query !== undefined
@@ -32,7 +34,7 @@ export function RoomProviderInput({
   function insert(provider: RoomProvider) {
     if (token === undefined) return;
     const suffix = value.slice(caret).replace(/^[a-zA-Z0-9_-]* */u, "");
-    const prefix = value.slice(0, caret - token.length - 1) + "@" + provider.handle + " ";
+    const prefix = value.slice(0, caret - token.length - 1) + "@" + address(provider.handle) + " ";
     const next = prefix + suffix;
     if (next.length > ROOM_MESSAGE_LIMIT) return;
     flushSync(() => {
@@ -100,7 +102,9 @@ export function RoomProviderInput({
               className="flex w-full items-baseline justify-between gap-2 rounded px-2 py-1 text-left text-sm hover:bg-muted aria-selected:bg-muted"
             >
               <span>{p.label}</span>
-              <span className="text-xs text-muted-foreground">@{p.handle}</span>
+              {address(p.handle) !== p.label && (
+                <span className="text-xs text-muted-foreground">@{address(p.handle)}</span>
+              )}
             </button>
           ))}
         </div>

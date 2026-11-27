@@ -156,6 +156,7 @@ import {
 } from "./sidebar/sidebarPartition";
 import { withBotSearchCandidates } from "./sidebar/botVisibility";
 import { useBotThreadKeys } from "./sidebar/useBotThreadKeys";
+import { RoomSidebarLinks } from "./superRoom/RoomSidebarLinks";
 import { usePromoteThread } from "./promoteThread";
 import { SidebarPriorityHeader } from "./sidebar/SidebarPriorityHeader";
 import { useSidebarPriorityRead } from "./sidebar/useSidebarPriorityRead";
@@ -2808,6 +2809,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          <RoomSidebarLinks scope={scopedProjectKeys} query={threadSearchQuery} />
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <TooltipProvider
@@ -2918,6 +2920,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             0 &&
           (settledCount === 0 || scopedProjectGroups.length > 0) ? (
             <SidebarEmptyState
+              scope={scopedProjectKeys}
               hasProjects={projects.length > 0}
               scopeCount={scopedProjectGroups.length}
               scopeName={scopedProjectGroup?.displayName}

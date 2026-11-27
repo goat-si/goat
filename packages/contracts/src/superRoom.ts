@@ -54,9 +54,18 @@ export class SuperRoomError extends Schema.TaggedError<SuperRoomError>()("SuperR
 const errors = Schema.Union([EnvironmentAuthorizationError, SuperRoomError]);
 export const SUPER_ROOM_METHODS = {
   superRoomRead: "superRoom.read",
+  superRoomDirectory: "superRoom.directory",
   superRoomChange: "superRoom.change",
 } as const;
 export const SuperRoomRpcs = RpcGroup.make(
+  Rpc.make(SUPER_ROOM_METHODS.superRoomDirectory, {
+    payload: {},
+    success: Schema.Array(
+      Schema.Struct({ projectId: ProjectId, memberThreadIds: Schema.Array(ThreadId) }),
+    ),
+    error: errors,
+    stream: true,
+  }),
   Rpc.make(SUPER_ROOM_METHODS.superRoomRead, {
     payload: { projectId: ProjectId, before: Schema.optionalKey(NonNegativeInt) },
     success: SuperRoomView,

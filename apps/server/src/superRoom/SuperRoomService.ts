@@ -14,6 +14,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { AutomationHold } from "../automationHold.ts";
 import { forkParked } from "../serverActivation.ts";
 import { ProjectService } from "../project/ProjectService.ts";
@@ -29,6 +31,10 @@ export class SuperRoomService extends Context.Service<
   SuperRoomService,
   {
     read: (p: ProjectId, before?: number) => Effect.Effect<SuperRoomView, SuperRoomError>;
+    directory: Stream.Stream<
+      readonly { projectId: ProjectId; memberThreadIds: readonly ThreadId[] }[],
+      SuperRoomError
+    >;
     change: (p: ProjectId, c: SuperRoomChange) => Effect.Effect<void, SuperRoomError>;
   }
 >()("goat/superRoom/SuperRoomService") {}
@@ -42,6 +48,7 @@ export const layer = Layer.effect(
   SuperRoomService,
   Effect.gen(function* () {
     const store = yield* makeRoomStore;
+    const roomChanges = yield* SubscriptionRef.make(0);
     const projects = yield* ProjectService;
     const launches = yield* ThreadLaunchService;
     const threads = yield* ThreadManagementService;
@@ -68,7 +75,8 @@ export const layer = Layer.effect(
       if (!(yield* confirm)) return;
       const providers = yield* directory(j.project);
       const model = yield* decodeModel(j.model);
-      if (!providers.some((provider) => provider.handle === model.instanceId))
+      const provider = providers.find((entry) => entry.handle === model.instanceId);
+      if (!provider)
         return yield* new SuperRoomError({
           message: "This provider is no longer available in the project.",
         });
@@ -78,7 +86,7 @@ export const layer = Layer.effect(
           projectId: j.project,
           threadId: j.thread,
           commandId: createId,
-          title: "Super · @" + j.handle,
+          title: "Super · " + provider.label,
           modelSelection: model,
           runtimeMode: "approval-required",
           interactionMode: "default",
@@ -208,6 +216,10 @@ export const layer = Layer.effect(
       ),
     );
     return SuperRoomService.of({
+      directory: SubscriptionRef.changes(roomChanges).pipe(
+        Stream.mapEffect(() => store.directory),
+        Stream.mapError(storageError),
+      ),
       read: Effect.fn("SuperRoomService.read")((p, before) =>
         directory(p).pipe(
           Effect.flatMap((providers) =>
@@ -224,6 +236,7 @@ export const layer = Layer.effect(
       change: Effect.fn("SuperRoomService.change")((p, c) =>
         directory(p).pipe(
           Effect.flatMap((providers) => store.change(p, c, providers)),
+          Effect.tap(() => SubscriptionRef.update(roomChanges, (version) => version + 1)),
           Effect.tap(() => Queue.offer(wake, undefined)),
           Effect.mapError(storageError),
         ),

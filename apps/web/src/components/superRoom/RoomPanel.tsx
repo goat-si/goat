@@ -24,8 +24,8 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
-import { DialogPanel } from "../ui/dialog";
 import { RoomProviderInput } from "./RoomProviderInput";
+import { roomAddresses } from "./roomAddresses";
 
 const readRoom = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "Read Super room",
@@ -37,11 +37,7 @@ const changeRoom = createEnvironmentRpcCommand(connectionAtomRuntime, {
 });
 type Target = { environmentId: EnvironmentId; projectId: ProjectId };
 
-export default function RoomPanel({
-  environmentId,
-  projectId,
-  close,
-}: Target & { close: () => void }) {
+export default function RoomPanel({ environmentId, projectId }: Target) {
   const gt = useGT();
   const read = useAtomCommand(readRoom, { reportFailure: false });
   const change = useAtomCommand(changeRoom, { reportFailure: false });
@@ -106,8 +102,10 @@ export default function RoomPanel({
   }
   const disabled = !canWrite || busy;
   const handles = data?.providers.map((p) => p.handle) ?? [];
-  const targets = roomMentions(text, handles);
-  const unknown = roomMentionTokens(text).find((token) => !resolveRoomMention(token, handles));
+  const addresses = roomAddresses(data?.providers ?? [], data?.members);
+  const encoded = addresses.encode(text.trim());
+  const targets = roomMentions(encoded, handles);
+  const unknown = roomMentionTokens(encoded).find((token) => !resolveRoomMention(token, handles));
   const status = {
     queued: gt("Queued"),
     running: gt("Running"),
@@ -117,7 +115,7 @@ export default function RoomPanel({
     limited: gt("Handoff limit reached"),
   };
   return (
-    <DialogPanel>
+    <section className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col gap-3 px-4 py-3 sm:px-6">
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
@@ -156,11 +154,25 @@ export default function RoomPanel({
               {data.enabled ? gt("Stop further dispatch") : gt("Resume Super mode")}
             </Button>
           </div>
-          <ol className="space-y-3" aria-label={gt("Room messages")}>
+          <ol
+            className="flex-1 min-h-0 overflow-y-auto space-y-4 py-3"
+            aria-label={gt("Room messages")}
+          >
             {data.messages.map((m) => (
-              <li key={m.seq} className="rounded-lg border px-3 py-2">
-                <strong className="text-sm">{m.author ? "@" + m.author : gt("You")}</strong>
-                <p className="whitespace-pre-wrap break-words text-sm">{m.text}</p>
+              <li
+                key={m.seq}
+                className={
+                  m.author === null
+                    ? "ml-auto w-fit max-w-[90%] rounded-xl bg-muted px-4 py-2.5"
+                    : "rounded-lg px-2 py-2"
+                }
+              >
+                <strong className="text-sm">
+                  {m.author ? addresses.name(m.author) : gt("You")}
+                </strong>
+                <p className="whitespace-pre-wrap break-words text-sm">
+                  {addresses.format(m.text)}
+                </p>
                 {data.deliveries
                   .filter((d) => d.seq === m.seq)
                   .map((d) => {
@@ -171,17 +183,16 @@ export default function RoomPanel({
                         className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
                       >
                         <span>
-                          @{d.handle} · {status[d.state]}{" "}
+                          {addresses.name(d.handle)} · {status[d.state]}{" "}
                           {d.tokens !== null && gt("{count} tokens", { count: d.tokens })}
                         </span>
                         {d.detail && <span>{d.detail}</span>}
-                        {member && ["running", "done", "failed"].includes(d.state) && (
+                        {member && ["running", "failed"].includes(d.state) && (
                           <Link
                             to="/$environmentId/$threadId"
                             params={buildThreadRouteParams(
                               scopeThreadRef(environmentId, member.threadId),
                             )}
-                            onClick={close}
                           >
                             {gt("Open thread")}
                           </Link>
@@ -192,19 +203,20 @@ export default function RoomPanel({
                             size="xs"
                             variant="outline"
                             disabled={
-                              disabled || text.length + d.handle.length + 2 > ROOM_MESSAGE_LIMIT
+                              disabled ||
+                              text.length + addresses.name(d.handle).length + 2 > ROOM_MESSAGE_LIMIT
                             }
                             onClick={() => {
                               setPages([]);
                               setText((current) =>
-                                roomMentions(current, [d.handle]).length
+                                roomMentions(addresses.encode(current), [d.handle]).length
                                   ? current
-                                  : "@" + d.handle + " " + current,
+                                  : "@" + addresses.name(d.handle) + " " + current,
                               );
                               request.current = null;
                             }}
                           >
-                            {gt("Mention @{handle}", { handle: d.handle })}
+                            {gt("Mention @{handle}", { handle: addresses.name(d.handle) })}
                           </Button>
                         )}
                         {d.retryable && (
@@ -246,14 +258,21 @@ export default function RoomPanel({
               className="space-y-2"
               onSubmit={async (e) => {
                 e.preventDefault();
-                if (!text.trim() || unknown || disabled || !data.enabled) return;
+                if (
+                  !encoded ||
+                  encoded.length > ROOM_MESSAGE_LIMIT ||
+                  unknown ||
+                  disabled ||
+                  !data.enabled
+                )
+                  return;
                 const requestId = request.current ?? randomUUID();
                 request.current = requestId;
                 if (
                   await submit({
                     kind: "post",
                     requestId,
-                    text: text.trim(),
+                    text: encoded,
                   })
                 ) {
                   setText("");
@@ -265,6 +284,7 @@ export default function RoomPanel({
                 value={text}
                 disabled={disabled || !data.enabled}
                 providers={data.providers}
+                address={addresses.name}
                 onChange={(value) => {
                   setText(value);
                   request.current = null;
@@ -276,14 +296,20 @@ export default function RoomPanel({
                     ? gt("Unknown provider @{handle}", { handle: unknown })
                     : targets.length
                       ? gt("Will wake {members}", {
-                          members: targets.map((h) => "@" + h).join(", "),
+                          members: targets.map((h) => "@" + addresses.name(h)).join(", "),
                         })
                       : gt("No members will be woken")}
                 </span>
                 <Button
                   type="submit"
                   size="sm"
-                  disabled={disabled || !data.enabled || !text.trim() || Boolean(unknown)}
+                  disabled={
+                    disabled ||
+                    !data.enabled ||
+                    !encoded ||
+                    encoded.length > ROOM_MESSAGE_LIMIT ||
+                    Boolean(unknown)
+                  }
                 >
                   {gt("Post")}
                 </Button>
@@ -292,6 +318,6 @@ export default function RoomPanel({
           )}
         </>
       )}
-    </DialogPanel>
+    </section>
   );
 }

@@ -173,6 +173,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
 
   [WS_METHODS.superRoomRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.superRoomDirectory]: AuthOrchestrationReadScope,
   [WS_METHODS.superRoomChange]: AuthOrchestrationOperateScope,
   [WS_METHODS.notesList]: AuthOrchestrationReadScope,
   [WS_METHODS.notesRead]: AuthOrchestrationReadScope,

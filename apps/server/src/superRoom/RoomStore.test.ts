@@ -35,6 +35,10 @@ it.effect("a correction is shared without waking anyone and each named member ge
     );
     let jobs = yield* store.pending;
     assert.deepEqual(jobs.map((j) => j.handle).sort(), ["reviewer", "tester"]);
+    const rooms = yield* store.directory;
+    assert.equal(rooms.length, 1);
+    assert.equal(rooms[0]?.projectId, project);
+    assert.deepEqual(rooms[0]?.memberThreadIds.toSorted(), jobs.map((j) => j.thread).toSorted());
     for (const j of jobs) {
       const prompt = yield* store.prepare(
         j,
