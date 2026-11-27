@@ -2,7 +2,13 @@ import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { EnvironmentAuthorizationError } from "./auth.ts";
-import { NonNegativeInt, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
@@ -22,6 +28,9 @@ const Member = Schema.Struct({ ...Participant.fields, threadId: ThreadId });
 const RoomMessage = Schema.Struct({
   seq: NonNegativeInt,
   author: Schema.NullOr(Handle),
+  postedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** First known dispatch for a legacy user message, or run completion for a legacy reply. */
+  activityAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   text: Schema.String,
 });
 export type RoomMessage = typeof RoomMessage.Type;

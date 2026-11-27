@@ -3833,5 +3833,8 @@
   "348018e5ec3002c1": "Envoyer",
   "07b6836896e66b8f": "Mentionner @{handle}",
   "6eb8b54d3aa90c4b": "Tapez @ pour mentionner un fournisseur et lui donner une consigne",
-  "e29d62ea3729e6e6": "Fournisseur inconnu @{handle}"
+  "e29d62ea3729e6e6": "Fournisseur inconnu @{handle}",
+  "9cfdac9b2c893a1b": "Heure inconnue",
+  "3cb1c877e7d8493b": "Transmis aux agents à {time}",
+  "76389d96f910644d": "Terminé à {time}"
 }

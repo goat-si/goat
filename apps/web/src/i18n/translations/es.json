@@ -3833,5 +3833,8 @@
   "348018e5ec3002c1": "Enviar",
   "07b6836896e66b8f": "Mencionar a @{handle}",
   "6eb8b54d3aa90c4b": "Escribe @ para mencionar a un proveedor e indicarle qué debe hacer",
-  "e29d62ea3729e6e6": "Proveedor desconocido @{handle}"
+  "e29d62ea3729e6e6": "Proveedor desconocido @{handle}",
+  "9cfdac9b2c893a1b": "Hora desconocida",
+  "3cb1c877e7d8493b": "Enviado a los agentes a las {time}",
+  "76389d96f910644d": "Completado a las {time}"
 }

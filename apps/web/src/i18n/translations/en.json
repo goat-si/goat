@@ -3833,5 +3833,8 @@
   "348018e5ec3002c1": "Post",
   "07b6836896e66b8f": "Mention @{handle}",
   "6eb8b54d3aa90c4b": "Type @ to mention a provider and tell it what to do",
-  "e29d62ea3729e6e6": "Unknown provider @{handle}"
+  "e29d62ea3729e6e6": "Unknown provider @{handle}",
+  "9cfdac9b2c893a1b": "Time unavailable",
+  "3cb1c877e7d8493b": "Dispatched at {time}",
+  "76389d96f910644d": "Completed at {time}"
 }

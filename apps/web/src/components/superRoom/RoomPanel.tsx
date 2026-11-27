@@ -16,7 +16,7 @@ import {
   type SuperRoomView,
 } from "@goat/contracts";
 import { Link } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { useGT, useLocale } from "gt-react";
 import { useEffect, useRef, useState } from "react";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { randomUUID } from "../../lib/utils";
@@ -24,6 +24,13 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { Button } from "../ui/button";
+import { useClientSettings } from "../../hooks/useSettings";
+import {
+  brandProviderInstanceEntries,
+  deriveProviderInstanceEntries,
+} from "../../providerInstances";
+import { serverEnvironment } from "../../state/server";
+import { RoomMessageRow } from "./RoomMessageRow";
 import { RoomProviderInput } from "./RoomProviderInput";
 import { roomAddresses } from "./roomAddresses";
 
@@ -39,6 +46,20 @@ type Target = { environmentId: EnvironmentId; projectId: ProjectId };
 
 export default function RoomPanel({ environmentId, projectId }: Target) {
   const gt = useGT();
+  const locale = useLocale();
+  const timestampFormat = useClientSettings((s) => s.timestampFormat);
+  const clock = new Intl.DateTimeFormat(locale, {
+    dateStyle: "short",
+    timeStyle: "medium",
+    ...(timestampFormat === "locale" ? {} : { hour12: timestampFormat === "12-hour" }),
+  });
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const derived = deriveProviderInstanceEntries(providers ?? []);
+  const providerEntries = config ? brandProviderInstanceEntries(derived, config.settings) : derived;
+  const iconsByHandle = new Map<string, (typeof providerEntries)[number]>(
+    providerEntries.map((p) => [p.instanceId, p]),
+  );
   const read = useAtomCommand(readRoom, { reportFailure: false });
   const change = useAtomCommand(changeRoom, { reportFailure: false });
   const canWrite = useAtomValue(changeRoom.permissionAtom(environmentId));
@@ -159,17 +180,13 @@ export default function RoomPanel({ environmentId, projectId }: Target) {
             aria-label={gt("Room messages")}
           >
             {data.messages.map((m) => (
-              <li
+              <RoomMessageRow
                 key={m.seq}
-                className={
-                  m.author === null
-                    ? "ml-auto w-fit max-w-[90%] rounded-xl bg-muted px-4 py-2.5"
-                    : "rounded-lg px-2 py-2"
-                }
+                message={m}
+                name={m.author ? addresses.name(m.author) : gt("You")}
+                provider={m.author ? iconsByHandle.get(m.author) : undefined}
+                clock={clock}
               >
-                <strong className="text-sm">
-                  {m.author ? addresses.name(m.author) : gt("You")}
-                </strong>
                 <p className="whitespace-pre-wrap break-words text-sm">
                   {addresses.format(m.text)}
                 </p>
@@ -234,7 +251,7 @@ export default function RoomPanel({ environmentId, projectId }: Target) {
                       </div>
                     );
                   })}
-              </li>
+              </RoomMessageRow>
             ))}
           </ol>
           <div className="flex gap-2">

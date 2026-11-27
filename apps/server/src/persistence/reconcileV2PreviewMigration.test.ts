@@ -198,6 +198,8 @@ describe("V2 preview upgrade", () => {
         [185, "TurnMemoryReceipts"],
         [186, "ConversationMemoryPolicy"],
         [187, "ConversationMemoryExcludedMessages"],
+        [188, "ProjectSuperRooms"],
+        [189, "SuperRoomMessageTimes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -406,6 +408,8 @@ describe("V2 preview upgrade", () => {
         [185, "TurnMemoryReceipts"],
         [186, "ConversationMemoryPolicy"],
         [187, "ConversationMemoryExcludedMessages"],
+        [188, "ProjectSuperRooms"],
+        [189, "SuperRoomMessageTimes"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

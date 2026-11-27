@@ -199,6 +199,7 @@ import Migration0183 from "./Migrations/183_ChannelInputSessionAuthority.ts";
 import Migration0184 from "./Migrations/184_RemoteDispatchEnvironment.ts";
 import Migration0185 from "./Migrations/185_TurnMemoryReceipts.ts";
 import Migration0186 from "./Migrations/186_ConversationMemoryPolicy.ts";
+import Migration0189 from "./Migrations/189_SuperRoomMessageTimes.ts";
 import Migration0188 from "./Migrations/188_ProjectSuperRooms.ts";
 import Migration0187 from "./Migrations/187_ConversationMemoryExcludedMessages.ts";
 import Migration0131 from "./Migrations/131_NotificationCursorRepair.ts";
@@ -395,6 +396,7 @@ export const migrationEntries = [
   [186, "ConversationMemoryPolicy", Migration0186],
   [187, "ConversationMemoryExcludedMessages", Migration0187],
   [188, "ProjectSuperRooms", Migration0188],
+  [189, "SuperRoomMessageTimes", Migration0189],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

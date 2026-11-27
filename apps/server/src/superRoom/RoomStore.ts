@@ -56,7 +56,7 @@ export const makeRoomStore = Effect.gen(function* () {
     if (!room) return null;
     const roster = yield* members(p);
     const messages = yield* sql<RoomMessage>`
-        SELECT seq,author,body AS text
+        SELECT seq,author,body AS text,posted_at AS postedAt,activity_at AS activityAt
         FROM super_room_messages
         WHERE project=${p} AND seq<${before ?? Number.MAX_SAFE_INTEGER}
         ORDER BY seq DESC LIMIT 50
@@ -159,7 +159,7 @@ export const makeRoomStore = Effect.gen(function* () {
     }
     const [message] = yield* sql<{
       seq: number;
-    }>`INSERT INTO super_room_messages(project,request,body) VALUES(${p},${request},${input.text}) RETURNING seq`;
+    }>`INSERT INTO super_room_messages(project,request,body,posted_at) VALUES(${p},${request},${input.text},strftime('%Y-%m-%dT%H:%M:%fZ','now')) RETURNING seq`;
     if (!message) return yield* refused("Could not store the message.");
     const handles = providers.map((provider) => provider.handle);
     const targets = new Set<RoomProvider>();
@@ -249,8 +249,8 @@ export const makeRoomStore = Effect.gen(function* () {
     const [message] = yield* sql<{
       seq: number;
     }>`
-      INSERT INTO super_room_messages(project,request,author,body,root)
-      VALUES(${j.project},${"reply:" + j.seq + ":" + j.handle},${j.handle},${reply.text},${j.root})
+      INSERT INTO super_room_messages(project,request,author,body,root,posted_at)
+      VALUES(${j.project},${"reply:" + j.seq + ":" + j.handle},${j.handle},${reply.text},${j.root},strftime('%Y-%m-%dT%H:%M:%fZ','now'))
       RETURNING seq
     `;
     const [room] = yield* header(j.project);

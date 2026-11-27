@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { ProjectId, ProviderInstanceId } from "@goat/contracts";
 import * as Sqlite from "@goat/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
-import migration from "../persistence/Migrations/188_ProjectSuperRooms.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
 import { makeRoomStore } from "./RoomStore.ts";
 import { publicRoomReply, roomPrompt } from "./roomProtocol.ts";
 
@@ -13,7 +13,7 @@ const roster = ["developer", "tester", "reviewer"].map((handle) => ({
   modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "model" },
 }));
 const fixture = Effect.gen(function* () {
-  yield* migration;
+  yield* runMigrations({ toMigrationInclusive: 189 });
   const store = yield* makeRoomStore;
   yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
   const post = (requestId: string, text: string) =>
@@ -83,6 +83,13 @@ it.effect("concurrent public replies share one handoff budget across the whole c
     yield* finish(jobs[0]!);
     const view = yield* store.read(project);
     assert.lengthOf(view!.messages, 3);
+    for (const message of view!.messages) {
+      assert.match(message.postedAt ?? "", /^\d{4}-\d{2}-\d{2}T.*Z$/);
+      assert.isNull(message.activityAt);
+    }
+    yield* post("work", "@tester @reviewer verify abc123");
+    const reread = yield* store.read(project, view!.messages[2]!.seq);
+    assert.deepEqual(reread!.messages, view!.messages.slice(0, 2));
     assert.deepEqual(view!.deliveries.map((d) => d.state).sort(), [
       "done",
       "done",
@@ -176,7 +183,7 @@ it.effect(
   "the first inline provider mention joins its own account and receives its instructions",
   () =>
     Effect.gen(function* () {
-      yield* migration;
+      yield* runMigrations({ toMigrationInclusive: 189 });
       const store = yield* makeRoomStore;
       const providers = ["opencode", "codex", "codex-work"].map((handle) => ({
         handle: ProviderInstanceId.make(handle),

@@ -175,6 +175,8 @@ export const GOAT_MIGRATION_NAMES: ReadonlySet<string> = new Set([
   "TurnMemoryReceipts",
   "ConversationMemoryPolicy",
   "ConversationMemoryExcludedMessages",
+  "ProjectSuperRooms",
+  "SuperRoomMessageTimes",
 ]);
 
 type MigrationEntry<E> = readonly [

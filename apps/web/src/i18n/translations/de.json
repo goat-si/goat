@@ -3833,5 +3833,8 @@
   "348018e5ec3002c1": "Senden",
   "07b6836896e66b8f": "@{handle} erwähnen",
   "6eb8b54d3aa90c4b": "Tippe @, um einen Anbieter anzusprechen und ihm einen Auftrag zu geben",
-  "e29d62ea3729e6e6": "Unbekannter Anbieter @{handle}"
+  "e29d62ea3729e6e6": "Unbekannter Anbieter @{handle}",
+  "9cfdac9b2c893a1b": "Zeit unbekannt",
+  "3cb1c877e7d8493b": "Auftrag erteilt um {time}",
+  "76389d96f910644d": "Abgeschlossen um {time}"
 }

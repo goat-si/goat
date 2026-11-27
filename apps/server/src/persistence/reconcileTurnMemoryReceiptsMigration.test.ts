@@ -22,6 +22,8 @@ it.effect("appends turn receipts to an up-to-date dev ledger", () =>
       [185, "TurnMemoryReceipts"],
       [186, "ConversationMemoryPolicy"],
       [187, "ConversationMemoryExcludedMessages"],
+      [188, "ProjectSuperRooms"],
+      [189, "SuperRoomMessageTimes"],
     ]);
     assert.deepStrictEqual(yield* readLedger, migrationManifest);
     assert.deepStrictEqual(yield* readReceipts, []);
