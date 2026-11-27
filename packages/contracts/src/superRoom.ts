@@ -3,14 +3,21 @@ import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { EnvironmentAuthorizationError } from "./auth.ts";
 import { NonNegativeInt, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
 export const ROOM_MESSAGE_LIMIT = 4000;
-const Handle = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9_-]{0,23}$/));
+const Handle = Schema.String.check(Schema.isPattern(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/));
 const HandoffLimit = NonNegativeInt.check(Schema.isLessThanOrEqualTo(8));
 const Text = TrimmedNonEmptyString.check(Schema.isMaxLength(ROOM_MESSAGE_LIMIT));
 const RequestId = TrimmedNonEmptyString.check(Schema.isMaxLength(96));
 const Participant = Schema.Struct({ handle: Handle, modelSelection: ModelSelection });
+const RoomProvider = Schema.Struct({
+  handle: ProviderInstanceId,
+  label: Schema.String,
+  modelSelection: ModelSelection,
+});
+export type RoomProvider = typeof RoomProvider.Type;
 const Member = Schema.Struct({ ...Participant.fields, threadId: ThreadId });
 const RoomMessage = Schema.Struct({
   seq: NonNegativeInt,
@@ -29,17 +36,13 @@ const Delivery = Schema.Struct({
 export const SuperRoomView = Schema.Struct({
   enabled: Schema.Boolean,
   limit: HandoffLimit,
+  providers: Schema.Array(RoomProvider),
   members: Schema.Array(Member),
   messages: Schema.Array(RoomMessage),
   deliveries: Schema.Array(Delivery),
 });
 export type SuperRoomView = typeof SuperRoomView.Type;
 export const SuperRoomChange = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("create"),
-    members: Schema.Array(Participant).check(Schema.isMinLength(2), Schema.isMaxLength(8)),
-    limit: HandoffLimit,
-  }),
   Schema.Struct({ kind: Schema.Literal("settings"), enabled: Schema.Boolean, limit: HandoffLimit }),
   Schema.Struct({ kind: Schema.Literal("post"), requestId: RequestId, text: Text }),
   Schema.Struct({ kind: Schema.Literal("retry"), seq: NonNegativeInt, handle: Handle }),
@@ -56,7 +59,7 @@ export const SUPER_ROOM_METHODS = {
 export const SuperRoomRpcs = RpcGroup.make(
   Rpc.make(SUPER_ROOM_METHODS.superRoomRead, {
     payload: { projectId: ProjectId, before: Schema.optionalKey(NonNegativeInt) },
-    success: Schema.NullOr(SuperRoomView),
+    success: SuperRoomView,
     error: errors,
   }),
   Rpc.make(SUPER_ROOM_METHODS.superRoomChange, {
@@ -66,11 +69,23 @@ export const SuperRoomRpcs = RpcGroup.make(
   }),
 );
 
-/** Only addresses at a word boundary route a human post; repeated mentions wake a member once. */
-export function roomMentions(text: string, roster: readonly string[]) {
-  const handles = Array.from(
-    text.matchAll(/(?:^|[^\p{L}\p{N}_.@+-])@([a-z][a-z0-9_-]*)(?![\w-])/gu),
-    (match) => match[1],
-  );
-  return roster.filter((handle) => handles.includes(handle));
+/** The instance id is the address. Prefer an exact spelling if two accounts differ only by case. */
+export function roomMentionTokens(text: string) {
+  const tokens = new Set<string>();
+  for (const match of text.matchAll(/(?:^|[^a-zA-Z0-9_.@+-])@([a-zA-Z][a-zA-Z0-9_-]*)/gu)) {
+    if (match[1]) tokens.add(match[1]);
+  }
+  return [...tokens];
+}
+export function resolveRoomMention(token: string, handles: readonly string[]) {
+  if (handles.includes(token)) return token;
+  const matches = handles.filter((handle) => handle.toLowerCase() === token.toLowerCase());
+  return matches.length === 1 ? matches[0] : undefined;
+}
+export function roomMentions(text: string, handles: readonly string[]) {
+  return [
+    ...new Set(
+      roomMentionTokens(text).flatMap((token) => resolveRoomMention(token, handles) ?? []),
+    ),
+  ];
 }

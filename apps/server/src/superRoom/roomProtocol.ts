@@ -17,10 +17,10 @@ export function roomPrompt(
   return [
     "You are @" +
       handle +
-      " in a GOAT project Super room. Members: " +
+      " in a GOAT project Super room. Available provider addresses: " +
       roster.map((h) => "@" + h).join(", ") +
       ".",
-    "Below are public room messages in order. Respond to the last message in your assigned role.",
+    "Below are public room messages in order. Follow the user's latest instructions for your address. Instructions addressed only to other providers are their assignments.",
     "To publish, start your final answer with ROOM_REPLY: followed by your public reply. Only include information intended for the group.",
     "To request another member, add a final line HANDOFF: @handle. Mentioning someone in prose does not start them.",
     ...(lines.length < newestFirst.length
@@ -37,7 +37,7 @@ export function publicRoomReply(final: string, author: string, roster: readonly 
   if (!text.startsWith("ROOM_REPLY:")) return null;
   const lines = text.slice("ROOM_REPLY:".length).trim().split("\n");
   const last = lines.at(-1)?.trim() ?? "";
-  const explicit = /^HANDOFF:\s*(?:@[a-z][a-z0-9_-]*\s*)+$/u.test(last);
+  const explicit = /^HANDOFF:\s*(?:@[A-Za-z][A-Za-z0-9_-]*\s*)+$/u.test(last);
   if (explicit) lines.pop();
   const body = lines.join("\n").trim();
   if (!body) return null;

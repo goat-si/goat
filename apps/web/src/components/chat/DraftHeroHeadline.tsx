@@ -45,6 +45,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { InlineButton } from "../ui/button";
 import { DraftProjectName } from "./DraftProjectName";
+import { ProjectSuperRoom } from "../superRoom/ProjectSuperRoom";
 import { DraftHeroProjectHeading } from "./DraftHeroProjectHeading";
 import { resolveProjectSettings } from "@goat/shared/projectSettings";
 import { prefetchGoatProjectFiles } from "~/lib/goatProjectFileDefaults";
@@ -410,6 +411,13 @@ export function DraftHeroHeadline({
         <p className="mt-2 flex h-6 w-full items-center justify-center text-sm">
           {isScratchDraft ? projectSelector : orStartWithoutProject}
         </p>
+      )}
+      {activeProjectRef && !globalAgent && (
+        <ProjectSuperRoom
+          environmentId={activeProjectRef.environmentId}
+          projectId={activeProjectRef.projectId}
+          title={activeProjectTitle ?? gt("No project")}
+        />
       )}
     </div>
   );

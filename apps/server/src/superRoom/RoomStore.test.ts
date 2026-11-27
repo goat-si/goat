@@ -8,15 +8,16 @@ import { publicRoomReply, roomPrompt } from "./roomProtocol.ts";
 
 const project = ProjectId.make("checkout");
 const roster = ["developer", "tester", "reviewer"].map((handle) => ({
-  handle,
+  handle: ProviderInstanceId.make(handle),
+  label: handle,
   modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "model" },
 }));
 const fixture = Effect.gen(function* () {
   yield* migration;
   const store = yield* makeRoomStore;
-  yield* store.change(project, { kind: "create", members: roster, limit: 1 });
+  yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
   const post = (requestId: string, text: string) =>
-    store.change(project, { kind: "post", requestId, text });
+    store.change(project, { kind: "post", requestId, text }, roster);
   return { store, post };
 });
 const db = Sqlite.layer({ filename: ":memory:" });
@@ -35,18 +36,27 @@ it.effect("a correction is shared without waking anyone and each named member ge
     let jobs = yield* store.pending;
     assert.deepEqual(jobs.map((j) => j.handle).sort(), ["reviewer", "tester"]);
     for (const j of jobs) {
-      const prompt = yield* store.prepare(j);
+      const prompt = yield* store.prepare(
+        j,
+        roster.map((p) => p.handle),
+      );
       assert.include(prompt, "Failed logins");
       assert.include(prompt, "abc123");
     }
     const tester = jobs.find((j) => j.handle === "tester")!;
     yield* store.sent(tester, "run-test");
     yield* store.fail(tester, "provider offline");
-    yield* store.change(project, { kind: "retry", seq: tester.seq, handle: "tester" });
+    yield* store.change(project, { kind: "retry", seq: tester.seq, handle: "tester" }, roster);
     jobs = yield* store.pending;
     const retry = jobs.find((j) => j.handle === "tester")!;
     assert.equal(retry.attempt, 1);
-    assert.include(yield* store.prepare(retry), "Failed logins");
+    assert.include(
+      yield* store.prepare(
+        retry,
+        roster.map((p) => p.handle),
+      ),
+      "Failed logins",
+    );
     assert.equal(jobs.find((j) => j.handle === "reviewer")!.attempt, 0);
     assert.isNull(yield* store.read(ProjectId.make("another-checkout")));
   }).pipe(Effect.provide(db)),
@@ -61,8 +71,9 @@ it.effect("concurrent public replies share one handoff budget across the whole c
     const finish = (j: (typeof jobs)[number]) =>
       store.finish(
         { ...j, run: j.handle },
-        { text: "@developer can take this", targets: ["developer"] },
+        { text: "Please check.", targets: [j.handle === "tester" ? "reviewer" : "tester"] },
         24,
+        roster,
       );
     yield* Effect.forEach(jobs, finish, { concurrency: 2 });
     yield* finish(jobs[0]!);
@@ -88,13 +99,14 @@ it.effect("stopping cancels queued deliveries and resuming never revives an old 
     const jobs = yield* store.pending;
     const running = jobs[0]!;
     yield* store.sent(running, "already-started");
-    yield* store.change(project, { kind: "settings", enabled: false, limit: 4 });
+    yield* store.change(project, { kind: "settings", enabled: false, limit: 4 }, roster);
     assert.isFalse(yield* store.allowed(jobs[1]!));
-    yield* store.change(project, { kind: "settings", enabled: true, limit: 4 });
+    yield* store.change(project, { kind: "settings", enabled: true, limit: 4 }, roster);
     yield* store.finish(
       { ...running, run: "already-started" },
       { text: "Finished", targets: ["developer"] },
       null,
+      roster,
     );
     assert.isEmpty(yield* store.pending);
     const view = yield* store.read(project);
@@ -145,13 +157,64 @@ it.effect("an old failure cannot retry after a newer delivery or a pause", () =>
     yield* store.sent(second!, "run-two");
     yield* store.fail(second!, "offline");
     assert.isFalse((yield* store.read(project))!.deliveries[0]!.retryable);
-    yield* store.change(project, { kind: "settings", enabled: false, limit: 1 });
-    yield* store.change(project, { kind: "settings", enabled: true, limit: 1 });
+    yield* store.change(project, { kind: "settings", enabled: false, limit: 1 }, roster);
+    yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
     assert.isFalse((yield* store.read(project))!.deliveries[1]!.retryable);
     assert.isTrue(
       yield* Effect.isFailure(
-        store.change(project, { kind: "retry", seq: second!.seq, handle: "tester" }),
+        store.change(project, { kind: "retry", seq: second!.seq, handle: "tester" }, roster),
       ),
     );
   }).pipe(Effect.provide(db)),
+);
+
+it.effect(
+  "the first inline provider mention joins its own account and receives its instructions",
+  () =>
+    Effect.gen(function* () {
+      yield* migration;
+      const store = yield* makeRoomStore;
+      const providers = ["opencode", "codex", "codex-work"].map((handle) => ({
+        handle: ProviderInstanceId.make(handle),
+        label: handle,
+        modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "default" },
+      }));
+      const post = (id: string, text: string) =>
+        store.change(project, { kind: "post", requestId: id, text }, providers);
+      yield* post("brief", "Only the login handler is in scope.");
+      assert.isEmpty((yield* store.read(project))!.members);
+      yield* post("dev", "请@Codex修复登录，@codex-work 只审查，不要编辑。");
+      yield* post("dev", "请@Codex修复登录，@codex-work 只审查，不要编辑。");
+      const jobs = yield* store.pending;
+      assert.deepEqual(jobs.map((j) => j.handle).sort(), ["codex", "codex-work"]);
+      assert.notEqual(jobs[0]!.thread, jobs[1]!.thread);
+      for (const j of jobs) {
+        assert.include(j.model, j.handle);
+        const prompt = yield* store.prepare(
+          j,
+          providers.map((p) => p.handle),
+        );
+        assert.include(prompt, "Only the login handler");
+        assert.include(prompt, "只审查，不要编辑");
+      }
+      assert.isTrue(yield* Effect.isFailure(post("typo", "@codez review")));
+      assert.lengthOf((yield* store.read(project))!.messages, 2);
+      const j = jobs[0]!;
+      yield* store.sent(j, "ok");
+      yield* store.finish(
+        { ...j, run: "ok" },
+        { text: "Ready for tests", targets: ["opencode"] },
+        null,
+        providers,
+      );
+      assert.notInclude(
+        (yield* store.pending).map((job) => job.handle),
+        "opencode",
+      );
+      yield* post("invite", "@OpenCode 现在只做 review");
+      assert.include(
+        (yield* store.pending).map((job) => job.handle),
+        "opencode",
+      );
+    }).pipe(Effect.provide(db)),
 );

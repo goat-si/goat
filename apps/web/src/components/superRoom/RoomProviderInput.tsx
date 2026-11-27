@@ -1,0 +1,110 @@
+import { ROOM_MESSAGE_LIMIT, type RoomProvider } from "@goat/contracts";
+import { useGT } from "gt-react";
+import { useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { Textarea } from "../ui/textarea";
+
+export function RoomProviderInput({
+  value,
+  disabled,
+  providers,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  providers: readonly RoomProvider[];
+  onChange: (value: string) => void;
+}) {
+  const gt = useGT();
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const listId = useId();
+  const [caret, setCaret] = useState(0);
+  const [index, setIndex] = useState(0);
+  const [dismissed, setDismissed] = useState(false);
+  const token = /(?:^|[^a-zA-Z0-9_.@+-])@([a-zA-Z0-9_-]*)$/u.exec(value.slice(0, caret))?.[1];
+  const query = token?.toLowerCase();
+  const candidates =
+    !disabled && !dismissed && query !== undefined
+      ? providers.filter((p) => [p.label, p.handle].some((s) => s.toLowerCase().includes(query)))
+      : [];
+  const active = Math.min(index, candidates.length - 1);
+  const highlighted = candidates[active];
+  function insert(provider: RoomProvider) {
+    if (token === undefined) return;
+    const suffix = value.slice(caret).replace(/^[a-zA-Z0-9_-]* */u, "");
+    const prefix = value.slice(0, caret - token.length - 1) + "@" + provider.handle + " ";
+    const next = prefix + suffix;
+    if (next.length > ROOM_MESSAGE_LIMIT) return;
+    flushSync(() => {
+      onChange(next);
+      setDismissed(true);
+    });
+    ref.current?.focus();
+    ref.current?.setSelectionRange(prefix.length, prefix.length);
+  }
+  return (
+    <>
+      <Textarea
+        ref={ref}
+        aria-label={gt("Room message")}
+        value={value}
+        disabled={disabled}
+        placeholder={gt("Type @ to mention a provider and tell it what to do")}
+        aria-controls={candidates.length ? listId : undefined}
+        aria-activedescendant={highlighted ? listId + highlighted.handle : undefined}
+        maxLength={ROOM_MESSAGE_LIMIT}
+        onSelect={(e) => {
+          setCaret(e.currentTarget.selectionStart);
+        }}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setCaret(e.target.selectionStart);
+          setIndex(0);
+          setDismissed(false);
+        }}
+        onKeyDown={(e) => {
+          if (!highlighted || e.nativeEvent.isComposing) return;
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            setIndex(
+              (active + (e.key === "ArrowDown" ? 1 : -1) + candidates.length) % candidates.length,
+            );
+          } else if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            insert(highlighted);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            setDismissed(true);
+          }
+        }}
+      />
+      {token !== undefined && !providers.length && (
+        <p className="text-sm text-muted-foreground">{gt("No providers available")}</p>
+      )}
+      {candidates.length > 0 && (
+        <div
+          id={listId}
+          role="listbox"
+          aria-label={gt("Providers")}
+          className="max-h-40 overflow-auto rounded-lg border p-1"
+        >
+          {candidates.map((p, i) => (
+            <button
+              type="button"
+              role="option"
+              aria-selected={i === active}
+              id={listId + p.handle}
+              key={p.handle}
+              onClick={() => insert(p)}
+              className="flex w-full items-baseline justify-between gap-2 rounded px-2 py-1 text-left text-sm hover:bg-muted aria-selected:bg-muted"
+            >
+              <span>{p.label}</span>
+              <span className="text-xs text-muted-foreground">@{p.handle}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}

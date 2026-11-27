@@ -12,7 +12,6 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import { AutomationHold } from "../automationHold.ts";
@@ -21,12 +20,15 @@ import { ProjectService } from "../project/ProjectService.ts";
 import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { makeRoomStore, type RoomWork } from "./RoomStore.ts";
+import { ProviderRegistry } from "../provider/ProviderRegistryService.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
+import { roomProviders } from "./roomProviders.ts";
 import { publicRoomReply } from "./roomProtocol.ts";
 
 export class SuperRoomService extends Context.Service<
   SuperRoomService,
   {
-    read: (p: ProjectId, before?: number) => Effect.Effect<SuperRoomView | null, SuperRoomError>;
+    read: (p: ProjectId, before?: number) => Effect.Effect<SuperRoomView, SuperRoomError>;
     change: (p: ProjectId, c: SuperRoomChange) => Effect.Effect<void, SuperRoomError>;
   }
 >()("goat/superRoom/SuperRoomService") {}
@@ -45,21 +47,31 @@ export const layer = Layer.effect(
     const threads = yield* ThreadManagementService;
     const automation = yield* AutomationHold;
     const wake = yield* Queue.sliding<void>(1);
-    const projectExists = (p: ProjectId) =>
+    const registry = yield* ProviderRegistry;
+    const settings = yield* ServerSettingsService;
+    const getProject = (p: ProjectId) =>
       projects
         .getById(p)
         .pipe(
           Effect.flatMap((result) =>
-            Option.isSome(result)
-              ? Effect.void
-              : Effect.fail(new SuperRoomError({ message: "Project no longer exists." })),
+            Effect.fromOption(result).pipe(
+              Effect.mapError(() => new SuperRoomError({ message: "Project no longer exists." })),
+            ),
           ),
         );
+    const directory = Effect.fn("SuperRoom.directory")(function* (p: ProjectId) {
+      const project = yield* getProject(p);
+      return roomProviders(p, project, yield* settings.getSettings, yield* registry.getProviders);
+    });
     const start = Effect.fn("SuperRoom.startDelivery")(function* (j: RoomWork) {
       const confirm = store.allowed(j).pipe(Effect.orElseSucceed(() => false));
       if (!(yield* confirm)) return;
-      yield* projectExists(j.project);
+      const providers = yield* directory(j.project);
       const model = yield* decodeModel(j.model);
+      if (!providers.some((provider) => provider.handle === model.instanceId))
+        return yield* new SuperRoomError({
+          message: "This provider is no longer available in the project.",
+        });
       const createId = CommandId.make("super:create:" + j.thread);
       if (!(yield* threads.hasReceipt(createId))) {
         yield* launches.launch({
@@ -90,7 +102,10 @@ export const layer = Layer.effect(
           message: "Open the member thread and restore Supervised mode before retrying.",
         });
       const id = "super:" + j.seq + ":" + j.handle + ":" + j.attempt;
-      const prompt = yield* store.prepare(j);
+      const prompt = yield* store.prepare(
+        j,
+        providers.map((p) => p.handle),
+      );
       const sent = yield* threads.sendToThread({
         projectId: j.project,
         threadId: j.thread,
@@ -127,9 +142,14 @@ export const layer = Layer.effect(
           i.phase !== "commentary" &&
           i.phase !== "partial_answer",
       );
+      const providers = yield* directory(j.project);
       const reply =
         item?.type === "assistant_message"
-          ? publicRoomReply(item.text, j.handle, yield* store.handles(j.project))
+          ? publicRoomReply(
+              item.text,
+              j.handle,
+              providers.map((p) => p.handle),
+            )
           : null;
       if (!reply) {
         yield* store.fail(j, "The member finished without publishing a ROOM_REPLY.");
@@ -151,7 +171,7 @@ export const layer = Layer.effect(
           );
         }
       }
-      yield* store.finish(j, reply, tokens);
+      yield* store.finish(j, reply, tokens, providers);
     });
     const tick = Effect.gen(function* () {
       yield* automation.awaitRelease;
@@ -189,11 +209,21 @@ export const layer = Layer.effect(
     );
     return SuperRoomService.of({
       read: Effect.fn("SuperRoomService.read")((p, before) =>
-        projectExists(p).pipe(Effect.andThen(store.read(p, before)), Effect.mapError(storageError)),
+        directory(p).pipe(
+          Effect.flatMap((providers) =>
+            store.read(p, before).pipe(
+              Effect.map((room) => ({
+                ...(room ?? { enabled: true, limit: 2, members: [], messages: [], deliveries: [] }),
+                providers,
+              })),
+            ),
+          ),
+          Effect.mapError(storageError),
+        ),
       ),
       change: Effect.fn("SuperRoomService.change")((p, c) =>
-        projectExists(p).pipe(
-          Effect.andThen(store.change(p, c)),
+        directory(p).pipe(
+          Effect.flatMap((providers) => store.change(p, c, providers)),
           Effect.tap(() => Queue.offer(wake, undefined)),
           Effect.mapError(storageError),
         ),
