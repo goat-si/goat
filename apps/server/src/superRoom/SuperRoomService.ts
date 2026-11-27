@@ -1,0 +1,203 @@
+import {
+  CommandId,
+  MessageId,
+  ModelSelection,
+  ProjectId,
+  RunId,
+  SuperRoomError,
+  ThreadId,
+  type SuperRoomChange,
+  type SuperRoomView,
+} from "@goat/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import { AutomationHold } from "../automationHold.ts";
+import { forkParked } from "../serverActivation.ts";
+import { ProjectService } from "../project/ProjectService.ts";
+import { ThreadLaunchService } from "../orchestration-v2/ThreadLaunchService.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { makeRoomStore, type RoomWork } from "./RoomStore.ts";
+import { publicRoomReply } from "./roomProtocol.ts";
+
+export class SuperRoomService extends Context.Service<
+  SuperRoomService,
+  {
+    read: (p: ProjectId, before?: number) => Effect.Effect<SuperRoomView | null, SuperRoomError>;
+    change: (p: ProjectId, c: SuperRoomChange) => Effect.Effect<void, SuperRoomError>;
+  }
+>()("goat/superRoom/SuperRoomService") {}
+const decodeModel = Schema.decodeEffect(Schema.fromJsonString(ModelSelection));
+const isRoomError = Schema.is(SuperRoomError);
+const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const storageError = (e: unknown) =>
+  isRoomError(e) ? e : new SuperRoomError({ message: "Could not access the project room." });
+
+export const layer = Layer.effect(
+  SuperRoomService,
+  Effect.gen(function* () {
+    const store = yield* makeRoomStore;
+    const projects = yield* ProjectService;
+    const launches = yield* ThreadLaunchService;
+    const threads = yield* ThreadManagementService;
+    const automation = yield* AutomationHold;
+    const wake = yield* Queue.sliding<void>(1);
+    const projectExists = (p: ProjectId) =>
+      projects
+        .getById(p)
+        .pipe(
+          Effect.flatMap((result) =>
+            Option.isSome(result)
+              ? Effect.void
+              : Effect.fail(new SuperRoomError({ message: "Project no longer exists." })),
+          ),
+        );
+    const start = Effect.fn("SuperRoom.startDelivery")(function* (j: RoomWork) {
+      const confirm = store.allowed(j).pipe(Effect.orElseSucceed(() => false));
+      if (!(yield* confirm)) return;
+      yield* projectExists(j.project);
+      const model = yield* decodeModel(j.model);
+      const createId = CommandId.make("super:create:" + j.thread);
+      if (!(yield* threads.hasReceipt(createId))) {
+        yield* launches.launch({
+          projectId: j.project,
+          threadId: j.thread,
+          commandId: createId,
+          title: "Super · @" + j.handle,
+          modelSelection: model,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          workspaceStrategy: { type: "root" },
+          createdBy: "user",
+          creationSource: "web",
+          confirm,
+        });
+      }
+      const safeTarget = threads
+        .getProjectThreadRecords({ projectId: j.project, threadId: j.thread }, [])
+        .pipe(
+          Effect.map(
+            ({ thread }) =>
+              thread.runtimeMode === "approval-required" && thread.archivedAt === null,
+          ),
+          Effect.orElseSucceed(() => false),
+        );
+      if (!(yield* safeTarget))
+        return yield* new SuperRoomError({
+          message: "Open the member thread and restore Supervised mode before retrying.",
+        });
+      const id = "super:" + j.seq + ":" + j.handle + ":" + j.attempt;
+      const prompt = yield* store.prepare(j);
+      const sent = yield* threads.sendToThread({
+        projectId: j.project,
+        threadId: j.thread,
+        commandId: CommandId.make(id),
+        messageId: MessageId.make(id),
+        text: prompt,
+        attachments: [],
+        modelSelection: model,
+        mode: "queue",
+        createdBy: j.sender ? "agent" : "user",
+        ...(j.sender ? { senderThreadId: ThreadId.make(j.sender) } : {}),
+        creationSource: "web",
+        refuseUnrestorableWorktree: true,
+        confirm: Effect.zipWith(confirm, safeTarget, (a, b) => a && b),
+      });
+      yield* store.sent(j, sent.run.id);
+    });
+    const observe = Effect.fn("SuperRoom.observeDelivery")(function* (j: RoomWork, runId: RunId) {
+      const { runs } = yield* threads.getThreadRecords(j.thread, ["runs"], { runIds: [runId] });
+      const run = runs.find((r) => r.id === runId);
+      if (!run || ["cancelled", "interrupted", "rolled_back", "failed"].includes(run.status)) {
+        yield* store.fail(j, run?.status ?? "Member run is missing.");
+        return;
+      }
+      if (run.status !== "completed") return;
+      const { turnItems } = yield* threads.getThreadRecords(j.thread, ["turnItems"], {
+        turnItemRunId: runId,
+        turnItemTypes: ["assistant_message"],
+      });
+      const item = turnItems.findLast(
+        (i) =>
+          i.type === "assistant_message" &&
+          !i.streaming &&
+          i.phase !== "commentary" &&
+          i.phase !== "partial_answer",
+      );
+      const reply =
+        item?.type === "assistant_message"
+          ? publicRoomReply(item.text, j.handle, yield* store.handles(j.project))
+          : null;
+      if (!reply) {
+        yield* store.fail(j, "The member finished without publishing a ROOM_REPLY.");
+        return;
+      }
+      let tokens: number | null = null;
+      if (run.activeAttemptId) {
+        const { providerTurns } = yield* threads.getThreadRecords(j.thread, ["providerTurns"], {
+          providerTurnAttemptIds: [run.activeAttemptId],
+        });
+        if (
+          providerTurns.length &&
+          providerTurns.every((t) => t.turnTokenUsage?.usageStatus === "complete")
+        ) {
+          tokens = providerTurns.reduce(
+            (n, t) =>
+              n + (t.turnTokenUsage?.inputTokens ?? 0) + (t.turnTokenUsage?.outputTokens ?? 0),
+            0,
+          );
+        }
+      }
+      yield* store.finish(j, reply, tokens);
+    });
+    const tick = Effect.gen(function* () {
+      yield* automation.awaitRelease;
+      const jobs = yield* store.pending;
+      if (!jobs.length) {
+        yield* Queue.take(wake);
+        return;
+      }
+      yield* Effect.forEach(
+        jobs,
+        (j) =>
+          Effect.gen(function* () {
+            yield* store.checked(j);
+            if (j.run) yield* observe(j, RunId.make(j.run));
+            else yield* start(j).pipe(Effect.catch((e) => store.fail(j, describe(e))));
+          }).pipe(
+            Effect.catchCause((c) =>
+              Effect.logError("Super room delivery could not be reconciled", c),
+            ),
+          ),
+        { concurrency: 4, discard: true },
+      );
+      yield* Effect.sleep("1 second");
+    });
+    yield* forkParked(
+      Effect.forever(
+        tick.pipe(
+          Effect.catchCause((c) =>
+            Effect.logError("Super room worker could not reconcile", c).pipe(
+              Effect.andThen(Effect.sleep("5 seconds")),
+            ),
+          ),
+        ),
+      ),
+    );
+    return SuperRoomService.of({
+      read: Effect.fn("SuperRoomService.read")((p, before) =>
+        projectExists(p).pipe(Effect.andThen(store.read(p, before)), Effect.mapError(storageError)),
+      ),
+      change: Effect.fn("SuperRoomService.change")((p, c) =>
+        projectExists(p).pipe(
+          Effect.andThen(store.change(p, c)),
+          Effect.tap(() => Queue.offer(wake, undefined)),
+          Effect.mapError(storageError),
+        ),
+      ),
+    });
+  }),
+);

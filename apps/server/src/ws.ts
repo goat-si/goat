@@ -41,6 +41,8 @@ import * as SiteNotes from "./preview/SiteNotes.ts";
 import * as MemorySyncService from "./memory/MemorySyncService.ts";
 import { makeMemoryImportHandlers } from "./wsMemoryImportHandlers.ts";
 export { makeMemoryImportHandlers } from "./wsMemoryImportHandlers.ts";
+import { SuperRoomError, WsSuperRoomRpcGroup } from "@goat/contracts";
+import { SuperRoomService } from "./superRoom/SuperRoomService.ts";
 import * as NoteWorkService from "./notes/NoteWorkService.ts";
 import * as NotesService from "./notes/NotesService.ts";
 import { makeNoteRpcHandlersForSurface, ServerWsNotesRpcGroup } from "./notes/NotesRpcHandlers.ts";
@@ -1609,6 +1611,20 @@ export const layerWsRpc = (
       });
       const mutateProject = Effect.fn("ws.projects.mutate")(function* (mutation: ProjectMutation) {
         return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
+      });
+      const roomService = yield* Effect.serviceOption(SuperRoomService);
+      const unavailableRoom = new SuperRoomError({
+        message: "Super rooms are unavailable on this server.",
+      });
+      const roomHandlers = WsSuperRoomRpcGroup.middleware(RpcInstrumentation).toLayer({
+        [WS_METHODS.superRoomRead]: (input) =>
+          Option.isSome(roomService)
+            ? roomService.value.read(input.projectId, input.before)
+            : Effect.fail(unavailableRoom),
+        [WS_METHODS.superRoomChange]: (input) =>
+          Option.isSome(roomService)
+            ? roomService.value.change(input.projectId, input.change)
+            : Effect.fail(unavailableRoom),
       });
       const noteHandlers = yield* makeNoteRpcHandlersForSurface(
         clientOrigin.surface === "mobile" ? "mobile" : "web",
@@ -3248,6 +3264,7 @@ export const layerWsRpc = (
           Pick<typeof handlers, RpcGroup.Rpcs<typeof ServerWsCoreWorkspaceRpcGroup>["_tag"]>
         >(handlers),
         ServerWsChannelRpcGroup.toLayer(channelHandlers),
+        roomHandlers,
         ServerWsNotesRpcGroup.toLayer(noteHandlers),
         ServerWsSpeechStreamRpcGroup.toLayer(speechStreamHandlers),
         makeGlobalSkillsRpcLayer(config.globalSkillsDir, serverSettings, providerRegistry),
@@ -3273,6 +3290,7 @@ export const layer = Layer.unwrap(
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const notes = yield* NotesService.NotesService;
     const noteWork = yield* NoteWorkService.NoteWorkService;
+    const superRooms = yield* SuperRoomService;
     const hostStatus = yield* HostStatusMcpService.HostStatusMcpService;
     const hubParityService = yield* HubParity.HubParity;
     const hubMembershipService = yield* HubMembership.HubMembership;
@@ -3332,6 +3350,7 @@ export const layer = Layer.unwrap(
               serverBrowser,
               reportProfiles,
             ).pipe(
+              Layer.provide(Layer.succeed(SuperRoomService, superRooms)),
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),

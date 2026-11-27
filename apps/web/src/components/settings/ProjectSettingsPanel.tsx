@@ -49,6 +49,7 @@ import {
   canPickExternalProjectFavicon,
   ProjectFaviconPickerDialog,
 } from "./ProjectFaviconPickerDialog";
+import { ProjectSuperRoom } from "../superRoom/ProjectSuperRoom";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import {
@@ -714,6 +715,22 @@ function ProjectDetail({
               />
             </>
           ) : null}
+        </SettingsSection>
+        <SettingsSection title={gt("Super mode")}>
+          {group.memberProjects.map((member) => (
+            <SettingsRow
+              key={member.physicalProjectKey}
+              title={member.title}
+              description={member.workspaceRoot}
+              control={
+                <ProjectSuperRoom
+                  environmentId={member.environmentId}
+                  projectId={member.id}
+                  title={member.title}
+                />
+              }
+            />
+          ))}
         </SettingsSection>
         <ProjectDefaultsSettings category="project" />
         <ProjectActionsSettings />

@@ -75,7 +75,8 @@ import {
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
-import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
+import { RpcScopeAuthorization } from "./rpcScopeAuthorization.ts";
+export { RpcScopeAuthorization } from "./rpcScopeAuthorization.ts";
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   ChatGptReconnectProfileInput,
@@ -125,6 +126,7 @@ import {
 } from "./acpRegistry.ts";
 import { ExternalLauncherError, LaunchEditorInput } from "./editor.ts";
 import { BROWSER_CLAIMS_WS_METHODS, BrowserClaimsRpcs } from "./browserClaimsRpc.ts";
+import { SUPER_ROOM_METHODS, SuperRoomRpcs } from "./superRoom.ts";
 import { NOTES_WS_METHODS, NotesRpcs } from "./notesRpc.ts";
 import { SpeechStreamRpcs } from "./speechStreamingRpc.ts";
 import { ChannelRpcs } from "./channelRpc.ts";
@@ -710,6 +712,7 @@ export const WS_METHODS = {
   // Markdown notes on this environment
   ...DECISION_WS_METHODS,
   ...NOTES_WS_METHODS,
+  ...SUPER_ROOM_METHODS,
 
   // Threads this environment launched or watches on other machines
   remoteLaunchesList: REMOTE_LAUNCHES_WS_METHODS.list,
@@ -2398,11 +2401,6 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
   stream: true,
 });
 
-export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
-  "goat/contracts/RpcScopeAuthorization",
-  { error: EnvironmentAuthorizationError },
-) {}
-
 // Register core handlers in smaller layers to stay below TypeScript's instantiation-depth limit.
 export const WsCoreServerRpcGroup = RpcGroup.make(
   WsGuestShareCreateRpc,
@@ -2701,7 +2699,7 @@ export const WsCoreRpcGroup = WsCoreServerRpcGroup.merge(WsCoreWorkspaceRpcGroup
  */
 export const WsChannelRpcGroup = ChannelRpcs.middleware(RpcScopeAuthorization);
 
-/** Notes RPCs, registered by the server in a handler layer of their own like the channel group. */
+export const WsSuperRoomRpcGroup = SuperRoomRpcs.middleware(RpcScopeAuthorization);
 export const WsNotesRpcGroup = NotesRpcs.middleware(RpcScopeAuthorization);
 export const WsSpeechStreamRpcGroup = SpeechStreamRpcs.middleware(RpcScopeAuthorization);
 export const WsDecisionRpcGroup = DecisionRpcs.middleware(RpcScopeAuthorization);
@@ -2710,6 +2708,7 @@ export const WsGlobalSkillsRpcGroup = GlobalSkillsRpcs.middleware(RpcScopeAuthor
 export const WsRemoteLaunchesRpcGroup = RemoteLaunchesRpcs.middleware(RpcScopeAuthorization);
 export const WsRpcGroup = WsCoreRpcGroup.merge(WsChannelRpcGroup)
   .merge(WsNotesRpcGroup)
+  .merge(WsSuperRoomRpcGroup)
   .merge(WsDecisionRpcGroup)
   .merge(WsBrowserClaimsRpcGroup)
   .merge(WsGlobalSkillsRpcGroup)

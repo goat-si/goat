@@ -7,7 +7,7 @@ import * as DecisionLayers from "./goatclaw/DecisionLayers.ts";
 import * as PermissionProfiles from "./goatclaw/PermissionProfiles.ts";
 // @effect-diagnostics nodeBuiltinImport:off - the closed import factory requires a synchronous UUID callback.
 import { desiredLinkReconcileStartup } from "./cloud/DesiredLinkReconcile.ts";
-import * as NotesLayers from "./notes/NotesLayers.ts";
+import * as ProjectCollaboration from "./projectCollaborationLayers.ts";
 import * as HomeRequests from "./provider/CodexHomeRequests.ts";
 import * as CodexRoutes from "./provider/CodexRouteService.ts";
 import * as HomeRoute from "./provider/OpenCodexRoute.ts";
@@ -889,20 +889,6 @@ const layerSshWorkspace = SshWorkspaceSync.layer.pipe(
   Layer.provide(GitVcsDriver.layer),
   Layer.provide(RuntimeLayer.layerProjectService),
 );
-const layerNotes = NotesLayers.layer.pipe(
-  Layer.provide(RuntimeLayer.layerEventSink),
-  Layer.provide(
-    HostThreadsMcpService.layer.pipe(
-      Layer.provide(
-        OrchestratorMcpService.layer.pipe(
-          Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
-        ),
-      ),
-      Layer.provide(ThreadResultService.layer),
-    ),
-  ),
-  Layer.provide(ThreadResultService.layer),
-);
 const layerMakeRoutes = Layer.mergeAll(
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -965,7 +951,11 @@ const layerMakeRoutes = Layer.mergeAll(
   // One instance for the goat_host_status tool and the server.getHostStatus RPC; fleet
   // placement reads the same one.
   Layer.provide(
-    Layer.mergeAll(layerNotes, FleetPlacement.layer, FleetFallback.layerChains).pipe(
+    Layer.mergeAll(
+      ProjectCollaboration.layer,
+      FleetPlacement.layer,
+      FleetFallback.layerChains,
+    ).pipe(
       Layer.provideMerge(
         McpHttpServer.layerHostStatusService.pipe(
           Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),

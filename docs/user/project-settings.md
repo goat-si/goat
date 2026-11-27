@@ -449,3 +449,9 @@ On mobile, use **Settings → Source control** to change selected environment de
 GOAT only pulls when it can fast-forward and the checkout has no changed files, untracked files,
 or local commits. It skips checkouts on another branch or without an upstream. If a checkout has
 local work, resolve it yourself before automatic pulls can resume.
+
+## Work with several agents in a Super room
+
+Open a project's settings and choose **Super room** for the checkout where the agents will work. Choose two to eight roles, select a provider instance and model for each, and enable Super mode. Each role has its own supervised thread. All members work in the same checkout.
+
+Post a requirement to keep it in the room. Use an explicit handle such as `@tester` to wake a member with recent room messages. Members publish replies to the room and can request a handoff. The automatic handoff limit applies across all replies to one human message. Choose zero to keep dispatch manual. When a handoff reaches the limit, choose **Mention** on that delivery to prepare a new message, then send it to continue. **Stop further dispatch** cancels mentions still waiting in the room. A turn already delivered to a member thread can finish there.

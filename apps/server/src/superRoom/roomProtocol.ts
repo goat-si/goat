@@ -1,0 +1,53 @@
+import { ROOM_MESSAGE_LIMIT, type RoomMessage, roomMentions } from "@goat/contracts";
+
+export function roomPrompt(
+  handle: string,
+  roster: readonly string[],
+  newestFirst: readonly RoomMessage[],
+) {
+  const lines: string[] = [];
+  let size = 0;
+  for (const entry of newestFirst.slice(0, 100)) {
+    const line = JSON.stringify({ from: entry.author ?? "user", message: entry.text });
+    // Always include the addressed message, even when JSON escaping expands it.
+    if (lines.length > 0 && size + line.length > 16_000) break;
+    lines.push(line);
+    size += line.length;
+  }
+  return [
+    "You are @" +
+      handle +
+      " in a GOAT project Super room. Members: " +
+      roster.map((h) => "@" + h).join(", ") +
+      ".",
+    "Below are public room messages in order. Respond to the last message in your assigned role.",
+    "To publish, start your final answer with ROOM_REPLY: followed by your public reply. Only include information intended for the group.",
+    "To request another member, add a final line HANDOFF: @handle. Mentioning someone in prose does not start them.",
+    ...(lines.length < newestFirst.length
+      ? [
+          "Earlier room messages were omitted for length. Ask for missing requirements before acting.",
+        ]
+      : []),
+    ...lines.reverse(),
+  ].join("\n");
+}
+
+export function publicRoomReply(final: string, author: string, roster: readonly string[]) {
+  const text = final.trim();
+  if (!text.startsWith("ROOM_REPLY:")) return null;
+  const lines = text.slice("ROOM_REPLY:".length).trim().split("\n");
+  const last = lines.at(-1)?.trim() ?? "";
+  const explicit = /^HANDOFF:\s*(?:@[a-z][a-z0-9_-]*\s*)+$/u.test(last);
+  if (explicit) lines.pop();
+  const body = lines.join("\n").trim();
+  if (!body) return null;
+  return {
+    text: body.length > ROOM_MESSAGE_LIMIT ? body.slice(0, ROOM_MESSAGE_LIMIT - 1) + "…" : body,
+    targets: explicit
+      ? roomMentions(
+          last,
+          roster.filter((h) => h !== author),
+        )
+      : [],
+  };
+}
