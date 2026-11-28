@@ -1513,10 +1513,10 @@ export function ThreadComposer({ input, plus, access, spinner, picker, effort, s
 }
 
 /** 1NEM-1 0.0.1.0.1.0.0.0.1.1.3 */
-export function ThreadModelChip({ label, button }: { label: ReactNode; button: El }) {
+export function ThreadModelChip({ icon, label, button }: { icon: ReactNode; label: ReactNode; button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'inline-flex', gap: '6px', height: '28px', minWidth: '52px', paddingInline: '5px' }}>
-      <div style={{ backgroundColor: '#0D0D0D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', display: 'inline-block', flexShrink: 0, height: '16px', width: '16px' }} />
+      {icon}
       <div style={{ boxSizing: 'border-box', color: '#0D0D0DCC', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '11.2px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '14px', whiteSpace: 'pre' }}>
         {label}
       </div>
@@ -1594,13 +1594,13 @@ export function ThreadSidebarCol({ top, search, list }: { top: ReactNode; search
 }
 
 /** 1NEM-1 0.0.4.1.0 */
-export function ThreadSidebarTop({ toggle, back, forward, bell, count }: { toggle: El; back: El; forward: El; bell: El; count: ReactNode }) {
+export function ThreadSidebarTop({ mark, toggle, back, forward, bell, count }: { mark: ReactNode; toggle: El; back: El; forward: El; bell: El; count: ReactNode }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '8px', height: '40px', paddingRight: '12px' }}>
       <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '8px', height: '32px', minWidth: '0px' }}>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
           <div {...toggle} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', marginLeft: '68px', paddingInline: '6px' }}>
-            <div style={{ backgroundColor: '#0D0D0D', borderRadius: '4px', boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', height: '16px', width: '16px' }} />
+            {mark}
             <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: 'inline-block', flexShrink: '0', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontWeight: 700, letterSpacing: '0.04em', lineHeight: '18px', whiteSpace: 'pre' }}>
               GOAT
             </div>
@@ -1742,13 +1742,6 @@ export function TlsRowSelected({ icon, title, status, project, right, root }: { 
   );
 }
 
-/** 1NEM-1 0.0.4.1.2.0.6.0.0.0.0 */
-export function TlsIcon() {
-  return (
-    <div style={{ backgroundColor: '#0D0D0D', borderRadius: '3px', boxSizing: 'border-box', display: 'inline-block', flexShrink: '0', height: '14px', opacity: '0.6', width: '14px' }} />
-  );
-}
-
 /** 1NEM-1 0.0.4.1.2.0.1.0.0.0.2 */
 export function TlsApproval({ label }: { label: ReactNode }) {
   return (
@@ -1858,16 +1851,12 @@ export function TlsWorkingHeader({ count, root }: { count: ReactNode; root: El }
 }
 
 /** 1NEM-1 0.0.4.1.2.0.9 */
-export function TlsWorkingRow({ title, time, root }: { title: ReactNode; time: ReactNode; root: El }) {
+export function TlsWorkingRow({ avatar, title, time, root }: { avatar: ReactNode; title: ReactNode; time: ReactNode; root: El }) {
   return (
     <div style={{ boxSizing: 'border-box', listStyleImage: 'initial', listStylePosition: 'initial' }}>
       <div {...root} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '10px', height: '36px', opacity: '0.7', paddingInline: '10px' }}>
         <div style={{ boxSizing: 'border-box', display: 'flex', filter: 'grayscale(100%)', opacity: '0.4' }}>
-          <div style={{ alignItems: 'center', backgroundColor: '#2563EB', borderRadius: '4px', boxSizing: 'border-box', display: 'inline-flex', flexShrink: '0', height: '16px', justifyContent: 'center', width: '16px' }}>
-            <div style={{ boxSizing: 'border-box', color: '#FFFFFF', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '10px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '12px' }}>
-              A
-            </div>
-          </div>
+          {avatar}
         </div>
         <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
           {title}
