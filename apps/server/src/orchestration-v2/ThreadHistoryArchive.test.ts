@@ -109,6 +109,56 @@ const crashAt = (pattern: RegExp, nth = 1): Statement.Transformer => {
       : Effect.succeed(statement);
 };
 
+it.effect("records the highest archived event before deletion and retains it through restore", () =>
+  Effect.gen(function* () {
+    const archive = yield* ThreadHistoryArchive.ThreadHistoryArchive;
+    const sql = yield* SqlClient.SqlClient;
+    yield* seed;
+    const [expected] = yield* sql<{ readonly sequence: number }>`SELECT max(sequence) AS sequence
+      FROM orchestration_events WHERE stream_id = 'old' AND event_type = 'turn-item.updated'`;
+    const failed = yield* archive
+      .runPass(policy)
+      .pipe(
+        Effect.provideService(
+          Statement.CurrentTransformer,
+          crashAt(/DELETE FROM orchestration_events/u),
+        ),
+        Effect.exit,
+      );
+    assert.isTrue(Exit.isFailure(failed));
+    const watermark = () => sql<{ readonly sequence: number }>`SELECT sequence
+      FROM orchestration_v2_thread_history_archive_watermarks WHERE thread_id = 'old'`;
+    assert.equal((yield* watermark())[0]?.sequence, expected?.sequence);
+    assert.isTrue(yield* archive.restore("old"));
+    assert.equal((yield* watermark())[0]?.sequence, expected?.sequence);
+    yield* sql`UPDATE orchestration_v2_thread_history_archive_watermarks SET sequence = ${expected!.sequence + 1} WHERE thread_id = 'old'`;
+    yield* archive.runPass(policy);
+    assert.equal((yield* watermark())[0]?.sequence, expected!.sequence + 1);
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("rolls back archive publication when recording the watermark fails", () =>
+  Effect.gen(function* () {
+    const archive = yield* ThreadHistoryArchive.ThreadHistoryArchive;
+    const sql = yield* SqlClient.SqlClient;
+    yield* seed;
+    const before = yield* rows("old");
+    const failed = yield* archive
+      .runPass(policy)
+      .pipe(
+        Effect.provideService(
+          Statement.CurrentTransformer,
+          crashAt(/INSERT INTO orchestration_v2_thread_history_archive_watermarks/u),
+        ),
+        Effect.exit,
+      );
+    assert.isTrue(Exit.isFailure(failed));
+    assert.isUndefined(yield* archiveState("old"));
+    assert.isEmpty(yield* sql`SELECT * FROM orchestration_v2_thread_history_archive_watermarks`);
+    assert.deepEqual(yield* rows("old"), before);
+  }).pipe(Effect.provide(layer())),
+);
+
 it.effect(
   "archives only threads settled for the configured period, including UI-archived threads",
   () =>
@@ -151,6 +201,9 @@ it.effect("rechecks settlement after preparing the archive file", () =>
     );
     assert.deepEqual(yield* rows("old"), before);
     assert.isUndefined(yield* archiveState("old"));
+    assert.isEmpty(
+      yield* sql`SELECT * FROM orchestration_v2_thread_history_archive_watermarks WHERE thread_id = 'old'`,
+    );
     assert.deepEqual(yield* archiveFiles, []);
   }).pipe(Effect.provide(layer())),
 );
@@ -291,6 +344,7 @@ it.effect("archives idle threads and restores them on read, row for row", () =>
 it.effect("a pass killed before the index row is written leaves the thread whole and retries", () =>
   Effect.gen(function* () {
     const archive = yield* ThreadHistoryArchive.ThreadHistoryArchive;
+    const sql = yield* SqlClient.SqlClient;
     yield* seed;
     const before = yield* rows("old");
     const crashed = yield* archive
@@ -305,6 +359,9 @@ it.effect("a pass killed before the index row is written leaves the thread whole
     assert.isTrue(Exit.isFailure(crashed));
     assert.deepEqual(yield* rows("old"), before);
     assert.isUndefined(yield* archiveState("old"));
+    assert.isEmpty(
+      yield* sql`SELECT * FROM orchestration_v2_thread_history_archive_watermarks WHERE thread_id = 'old'`,
+    );
     // The next pass sweeps the orphaned file and archives again.
     assert.equal((yield* archive.runPass(policy)).archivedThreads, 1);
     assert.equal((yield* archiveFiles).length, 1);

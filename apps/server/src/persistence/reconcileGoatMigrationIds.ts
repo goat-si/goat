@@ -182,6 +182,7 @@ export const GOAT_MIGRATION_NAMES: ReadonlySet<string> = new Set([
   "WorktreePathKeyIndex",
   "DeferredSlashCommandIndex",
   "SupersededRunAttemptIndex",
+  "ThreadHistoryArchiveWatermarks",
 ]);
 
 type MigrationEntry<E> = readonly [

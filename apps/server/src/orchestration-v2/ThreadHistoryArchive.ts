@@ -488,6 +488,15 @@ const make = Effect.gen(function* () {
           (thread_id, state, archived_at, file_name, file_bytes, raw_bytes, item_count, event_count, sha256, frames_json, rows_deleted)
         VALUES (${threadId}, 'archived', ${row.archived_at}, ${fileName}, ${fileBytes}, ${rawBytes}, ${items.length}, ${events.length}, ${row.sha256}, ${row.frames_json}, 0)
       `;
+        const highestSequence = events.reduce(
+          (highest, sequence) => Math.max(highest, sequence),
+          0,
+        );
+        if (highestSequence > 0) {
+          yield* sql`INSERT INTO orchestration_v2_thread_history_archive_watermarks (thread_id, sequence)
+            VALUES (${threadId}, ${highestSequence})
+            ON CONFLICT(thread_id) DO UPDATE SET sequence = max(sequence, excluded.sequence)`;
+        }
         return true;
       }),
     );
