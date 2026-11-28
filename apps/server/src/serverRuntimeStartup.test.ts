@@ -68,6 +68,22 @@ it.effect("parked background work starts ten seconds after activation", () =>
   ),
 );
 
+it.effect("startup announcements run on activation without the sweep delay", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const activation = yield* Deferred.make<void>();
+      const announced = yield* Deferred.make<void>();
+      yield* ServerActivation.forkParked(
+        Deferred.succeed(announced, undefined).pipe(Effect.asVoid),
+        { settleDelay: false },
+      ).pipe(Effect.provideService(ServerActivation.ServerActivation, Deferred.await(activation)));
+      yield* Deferred.succeed(activation, undefined);
+      yield* TestClock.adjust(0);
+      assert.isTrue(yield* Deferred.isDone(announced));
+    }),
+  ),
+);
+
 it.effect("activation defects are logged without revoking readiness", () =>
   Effect.gen(function* () {
     const messages: unknown[] = [];

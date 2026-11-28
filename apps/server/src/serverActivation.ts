@@ -44,6 +44,7 @@ export const withoutParentSpan = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
 
 export const forkParkedFiber = Effect.fnUntraced(function* <A, E, R>(
   input: Effect.Effect<A, E, R>,
+  options?: { readonly settleDelay?: boolean },
 ): Effect.fn.Return<Fiber.Fiber<A, E>, never, Scope.Scope | R> {
   const effect = withoutParentSpan(input);
   const activation = yield* ServerActivation;
@@ -54,7 +55,7 @@ export const forkParkedFiber = Effect.fnUntraced(function* <A, E, R>(
   const fiber = yield* Effect.forkScoped(
     Deferred.succeed(parked, undefined).pipe(
       Effect.andThen(activation),
-      Effect.andThen(Effect.sleep("10 seconds")),
+      Effect.andThen(options?.settleDelay === false ? Effect.void : Effect.sleep("10 seconds")),
       Effect.andThen(effect),
     ),
   );
@@ -64,4 +65,6 @@ export const forkParkedFiber = Effect.fnUntraced(function* <A, E, R>(
 
 export const forkParked = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
-): Effect.Effect<void, never, Scope.Scope | R> => forkParkedFiber(effect).pipe(Effect.asVoid);
+  options?: { readonly settleDelay?: boolean },
+): Effect.Effect<void, never, Scope.Scope | R> =>
+  forkParkedFiber(effect, options).pipe(Effect.asVoid);

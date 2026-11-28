@@ -853,6 +853,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           yield* runStartupPhase("browser.open", maybeOpenBrowser(startupBrowserTarget));
         }
       }),
+      { settleDelay: false },
     );
 
     const trialPending = launcher.lastUpdate?.status === "pending";
