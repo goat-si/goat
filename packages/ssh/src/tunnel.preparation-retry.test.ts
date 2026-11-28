@@ -5,6 +5,7 @@ import * as Exit from "effect/Exit";
 import * as TestClock from "effect/testing/TestClock";
 
 import { remoteDeadlineSettleMs } from "./remoteDeadline.ts";
+import { SshPreparationAdmission } from "./preparationAdmission.ts";
 import { REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS } from "./remoteRuntime.ts";
 import * as SshTunnel from "./tunnel.ts";
 import { uploadTarget } from "./tunnel.fixture.ts";
@@ -24,6 +25,8 @@ describe("SSH preparation retry", () => {
         assert.isTrue(Exit.isFailure(first));
         const failed = yield* manager.status(uploadTarget);
         assert.notEqual(failed.status?.state, "preparing");
+        const admission = yield* SshPreparationAdmission;
+        assert.equal(admission.stats().inFlight, 0);
 
         // A packet timeout can end a running session, so the retry waits until a launch script
         // it lost must have ended; nobody calls ensure or presses Retry.

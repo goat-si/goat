@@ -15,11 +15,59 @@ import { TestClock } from "effect/testing";
 import { SshHostAnswered, SshReconnectCost } from "./command.ts";
 import { SshEnsureSupersededError, SshPreparationTimeoutError } from "./errors.ts";
 import type { PreparationAdmission } from "./ensureFlight.ts";
+import { makeSshPreparationAdmission, SshPreparationAdmission } from "./preparationAdmission.ts";
 import { makeEnsureFlightFixture } from "./tunnel.ensure-flight.fixture.ts";
 import { uploadTarget } from "./tunnel.fixture.ts";
 import { SshEnvironmentManager } from "./tunnel.ts";
 
 describe("real manager preparation sharing", () => {
+  it.effect("two managers share the same preparation limit", () =>
+    Effect.gen(function* () {
+      const first = yield* makeEnsureFlightFixture;
+      const second = yield* makeEnsureFlightFixture;
+      const admission = yield* SshPreparationAdmission;
+      const ensure = (f: typeof first) =>
+        Effect.gen(function* () {
+          const manager = yield* SshEnvironmentManager;
+          return yield* manager.ensureEnvironment(uploadTarget);
+        }).pipe(
+          Effect.provide(f.layer),
+          Effect.scoped,
+          Effect.forkChild({ startImmediately: true }),
+        );
+      const firstFiber = yield* ensure(first);
+      yield* Deferred.await(first.uploadEntered);
+      const secondFiber = yield* ensure(second);
+      assert.isFalse(yield* Deferred.isDone(second.uploadEntered));
+      yield* Deferred.succeed(first.releaseUpload, undefined);
+      yield* Deferred.await(second.uploadEntered);
+      assert.equal(admission.stats().inFlight, 1);
+      yield* Deferred.succeed(second.releaseUpload, undefined);
+      yield* Fiber.join(firstFiber);
+      yield* Fiber.join(secondFiber);
+    }).pipe(
+      Effect.provideService(SshPreparationAdmission, makeSshPreparationAdmission(1)),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      Effect.scoped,
+    ),
+  );
+  it.effect("keeps the preparation permit after the initiating caller is interrupted", () =>
+    Effect.gen(function* () {
+      const f = yield* makeEnsureFlightFixture;
+      yield* Effect.gen(function* () {
+        const manager = yield* SshEnvironmentManager;
+        const admission = yield* SshPreparationAdmission;
+        const caller = yield* manager.ensureEnvironment(uploadTarget).pipe(Effect.forkChild);
+        yield* Deferred.await(f.uploadEntered);
+        assert.equal(admission.stats().inFlight, 1);
+        yield* Fiber.interrupt(caller);
+        assert.equal(admission.stats().inFlight, 1);
+        yield* Deferred.succeed(f.releaseUpload, undefined);
+        yield* manager.ensureEnvironment(uploadTarget);
+        assert.equal(admission.stats().inFlight, 0);
+      }).pipe(Effect.provide(f.layer), Effect.scoped);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)), Effect.scoped),
+  );
   it.effect("equivalent unresolved and explicit targets share one acquisition and tunnel", () =>
     Effect.gen(function* () {
       const f = yield* makeEnsureFlightFixture;

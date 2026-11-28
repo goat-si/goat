@@ -165,6 +165,11 @@ import {
   withForcedReplacement,
 } from "./forcedReplacementScripts.ts";
 import { preparationIntent } from "./preparationIntent.ts";
+import {
+  SshPreparationAdmission,
+  SshPreparationWaitObserver,
+  type SshPreparationStats,
+} from "./preparationAdmission.ts";
 import { REMOTE_LAUNCH_LISTENER_SCRIPT } from "./launchListenerScripts.ts";
 import { REMOTE_LAUNCH_READY_REPORT_SCRIPT } from "./launchReadyReportScripts.ts";
 import {
@@ -1908,6 +1913,8 @@ const withSshCost = <A, E, R>(
   Effect.gen(function* () {
     const current = yield* SshReconnectCost;
     if (current?.active) return yield* effect;
+    const parentWaitObserver = yield* SshPreparationWaitObserver;
+    let admissionWait: { waitMs: number; stats: SshPreparationStats } | undefined;
     const cost = {
       active: true,
       spawns: 0,
@@ -1919,6 +1926,10 @@ const withSshCost = <A, E, R>(
     const startedAt = yield* Clock.currentTimeMillis;
     return yield* effect.pipe(
       Effect.provideService(SshReconnectCost, cost),
+      Effect.provideService(SshPreparationWaitObserver, (waitMs, stats) => {
+        if (cost.active && waitMs > 0) admissionWait = { waitMs, stats };
+        parentWaitObserver?.(waitMs, stats);
+      }),
       Effect.ensuring(
         Effect.gen(function* () {
           const wallMs = (yield* Clock.currentTimeMillis) - startedAt;
@@ -1932,6 +1943,7 @@ const withSshCost = <A, E, R>(
               controlCommands: cost.controlCommands,
               wallMs,
               steps: cost.steps,
+              ...(admissionWait === undefined ? {} : { admissionWait }),
             }),
           );
         }),
@@ -3479,7 +3491,9 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     )
       return yield* supersededPreparation();
     if (requestOptions?.installation !== "existing-only") yield* startRetry;
-    const baseResolved = yield* resolveSshTarget(target.alias || target.hostname, target).pipe(
+    const baseResolved = yield* Effect.flatMap(SshPreparationAdmission, (admission) =>
+      admission.admit(knownKey, resolveSshTarget(target.alias || target.hostname, target)),
+    ).pipe(
       Effect.tapError((error) =>
         Effect.suspend(() =>
           !closed &&
@@ -3678,6 +3692,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
             };
           }),
         ).pipe(
+          (effect) =>
+            Effect.flatMap(SshPreparationAdmission, (admission) => admission.admit(key, effect)),
           withReconnectCost,
           Effect.provideService(SshHostAnswered, report.onHostAnswered),
           Effect.provideService(SshReconnectCost, null),

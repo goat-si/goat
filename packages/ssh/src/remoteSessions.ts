@@ -32,7 +32,13 @@ import {
   type PreparedRemoteRuntime,
   type RemoteGoatRunnerOptions,
 } from "./remoteRuntime.ts";
-import { getLastNonEmptyOutputLine, REMOTE_RUNTIME_STATE_KEY, runSshCommand } from "./command.ts";
+import {
+  getLastNonEmptyOutputLine,
+  REMOTE_RUNTIME_STATE_KEY,
+  runSshCommand,
+  targetConnectionKey,
+} from "./command.ts";
+import { SshPreparationAdmission } from "./preparationAdmission.ts";
 import {
   SshCommandError,
   SshInvalidTargetError,
@@ -781,9 +787,24 @@ export function makeRemoteSessions({
   return {
     buildRemoteMcpSessionScript,
     buildRemoteClientSessionScript,
-    issueRemoteMcpClientSession,
-    issueRemoteClientSession,
+    issueRemoteMcpClientSession: (...args: Parameters<typeof issueRemoteMcpClientSession>) =>
+      args[4]?.appServerPort !== undefined
+        ? issueRemoteMcpClientSession(...args)
+        : Effect.flatMap(SshPreparationAdmission, (admission) =>
+            admission.admit(targetConnectionKey(args[0]), issueRemoteMcpClientSession(...args)),
+          ),
+    issueRemoteClientSession: (...args: Parameters<typeof issueRemoteClientSession>) =>
+      args[4]?.appServerPort !== undefined
+        ? issueRemoteClientSession(...args)
+        : Effect.flatMap(SshPreparationAdmission, (admission) =>
+            admission.admit(targetConnectionKey(args[0]), issueRemoteClientSession(...args)),
+          ),
     buildRemotePairingScript,
-    issueRemotePairingToken,
+    issueRemotePairingToken: (...args: Parameters<typeof issueRemotePairingToken>) =>
+      args[3]?.appServerPort !== undefined
+        ? issueRemotePairingToken(...args)
+        : Effect.flatMap(SshPreparationAdmission, (admission) =>
+            admission.admit(targetConnectionKey(args[0]), issueRemotePairingToken(...args)),
+          ),
   };
 }

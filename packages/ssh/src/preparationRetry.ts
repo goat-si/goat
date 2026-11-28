@@ -9,6 +9,7 @@ import * as Random from "effect/Random";
 import type * as Scope from "effect/Scope";
 
 import { SshCommandError, SshPreparationTimeoutError, SshReadinessError } from "./errors.ts";
+import { SshPreparationPriority } from "./preparationAdmission.ts";
 import { runtimeFailureResult } from "./sshFailureDiagnostics.ts";
 
 const FIRST_RETRY_MS = 2_000;
@@ -87,7 +88,12 @@ export function makePreparationRetries<E, R>(options: {
         yield* Effect.sleep(delayMs);
         if (!options.wanted(key, loop.generation)) return;
         const exit = yield* Effect.exit(
-          options.attempt(target).pipe(Effect.provideService(SshAutomaticRetry, true)),
+          options
+            .attempt(target)
+            .pipe(
+              Effect.provideService(SshAutomaticRetry, true),
+              Effect.provideService(SshPreparationPriority, "background"),
+            ),
         );
         if (Exit.isSuccess(exit) || !options.wanted(key, loop.generation)) return;
         const error = Cause.findErrorOption(exit.cause);

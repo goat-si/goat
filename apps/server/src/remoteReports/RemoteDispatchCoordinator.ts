@@ -18,6 +18,7 @@ import {
   type RemoteObservedRun,
 } from "@goat/contracts";
 import * as KeyedLock from "@goat/shared/KeyedLock";
+import { SshPreparationPriority } from "@goat/ssh/preparationAdmission";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -342,7 +343,6 @@ const make = Effect.gen(function* () {
       }),
     );
   });
-
   type Entry = {
     readonly report: RemoteReport;
     readonly key: string;
@@ -894,6 +894,7 @@ const make = Effect.gen(function* () {
         drains,
         id,
         drain(id, owner, waitForRun, interruptSent).pipe(
+          Effect.provideService(SshPreparationPriority, "background"),
           // A drain that ends with its row settled, lost or gone gives the row up; a replaced one
           // finds another owner and leaves it.
           Effect.ensuring(
@@ -1139,7 +1140,6 @@ const make = Effect.gen(function* () {
   // Keep recovery synchronous on ordinary starts, without parking acquisition for held copies.
   if ((yield* hold.current) === null) yield* recoverUncertainTasks;
   else yield* hold.awaitRelease.pipe(Effect.andThen(recoverUncertainTasks), Effect.forkScoped);
-
   // Launch uncertainty never triggers a re-launch.
   yield* db(sql`UPDATE remote_dispatches SET state = 'lost',
     last_error = 'Launch outcome unknown; check goat_thread_list with host.',
@@ -1170,6 +1170,7 @@ const make = Effect.gen(function* () {
     Effect.provideService(SqlClient.SqlClient, sql),
     Effect.provideService(SshRemoteDispatch.SshRemoteDispatch, ssh),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+    Effect.provideService(SshPreparationPriority, "background"),
   );
   // No pass at startup: a row the restart just marked lost is too young to ask about.
   yield* hold.awaitRelease.pipe(
@@ -1228,7 +1229,6 @@ const make = Effect.gen(function* () {
   return service;
 });
 export const layer = Layer.effect(RemoteDispatchCoordinator, make);
-
 /** Each coordinator's own read of what it still holds, for its testkit; off the service shape. */
 const heldProbes = new WeakMap<
   RemoteDispatchCoordinatorShape,
