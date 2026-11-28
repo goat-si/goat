@@ -28,6 +28,7 @@ export interface McpThreadPageInput {
 export interface McpThreadPage {
   readonly total: number;
   readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
+  readonly orderedThreadIds: ReadonlyArray<ThreadId>;
 }
 export type PageOperation<E> = (input: McpThreadPageInput) => Effect.Effect<McpThreadPage, E>;
 
@@ -71,34 +72,47 @@ export const selectPage = Effect.fn("ProjectionMcpThreadPage.selectPage")(functi
           AND NOT ${isSilentShellRun("r")}
         ORDER BY r.ordinal DESC, r.run_id DESC LIMIT 1)
         IN (SELECT value FROM json_each(${encodeIds(input.statuses)}))`;
-        const count = yield* sql<{ readonly total: number }>`
-      SELECT COUNT(*) AS total FROM orchestration_v2_projection_threads
+        const rows = yield* sql<{ readonly thread_id: string; readonly updated_at: string }>`
+      SELECT thread_id, updated_at FROM orchestration_v2_projection_threads
       WHERE deleted_at IS NULL AND archived_at IS NULL ${project} ${listed} ${threadIds} ${settled} ${statuses}
+      ORDER BY updated_at DESC, thread_id DESC
     `;
-        const rows = yield* sql<{ readonly thread_id: string }>`
-      SELECT thread_id FROM orchestration_v2_projection_threads
-      WHERE deleted_at IS NULL AND archived_at IS NULL ${project} ${listed} ${threadIds} ${settled} ${statuses}
-      ORDER BY updated_at DESC, thread_id DESC LIMIT ${input.limit} OFFSET ${input.offset}
-    `;
-        const ids = rows.map((row) => ThreadId.make(row.thread_id));
-        const decode = yield* readShells({ location: "active", threadIds: ids });
-        return { ids, total: count[0]?.total ?? 0, decode };
+        const orderedThreadIds = rows
+          .map((row) => ({
+            id: ThreadId.make(row.thread_id),
+            updatedAt: DateTime.toEpochMillis(DateTime.makeUnsafe(row.updated_at)),
+          }))
+          .toSorted(
+            (left, right) => right.updatedAt - left.updatedAt || right.id.localeCompare(left.id),
+          )
+          .map((row) => row.id);
+        const ids = orderedThreadIds.slice(input.offset, input.offset + input.limit);
+        const decode =
+          ids.length === 0 ? null : yield* readShells({ location: "active", threadIds: ids });
+        return { ids, orderedThreadIds, decode };
       }),
     )
     .pipe(
-      Effect.flatMap(({ ids, total, decode }) =>
-        decode.pipe(
-          Effect.map((snapshot) => {
-            const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
-            return {
-              total,
-              threads: ids.flatMap((id) => {
-                const thread = byId.get(id);
-                return thread === undefined ? [] : [thread];
+      Effect.flatMap(({ ids, orderedThreadIds, decode }) =>
+        decode === null
+          ? Effect.succeed({
+              total: orderedThreadIds.length,
+              orderedThreadIds,
+              threads: [],
+            } satisfies McpThreadPage)
+          : decode.pipe(
+              Effect.map((snapshot) => {
+                const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+                return {
+                  total: orderedThreadIds.length,
+                  orderedThreadIds,
+                  threads: ids.flatMap((id) => {
+                    const thread = byId.get(id);
+                    return thread === undefined ? [] : [thread];
+                  }),
+                } satisfies McpThreadPage;
               }),
-            } satisfies McpThreadPage;
-          }),
-        ),
+            ),
       ),
     );
 });
@@ -122,10 +136,11 @@ export const memoryPage = (
     .toSorted(
       (left, right) =>
         DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
-        (left.id === right.id ? 0 : left.id < right.id ? 1 : -1),
+        right.id.localeCompare(left.id),
     );
   return {
     total: threads.length,
+    orderedThreadIds: threads.map((thread) => thread.id),
     threads: threads.slice(input.offset, input.offset + input.limit),
   };
 };

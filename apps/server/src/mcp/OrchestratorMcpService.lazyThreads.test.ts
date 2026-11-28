@@ -116,6 +116,7 @@ const shellReads = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) => ({
     );
     return Effect.succeed({
       total: matches.length,
+      orderedThreadIds: matches.map((shell) => shell.id),
       threads: matches.slice(input.offset, input.offset + input.limit),
     });
   },
