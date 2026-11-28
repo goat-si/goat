@@ -63,6 +63,17 @@ describe("thread fold", () => {
     expect(d2.openRequests.map((r) => r.requestId)).toEqual(["rq2"]);
     expect(d2.queued.map((q) => q.text)).toEqual(["later"]);
   });
+  it("shows a run's question when its input was accepted before the replay's checkpoint", () => {
+    const card0 = card("t", 1);
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], openRequests: [], runningChildIds: [], lastRunOutcome: "completed" as const, counters: { inputs: 2, runs: 1, items: 1 },
+      queuedInputs: [{ inputId: "i2", text: "typed during run 1", mode: "followup" as const, source: { kind: "user" as const } }] };
+    const s = run(withSub(),
+      ev(line(5, "2026-11-28T01:05:00Z", { type: "checkpoint", card: card0, fold })),
+      ev(line(6, "2026-11-28T01:06:00Z", { type: "run.started", runId: "r2", inputIds: ["i2"], generation: 1, engineRef: null })));
+    const d = deriveThread(s.threads.t);
+    expect(d.entries.map((e) => (e.kind === "user" ? e.text : e.kind))).toEqual(["typed during run 1"]);
+    expect(d.queued).toEqual([]);
+  });
   it("thread_reset clears the thread", () => {
     const s = run(withSub(), ev(accepted(1, "i1", "x")), { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" });
     expect(s.threads.t!.lines).toHaveLength(0);
@@ -89,6 +100,26 @@ describe("text_append", () => {
     const c = apply(b.state, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 4, text: "?" });
     expect(c.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "x" }]);
     expect(c.state.threads.t!.streaming.x).toBe("hi 👋!");
+  });
+  it("fixes the stream kind at the first delta, keeps it on resync, clears it when the item completes", () => {
+    let s = run(withSub(), { type: "text_append", subId: "s1", threadId: "t", itemId: "r", offset: 0, text: "think", streamKind: "reasoning_text" });
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "r", offset: 5, text: "ing" });
+    expect(s.threads.t!.streamKinds.r).toBe("reasoning_text");
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "r", offset: 0, text: "thinking!" });
+    expect(s.threads.t!.streamKinds.r).toBe("reasoning_text");
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "answer" });
+    expect(s.threads.t!.streamKinds.a).toBe("assistant_text");
+    // Only answer text is the bot speaking.
+    expect(deriveThread(s.threads.t).entries.map((e) => e.kind === "bot" ? e.text : e.kind)).toEqual(["answer"]);
+    s = run(s, ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "r", "t", { type: "reasoning", text: "thinking!", streaming: false }) })));
+    expect(s.threads.t!.streamKinds).toEqual({ a: "assistant_text" });
+    expect(s.threads.t!.streaming).toEqual({ a: "answer" });
+  });
+  it("keeps the latest live usage of the subscription", () => {
+    const usage = { usedTokens: 1200, maxTokens: 200000 } as never;
+    const s = run(withSub(), { type: "thread_usage", subId: "s1", threadId: "t", usage, updatedAt: "2026-11-29T01:00:00Z" },
+      { type: "thread_usage", subId: "stale", threadId: "t", usage, updatedAt: "2026-11-29T02:00:00Z" });
+    expect(s.threads.t!.usage).toEqual({ usage, updatedAt: "2026-11-29T01:00:00Z" });
   });
   it("answers ping with pong", () => {
     expect(apply(withSub(), { type: "ping", at: "now" }).outgoing).toEqual([{ type: "pong", at: "now" }]);

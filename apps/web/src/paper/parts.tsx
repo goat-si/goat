@@ -72,7 +72,7 @@ export function TrafficLights() {
 export function NavButtons({ toggle, back, forward }: { toggle: El; back: El; forward: El }) {
   return (
     <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', marginLeft: '8px' }}>
-      <div {...toggle} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', position: 'relative', width: '28px' }}>
+      <div {...toggle} style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
         <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
           <path d="M22 11C22 7.229 22 5.343 20.828 4.172C19.657 3 17.771 3 14 3H10C6.229 3 4.343 3 3.172 4.172C2 5.343 2 7.229 2 11V13C2 16.771 2 18.657 3.172 19.828C4.343 21 6.229 21 10 21H14C17.771 21 19.657 21 20.828 19.828C22 18.657 22 16.771 22 13V11Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
           <path d="M9 21L9 3" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
@@ -205,7 +205,7 @@ export function RailBadge({ count }: { count: ReactNode }) {
 /** 2R-1 0.0.1.0.1 */
 export function RailHome({ button }: { button: El }) {
   return (
-    <div {...button} style={{ alignItems: 'center', backgroundColor: '#F3F3F3', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
+    <div {...button} style={{ alignItems: 'center', backgroundColor: '#F3F3F3', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', width: '30px' }}>
       <svg width="15" height="15" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
         <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -583,85 +583,52 @@ export function ChildRow({ text, root }: { text: ReactNode; root: El }) {
 }
 
 /** 2R-1 0.0.1.1.1.0.0.0.3 */
-export function DecisionCard({ title, body, buttons }: { title: ReactNode; body: ReactNode; buttons: ReactNode }) {
+export function AskedLine({ text, state }: { text: ReactNode; state: ReactNode }) {
   return (
-    <div style={{ alignSelf: 'start', backgroundColor: '#FFFFFF', borderRadius: '16px', boxShadow: '#00000014 0px 0px 0px 1px, #0000000D 0px 1px 2px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '10px', maxWidth: '560px', paddingBlock: '14px', paddingInline: '16px', width: '100%' }}>
-      <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px' }}>
-        <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-          <circle cx="12" cy="12" r="10" fill="none" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <line x1="12" x2="12" y1="8" y2="12" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          <line x1="12" x2="12.01" y1="16" y2="16" stroke="#0D0D0D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px' }}>
-          {title}
-        </div>
+    <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '6px', height: '24px', justifyContent: 'center', width: '100%' }}>
+      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
+        {text}
       </div>
-      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '19px' }}>
-        {body}
-      </div>
-      {buttons}
-    </div>
-  );
-}
-
-/** 2R-1 0.0.1.1.1.0.0.0.3.2 */
-export function DecisionButtons({ children }: { children: ReactNode }) {
-  return (
-    <div style={{ boxSizing: 'border-box', display: 'flex', gap: '8px' }}>
-      {children}
-    </div>
-  );
-}
-
-/** 2R-1 0.0.1.1.1.0.0.0.3.2.0 */
-export function DecisionPrimary({ label, button }: { label: ReactNode; button: El }) {
-  return (
-    <div {...button} style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', height: '32px', paddingInline: '12px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#FFFFFF', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
-        {label}
-      </div>
-    </div>
-  );
-}
-
-/** 2R-1 0.0.1.1.1.0.0.0.3.2.1 */
-export function DecisionSecondary({ label, button }: { label: ReactNode; button: El }) {
-  return (
-    <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxShadow: '#DFDFDF 0px 0px 0px 1px inset', boxSizing: 'border-box', display: 'flex', height: '32px', paddingInline: '12px' }}>
-      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
-        {label}
+      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12.5px', lineHeight: '16px' }}>
+        {state}
       </div>
     </div>
   );
 }
 
 /** 2R-1 0.0.1.1.1.0.0.1 */
-export function Composer({ input, plus, picker, send }: { input: ReactNode; plus: El; picker: ReactNode; send: El }) {
+export function Composer({ drawer, input, plus, picker, send }: { drawer: ReactNode; input: ReactNode; plus: El; picker: ReactNode; send: ReactNode }) {
   return (
-    <div style={{ boxSizing: 'border-box', maxWidth: '700px', paddingBottom: '18px', paddingInline: '24px', paddingTop: '12px', width: '100%' }}>
-      <div style={{ alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: '24px', boxShadow: '#00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px', boxSizing: 'border-box', display: 'flex', gap: '8px', minHeight: '48px', padding: '4px' }}>
-        <div style={{ boxSizing: 'border-box', flexBasis: '0%', flexGrow: '1', minWidth: '0px', paddingBlock: '4px', paddingLeft: '12px', paddingRight: '8px' }}>
-          {input}
-        </div>
-        <div {...plus} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
-          <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
-            <path d="M5 12h14" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M12 5v14" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </div>
-        {picker}
-        <div {...send} style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
-          <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
-            <path d="M12 19V5" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
-            <path d="m5 12 7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
+    <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '700px', paddingBottom: '18px', paddingInline: '24px', paddingTop: '12px', width: '100%' }}>
+      <div style={{ backgroundColor: '#FFFFFF', borderRadius: '20px', boxShadow: '#00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', overflow: 'clip', width: '100%' }}>
+        {drawer}
+        {drawer ? <ComposerDockLine /> : null}
+        <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', minHeight: '48px', padding: '4px', width: '100%' }}>
+          <div style={{ boxSizing: 'border-box', flexBasis: '0%', flexGrow: '1', minWidth: '0px', paddingBlock: '4px', paddingLeft: '12px', paddingRight: '8px' }}>
+            {input}
+          </div>
+          <div {...plus} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
+            <svg width="16" height="16" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
+              <path d="M5 12h14" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M12 5v14" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </div>
+          {picker}
+          {send}
         </div>
       </div>
     </div>
   );
 }
 
-/** 2R-1 0.0.1.1.1.0.0.1.0.2 */
+/** 2R-1 0.0.1.1.1.0.0.1.0.1 */
+export function ComposerDockLine() {
+  return (
+    <div style={{ backgroundColor: '#ECECEC', boxSizing: 'border-box', flexShrink: '0', height: '1px', width: '100%' }} />
+  );
+}
+
+/** 2R-1 0.0.1.1.1.0.0.1.0.2.2 */
 export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: ReactNode; button: El }) {
   return (
     <div {...button} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', paddingInline: '5px' }}>
@@ -671,6 +638,18 @@ export function ModelChip({ glyph, model, button }: { glyph: ReactNode; model: R
       </div>
       <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ flexShrink: '0' }}>
         <path d="m6 9 6 6 6-6" fill="none" stroke="#5D5D5D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </div>
+  );
+}
+
+/** 2TLS-3 0.0.1.1.2.1.2.3 */
+export function ComposerSend({ button }: { button: El }) {
+  return (
+    <div {...button} style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+      <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
+        <path d="M12 19V5" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+        <path d="m5 12 7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </div>
   );
@@ -1451,13 +1430,14 @@ export function TlRowRunning({ text }: { text: ReactNode }) {
 }
 
 /** 1NEM-1 0.0.1.0.1 */
-export function ThreadComposer({ input, plus, access, spinner, picker, effort, send, banner }: { input: ReactNode; plus: El; access: El; spinner: ReactNode; picker: ReactNode; effort: El; send: ReactNode; banner: ReactNode }) {
+export function ThreadComposer({ input, plus, access, spinner, picker, effort, send, banner, drawer }: { input: ReactNode; plus: El; access: El; spinner: ReactNode; picker: ReactNode; effort: El; send: ReactNode; banner: ReactNode; drawer: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', paddingInline: '48px', paddingTop: '8px' }}>
       <div style={{ boxSizing: 'border-box', marginLeft: 'auto', marginRight: 'auto', maxWidth: '672px', width: '100%' }}>
         <div style={{ boxSizing: 'border-box', isolation: 'isolate', width: '100%' }}>
           {banner}
           <div style={{ backdropFilter: 'blur(18px) saturate(114%)', backgroundColor: '#FFFFFFEB', borderRadius: '16px', boxShadow: '#00000014 0px 0px 0px 1px inset, #0000000D 0px 1px 2px', boxSizing: 'border-box', padding: '1px' }}>
+            {drawer}
             <div style={{ boxSizing: 'border-box', paddingBottom: '8px', paddingInline: '16px', paddingTop: '16px' }}>
               {input}
             </div>

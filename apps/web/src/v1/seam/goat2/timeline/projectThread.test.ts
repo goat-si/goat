@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { line, item } from "../../../../host/fakeHost.ts";
+// Lane F seam tests (devlog 070 wp6): GOAT 2 log lines -> v1 projected items -> v1's own timeline logic.
+import { blankCard, line, item } from "../../../../host/fakeHost.ts";
 import type { LogLine } from "../../../../host/wire.ts";
 import { projectGoat2Thread } from "./projectThread.ts";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../../session-logic.ts";
@@ -45,6 +46,66 @@ describe("projectGoat2Thread", () => {
     expect(p.activeRunId).toBe("r1");
   });
 
+  it("shows a system input (engine continuation) as a quiet system notice, never as a person's message", () => {
+    const p = project([
+      line(1, at(1), { type: "input.accepted", inputId: "k1", from: { kind: "system" }, mode: "followup", text: "Continue: the background task finished.", clientRequestId: "continuation:k1" }),
+      started(2, "r1", ["k1"]),
+    ]);
+    expect(p.undecodable).toEqual([]);
+    expect(p.visibleTurnItems.map((r) => r.item)).toMatchObject([{ type: "system_notice", message: "Continue: the background task finished.", runId: "r1" }]);
+  });
+
+  it("knows inputs accepted before the replay's checkpoint from its fold (the default load path)", () => {
+    const card = blankCard("t", "user", "t", at(4), { botId: null, parent: null, model: "m", cwd: "~" });
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], openRequests: [], runningChildIds: [], lastRunOutcome: "completed" as const, counters: { inputs: 2, runs: 1, items: 1 },
+      queuedInputs: [{ inputId: "i2", text: "follow-up typed during run 1", mode: "followup" as const, source: { kind: "user" as const } }] };
+    const p = project([
+      line(5, at(5), { type: "checkpoint", card, fold }),
+      started(6, "r2", ["i2"]), answer(7, "r2", "a2", "second answer"),
+    ]);
+    expect(p.undecodable).toEqual([]);
+    expect(kinds(p)).toEqual(["user_message:input:i2", "assistant_message:a2"]);
+  });
+
+  it("shows a person's message once when the engine's echo comes before the delivery", () => {
+    const p = project([
+      accepted(1, "s1", "steer"), started(2, "r1", []),
+      line(3, at(3), { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "echo", at(3), { type: "user_message", createdBy: "user", creationSource: "web", messageId: "s1", inputIntent: "steer", text: "steer", attachments: [] }) }),
+      line(4, at(4), { type: "input.delivered", inputId: "s1", runId: "r1", as: "steer", outcome: "accepted" }),
+    ]);
+    expect(kinds(p)).toEqual(["user_message:echo"]);
+  });
+
+  it("keeps a streamed answer's message id when it completes, so its row keeps its key", () => {
+    const streamed = project([accepted(1, "i1", "hi"), started(2, "r1", ["i1"])], { a1: "par" });
+    const done = project([accepted(1, "i1", "hi"), started(2, "r1", ["i1"]), line(3, at(3), { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "a1", at(3), { type: "assistant_message", messageId: "a1", text: "partial", streaming: false }) })]);
+    const id = (p: ReturnType<typeof project>) => (p.visibleTurnItems.at(-1)!.item as { messageId: string }).messageId;
+    expect(id(streamed)).toBe(id(done));
+  });
+
+  it("ends an interrupted run with v1's 'Run interrupted' item and the host's reason (owner demo: host killed mid-run)", () => {
+    const reason = "The host restarted before the run finished.";
+    const p = project([
+      accepted(1, "i1", "hello"), started(2, "r1", ["i1"]), answer(3, "r1", "a1", "First line of the answer."),
+      line(4, at(4), { type: "run.finished", runId: "r1", outcome: "interrupted", reason }),
+    ]);
+    expect(p.undecodable).toEqual([]);
+    expect(p.visibleTurnItems.at(-1)!.item).toMatchObject({ type: "run_interrupt_result", message: reason, runId: "r1" });
+    expect(p.activeRunId).toBeNull();
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: p.visibleTurnItems, optimisticMessages: [] });
+    const rows = deriveMessagesTimelineRows({ timelineEntries: entries, latestRun: { runId: "r1" as never, status: "interrupted", startedAt: at(2), completedAt: at(4) }, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false });
+    expect(rows.some((r) => r.kind === "working")).toBe(false);
+    expect(rows.some((r) => r.kind === "event" && r.projectedItem.item.type === "run_interrupt_result")).toBe(true);
+  });
+
+  it("ends a failed run with an error item carrying the reason, unless the engine already reported one", () => {
+    const failed = (extra: LogLine[]) => project([accepted(1, "i1", "hi"), started(2, "r1", ["i1"]), ...extra,
+      line(9, at(9), { type: "run.finished", runId: "r1", outcome: "failed", reason: "Codex exited (code 1)." })]);
+    expect(failed([]).visibleTurnItems.at(-1)!.item).toMatchObject({ type: "error", status: "failed", failure: { class: "unknown", message: "Codex exited (code 1)." } });
+    const engineError = line(3, at(3), { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "e1", at(3), { type: "error", failure: { class: "provider_error", message: "Rate limited", code: null, retryable: true } }) });
+    expect(failed([engineError]).visibleTurnItems.filter((r) => r.item.type === "error").map((r) => r.sourceItemId)).toEqual(["e1"]);
+  });
+
   it("groups a late item under its origin run, after that run's items", () => {
     const p = project([
       accepted(1, "i1", "one"), started(2, "r1", ["i1"]), command(3, "r1", "c1", "ls"), finished(4, "r1"),
@@ -59,6 +120,22 @@ describe("projectGoat2Thread", () => {
     expect(p.undecodable).toEqual([]);
     expect(p.visibleTurnItems.at(-1)!.item).toMatchObject({ type: "assistant_message", text: "partial", streaming: true, status: "running", runId: "r1" });
     expect(p.activeRunStartedAt).toBe(at(2));
+  });
+
+  it("draws each stream kind as v1's in-progress item; command output and unknown are not drawn", () => {
+    const p = projectGoat2Thread({
+      threadId: "t",
+      lines: [accepted(1, "i1", "hi"), started(2, "r1", ["i1"])],
+      streaming: { a: "answer", r: "thinking", s: "summary", pl: "# plan", c: "$ ls", u: "?" },
+      streamKinds: { r: "reasoning_text", s: "reasoning_summary_text", pl: "plan_text", c: "command_output", u: "unknown" },
+    });
+    expect(p.undecodable).toEqual([]);
+    expect(p.visibleTurnItems.slice(1).map((r) => r.item)).toMatchObject([
+      { type: "assistant_message", text: "answer", streaming: true, runId: "r1" },
+      { type: "reasoning", text: "thinking", streaming: true },
+      { type: "reasoning", text: "summary", streaming: true },
+      { type: "proposed_plan", markdown: "# plan", streaming: true },
+    ]);
   });
 
   it("feeds v1's own timeline logic: user row, a work group with the command, the answer", () => {

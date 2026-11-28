@@ -10,6 +10,8 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "25D-0": return { ...base, pinned: [], panelThreadId: "t-review-7712" };
     case "1N65-1": return { ...base, mode: "threads", threadId: "t-billing" };
     case "1NEM-1": case "1OXX-1": return { ...base, mode: "threads", threadId: "t-billing" };
+    // Lane F verification scenes (not boards): v1 plan card and compaction row; an interrupted run.
+    case "v1-rows": case "v1-interrupted": return { ...base, mode: "threads", threadId: "t-billing" };
     // Part 2 provider boards (design/paper/part2, GOAT 2 redesign): Providers list + detail, sign-in, catalog, cloud
     // opt-in, repair; the bot's model page.
     case "1PBB-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "codex" } };

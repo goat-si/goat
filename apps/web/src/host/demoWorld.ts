@@ -136,3 +136,26 @@ export function withQueue(w: FakeWorld): FakeWorld {
   t.lines.push(line(n + 1, at(15, 40, 50), userIn("in-q1", "Also add a regression test for the sidebar key change")));
   return w;
 }
+
+/** Verification scene "v1-rows" (lane F wp6): a compaction and a proposed plan in the running billing turn, so the v1
+ * timeline's plan card and compaction row are checked end to end (e2e/v1rows.spec.ts). Not a Paper board. */
+export function withPlanAndCompaction(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const B = "t-billing";
+  const n = t.lines.length;
+  t.lines.push(line(n + 1, at(15, 40, 52), { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item(B, "run-b2", "b2-c", at(15, 40, 52), { type: "compaction", driver: "codex", beforeTokenCount: 182000, afterTokenCount: 41000 }) }));
+  t.lines.push(line(n + 2, at(15, 40, 55), { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item(B, "run-b2", "b2-p", at(15, 40, 55), { type: "proposed_plan", planId: "plan-b2", markdown: "# Fix the sidebar flicker\n\n1. Key rows by thread id\n2. Memoize the row renderer", streaming: false }) }));
+  return w;
+}
+
+/** Verification scene "v1-interrupted" (lane F): the billing thread's running turn ends as the host restart left it
+ * (run.finished interrupted with the host's reason), checked in e2e/v1rows.spec.ts. Not a Paper board. */
+export function withInterruptedRun(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const n = t.lines.length;
+  t.lines.push(line(n + 1, at(15, 40, 51), { type: "run.finished", runId: "run-b2", outcome: "interrupted", reason: "The host restarted before the run finished." }));
+  t.card = { ...t.card, status: "idle" };
+  return w;
+}
