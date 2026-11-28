@@ -422,9 +422,11 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const patch = (key: string, body: { config?: Record<string, string | null>; environment?: Array<{ name: string; value: string | null; sensitive?: boolean }> }) =>
     act.run(key, () => call("goat2.setProviderInstance", { ...wireInstance(e, {}), ...body }));
   const save = () => act.run("name", () => call("goat2.setProviderInstance", wireInstance(e, { displayName: name.trim() || null })));
+  // Fields lock while a write is in flight, so a success handler that clears its field never wipes the next entry.
   const field = (label: string, value: string, set: (v: string) => void, placeholder: string, secret = false) => (
     <input aria-label={label} value={value} placeholder={placeholder} type={secret ? "password" : "text"} autoComplete="off" onChange={(ev) => set(ev.target.value)}
-      style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+      disabled={act.busy !== null}
+      style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", opacity: act.busy !== null ? 0.6 : 1, ...text(13) }} />
   );
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBlock: 16 }}>
