@@ -4105,6 +4105,8 @@ struct FlakyStore {
     fail: Arc<std::sync::atomic::AtomicBool>,
     /// Fail only appends that carry an event of this type (e.g. "run.started").
     fail_type: Arc<std::sync::Mutex<Option<&'static str>>>,
+    /// How many folds were read (each can read a whole log).
+    folds: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl goat2_host::store::ThreadStore for FlakyStore {
@@ -4141,6 +4143,7 @@ impl goat2_host::store::ThreadStore for FlakyStore {
         self.inner.card(id)
     }
     fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+        self.folds.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.fold(id)
     }
     fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
@@ -4202,6 +4205,7 @@ async fn flaky_setup(
         inner,
         fail: fail.clone(),
         fail_type: fail_type.clone(),
+        folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
     let host = Host::open(
         opts(&path, 1),
@@ -4346,6 +4350,7 @@ async fn a_failed_log_write_fences_the_thread() {
         inner,
         fail: fail.clone(),
         fail_type: Arc::new(std::sync::Mutex::new(None)),
+        folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
     let stall = StallRecorder::open(&path).unwrap();
     let host = Host::open(
@@ -4462,6 +4467,7 @@ async fn a_fenced_thread_drops_its_unfinished_streams() {
         inner,
         fail: fail.clone(),
         fail_type: Arc::new(std::sync::Mutex::new(None)),
+        folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
     let stall = StallRecorder::open(&path).unwrap();
     let host = Host::open(
@@ -5575,4 +5581,48 @@ async fn a_parent_hears_at_once_that_its_child_was_fenced() {
         })
     })
     .await;
+}
+
+#[tokio::test]
+async fn host_start_reads_no_log_of_an_idle_thread() {
+    // Demo criterion 1: start time must not grow with the number of idle threads, so settling
+    // after a restart picks its threads from cards and folds (reads the log of) only those that
+    // can need it.
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            for i in 0..20 {
+                let id = start_user_thread(&t, &format!("idle-{i}"), Some("hi")).await;
+                eventually("running", || running(&t, &id)).await;
+                assert!(t.fake.finish_turn(&id, "done"));
+                eventually("idle", || {
+                    t.host.store().fold(&id).unwrap().active_run_id.is_none()
+                })
+                .await;
+            }
+        })
+    });
+    let (inner, _) = LaneAStore::open(&path).unwrap();
+    let folds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let store = FlakyStore {
+        inner,
+        fail: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        fail_type: Arc::new(std::sync::Mutex::new(None)),
+        folds: folds.clone(),
+    };
+    let host = Host::open(
+        opts(&path, 2),
+        Arc::new(store),
+        Arc::new(FakeEngine::new(manual())),
+        StallRecorder::open(&path).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let read = folds.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        read < 3,
+        "start folded {read} threads; idle ones must not be read"
+    );
 }
