@@ -363,9 +363,11 @@ impl Multi {
         (Self { dir }, options)
     }
 
-    /// Waits (up to 5 s) until the n-th Codex process has started.
+    /// Waits until the n-th Codex process has started (bounded generously: starting a process
+    /// can take seconds on a loaded machine).
     async fn started(&self, n: usize) {
-        for _ in 0..250 {
+        let until = tokio::time::Instant::now() + Duration::from_secs(60);
+        while tokio::time::Instant::now() < until {
             if let Ok(pid) = std::fs::read_to_string(self.dir.join(format!("pid{n}")))
                 && !pid.trim().is_empty()
             {
@@ -373,7 +375,7 @@ impl Multi {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("Codex process {n} never started");
+        panic!("Codex process {n} never started within 60 s");
     }
 
     /// Whether the n-th Codex process still exists (a process that never wrote its pid, because
@@ -389,8 +391,10 @@ impl Multi {
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
+    /// Waits until the n-th Codex process is gone; false if it is still there after 60 s.
     async fn ended(&self, n: usize) -> bool {
-        for _ in 0..60 {
+        let until = tokio::time::Instant::now() + Duration::from_secs(60);
+        while tokio::time::Instant::now() < until {
             if !self.alive(n) {
                 return true;
             }
@@ -578,14 +582,17 @@ async fn a_late_reader_sees_cancelled_after_anything_queued() {
         .unwrap()
         .flow_id
         .unwrap();
-    // Waiting is queued but not read yet.
-    for _ in 0..200 {
-        if !updates.is_empty() {
-            break;
+    // Waiting is queued but not read yet. The flow publishes it once its Codex has started and
+    // answered login/start, which can take seconds on a loaded machine: wait for that milestone
+    // itself, bounded generously (lane G saw a 4 s bound run out under load).
+    let queued = tokio::time::timeout(Duration::from_secs(60), async {
+        while updates.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    assert_eq!(updates.len(), 1, "Waiting is queued");
+    })
+    .await;
+    assert!(queued.is_ok(), "Waiting was never queued within 60 s");
+    assert_eq!(updates.len(), 1, "only Waiting is queued");
     f.auth_cancel(&target, &flow).await.unwrap();
     let mut seen = Vec::new();
     while let Some(state) = next(&mut updates).await {
