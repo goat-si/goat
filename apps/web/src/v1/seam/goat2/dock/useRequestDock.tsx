@@ -9,6 +9,7 @@
 // - sending while an approval is open declines it, then the typed text goes to the agent (v1's decline + redirect);
 // - answers go back once (guarded) with resolve_request; a dismiss sends cancel.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import "./dock.css";
 import { decodeMsg } from "gt-react";
 import type { ProviderApprovalDecision, RuntimeRequestId } from "@goat/contracts";
 import {
@@ -199,7 +200,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
       }))
     : null;
   const isResponding = userInput ? responding.includes(userInput.requestId) : false;
+  // v1's primary button is type="submit": v1 ChatComposer's <form onSubmit> runs onSubmitMessage. GOAT 2's composer has no
+  // form, so the dock brings one (display: contents, no box) around the actions.
   const primary = userInput && progress ? (
+    <form style={{ display: "contents" }} onSubmit={(event) => { event.preventDefault(); onAdvance(); }}>
     <ComposerPrimaryActions
       compact={false}
       canOperateThread={!disabled}
@@ -225,6 +229,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
       onInterrupt={() => {}}
       onImplementPlanInNewThread={() => {}}
     />
+    </form>
   ) : null;
 
   const submit = async () => {

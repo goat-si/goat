@@ -134,8 +134,9 @@ def check_placeholders(jsx):
         if not m: continue
         style = m.group(2)
         w = re.search(r"(?<![A-Za-z])width: '(\d+(?:\.\d+)?)px'", style); h = re.search(r"(?<![A-Za-z])height: '(\d+(?:\.\d+)?)px'", style)
-        bg = re.search(r"backgroundColor: '#([0-9A-Fa-f]{6})", style)
+        bg = re.search(r"backgroundColor: '#([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?'", style)
         if not (w and h and bg) or w.group(1) != h.group(1) or float(w.group(1)) > 24: continue
+        if bg.group(2) and int(bg.group(2), 16) < 0x80: continue  # a faint tint, not a filled shape
         r, g, b = (int(bg.group(1)[i:i + 2], 16) for i in (0, 2, 4))
         if max(r, g, b) - min(r, g, b) <= 8 and max(r, g, b) < 0xE0:
             bad.append(st[:140])

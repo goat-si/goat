@@ -36,8 +36,12 @@ export function useComposerDock(input: {
     },
   });
   const wrap = (node: ReactNode) => (node ? <V1Boundary style={{ display: "contents" }}>{node}</V1Boundary> : null);
+  // The drawer fills the composer frame (board 2TLS-3), so v1's attachment inset is 0 (seam dock.css drops its tuck).
+  const drawer = dock.drawer ? (
+    <V1Boundary data-goat2-dock="" style={{ display: "contents", ["--chat-composer-drawer-inset" as string]: "0px" }}>{dock.drawer}</V1Boundary>
+  ) : null;
   return {
-    drawer: wrap(dock.drawer),
+    drawer,
     primary: wrap(dock.primary),
     placeholder: dock.placeholder,
     inputDisabled: dock.inputDisabled,

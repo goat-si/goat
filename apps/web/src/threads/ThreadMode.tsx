@@ -21,11 +21,12 @@ const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
 });
 const project = (c: ThreadCard) => c.projectId ?? c.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
 
-/** The thread's provider mark (v1 SidebarThreadRow.tsx:1220 ProviderInstanceIcon: the selected model's instance, its
- * driver's logo). Before the host's provider list arrives, a default instance id is its driver kind (codex, claudeAgent). */
+/** The thread's provider mark (v1 SidebarThreadRow.tsx:1220 ProviderInstanceIcon; v1 :667 takes the running instance
+ * before the selected model's, and engine.providerInstanceId is the instance the host runs). Before the host's provider
+ * list arrives, a default instance id is its driver kind (codex, claudeAgent). */
 function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: number; opacity?: number }) {
   const entries = useProviderEntries();
-  const instanceId = card.engine.modelSelection.instanceId || card.engine.providerInstanceId;
+  const instanceId = card.engine.providerInstanceId;
   const driver = entries?.find((e) => e.instanceId === instanceId)?.driver ?? instanceId;
   return <span data-provider-icon={driver} style={{ display: "inline-flex", flexShrink: 0, opacity }}><ProviderGlyph driver={driver} size={size} /></span>;
 }
@@ -68,7 +69,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const sidebar = ui.sidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
-        <P.ThreadSidebarTop mark={<GoatWordmark width={16} height={16} color="#0D0D0D" aria-hidden />} toggle={btn("GOAT", () => setUi({ mode: "bots" }))} back={btn("Back", () => history.back())} forward={btn("Forward", () => history.forward())}
+        <P.ThreadSidebarTop mark={<GoatWordmark data-goat-mark="" width={16} height={16} color="#0D0D0D" style={{ flexShrink: 0 }} aria-hidden />} toggle={btn("GOAT", () => setUi({ mode: "bots" }))} back={btn("Back", () => history.back())} forward={btn("Forward", () => history.forward())}
           bell={plannedProps("notifications")} count={null} />
         {(!snap.state.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
       </>}

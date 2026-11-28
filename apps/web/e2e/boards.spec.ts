@@ -74,10 +74,14 @@ test("U8-1 state notes", async ({ page }) => {
 test("12P-1 send-first holds the message", async ({ page }) => {
   await open(page, "12P-1");
   await expect(page.getByText("Sent · Reviewer starts when the host connects")).toBeVisible();
-  await page.getByLabel("Message Reviewer").fill("one more");
-  await page.getByLabel("Message Reviewer").press("Enter");
-  await expect(page.getByText("one more")).toBeVisible();
   await sideBySide(page, "12P-1");
+  // Reviewer's open decision is choice-only (resolve_request decided + optionId) and offline it cannot be answered yet.
+  await expect(page.getByLabel("Message Reviewer")).toBeDisabled();
+  await page.locator("[data-bot-row=standup]").click();
+  await page.getByLabel("Message Standup").fill("one more");
+  await page.getByLabel("Message Standup").press("Enter");
+  await expect(page.getByText("one more")).toBeVisible();
+  await expect(page.getByText("Sent · Standup starts when the host connects")).toBeVisible();
 });
 
 test("decision answer goes to the host from the dock; the transcript keeps the record", async ({ page }) => {
@@ -178,11 +182,14 @@ async function standInBoxes(page: Page) {
     if (el.children.length > 0 || (el.textContent ?? "").trim() !== "") return false;
     const r = el.getBoundingClientRect();
     if (r.width < 4 || r.width > 24 || Math.abs(r.width - r.height) > 0.5) return false;
-    const m = getComputedStyle(el).backgroundColor.match(/rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)/);
-    if (!m) return false;
-    const [red, green, blue] = [m[1], m[2], m[3]].map(Number) as [number, number, number];
-    const alpha = m[4] === undefined ? 1 : Number(m[4]);
-    return alpha > 0.5 && Math.max(red, green, blue) - Math.min(red, green, blue) <= 8 && Math.max(red, green, blue) < 0xe0;
+    const style = getComputedStyle(el);
+    if (style.visibility === "hidden") return false;
+    // Any CSS color (v1 tokens come back as oklch / color(srgb)) painted on a 1px canvas, read back as sRGB bytes.
+    const ctx = Object.assign(document.createElement("canvas"), { width: 1, height: 1 }).getContext("2d")!;
+    ctx.fillStyle = style.backgroundColor;
+    ctx.fillRect(0, 0, 1, 1);
+    const [red, green, blue, alpha] = ctx.getImageData(0, 0, 1, 1).data as unknown as [number, number, number, number];
+    return alpha > 128 && Math.max(red, green, blue) - Math.min(red, green, blue) <= 8 && Math.max(red, green, blue) < 0xe0;
   }).map((el) => el.outerHTML.slice(0, 200)));
 }
 
@@ -194,7 +201,9 @@ test("icons are real icons: no Paper stand-in shapes on bot home or thread mode"
   // Thread rows lead with the thread's provider mark (v1 SidebarThreadRow ProviderInstanceIcon), the sidebar top with
   // the GOAT mark.
   await expect(page.locator("[data-thread-row=t-auth] [data-provider-icon=codex] svg")).toBeVisible();
-  await expect(page.getByRole("button", { name: "GOAT", exact: true }).locator("svg").first()).toBeVisible();
+  const mark = page.locator("svg[data-goat-mark]");
+  await expect(mark).toBeVisible();
+  expect((await mark.boundingBox())!.width).toBe(16);
   // Working rows lead with the project's v1 monogram (ProjectFavicon fallback), letters from the project name.
   await expect(page.getByRole("button", { name: "Fix empty list fallback" }).locator("svg text")).toHaveText("OX");
 });
