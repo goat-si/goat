@@ -378,3 +378,12 @@ test("Details: program, home and variables by name; a value goes out once and is
   expect(frames).not.toContain("secret-value-123");
   expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("secret-value-123");
 });
+
+test("Details: a path the host refuses stays in the field with the reason", async ({ page }) => {
+  await page.goto("/?fake=1PBB-2");
+  await main(page).getByRole("button", { name: /^Details/ }).click();
+  await main(page).getByLabel("Program path").fill("~/bin/codex-dev");
+  await main(page).getByRole("button", { name: "Set", exact: true }).first().click();
+  await expect(main(page).getByRole("alert")).toContainText("not available in the demo host");
+  await expect(main(page).getByLabel("Program path")).toHaveValue("~/bin/codex-dev");
+});

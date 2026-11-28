@@ -185,7 +185,7 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
           )}
         </button>
       ) : null}
-      {applying && !error ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
+      {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
       {error ? <span role="alert" title={error} style={{ ...text(12, "#D83A3A"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
       {layer && onChange ? (
         <div style={{ position: "absolute", zIndex: 30, ...place }}>

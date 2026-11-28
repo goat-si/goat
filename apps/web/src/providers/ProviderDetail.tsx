@@ -435,7 +435,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
         <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingLeft: 22 }}>
           <Row label="Program" actions={config.includes("binaryPath")
             ? <Button onClick={() => void patch("program-clear", { config: { binaryPath: null } })} disabled={act.busy !== null}>Use the default</Button>
-            : <Button onClick={() => void patch("program", { config: { binaryPath: program.trim() } }).then(() => setProgram(""))} disabled={act.busy !== null || !program.trim()}>Set</Button>}>
+            : <Button onClick={() => void patch("program", { config: { binaryPath: program.trim() } }).then((ok) => { if (ok) setProgram(""); })} disabled={act.busy !== null || !program.trim()}>Set</Button>}>
             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
               <span>{e.probe.binaryPath ?? "Not found"}{config.includes("binaryPath") ? <span style={{ color: FAINT }}> · set here</span> : null}</span>
               {!config.includes("binaryPath") ? field("Program path", program, setProgram, "/path/to/program or ~/...") : null}
@@ -444,7 +444,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
           {homeKey ? (
             <Row label="Home folder" actions={customHome
               ? <Button onClick={() => void patch("home-clear", { config: { [homeKey]: null } })} disabled={act.busy !== null}>Use the default</Button>
-              : <Button onClick={() => void patch("home", { config: { [homeKey]: home.trim() } }).then(() => setHome(""))} disabled={act.busy !== null || !home.trim()}>Set</Button>}>
+              : <Button onClick={() => void patch("home", { config: { [homeKey]: home.trim() } }).then((ok) => { if (ok) setHome(""); })} disabled={act.busy !== null || !home.trim()}>Set</Button>}>
               {customHome ? "Custom home set" : field("Home folder", home, setHome, "Default; or an absolute path or ~/...")}
             </Row>
           ) : null}
@@ -460,7 +460,7 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
                 {field("Variable name", varName, setVarName, "NAME")}
                 {field("Variable value", varValue, setVarValue, "value (kept private)", true)}
                 <Button disabled={act.busy !== null || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(varName.trim())}
-                  onClick={() => { const nm = varName.trim(); const val = varValue; setVarValue(""); void patch("var-add", { environment: [{ name: nm, value: val, sensitive: true }] }).then(() => setVarName("")); }}>Add</Button>
+                  onClick={() => { const nm = varName.trim(); const val = varValue; setVarValue(""); void patch("var-add", { environment: [{ name: nm, value: val, sensitive: true }] }).then((ok) => { if (ok) setVarName(""); }); }}>Add</Button>
               </span>
             </div>
           </Row>
