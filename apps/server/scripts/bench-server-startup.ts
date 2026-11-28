@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeUtil from "node:util";
 import * as NodePerfHooks from "node:perf_hooks";
-import { WsRpcGroup, type OrchestrationV2ShellSnapshot } from "@goat/contracts";
+import { CommandId, WsRpcGroup, type OrchestrationV2ShellSnapshot } from "@goat/contracts";
 import { GOAT_ENVIRONMENT_PATH } from "@goat/contracts/legacyT3Names";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
@@ -14,6 +14,7 @@ import * as Stream from "effect/Stream";
 import * as RpcClient from "effect/rpc/RpcClient";
 import { makeFixture } from "./bench/serverFixture.ts";
 import { makeProtocol } from "./bench/serverLoad.ts";
+import { makeMcpLoad } from "./bench/mcpLoad.ts";
 import { distribution, shortTable } from "./bench/report.ts";
 
 const { values } = NodeUtil.parseArgs({
@@ -51,7 +52,9 @@ const report: Record<string, unknown> = {
   status: "incomplete",
   clients,
   durationSeconds: duration,
-  mcp: "Omitted: desktop bootstrap creates a person browser session, not an agent-shell identity; no agent credential is minted by this workload.",
+  workload:
+    "First half: config and projection reads. Second half: reads plus one thread metadata change per cycle, with all clients subscribed to shell updates.",
+  mcp: "Read-only MCP client authorized through the fixture's browser session; thread.list every two seconds.",
   slowSqlCoverage: "Native operations >=50 ms; ring holds at most 64 entries for 60 seconds.",
 };
 const started = fixture.spawnTime;
@@ -101,8 +104,37 @@ try {
   report.readyMs = await ready;
   const workloadStart = NodePerfHooks.performance.now();
   const deadline = workloadStart + duration * 1000;
-  await Promise.all(
-    Array.from({ length: clients }, async (_, index) => {
+  await Promise.all([
+    (async () => {
+      try {
+        const list = await makeMcpLoad(fixture.origin, fixture.credential);
+        let count = 0;
+        while (NodePerfHooks.performance.now() < deadline) {
+          const begin = NodePerfHooks.performance.now();
+          await list();
+          count++;
+          samples.push({
+            kind: "mcp-thread-list",
+            atMs: begin - workloadStart,
+            ms: NodePerfHooks.performance.now() - begin,
+          });
+          const wait = Math.min(
+            deadline - NodePerfHooks.performance.now(),
+            2000 - (NodePerfHooks.performance.now() - begin),
+          );
+          if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+        }
+        if (count === 0) throw new Error("Benchmark MCP workload did not run");
+      } catch (error) {
+        samples.push({
+          kind: "mcp-thread-list",
+          atMs: NodePerfHooks.performance.now() - workloadStart,
+          ms: 0,
+          error: String(error).replaceAll(fixture.credential, "[credential]"),
+        });
+      }
+    })(),
+    ...Array.from({ length: clients }, async (_, index) => {
       const connect = NodePerfHooks.performance.now();
       try {
         const protocol = await makeProtocol(fixture.origin, fixture.credential);
@@ -122,6 +154,14 @@ try {
               );
               const shell = yield* Deferred.await(snapshot).pipe(Effect.timeout("90 seconds"));
               firstShell[index] = NodePerfHooks.performance.now() - connect;
+              const encodeStart = NodePerfHooks.performance.now();
+              const shellBytes = Buffer.byteLength(JSON.stringify(shell));
+              samples.push({
+                kind: "client-shell-json",
+                atMs: 0,
+                ms: NodePerfHooks.performance.now() - encodeStart,
+              });
+              report.shellBytes = shellBytes;
               const threadId = shell.threads.reduce<(typeof shell.threads)[number] | undefined>(
                 (recent, thread) =>
                   recent === undefined ||
@@ -133,6 +173,7 @@ try {
               )?.id;
               if (!threadId)
                 return yield* Effect.die(new Error("Shell snapshot has no active threads"));
+              let change = 0;
               while (NodePerfHooks.performance.now() < deadline) {
                 const cycle = NodePerfHooks.performance.now();
                 const outcome = <A, E>(action: Effect.Effect<A, E>) =>
@@ -143,14 +184,27 @@ try {
                       result._tag === "Failure" ? String(result.cause) : undefined,
                     ),
                   );
-                const actions: ReadonlyArray<readonly [string, Effect.Effect<string | undefined>]> =
+                const actions: Array<readonly [string, Effect.Effect<string | undefined>]> = [
+                  ["config", outcome(client["server.getConfig"]({}))],
                   [
-                    ["config", outcome(client["server.getConfig"]({}))],
-                    [
-                      "projection",
-                      outcome(client["orchestration.getThreadProjection"]({ threadId })),
-                    ],
-                  ];
+                    "projection",
+                    outcome(client["orchestration.getThreadProjection"]({ threadId })),
+                  ],
+                ];
+                if (index === 0 && cycle - workloadStart >= (duration * 1000) / 2) {
+                  change++;
+                  actions.push([
+                    "change",
+                    outcome(
+                      client["orchestration.dispatchCommand"]({
+                        type: "thread.metadata.update",
+                        commandId: CommandId.make(`benchmark-runtime-${change}`),
+                        threadId,
+                        title: `Benchmark runtime ${change}`,
+                      }),
+                    ),
+                  ]);
+                }
                 for (const [kind, action] of actions) {
                   const atMs = NodePerfHooks.performance.now() - workloadStart;
                   const begin = NodePerfHooks.performance.now();
@@ -182,11 +236,11 @@ try {
         });
       }
     }),
-  );
+  ]);
   report.firstShellMs = firstShell;
   report.samples = samples;
   const windows: Record<string, Record<string, unknown>> = {};
-  for (const kind of ["config", "projection"]) {
+  for (const kind of ["config", "projection", "change", "mcp-thread-list"]) {
     for (let i = 0; i < Math.ceil(duration / 10); i++) {
       const rows = samples.filter(
         (s) => s.kind === kind && s.atMs >= i * 10_000 && s.atMs < (i + 1) * 10_000,
@@ -210,7 +264,7 @@ try {
   );
   console.log(
     shortTable(
-      ["config", "projection"].map(
+      ["config", "projection", "change", "mcp-thread-list", "client-shell-json"].map(
         (kind) =>
           [
             kind,
