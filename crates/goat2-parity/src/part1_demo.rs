@@ -812,22 +812,108 @@ fn user_start(i: &str, title: String, model: &str, ws: &Path, text: Option<Strin
 /// rebuild_dedupe, 50), so what a start reads does not grow with the number of threads.
 const NEAR_EQUAL_MS: f64 = 100.0;
 const STARTUP_LOG_BOUND: u64 = 50;
+/// Runs left open by the crash in criterion 1's second case (owner: reads may grow by these only).
+const OPEN_RUNS: usize = 5;
+
+/// One start of the host: every goat.jsonl aged first; once the first cards arrive, file access
+/// times tell which logs the start read (the host settles and rebuilds before its ready line).
+fn measure_start(env: &HostEnv, title: &str) -> Result<Value, String> {
+    let logs = age_logs(env.data)?;
+    let mut host = Host::start(env)?;
+    if !host.pump(WAIT, |h| h.cards_caught_up.is_some()) {
+        return Err(format!("{}: no cards_caught_up", env.data.display()));
+    }
+    let read = logs_read(env.data)?;
+    let start = json!({
+        "readyMs": host.ready_ms,
+        "logs": logs,
+        "logsRead": read.len(),
+        "logsReadSample": read.iter().take(5).collect::<Vec<_>>(),
+        "firstCardsFrameMs": ms(host.first_card.unwrap() - host.spawned),
+        "cardsCaughtUpMs": ms(host.cards_caught_up.unwrap() - host.spawned),
+        "cards": host.cards.len(),
+        "createdThreadCards": host.cards.values().filter(|c| c["title"].as_str().is_some_and(|t| t.starts_with(title))).count(),
+    });
+    host.stop()?;
+    let open = store_opens(env.data).last().cloned().unwrap_or(Value::Null);
+    let report = if open["fields"].is_null() {
+        open.clone()
+    } else {
+        open["fields"].clone()
+    };
+    Ok(
+        json!({"start": start, "storeOpen": {"threads": report["threads"], "logsOpened": report["logsOpened"], "settled": report["settled"].as_array().map_or(0, Vec::len), "index": report["index"], "timings": report["timings"]}}),
+    )
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    for e in std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
+        let e = e.map_err(|e| e.to_string())?;
+        let to = dst.join(e.file_name());
+        if e.file_type().map_err(|e| e.to_string())?.is_dir() {
+            copy_tree(&e.path(), &to)?;
+        } else {
+            std::fs::copy(e.path(), &to).map_err(|err| format!("{}: {err}", to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The machine and its load, for the absolute numbers (they do not gate).
+fn machine() -> Value {
+    let run = |cmd: &str, args: &[&str]| {
+        Command::new(cmd)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+    };
+    json!({
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "cpus": std::thread::available_parallelism().map(|n| n.get()).ok(),
+        "model": run("sysctl", &["-n", "hw.model"]),
+        "loadAverage": run("sysctl", &["-n", "vm.loadavg"]).or_else(|| std::fs::read_to_string("/proc/loadavg").ok().map(|s| s.trim().to_owned())),
+    })
+}
+
+fn median_of(samples: &[Value], key: &str) -> f64 {
+    median(
+        samples
+            .iter()
+            .map(|s| s["start"][key].as_f64().unwrap_or(f64::NAN))
+            .collect(),
+    )
+}
+
+fn most_read(samples: &[Value]) -> u64 {
+    samples
+        .iter()
+        .map(|s| s["start"]["logsRead"].as_u64().unwrap_or(u64::MAX))
+        .max()
+        .unwrap_or(u64::MAX)
+}
 
 /// Criterion 1: Startup reads only cards: time to the first cards frame with 1,000 threads vs 10, five
-/// restarts each. Which goat.jsonl files each start reads is measured from file access times
-/// (every log aged before the start, read ones have a newer time once the first cards arrive; the
+/// restarts each after a clean shutdown, and five starts of the 1,000 threads after a SIGKILL that
+/// left 5 runs open. Which goat.jsonl files each start reads is measured from file access times
+/// (every log aged before the start; read ones have a newer time once the first cards arrive; the
 /// host settles and rebuilds before its ready line). The store's own startup report
 /// (logs/stalls.ndjson store_open logsOpened) is recorded too, but it counts only the store's open.
 fn c1(ctx: &Ctx) -> Result<Criterion, String> {
     if !access_times_work(&ctx.root)? {
         return Err("this volume does not record reads in file access times, so the goat.jsonl files a start reads cannot be measured".into());
     }
+    let machine_before = machine();
     let (simple, _) = ctx.recording("simple_turn")?;
     let model = model_of(&simple[0]);
     let mut evidence = serde_json::Map::new();
     let mut first = BTreeMap::new();
     let mut reads = BTreeMap::new();
     let mut ok = true;
+    let mut big = None;
     for n in [10usize, 1000] {
         let (data, fake, ws) = ctx.dir(&format!("c1-{n}"))?;
         let tp = fake.join("transcript.ndjson");
@@ -857,76 +943,121 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
             }
         }
         let refused = host.results.values().filter(|r| r["ok"] != true).count();
+        let ids: Vec<String> = (0..n)
+            .filter_map(|i| {
+                host.results[&format!("c1-{i}")]["value"]["threadId"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .collect();
         let create_ms = ms(created.elapsed());
+        // A clean shutdown: stdin closes and the host exits by itself.
         host.stop()?;
         let mut samples = Vec::new();
         for _ in 0..5 {
-            let logs = age_logs(&data)?;
-            let mut host = Host::start(&env)?;
-            if !host.pump(WAIT, |h| h.cards_caught_up.is_some()) {
-                return Err(format!("{n} threads: no cards_caught_up"));
-            }
-            let read = logs_read(&data)?;
-            let s = json!({
-                "readyMs": host.ready_ms,
-                "logs": logs,
-                "logsRead": read.len(),
-                "logsReadSample": read.iter().take(5).collect::<Vec<_>>(),
-                "firstCardsFrameMs": ms(host.first_card.unwrap() - host.spawned),
-                "cardsCaughtUpMs": ms(host.cards_caught_up.unwrap() - host.spawned),
-                "cards": host.cards.len(),
-                "createdThreadCards": host.cards.values().filter(|c| c["title"].as_str().is_some_and(|t| t.starts_with("startup thread "))).count(),
-            });
-            host.stop()?;
-            let open = store_opens(&data).last().cloned().unwrap_or(Value::Null);
-            let fields = &open["fields"];
-            let report = if fields.is_null() { &open } else { fields };
-            samples.push(json!({"start": s, "storeOpen": {"threads": report["threads"], "logsOpened": report["logsOpened"], "index": report["index"], "timings": report["timings"]}}));
+            samples.push(measure_start(&env, "startup thread ")?);
         }
-        let pick = |key: &str| {
-            median(
-                samples
-                    .iter()
-                    .map(|s| s["start"][key].as_f64().unwrap_or(f64::NAN))
-                    .collect(),
-            )
-        };
         let all_cards = samples
             .iter()
             .all(|s| s["start"]["createdThreadCards"].as_u64() == Some(n as u64));
         let store_card_only = samples
             .iter()
             .all(|s| s["storeOpen"]["logsOpened"].as_u64() == Some(0));
-        let most_read = samples
-            .iter()
-            .map(|s| s["start"]["logsRead"].as_u64().unwrap_or(u64::MAX))
-            .max()
-            .unwrap_or(u64::MAX);
-        ok &= refused == 0 && all_cards;
-        reads.insert(n, most_read);
-        first.insert(n, pick("firstCardsFrameMs"));
-        evidence.insert(format!("threads{n}"), json!({"created": n, "refused": refused, "createMs": create_ms, "restarts": samples, "medianReadyMs": pick("readyMs"), "medianFirstCardsFrameMs": pick("firstCardsFrameMs"), "medianCardsCaughtUpMs": pick("cardsCaughtUpMs"), "medianStoreOpenTotalMs": median(samples.iter().map(|s| s["storeOpen"]["timings"]["totalMs"].as_f64().unwrap_or(f64::NAN)).collect()), "everyCardRead": all_cards, "storeOpenOpenedNoLog": store_card_only, "mostLogsReadAtOneStart": most_read}));
+        ok &= refused == 0 && all_cards && ids.len() == n;
+        reads.insert(n, most_read(&samples));
+        first.insert(n, median_of(&samples, "firstCardsFrameMs"));
+        evidence.insert(format!("threads{n}"), json!({"shutdown": "clean", "created": n, "refused": refused, "createMs": create_ms, "restarts": samples, "medianReadyMs": median_of(&samples, "readyMs"), "medianFirstCardsFrameMs": first[&n], "medianCardsCaughtUpMs": median_of(&samples, "cardsCaughtUpMs"), "medianStoreOpenTotalMs": median(samples.iter().map(|s| s["storeOpen"]["timings"]["totalMs"].as_f64().unwrap_or(f64::NAN)).collect()), "everyCardRead": all_cards, "storeOpenOpenedNoLog": store_card_only, "mostLogsReadAtOneStart": reads[&n]}));
+        if n == 1000 {
+            big = Some((data, ws, ids));
+        }
     }
+    // The second case: the same 1,000 threads, 5 of them with a run open when the host is killed
+    // (SIGKILL, no settling). Each of 5 starts runs on a fresh copy of that crashed data dir, so
+    // every start finds the 5 open runs.
+    let (big_data, big_ws, ids) = big.ok_or("no 1,000-thread data")?;
+    let (cdata, cfake, _) = ctx.dir("c1-crash")?;
+    std::fs::remove_dir_all(&cdata).map_err(|e| e.to_string())?;
+    copy_tree(&big_data, &cdata)?;
+    let base = sessions(&simple).remove(0);
+    let prompt = turn_text(&base).remove(0);
+    let copies: Vec<Vec<Value>> = (1..=OPEN_RUNS as u32)
+        .map(|c| remap(&base, 50 + c, &HashSet::new()))
+        .collect();
+    let ctp = cfake.join("transcript.ndjson");
+    write_transcript(&ctp, &simple[0], &copies, &big_ws)?;
+    let crash_env = HostEnv {
+        data: &cdata,
+        fake: &cfake,
+        transcript: &ctp,
+        max_runs: Some(OPEN_RUNS),
+        hold: true,
+    };
+    let mut host = Host::start(&crash_env)?;
+    let targets: Vec<String> = ids.iter().take(OPEN_RUNS).cloned().collect();
+    for (k, t) in targets.iter().enumerate() {
+        send_input(
+            &mut host,
+            &format!("c1-open-{k}"),
+            t,
+            &prompt,
+            InputMode::Followup,
+        )?;
+        host.subscribe(t)?;
+    }
+    if !host.pump(WAIT, |h| {
+        targets
+            .iter()
+            .all(|t| h.has(t, |l| l["type"] == "run.accepted"))
+    }) {
+        return Err("the 5 runs to leave open did not start".into());
+    }
+    host.kill9();
+    release(&cfake, u64::MAX);
+    std::thread::sleep(Duration::from_millis(500));
+    let mut crash = Vec::new();
+    for k in 0..5 {
+        let sdir = ctx.root.join(format!("c1-crash-start-{k}"));
+        let (sdata, sfake) = (sdir.join("data"), sdir.join("fake"));
+        copy_tree(&cdata, &sdata)?;
+        std::fs::create_dir_all(&sfake).map_err(|e| e.to_string())?;
+        let env = HostEnv {
+            data: &sdata,
+            fake: &sfake,
+            transcript: &ctp,
+            max_runs: None,
+            hold: false,
+        };
+        crash.push(measure_start(&env, "startup thread ")?);
+    }
+    let crash_read = most_read(&crash);
+    let crash_ok = crash.iter().all(|s| {
+        s["storeOpen"]["settled"].as_u64() == Some(OPEN_RUNS as u64)
+            && s["start"]["createdThreadCards"].as_u64() == Some(1000)
+            && s["start"]["logsRead"].as_u64().unwrap_or(u64::MAX)
+                <= STARTUP_LOG_BOUND + OPEN_RUNS as u64
+    });
+    evidence.insert("threads1000OpenRuns5".into(), json!({"shutdown": "SIGKILL with 5 runs open", "openRunThreads": targets, "restarts": crash, "mostLogsReadAtOneStart": crash_read, "medianFirstCardsFrameMs": median_of(&crash, "firstCardsFrameMs"), "everyStartSettledTheOpenRuns": crash_ok}));
     let (a, b) = (first[&10], first[&1000]);
     let near = (b - a) <= NEAR_EQUAL_MS;
     let read_1000 = reads[&1000];
     let card_only = read_1000 <= STARTUP_LOG_BOUND;
-    evidence.insert("rule".into(), json!(format!("pass: every restart shows every created thread's card; no start with 1,000 threads reads more than {STARTUP_LOG_BOUND} goat.jsonl files (file access times; the host's fixed bound for rebuilding send de-duplication, crates/goat2-host/src/core/commands.rs rebuild_dedupe); and the median time from spawning the host to its first cards frame with 1,000 threads is within {NEAR_EQUAL_MS} ms of the one with 10 threads")));
-    evidence.insert("note".into(), json!("store_open logsOpened counts only the store's own open. goat2-host's start then settles runs and child results (crates/goat2-host/src/core/settle.rs settle_and_resume: store.fold for every card, which loads a log for a thread whose fold is not ready) and rebuilds send de-duplication from up to 50 recent or non-idle threads (commands.rs rebuild_dedupe); the access times count both."));
+    evidence.insert("machine".into(), json!({"before": machine_before, "after": machine(), "note": "absolute times are reported, not gated"}));
+    evidence.insert("rule".into(), json!(format!("pass (owner-approved): after a clean shutdown, every restart shows every created thread's card and no start with 1,000 threads reads more than {STARTUP_LOG_BOUND} goat.jsonl files (file access times; the host's fixed bound for rebuilding send de-duplication, crates/goat2-host/src/core/commands.rs rebuild_dedupe); after a SIGKILL with {OPEN_RUNS} of the 1,000 threads mid-run, every start settles those {OPEN_RUNS} runs and reads at most {STARTUP_LOG_BOUND} + {OPEN_RUNS} logs (reads grow only with threads that need settling); and the median time from spawning the host to its first cards frame with 1,000 threads is within {NEAR_EQUAL_MS} ms of the one with 10 threads")));
+    evidence.insert("note".into(), json!("store_open logsOpened counts only the store's own open; the access times also count what goat2-host's start reads to settle runs and child results (crates/goat2-host/src/core/settle.rs) and to rebuild send de-duplication (commands.rs rebuild_dedupe)."));
     Ok(Criterion {
         n: 1,
         title: "Startup reads only cards; 1,000 threads start about as fast as 10",
-        pass: ok && near && card_only,
+        pass: ok && near && card_only && crash_ok,
         summary: format!(
-            "spawn to first cards frame (median of 5 restarts): 10 threads {a:.1} ms, 1,000 threads {b:.1} ms (+{:.1} ms, limit +{NEAR_EQUAL_MS} ms); goat.jsonl files read at start (most of 5): 10 threads {}, 1,000 threads {read_1000} (limit {STARTUP_LOG_BOUND}); store open {:.1} vs {:.1} ms",
+            "spawn to first cards frame (median of 5 restarts after a clean shutdown): 10 threads {a:.1} ms, 1,000 threads {b:.1} ms (+{:.1} ms, limit +{NEAR_EQUAL_MS} ms); goat.jsonl files read at start (most of 5): 10 threads {}, 1,000 threads {read_1000} (limit {STARTUP_LOG_BOUND}), 1,000 threads after a SIGKILL with {OPEN_RUNS} runs open {crash_read} (limit {}; open runs settled at every start: {crash_ok}); machine {} {} cpus, load {}",
             b - a,
             reads[&10],
-            evidence["threads10"]["medianStoreOpenTotalMs"]
-                .as_f64()
-                .unwrap_or(f64::NAN),
-            evidence["threads1000"]["medianStoreOpenTotalMs"]
-                .as_f64()
-                .unwrap_or(f64::NAN),
+            STARTUP_LOG_BOUND + OPEN_RUNS as u64,
+            machine_before["model"]
+                .as_str()
+                .unwrap_or(std::env::consts::ARCH),
+            machine_before["cpus"],
+            machine_before["loadAverage"].as_str().unwrap_or("?"),
         ),
         evidence: Value::Object(evidence),
     })
