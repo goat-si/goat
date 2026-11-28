@@ -19,6 +19,9 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import * as Metrics from "./Metrics.ts";
+import * as StartupTimingRecord from "./StartupTimingRecord.ts";
+import * as SlowSpanRing from "./slowSpanRing.ts";
+import * as StallProfile from "./stallProfile.ts";
 
 // Subtract the histogram's timer resolution; this can undercount stalls by up to RESOLUTION_MS.
 const RESOLUTION_MS = 1000;
@@ -167,11 +170,27 @@ export const layerWith = (
   makeSampler: Effect.Effect<Effect.Effect<EventLoopReadings>, never, Scope.Scope>,
   stallLog: StallLogOptions,
   writeOverride?: (line: string) => Effect.Effect<void, RotatingFileSinkError>,
+  profile?: (at: number) => Effect.Effect<void, StallProfile.StallProfileError>,
 ) =>
   Layer.effect(
     EventLoopMonitor,
     Effect.gen(function* () {
       const sample = yield* makeSampler;
+      const startupTiming = yield* StartupTimingRecord.StartupTimingRecord;
+      const slowSpans = yield* SlowSpanRing.SlowSpanRing;
+      const profileRequests = yield* Queue.dropping<number>(1);
+      let lastProfile = Number.NEGATIVE_INFINITY;
+      if (profile !== undefined) {
+        yield* Queue.take(profileRequests).pipe(
+          Effect.flatMap((at) =>
+            profile(at).pipe(
+              Effect.catch((cause) => Effect.logWarning("stall CPU profile failed", { cause })),
+            ),
+          ),
+          Effect.forever,
+          Effect.forkScoped,
+        );
+      }
       // Clients sample on connect as well as the timer, and the sampler resets shared state.
       const sampling = yield* Semaphore.make(1);
       const warmedUp = yield* Ref.make(false);
@@ -209,11 +228,22 @@ export const layerWith = (
         yield* recordGauges(readings);
         const observedStall = stallMs(readings);
         if (observedStall === undefined && !startup) return;
+        if (observedStall !== undefined) yield* startupTiming.stall(observedStall);
         const delayMaxMs =
           observedStall ?? Math.max(0, Math.round(readings.delayMaxNs / 1e6) - RESOLUTION_MS);
         const { utilization, usage, rssBytes, loadAverage, cpuCount } = readings;
         const now = yield* DateTime.now;
         const detectedAt = DateTime.formatIso(now);
+        const nowMs = DateTime.toEpochMillis(now);
+        if (
+          !startup &&
+          delayMaxMs >= NOTICEABLE_STALL_MS &&
+          profile !== undefined &&
+          nowMs - lastProfile >= 30 * 60_000
+        ) {
+          lastProfile = nowMs;
+          yield* Queue.offer(profileRequests, nowMs);
+        }
         if (!startup)
           yield* Ref.set(latestStall, { delayMs: delayMaxMs, atMs: DateTime.toEpochMillis(now) });
         if (!startup && delayMaxMs >= NOTICEABLE_STALL_MS) {
@@ -233,6 +263,7 @@ export const layerWith = (
           delayMaxMs,
           phase: startup ? "startup" : "runtime",
           recentSql: recentSlowSql(DateTime.toEpochMillis(now)),
+          recentSpans: slowSpans.recent(nowMs),
           droppedStallRecords,
           utilization: Math.round(utilization * 100) / 100,
           windowMs: Math.round(readings.elapsedMs),
@@ -299,9 +330,17 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const { serverTracePath } = yield* ServerConfig.ServerConfig;
     const path = yield* Path.Path;
-    return layerWith(makeNodeSampler, {
-      filePath: path.join(path.dirname(serverTracePath), "event-loop-stalls.ndjson"),
-      maxBytes: STALL_LOG_MAX_BYTES,
-    });
+    const directory = path.dirname(serverTracePath);
+    return layerWith(
+      makeNodeSampler,
+      {
+        filePath: path.join(path.dirname(serverTracePath), "event-loop-stalls.ndjson"),
+        maxBytes: STALL_LOG_MAX_BYTES,
+      },
+      undefined,
+      process.env.GOAT_STALL_PROFILE === "0"
+        ? undefined
+        : (at) => StallProfile.capture(path.join(directory, "stall-profiles"), at),
+    );
   }),
 );

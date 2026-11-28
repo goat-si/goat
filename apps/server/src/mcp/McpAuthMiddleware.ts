@@ -1,3 +1,4 @@
+import * as StartupTimingRecord from "../observability/StartupTimingRecord.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -111,6 +112,7 @@ type McpAuthMiddleware = (
 const looksLikeProviderToken = (token: string) => token.length > 0 && !token.includes(".");
 
 export const makeMcpAuthMiddleware = Effect.gen(function* () {
+  const startupTiming = yield* StartupTimingRecord.StartupTimingRecord;
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const clients = yield* Effect.serviceOption(McpClientAuthenticator);
   const listing = listingSetting(yield* Effect.serviceOption(Settings.ServerSettingsService));
@@ -200,6 +202,7 @@ export const makeMcpAuthMiddleware = Effect.gen(function* () {
           });
     if (origin !== undefined && request.method === "OPTIONS")
       return cors(HttpServerResponse.empty({ status: 204 }));
+    yield* startupTiming.firstMcp;
     const invocation = yield* authenticateRequest(request);
     if (HttpServerResponse.isHttpServerResponse(invocation)) return cors(invocation);
     if (yield* isUndefinedNotification(request))

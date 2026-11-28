@@ -204,6 +204,7 @@ import * as HubProxyNodes from "./hubProxy/HubProxyNodes.ts";
 import * as HubProxySessions from "./hubProxy/HubProxySessions.ts";
 import * as MaintenanceAudit from "./maintenance/MaintenanceAudit.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
+import * as StartupTimingRecord from "./observability/StartupTimingRecord.ts";
 import * as HeapSnapshot from "./observability/HeapSnapshot.ts";
 import * as Observability from "./observability/Observability.ts";
 import * as CloudTaskSource from "./orchestration-v2/CloudTaskSourceService.ts";
@@ -283,11 +284,11 @@ const HTTP_ROUTER_CONFIG = {
 const HTTP_PREEMPTIVE_SHUTDOWN_GRACE_MS = 0;
 const layerResourceAttribution = ResourceAttribution.layer;
 const layerApplicationObservability = EventLoopMonitor.layer.pipe(
+  Layer.provideMerge(StartupTimingRecord.layer),
   Layer.provideMerge(Observability.layer),
   Layer.provideMerge(layerResourceAttribution),
 );
 const layerPtyAdapter = NodePtyAdapter.layer;
-
 export const layerServerSettings = ServerSettings.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
   Layer.provide(ServerEnvironment.layerIdentity),
@@ -306,7 +307,6 @@ const layerResourceTelemetry = ResourceTelemetry.layer.pipe(
 const layerHostPowerMonitor = HostPowerMonitor.layer.pipe(
   Layer.provide(layerDesktopTelemetryReceiver),
 );
-
 // One self-healing instance for the fleet tools and the goal controller: one host monitor and one
 // move lock. It gets the power monitor background policy uses, so suspend and resume reach it.
 const layerFleetHealth = FleetHealth.layer.pipe(Layer.provide(layerHostPowerMonitor));
