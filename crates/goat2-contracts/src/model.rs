@@ -37,7 +37,7 @@ pub struct ModelSelection {
 
 crate::open_enum! {
     /// v1 `RuntimeMode` (`providerPolicy.ts`).
-    pub enum RuntimeMode {
+    pub enum RuntimeMode => RuntimeModeKnown {
     ApprovalRequired => "approval-required",
     AutoAcceptEdits => "auto-accept-edits",
     Auto => "auto",

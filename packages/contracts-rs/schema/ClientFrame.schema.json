@@ -65,8 +65,7 @@
       ],
       "type": "object"
     },
-    "ChatAttachment": {
-      "description": "v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.",
+    "ChatAttachmentInput": {
       "properties": {
         "blob": {
           "anyOf": [
@@ -94,7 +93,7 @@
           "type": "integer"
         },
         "type": {
-          "$ref": "#/$defs/ChatAttachmentType"
+          "$ref": "#/$defs/ChatAttachmentTypeKnown"
         }
       },
       "required": [
@@ -106,41 +105,36 @@
       ],
       "type": "object"
     },
-    "ChatAttachmentType": {
-      "anyOf": [
-        {
-          "enum": [
-            "image",
-            "file"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
+    "ChatAttachmentTypeKnown": {
+      "enum": [
+        "image",
+        "file"
+      ],
+      "type": "string"
     },
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
-    "FollowUpMode": {
-      "anyOf": [
-        {
-          "enum": [
-            "steer",
-            "followup",
-            "collect"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
+    "FollowUpModeKnown": {
+      "enum": [
+        "steer",
+        "followup",
+        "collect"
+      ],
+      "type": "string"
     },
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
+      "type": "string"
+    },
+    "InputModeKnown": {
+      "enum": [
+        "steer",
+        "followup",
+        "collect",
+        "interrupt"
+      ],
       "type": "string"
     },
     "ItemId": {
@@ -350,42 +344,28 @@
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
     },
-    "RequestOutcome": {
-      "anyOf": [
-        {
-          "enum": [
-            "accept",
-            "acceptForSession",
-            "acceptAlways",
-            "decline",
-            "cancel",
-            "answered",
-            "decided",
-            "resend",
-            "dropped"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
+    "RequestOutcomeKnown": {
+      "enum": [
+        "accept",
+        "acceptForSession",
+        "acceptAlways",
+        "decline",
+        "cancel",
+        "answered",
+        "decided",
+        "resend",
+        "dropped"
+      ],
+      "type": "string"
     },
-    "RuntimeMode": {
-      "anyOf": [
-        {
-          "enum": [
-            "approval-required",
-            "auto-accept-edits",
-            "auto",
-            "full-access"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
+    "RuntimeModeKnown": {
+      "enum": [
+        "approval-required",
+        "auto-accept-edits",
+        "auto",
+        "full-access"
+      ],
+      "type": "string"
     },
     "StartMode": {
       "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
@@ -419,20 +399,13 @@
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
     },
-    "ThreadKind": {
-      "anyOf": [
-        {
-          "enum": [
-            "bot",
-            "worker",
-            "user"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "string"
-        }
-      ]
+    "ThreadKindKnown": {
+      "enum": [
+        "bot",
+        "worker",
+        "user"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1141,7 +1114,7 @@
       "properties": {
         "attachments": {
           "items": {
-            "$ref": "#/$defs/ChatAttachment"
+            "$ref": "#/$defs/ChatAttachmentInput"
           },
           "type": [
             "array",
@@ -1152,13 +1125,7 @@
           "type": "string"
         },
         "mode": {
-          "enum": [
-            "steer",
-            "followup",
-            "collect",
-            "interrupt"
-          ],
-          "type": "string"
+          "$ref": "#/$defs/InputModeKnown"
         },
         "reqId": {
           "type": "string"
@@ -1207,7 +1174,7 @@
           ]
         },
         "kind": {
-          "$ref": "#/$defs/ThreadKind"
+          "$ref": "#/$defs/ThreadKindKnown"
         },
         "mode": {
           "anyOf": [
@@ -1238,7 +1205,7 @@
         "runtimeMode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RuntimeMode"
+              "$ref": "#/$defs/RuntimeModeKnown"
             },
             {
               "type": "null"
@@ -1342,7 +1309,7 @@
           ]
         },
         "outcome": {
-          "$ref": "#/$defs/RequestOutcome"
+          "$ref": "#/$defs/RequestOutcomeKnown"
         },
         "reqId": {
           "type": "string"
@@ -1439,7 +1406,7 @@
         "followUpMode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/FollowUpMode"
+              "$ref": "#/$defs/FollowUpModeKnown"
             },
             {
               "type": "null"
@@ -1462,7 +1429,7 @@
         "runtimeMode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RuntimeMode"
+              "$ref": "#/$defs/RuntimeModeKnown"
             },
             {
               "type": "null"

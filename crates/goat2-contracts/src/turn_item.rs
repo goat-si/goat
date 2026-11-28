@@ -113,7 +113,7 @@ pub struct BlobRef {
 
 crate::open_enum! {
     /// v1 `ChatAttachment` kinds Part 1 accepts.
-    pub enum ChatAttachmentType {
+    pub enum ChatAttachmentType => ChatAttachmentTypeKnown {
     Image => "image",
     File => "file",
     }

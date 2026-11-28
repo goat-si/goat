@@ -238,3 +238,125 @@ fn future_delivery_kind_behaves_as_turn() {
     assert!(fold.steered_inputs.is_empty());
     assert!(fold.pending_steers.is_empty());
 }
+
+#[test]
+fn unknown_values_survive_index_and_checkpoint_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    {
+        let (store, _) = open(dir.path());
+        store
+            .create_thread(Some(t.clone()), created("s", "/w"))
+            .unwrap();
+    }
+    let line = LogLine::new(
+        2,
+        "2026-11-29T00:00:00Z",
+        request(
+            "q",
+            None,
+            RequestKind::Unknown("future_checkpoint_kind".into()),
+        ),
+    );
+    append_raw(
+        dir.path(),
+        "t",
+        format!("{}\n", serde_json::to_string(&line).unwrap()).as_bytes(),
+    );
+    {
+        let (store, report) = open(dir.path());
+        assert!(report.corrupt.is_empty());
+        store
+            .append(
+                &t,
+                vec![
+                    input("i", "x"),
+                    started("r", &["i"]),
+                    finished("r", RunOutcome::Completed),
+                ],
+            )
+            .unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+        let doc: String = db
+            .query_row("SELECT doc FROM cards WHERE id = ?1", ["t"], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(doc.contains("\"future_checkpoint_kind\""), "{doc}");
+        let text = log_text(dir.path(), "t");
+        let checkpoint = text
+            .lines()
+            .rev()
+            .find(|line| line.contains("\"type\":\"checkpoint\""))
+            .unwrap();
+        assert!(
+            checkpoint.contains("\"future_checkpoint_kind\""),
+            "{checkpoint}"
+        );
+    }
+    let (store, report) = open(dir.path());
+    assert!(report.corrupt.is_empty());
+    assert!(
+        store
+            .fold(&t)
+            .unwrap()
+            .unwrap()
+            .open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Unknown("future_checkpoint_kind".into()))
+    );
+    let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+    let doc: String = db
+        .query_row("SELECT doc FROM cards WHERE id = ?1", ["t"], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(doc.contains("\"future_checkpoint_kind\""));
+    assert!(
+        log_text(dir.path(), "t")
+            .lines()
+            .filter(|l| l.contains("\"type\":\"checkpoint\""))
+            .any(|l| l.contains("\"future_checkpoint_kind\""))
+    );
+}
+
+#[test]
+fn restart_cancels_unknown_request_on_active_run_without_resending() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    {
+        let (store, _) = open(dir.path());
+        store
+            .create_thread(Some(t.clone()), created("s", "/w"))
+            .unwrap();
+        store
+            .append(
+                &t,
+                vec![input("i", "x"), started("r", &["i"]), accepted("r")],
+            )
+            .unwrap();
+        goat2_thread_store::testing::crash(store);
+    }
+    let line = LogLine::new(
+        5,
+        "2026-11-29T00:00:00Z",
+        request(
+            "q",
+            Some("r"),
+            RequestKind::Unknown("future_active_kind".into()),
+        ),
+    );
+    append_raw(
+        dir.path(),
+        "t",
+        format!("{}\n", serde_json::to_string(&line).unwrap()).as_bytes(),
+    );
+    for expected_settled in [1, 0] {
+        let (store, report) = open(dir.path());
+        assert_eq!(report.settled.len(), expected_settled);
+        let fold = store.fold(&t).unwrap().unwrap();
+        assert!(fold.open_requests.is_empty(), "{:?}", fold.open_requests);
+        assert!(fold.queued_inputs.is_empty());
+        assert!(fold.held_inputs.is_empty());
+    }
+}

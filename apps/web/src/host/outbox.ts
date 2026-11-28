@@ -1,6 +1,6 @@
 // Send-first outbox (structure/30_wire.md "UI outbox", owner 2026-11-28; plan 020 Revision 1 + 5).
 // Entries are keyed by clientRequestId and persisted before anything is sent. Never resent automatically.
-import type { ClientFrame, CommandResult, InputMode } from "./wire.ts";
+import type { ClientFrame, CommandResult, InputModeKnown } from "./wire.ts";
 
 export type OutboxStatus = "queued" | "sending" | "confirmed" | "unconfirmed" | "failed";
 export interface OutboxTarget { botId?: string; threadId?: string }
@@ -8,7 +8,7 @@ export interface OutboxEntry {
   clientRequestId: string;
   target: OutboxTarget;
   text: string;
-  mode: InputMode;
+  mode: InputModeKnown;
   /** Every reqId used for this entry; a result carrying any of them settles it. */
   reqIds: string[];
   status: OutboxStatus;
@@ -69,7 +69,7 @@ export class Outbox {
     this.persist();
   }
 
-  add(target: OutboxTarget, text: string, mode: InputMode): OutboxEntry {
+  add(target: OutboxTarget, text: string, mode: InputModeKnown): OutboxEntry {
     const entry: OutboxEntry = { clientRequestId: this.newId(), target, text, mode, reqIds: [], status: "queued", error: null, createdAt: this.now() };
     this.entries = [...this.entries, entry];
     this.persist();

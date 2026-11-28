@@ -1,5 +1,16 @@
 //! Forward-compatible persisted string enums.
 macro_rules! open_enum {
+    ($(#[$meta:meta])* pub enum $name:ident => $known:ident { $($(#[$variant_meta:meta])* $variant:ident => $wire:literal,)* }) => {
+        crate::open_enum! { $(#[$meta])* pub enum $name { $($(#[$variant_meta])* $variant => $wire,)* } }
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
+        pub enum $known { $(#[serde(rename = $wire)] $variant,)* }
+        impl From<$known> for $name {
+            fn from(value: $known) -> Self { match value { $($known::$variant => Self::$variant,)* } }
+        }
+        impl From<$name> for Option<$known> {
+            fn from(value: $name) -> Self { match value { $($name::$variant => Some($known::$variant),)* $name::Unknown(_) => None } }
+        }
+    };
     ($(#[$meta:meta])* pub enum $name:ident { $($(#[$variant_meta:meta])* $variant:ident => $wire:literal,)* }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash)]

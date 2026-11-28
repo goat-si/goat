@@ -5,7 +5,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "./paper/parts.tsx";
 import { useClient, useHost, useHostContext, useThread } from "./host/HostProvider.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
-import type { CommandResult, RequestOpened, RequestOutcome, TurnItem } from "./host/wire.ts";
+import type { CommandResult, RequestOpened, RequestOutcomeKnown, TurnItem } from "./host/wire.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
@@ -373,7 +373,7 @@ export function RequestCard({ threadId, request, item, onHide, onLoadDetails }: 
   const [custom, setCustom] = useState<Record<string, string>>({});
   const [title, ...rest] = request.summary.split("\n");
   const inFlight = useRef(false);
-  const resolve = async (key: string, body: { outcome: RequestOutcome; optionId?: string; text?: string; answers?: Record<string, string | string[]> }) => {
+  const resolve = async (key: string, body: { outcome: RequestOutcomeKnown; optionId?: string; text?: string; answers?: Record<string, string | string[]> }) => {
     // One answer at a time: conflicting outcomes cannot be sent while the first is pending.
     if (inFlight.current) return;
     inFlight.current = true;
@@ -399,7 +399,15 @@ export function RequestCard({ threadId, request, item, onHide, onLoadDetails }: 
     // v1 CodexAdapterV2: the waiting item carries the prompt, the reason and the offered decisions.
     body = <>{item.prompt && text(<code style={{ fontFamily: '"Geist Mono", ui-monospace, monospace', fontSize: 12 }}>{item.prompt}</code>)}{item.reason && text(item.reason)}{!item.prompt && !item.reason && body}</>;
     const offered = item.options?.length ? item.options : [{ decision: "accept" as const, label: "Approve" }, { decision: "decline" as const, label: "Decline" }];
-    buttons = offered.map((o, i) => action(o.decision, o.label, i === 0, { outcome: o.decision }, o.warning));
+    const knownDecisions = new Map<string, RequestOutcomeKnown>([
+      ["accept", "accept"], ["acceptForSession", "acceptForSession"], ["acceptAlways", "acceptAlways"], ["decline", "decline"], ["cancel", "cancel"],
+    ]);
+    buttons = offered.map((o, i) => {
+      const outcome = knownDecisions.get(o.decision);
+      return outcome === undefined
+        ? <P.DecisionSecondary key={o.decision} label={o.label} button={{ role: "button", "aria-disabled": true, "aria-label": o.label, title: "This decision requires a newer version." } as P.El} />
+        : action(o.decision, o.label, i === 0, { outcome }, o.warning);
+    });
   } else if (request.kind === "question" && item?.type === "user_input_request") {
     // The text box shows custom ?? initialAnswer; the same value is validated and sent, unchanged.
     // v1: custom text is allowed unless allowCustomAnswer is false. Only a visible box counts.

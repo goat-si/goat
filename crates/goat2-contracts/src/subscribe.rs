@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::bot::{BotFace, BotProfile};
-use crate::card::{FollowUpMode, ThreadCard, ThreadKind};
+use crate::card::{FollowUpMode, FollowUpModeKnown, ThreadCard, ThreadKind, ThreadKindKnown};
 use crate::ids::{BotId, Epoch, InputId, ItemId, RequestId, RunId, ThreadId};
-use crate::log::{InputMode, LogLine, RequestOutcome};
-use crate::model::{ModelSelection, RuntimeMode};
-use crate::turn_item::{ChatAttachment, TurnItem};
+use crate::log::{InputMode, InputModeKnown, LogLine, RequestOutcome, RequestOutcomeKnown};
+use crate::model::{ModelSelection, RuntimeMode, RuntimeModeKnown};
+use crate::turn_item::{BlobRef, ChatAttachment, ChatAttachmentTypeKnown, TurnItem};
 use crate::{
     AcpRegistryPrepareResult, AcpRegistrySearchResult, ChannelListBotNotesResult,
     ProviderAuthResponse, ProviderAuthState, ProviderConfigPatch, ProviderEnvironmentPatch,
@@ -285,16 +285,25 @@ pub enum ClientFrame {
         thread_id: ThreadId,
         text: String,
         #[serde(deserialize_with = "known_input_mode")]
-        #[schemars(schema_with = "known_input_mode_schema")]
+        #[ts(as = "InputModeKnown")]
+        #[schemars(with = "InputModeKnown")]
         mode: InputMode,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_attachments"
+        )]
+        #[ts(optional, as = "Option<Vec<ChatAttachmentInput>>")]
+        #[schemars(with = "Option<Vec<ChatAttachmentInput>>")]
         attachments: Option<Vec<ChatAttachment>>,
     },
     /// Create a thread, optionally with its first input.
     StartThread {
         req_id: String,
         client_request_id: String,
+        #[serde(deserialize_with = "known_thread_kind")]
+        #[ts(as = "ThreadKindKnown")]
+        #[schemars(with = "ThreadKindKnown")]
         kind: ThreadKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -306,8 +315,13 @@ pub enum ClientFrame {
         #[ts(optional)]
         parent: Option<ThreadId>,
         model_selection: ModelSelection,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_runtime_mode"
+        )]
+        #[ts(optional, as = "Option<RuntimeModeKnown>")]
+        #[schemars(with = "Option<RuntimeModeKnown>")]
         runtime_mode: Option<RuntimeMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -337,6 +351,9 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         request_id: RequestId,
+        #[serde(deserialize_with = "known_request_outcome")]
+        #[ts(as = "RequestOutcomeKnown")]
+        #[schemars(with = "RequestOutcomeKnown")]
         outcome: RequestOutcome,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -370,11 +387,21 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         model_selection: Option<ModelSelection>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_runtime_mode"
+        )]
+        #[ts(optional, as = "Option<RuntimeModeKnown>")]
+        #[schemars(with = "Option<RuntimeModeKnown>")]
         runtime_mode: Option<RuntimeMode>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_followup_mode"
+        )]
+        #[ts(optional, as = "Option<FollowUpModeKnown>")]
+        #[schemars(with = "Option<FollowUpModeKnown>")]
         follow_up_mode: Option<FollowUpMode>,
     },
     /// Replace the text of a queued input (`input.changed {text}`).
@@ -759,18 +786,57 @@ impl HostFrame {
     }
 }
 
-// Client commands must name a mode this build can execute; future persisted values remain readable.
-fn known_input_mode<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<InputMode, D::Error> {
-    let mode = InputMode::deserialize(deserializer)?;
-    if mode.is_known() {
-        Ok(mode)
-    } else {
-        Err(serde::de::Error::custom("unknown input mode"))
+// Client input is strict while the log's attachment remains forward-compatible.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatAttachmentInput {
+    #[serde(rename = "type")]
+    pub kind: ChatAttachmentTypeKnown,
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub blob: Option<BlobRef>,
+}
+impl From<ChatAttachmentInput> for ChatAttachment {
+    fn from(v: ChatAttachmentInput) -> Self {
+        Self {
+            kind: v.kind.into(),
+            id: v.id,
+            name: v.name,
+            mime_type: v.mime_type,
+            size_bytes: v.size_bytes,
+            blob: v.blob,
+        }
     }
 }
-
-fn known_input_mode_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({"type": "string", "enum": ["steer", "followup", "collect", "interrupt"]})
+fn known_attachments<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<ChatAttachment>>, D::Error> {
+    Ok(Option::<Vec<ChatAttachmentInput>>::deserialize(d)?
+        .map(|values| values.into_iter().map(Into::into).collect()))
 }
+macro_rules! known_field {
+    ($name:ident, $open:ty, $known:ty) => {
+        fn $name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<$open, D::Error> {
+            Ok(<$known>::deserialize(d)?.into())
+        }
+    };
+}
+macro_rules! known_optional_field {
+    ($name:ident, $open:ty, $known:ty) => {
+        fn $name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<$open>, D::Error> {
+            Ok(Option::<$known>::deserialize(d)?.map(Into::into))
+        }
+    };
+}
+known_field!(known_input_mode, InputMode, InputModeKnown);
+known_field!(known_thread_kind, ThreadKind, ThreadKindKnown);
+known_field!(known_request_outcome, RequestOutcome, RequestOutcomeKnown);
+known_optional_field!(known_runtime_mode, RuntimeMode, RuntimeModeKnown);
+known_optional_field!(known_followup_mode, FollowUpMode, FollowUpModeKnown);

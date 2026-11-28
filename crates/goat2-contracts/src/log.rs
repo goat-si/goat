@@ -218,7 +218,7 @@ pub enum InputSource {
 
 crate::open_enum! {
     /// How an input is admitted while a run may be active.
-    pub enum InputMode {
+    pub enum InputMode => InputModeKnown {
     Steer => "steer",
     Followup => "followup",
     Collect => "collect",
@@ -422,7 +422,7 @@ pub struct DecisionOption {
 crate::open_enum! {
     /// How a request ended. Approval outcomes are v1 `ProviderApprovalDecision` literals
     /// (`providerPolicy.ts`); `answered`, `decided`, `resend` and `dropped` are GOAT 2 kinds.
-    pub enum RequestOutcome {
+    pub enum RequestOutcome => RequestOutcomeKnown {
     Accept => "accept",
     AcceptForSession => "acceptForSession",
     AcceptAlways => "acceptAlways",

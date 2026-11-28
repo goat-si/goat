@@ -11,7 +11,7 @@ use crate::model::{ModelSelection, RuntimeMode};
 
 crate::open_enum! {
     /// Who created the thread.
-    pub enum ThreadKind {
+    pub enum ThreadKind => ThreadKindKnown {
     /// One per bot, forever.
     Bot => "bot",
     /// Started by a parent thread through MCP `thread.start`.
@@ -132,7 +132,7 @@ pub struct ChildCounts {
 
 crate::open_enum! {
     /// How a message sent while a run is active is handled by default.
-    pub enum FollowUpMode {
+    pub enum FollowUpMode => FollowUpModeKnown {
     /// Mix into the current run at the next tool/model boundary (human and worker threads).
     Steer => "steer",
     /// Start a new run after the current one, one by one (bot threads).
