@@ -987,6 +987,7 @@ export const make = Effect.gen(function* () {
           ),
         ),
       ),
+      { settleDelay: true },
     );
   });
 

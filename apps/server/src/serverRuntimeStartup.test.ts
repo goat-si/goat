@@ -56,9 +56,9 @@ it.effect("parked background work starts ten seconds after activation", () =>
     Effect.gen(function* () {
       const activation = yield* Deferred.make<void>();
       const started = yield* Deferred.make<void>();
-      yield* ServerActivation.forkParked(
-        Deferred.succeed(started, undefined).pipe(Effect.asVoid),
-      ).pipe(Effect.provideService(ServerActivation.ServerActivation, Deferred.await(activation)));
+      yield* ServerActivation.forkParked(Deferred.succeed(started, undefined).pipe(Effect.asVoid), {
+        settleDelay: true,
+      }).pipe(Effect.provideService(ServerActivation.ServerActivation, Deferred.await(activation)));
       yield* Deferred.succeed(activation, undefined);
       yield* TestClock.adjust("9 seconds");
       assert.isFalse(yield* Deferred.isDone(started));
@@ -68,14 +68,13 @@ it.effect("parked background work starts ten seconds after activation", () =>
   ),
 );
 
-it.effect("startup announcements run on activation without the sweep delay", () =>
+it.effect("live listeners start on activation without the sweep delay", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const activation = yield* Deferred.make<void>();
       const announced = yield* Deferred.make<void>();
       yield* ServerActivation.forkParked(
         Deferred.succeed(announced, undefined).pipe(Effect.asVoid),
-        { settleDelay: false },
       ).pipe(Effect.provideService(ServerActivation.ServerActivation, Deferred.await(activation)));
       yield* Deferred.succeed(activation, undefined);
       yield* TestClock.adjust(0);

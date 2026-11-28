@@ -979,6 +979,7 @@ const make = Effect.gen(function* () {
           Effect.ignore,
           Effect.forkScoped,
         );
+        yield* Effect.sleep("10 seconds");
         yield* wake;
         yield* wake.pipe(Effect.repeat(Schedule.spaced("5 seconds")), Effect.forkScoped);
       }),

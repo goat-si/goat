@@ -55,7 +55,7 @@ export const forkParkedFiber = Effect.fnUntraced(function* <A, E, R>(
   const fiber = yield* Effect.forkScoped(
     Deferred.succeed(parked, undefined).pipe(
       Effect.andThen(activation),
-      Effect.andThen(options?.settleDelay === false ? Effect.void : Effect.sleep("10 seconds")),
+      Effect.andThen(options?.settleDelay === true ? Effect.sleep("10 seconds") : Effect.void),
       Effect.andThen(effect),
     ),
   );

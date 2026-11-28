@@ -949,6 +949,7 @@ export const make = Effect.gen(function* () {
         yield* worker.enqueue("all");
         yield* worker.drain;
       }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+      { settleDelay: true },
     );
   });
 

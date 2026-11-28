@@ -951,6 +951,7 @@ export const make = Effect.gen(function* () {
         yield* admission.enqueueFull;
         yield* admission.drainFull;
       }).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.asVoid),
+      { settleDelay: true },
     );
     yield* forkParked(
       Stream.runForEach(settingsChanges, (settings) => {
