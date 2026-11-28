@@ -44,6 +44,7 @@ export const SETTINGS_ACCESS = {
   storageCleanup: agent,
   worktreesDirectory: agent,
   conversationMemoryEnabled: person(GRANTS_AGENTS),
+  streamingCheckpoints: agent,
   enableAgentMemoryAccess: person(GRANTS_AGENTS),
   agentMemoryLimitGiB: person(
     "It is this machine's memory safety limit for agents; a person sets it.",
