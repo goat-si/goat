@@ -110,7 +110,7 @@ export function demoWorld(): FakeWorld {
   add(thread(user("t-auth", "Fix flaky auth redirect test", "web-dashboard", { status: "needs_you", needsYou: { kind: "approval", summary: "Run the e2e suite?" } }, at(15, 38)), [
     [at(15, 37), { type: "run.started", runId: "run-a1", inputIds: [], generation: 1, engineRef: null }],
     [at(15, 38), { type: "item.completed", runId: "run-a1", engineLocator: null, item: { ...item("t-auth", "run-a1", "it-e2e", at(15, 38), { type: "approval_request", requestId: "req-e2e", requestKind: "command", prompt: "bun run test:e2e", reason: "Runs the browser suite against the local dev server (about 12 minutes).",
-      options: [{ decision: "accept", label: "Run once" }, { decision: "acceptForSession", label: "Allow for this session" }, { decision: "decline", label: "Decline" }] }), status: "waiting" } }],
+      options: [{ decision: "cancel", label: "Cancel" }, { decision: "decline", label: "Decline" }, { decision: "acceptForSession", label: "Always allow this session" }, { decision: "accept", label: "Approve" }] }), status: "waiting" } }],
     [at(15, 38), { type: "request.opened", requestId: "req-e2e", runId: "run-a1", itemId: "it-e2e", kind: "approval", summary: "Run the e2e suite?" }],
   ]));
   add(thread(user("t-csv", "Add CSV export to reports", "web-dashboard", { status: "needs_you", needsYou: { kind: "question", summary: "Which columns?" } }, at(15, 36)), [

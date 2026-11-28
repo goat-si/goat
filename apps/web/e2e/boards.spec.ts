@@ -22,6 +22,12 @@ async function open(page: Page, id: string) {
   await page.waitForTimeout(400);
 }
 
+// The needs-you dock (structure/70): the composer's top drawer, v1's panels.
+const drawer = (page: Page) => page.locator("[data-chat-composer-top-drawer]");
+const choice = (page: Page, label: string) => drawer(page).locator("button[aria-pressed]", { has: page.getByText(label, { exact: true }) });
+const primary = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const received = (page: Page, type: string) => page.evaluate((t) => (window as unknown as { __goat2Fake: { received: Array<{ type: string } & Record<string, unknown>> } }).__goat2Fake.received.filter((f) => f.type === t), type);
+
 export async function sideBySide(page: Page, id: string) {
   const shot = await page.screenshot({ fullPage: false });
   writeFileSync(join(out, `${id}.png`), shot);
@@ -40,7 +46,8 @@ test("2R-1 bot home", async ({ page }) => {
   await expect(page.getByLabel("Message Reviewer")).toBeVisible();
   await expect(page.locator("[data-bot-row=reviewer]")).toContainText("Your call on #7712");
   await expect(page.locator("[data-tile=main]")).toContainText("GOAT");
-  await expect(page.getByText("Merge PR #7712 into main?")).toBeVisible();
+  await expect(drawer(page)).toContainText("Merge PR #7712 into main?");
+  await expect(page.getByText("Asked: Merge PR #7712 into main?")).toBeVisible();
   await expect(page.getByText("Fix empty list fallback")).toBeVisible();
   await sideBySide(page, "2R-1");
 });
@@ -73,10 +80,26 @@ test("12P-1 send-first holds the message", async ({ page }) => {
   await sideBySide(page, "12P-1");
 });
 
-test("decision answer goes to the host", async ({ page }) => {
+test("decision answer goes to the host from the dock; the transcript keeps the record", async ({ page }) => {
   await open(page, "2R-1");
-  await page.locator("[data-option=fix]").click();
-  await expect(page.getByText("Merge PR #7712 into main?")).toHaveCount(0);
+  // A choice-only question: the composer input is disabled until the decision is answered.
+  await expect(page.getByLabel("Message Reviewer")).toBeDisabled();
+  await expect(primary(page, "Submit answer")).toBeDisabled();
+  await choice(page, "Fix first").click();
+  await primary(page, "Submit answer").click();
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await received(page, "resolve_request")).toEqual([expect.objectContaining({ outcome: "decided", optionId: "fix" })]);
+  await expect(page.getByText("Asked: Merge PR #7712 into main?")).toBeVisible();
+  await expect(page.getByText("· Answered: Fix first")).toBeVisible();
+  await expect(page.getByLabel("Message Reviewer")).toBeEnabled();
+});
+
+test("a dismissed decision sends cancel and frees the composer", async ({ page }) => {
+  await open(page, "2R-1");
+  await drawer(page).getByLabel("Dismiss question without answering").click();
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await received(page, "resolve_request")).toEqual([expect.objectContaining({ outcome: "cancel" })]);
+  await expect(page.getByText("· Dismissed")).toBeVisible();
 });
 
 test("1KL4-1 rail search adds a bot", async ({ page }) => {
@@ -182,7 +205,8 @@ test("thread view: reorder queued with arrow keys; edit state resets when switch
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("second queued");
   await page.locator("[data-thread-row=t-auth]").click();
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
-  await expect(page.getByText("Run the e2e suite?")).toBeVisible();
+  await expect(drawer(page)).toContainText("Command approval");
+  await expect(drawer(page)).toContainText("bun run test:e2e");
 });
 
 test("thread mode: start a thread, approve a request, workspace follows the window height", async ({ page }) => {
@@ -193,8 +217,10 @@ test("thread mode: start a thread, approve a request, workspace follows the wind
   await expect(page.locator("[data-timeline]")).toContainText("Count the TODOs in api-server");
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
   await page.locator("[data-thread-row=t-auth]").click();
-  await page.locator("[data-option=accept]").click();
-  await expect(page.getByText("Run the e2e suite?")).toHaveCount(0);
+  await expect(page.getByLabel("Message", { exact: true })).toHaveAttribute("placeholder", "Send a message to decline and redirect the agent");
+  await drawer(page).getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await received(page, "resolve_request")).toEqual([expect.objectContaining({ requestId: "req-e2e", outcome: "accept" })]);
   for (const height of [760, 1100]) {
     await page.setViewportSize({ width: 1440, height });
     const bg = await page.locator("[data-workspace-bg]").boundingBox();
@@ -202,31 +228,63 @@ test("thread mode: start a thread, approve a request, workspace follows the wind
   }
 });
 
-test("thread view: structured question answers", async ({ page }) => {
+test("thread view: questions page one at a time in the dock (n/N, Next question, Previous, Submit answers)", async ({ page }) => {
   await open(page, "1NEM-1");
   await page.locator("[data-thread-row=t-csv]").click();
-  await expect(page.locator("[data-option=answered]")).toHaveAttribute("aria-disabled", "true");
-  await page.locator("[data-question=columns]").getByRole("button", { name: "Date", exact: true }).click();
-  await page.locator("[data-question=columns]").getByRole("button", { name: "Amount", exact: true }).click();
-  await expect(page.locator("[data-option=answered]")).toHaveAttribute("aria-disabled", "true");
-  await page.locator("[data-question=format]").getByRole("button", { name: "Comma", exact: true }).click();
-  await page.locator("[data-option=answered]").click();
-  await expect(page.getByText("Which columns go into the export?")).toHaveCount(0);
+  await expect(drawer(page)).toContainText("1/3");
+  await expect(drawer(page)).toContainText("Which columns go into the export?");
+  await expect(primary(page, "Next question")).toBeDisabled();
+  // Multi-select: no auto-advance, Next moves on.
+  await choice(page, "Date").click();
+  await choice(page, "Amount").click();
+  await primary(page, "Next question").click();
+  await expect(drawer(page)).toContainText("2/3");
+  // Single-select: choosing advances after v1's 200 ms.
+  await choice(page, "Comma").click();
+  await expect(drawer(page)).toContainText("3/3");
+  await primary(page, "Previous").click();
+  await expect(drawer(page)).toContainText("2/3");
+  await page.keyboard.press("Escape");
+  await primary(page, "Next question").click();
+  await expect(drawer(page)).toContainText("3/3");
+  await choice(page, "report.csv").click();
+  await primary(page, "Submit answers").click();
+  await expect(drawer(page)).toHaveCount(0);
+  const answers = await page.evaluate(() => (window as unknown as { __goat2FakeAnswers?: unknown }).__goat2FakeAnswers);
+  expect(answers).toEqual({ columns: ["Date", "Amount"], format: "Comma", name: "report.csv" });
 });
 
-test("question answers survive resolution exactly (single-select vs custom text)", async ({ page }) => {
+test("question answers survive resolution exactly (choice-only input, typed text overrides the option)", async ({ page }) => {
   await open(page, "1NEM-1");
   await page.locator("[data-thread-row=t-csv]").click();
-  await page.locator("[data-question=columns]").getByRole("button", { name: "Customer", exact: true }).click();
-  await expect(page.getByLabel("Answer: Format")).toHaveCount(0);
-  await page.locator("[data-question=format]").getByRole("button", { name: "Semicolon", exact: true }).click();
-  await page.locator("[data-question=name]").getByRole("button", { name: "report.csv", exact: true }).click();
-  await page.getByLabel("Answer: File name").fill("  report q4.csv");
-  await expect(page.locator("[data-question=name]").getByRole("button", { name: "report.csv", exact: true })).toHaveAttribute("aria-pressed", "false");
-  await page.locator("[data-option=answered]").click();
-  await expect(page.getByText("Which columns go into the export?")).toHaveCount(0);
+  const box = page.getByLabel("Message", { exact: true });
+  await choice(page, "Customer").click();
+  await primary(page, "Next question").click();
+  // The delimiter question is choice-only: the composer input is disabled.
+  await expect(box).toBeDisabled();
+  await expect(box).toHaveAttribute("placeholder", "Choose an option above");
+  await choice(page, "Semicolon").click();
+  await expect(drawer(page)).toContainText("3/3");
+  await choice(page, "report.csv").click();
+  // The composer input is the active question's free-text answer; typing clears the chosen option (v1).
+  await box.fill("  report q4.csv");
+  await expect(choice(page, "report.csv")).toHaveAttribute("aria-pressed", "false");
+  await primary(page, "Submit answers").click();
+  await expect(drawer(page)).toHaveCount(0);
+  await expect(box).toHaveValue("");
   const answers = await page.evaluate(() => (window as unknown as { __goat2FakeAnswers?: unknown }).__goat2FakeAnswers);
   expect(answers).toEqual({ columns: ["Customer"], format: "Semicolon", name: "  report q4.csv" });
+});
+
+test("typing while an approval is open declines it and sends the text to the agent", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.locator("[data-thread-row=t-auth]").click();
+  const box = page.getByLabel("Message", { exact: true });
+  await box.fill("Skip the e2e suite, run the unit tests");
+  await box.press("Enter");
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await received(page, "resolve_request")).toEqual([expect.objectContaining({ requestId: "req-e2e", outcome: "decline" })]);
+  await expect.poll(async () => (await received(page, "send_input")).map((f) => f.text)).toEqual(["Skip the e2e suite, run the unit tests"]);
 });
 
 test("thread mode guards: one thread per submit, send while running, one answer at a time", async ({ page }) => {
@@ -246,9 +304,10 @@ test("thread mode guards: one thread per submit, send while running, one answer 
   await page.locator("[data-send]").click();
   await expect(page.getByText("queue this")).toBeVisible();
   await page.locator("[data-thread-row=t-auth]").click();
-  await page.locator("[data-option=accept]").dblclick();
+  await drawer(page).getByRole("button", { name: "Approve", exact: true }).dblclick();
   await expect(page.getByRole("alert")).toHaveCount(0);
-  await expect(page.getByText("Run the e2e suite?")).toHaveCount(0);
+  await expect(drawer(page)).toHaveCount(0);
+  expect(await received(page, "resolve_request")).toHaveLength(1);
 });
 
 test("a slow host still gets one start_thread and one resolve_request per action", async ({ page }) => {
@@ -265,10 +324,11 @@ test("a slow host still gets one start_thread and one resolve_request per action
   await expect(page.locator("[data-timeline]")).toContainText("Slow host thread", { timeout: 10000 });
   expect(await count("start_thread")).toBe(1);
   await page.locator("[data-thread-row=t-auth]").click();
-  await expect(page.locator("[data-option=accept]")).toBeVisible({ timeout: 10000 });
-  await page.locator("[data-option=accept]").click();
-  await page.locator("[data-option=decline]").click({ force: true });
-  await page.locator("[data-option=accept]").click({ force: true });
-  await expect(page.getByText("Run the e2e suite?")).toHaveCount(0, { timeout: 10000 });
+  const approve = drawer(page).getByRole("button", { name: "Approve", exact: true });
+  await expect(approve).toBeVisible({ timeout: 10000 });
+  await approve.click();
+  await drawer(page).getByRole("button", { name: "Decline", exact: true }).click({ force: true });
+  await approve.click({ force: true });
+  await expect(drawer(page)).toHaveCount(0, { timeout: 10000 });
   expect(await count("resolve_request")).toBe(1);
 });

@@ -332,10 +332,11 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
     else if (e.kind === "child") {
       const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
       items.push(<P.ChildRow key={e.key} text={`${e.task}${worked}`} root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })} />);
+    } else if (e.kind === "ask") {
+      // One quiet line per ask (structure/70): answering happens in the dock, the transcript keeps the record.
+      items.push(<P.AskedLine key={e.key} text={"Asked: " + e.summary} state={"· " + (e.answer ?? "waiting")} />);
     }
   }
-  // The transcript keeps one quiet line per open ask; answering happens in the dock.
-  for (const r of thread.openRequests) items.push(<P.AskedLine key={r.requestId} text={"Asked: " + (r.summary.split("\n")[0] ?? "")} state="· waiting" />);
   for (const o of outbox) {
     const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
     items.push(

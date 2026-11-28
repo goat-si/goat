@@ -2,7 +2,7 @@
 // No I/O here: HostClient feeds frames in and sends whatever `apply` asks for (resync_item).
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, HostFrame, LogLine, QueuedInput, RequestOpened, ThreadCard,
-  ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot,
+  ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, LineOf,
 } from "./wire.ts";
 
 export interface ThreadView {
@@ -166,7 +166,32 @@ export interface TranscriptBot { kind: "bot"; key: string; text: string; at: str
 export interface WorkStep { key: string; verb: string; detail: string; extra?: string; status: TurnItem["status"] }
 export interface TranscriptWork { kind: "work"; key: string; runId: string; startedAt: string; finishedAt: string | null; outcome: string | null; steps: WorkStep[] }
 export interface TranscriptChild { kind: "child"; key: string; childThreadId: string; task: string; at: string; reported: { status: string; summary: string; at: string } | null }
-export type TranscriptEntry = TranscriptUser | TranscriptBot | TranscriptWork | TranscriptChild;
+/** One quiet line per ask (structure/70): "waiting" until request.resolved, then the answer. */
+export interface TranscriptAsk { kind: "ask"; key: string; requestId: string; summary: string; at: string; answer: string | null }
+export type TranscriptEntry = TranscriptUser | TranscriptBot | TranscriptWork | TranscriptChild | TranscriptAsk;
+
+/** The transcript's record of an answer: the chosen option or text, or what the person did with an approval. */
+export function askAnswer(opened: RequestOpened | undefined, resolved: LineOf<"request.resolved">): string {
+  switch (resolved.outcome) {
+    case "accept": return "Approved";
+    case "acceptForSession": return "Approved for this session";
+    case "acceptAlways": return "Always allowed";
+    case "decline": return "Declined";
+    case "cancel": return "Dismissed";
+    case "resend": return "Resent";
+    case "dropped": return "Dropped";
+    case "decided": {
+      const label = opened?.options?.find((o) => o.id === resolved.optionId)?.label ?? resolved.optionId;
+      return label ? `Answered: ${label}` : "Answered";
+    }
+    case "answered": {
+      const values = Object.values(resolved.answers ?? {}).flatMap((v) => (Array.isArray(v) ? v : [v]))
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0).map((v) => v.trim());
+      const text = values.length > 0 ? values.join(", ") : (resolved.text?.trim() ?? "");
+      return text ? `Answered: ${text}` : "Answered";
+    }
+  }
+}
 
 export interface DerivedThread {
   entries: TranscriptEntry[];
@@ -212,6 +237,13 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   };
   if (!view) return out;
   const requests = new Map<string, RequestOpened>();
+  const asks = new Map<string, TranscriptAsk>();
+  const ask = (r: RequestOpened, at: string) => {
+    if (asks.has(r.requestId)) return;
+    const a: TranscriptAsk = { kind: "ask", key: `ask-${r.requestId}`, requestId: r.requestId, summary: r.summary.split("\n")[0] ?? "", at, answer: null };
+    asks.set(r.requestId, a);
+    out.entries.push(a);
+  };
   // Queue state: start from the checkpoint fold, then fold later lines.
   let queue: QueuedInput[] = [];
   const delivered = new Set<string>();
@@ -231,7 +263,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, clientRequestId: "", source: q.source.kind });
       }
       for (const q of line.fold.steeredInputs ?? []) delivered.add(q.inputId);
-      for (const r of line.fold.openRequests) requests.set(r.requestId, r);
+      for (const r of line.fold.openRequests) { requests.set(r.requestId, r); ask(r, line.at); }
       out.activeRunId = line.fold.activeRunId;
       continue;
     }
@@ -293,10 +325,14 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       }
       case "request.opened":
         requests.set(line.requestId, line);
+        ask(line, line.at);
         break;
-      case "request.resolved":
+      case "request.resolved": {
+        const a = asks.get(line.requestId);
+        if (a) a.answer = askAnswer(requests.get(line.requestId), line);
         requests.delete(line.requestId);
         break;
+      }
       case "child.started": {
         const c: TranscriptChild = { kind: "child", key: `child-${line.childThreadId}`, childThreadId: line.childThreadId, task: line.task, at: line.at, reported: null };
         children.set(line.childThreadId, c);

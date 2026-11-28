@@ -600,7 +600,7 @@ export function AskedLine({ text, state }: { text: ReactNode; state: ReactNode }
 export function Composer({ drawer, input, plus, picker, send }: { drawer: ReactNode; input: ReactNode; plus: El; picker: ReactNode; send: ReactNode }) {
   return (
     <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '8px', maxWidth: '700px', paddingBottom: '18px', paddingInline: '24px', paddingTop: '12px', width: '100%' }}>
-      <div style={{ backgroundColor: '#FFFFFF', borderRadius: '20px', boxShadow: '#00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', overflow: 'clip', width: '100%' }}>
+      <div style={{ backgroundColor: '#FFFFFF', borderRadius: '20px', boxShadow: '#00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', width: '100%' }}>
         {drawer}
         {drawer ? <ComposerDockLine /> : null}
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '8px', minHeight: '48px', padding: '4px', width: '100%' }}>

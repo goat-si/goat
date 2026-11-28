@@ -80,10 +80,16 @@ def find_rel(node, rel, name):
     except IndexError:
         sys.exit(f"paper-parts: relative path {rel!r} missing in part {name}")
 
-def render(lines, node, *, texts=None, slots=None, drop=(), attrs=None, before=None, after=None, extra_props=None):
-    """Return the part's JSX with substitutions. Paths are relative to node ("" = node itself)."""
-    texts = texts or {}; slots = slots or {}; attrs = attrs or {}; before = before or {}; after = after or {}
+def render(lines, node, *, texts=None, slots=None, drop=(), attrs=None, before=None, after=None, extra_props=None, unstyle=None):
+    """Return the part's JSX with substitutions. Paths are relative to node ("" = node itself).
+    unstyle: {path: [style text]} removes board style entries the app cannot keep (each must be present)."""
+    texts = texts or {}; slots = slots or {}; attrs = attrs or {}; before = before or {}; after = after or {}; unstyle = unstyle or {}
     content = {i: lines[i] for i in range(node.start, node.end + 1)}
+    for rel, entries in unstyle.items():
+        n = find(node, rel)
+        for e in entries:
+            if e not in content[n.start]: raise IndexError(f"unstyle {e!r} not on {rel!r}")
+            content[n.start] = content[n.start].replace(e, "", 1)
     for rel, a in attrs.items():
         n = find(node, rel)
         content[n.start] = re.sub(r"<(\w+)(\s|>|/)", lambda m: f"<{m.group(1)} {a}{m.group(2)}", content[n.start], count=1)
@@ -230,7 +236,10 @@ P("ChildRow", B, CHAT + ".0.2", "worked for", "text: ReactNode; root: object", t
 P("AskedLine", B, CHAT + ".0.3", "Asked: Merge PR", "text: ReactNode; state: ReactNode",
   texts={"Asked: Merge PR #7712 into main?": "{text}", "· waiting": "{state}"})
 P("Composer", B, CHAT + ".1", "Type your own answer", "drawer: ReactNode; input: ReactNode; plus: object; picker: ReactNode; send: ReactNode",
-  slots={"0.0": "{drawer}", "0.1": "{drawer ? <ComposerDockLine /> : null}", "0.2.0.0": "{input}", "0.2.2": "{picker}", "0.2.3": "{send}"}, attrs={"0.2.1": "{...plus}"})
+  slots={"0.0": "{drawer}", "0.1": "{drawer ? <ComposerDockLine /> : null}", "0.2.0.0": "{input}", "0.2.2": "{picker}", "0.2.3": "{send}"}, attrs={"0.2.1": "{...plus}"},
+  # The board clips the frame to round the dock drawer; nothing in the drawer reaches the corners, and the clip would
+  # cut off the model picker, which opens above the chip inside this frame.
+  unstyle={"0": ["overflow: 'clip', "]})
 P("ComposerDockLine", B, CHAT + ".1.0.1", "#ECECEC")
 P("ModelChip", B, CHAT + ".1.0.2.2", "gpt-6.1-sol", "glyph: ReactNode; model: ReactNode; button: object",
   slots={"0": "{glyph}"}, texts={"gpt-6.1-sol": "{model}"}, attrs={"": "{...button}"})
