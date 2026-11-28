@@ -111,6 +111,11 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
                 started("r1", &["i1"]),
                 accepted("r1"),
                 delivered("i1", "r1", DeliveredAs::Turn, DeliveryOutcome::Accepted),
+                LogEvent::InputSteering(InputSteering {
+                    input_id: InputId::new("i2"),
+                    run_id: RunId::new("r1"),
+                }),
+                delivered("i2", "r1", DeliveredAs::Steer, DeliveryOutcome::Accepted),
                 request("q1", Some("r1"), RequestKind::Approval),
                 resolved("q1", RequestOutcome::Accept),
                 child_started("c"),

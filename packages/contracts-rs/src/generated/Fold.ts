@@ -25,6 +25,18 @@ import type { ThreadId } from "./ThreadId.ts";
  * and attachments (v1 re-dispatches through the normal queue). A declined steer still queued is
  * unchanged. `steeredInputs` is cleared at the next `run.started`, so a cancel that arrives as
  * the turn ends still requeues.
+ *
+ * Steer send boundary: `input.steering` (the input must be queued and `runId` the active run)
+ * moves the input from `queuedInputs` to `pendingSteers`. For an input in `pendingSteers`,
+ * `input.delivered {as: steer}` settles it: `accepted` moves it to `steeredInputs`, `declined`
+ * puts it back at the FRONT of `queuedInputs` with its original mode, `refused` drops it,
+ * `unknown` holds it behind `resend:<runId>`. `run.finished` (any outcome, including the
+ * store's restart settlement) moves every pending steer into the run's `resend:<runId>` hold,
+ * opening that request if needed: a host that dies between `input.steering` and the engine's
+ * answer ends in resend-or-drop, never in an automatic second delivery. While a steer is pending
+ * the card status follows the usual precedence (`running` unless a request is open); the input
+ * is in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as
+ * sending.
  */
 export type Fold = {
 /**
@@ -55,6 +67,11 @@ heldInputs: Array<HeldInputs>,
  * when empty; checkpoints written before this field read as empty.
  */
 steeredInputs?: Array<QueuedInput>,
+/**
+ * Steers between their `input.steering` and the engine's answer (see the send-boundary rules
+ * above). Omitted when empty; checkpoints written before this field read as empty.
+ */
+pendingSteers?: Array<QueuedInput>,
 /**
  * Requests still open (including `resend`), so the inbox renders without earlier lines.
  */

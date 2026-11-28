@@ -86,6 +86,76 @@ export const card_file__example = {
   "v": 1
 } satisfies CardFile;
 
+export const card_file__pending_steers = {
+  "card": {
+    "appliedSeq": 1,
+    "archivedAt": null,
+    "botId": null,
+    "cardSeq": 1,
+    "children": {
+      "running": 1,
+      "total": 1
+    },
+    "engine": {
+      "cwd": "example",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "example"
+      },
+      "providerInstanceId": "codex",
+      "runtimeMode": "auto"
+    },
+    "engineRef": null,
+    "epoch": "example",
+    "followUpMode": "steer",
+    "id": "example",
+    "kind": "bot",
+    "latestAnswerExcerpt": "example",
+    "needsYou": null,
+    "parent": null,
+    "projectId": null,
+    "status": "idle",
+    "title": "example",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "fold": {
+    "activeRunId": null,
+    "activeRunInputIds": [],
+    "activeRunReachedEngine": true,
+    "counters": {
+      "inputs": 1,
+      "items": 1,
+      "runs": 1
+    },
+    "heldInputs": [],
+    "lastRunOutcome": null,
+    "openRequests": [],
+    "pendingSteers": [
+      {
+        "inputId": "pending",
+        "mode": "steer",
+        "source": {
+          "kind": "user"
+        },
+        "text": "also check the tests"
+      }
+    ],
+    "queuedInputs": [],
+    "runningChildIds": [],
+    "steeredInputs": [
+      {
+        "inputId": "input-steer-1",
+        "mode": "steer",
+        "source": {
+          "kind": "user"
+        },
+        "text": "also check the tests"
+      }
+    ]
+  },
+  "v": 1
+} satisfies CardFile;
+
 export const card_file__steered_inputs = {
   "card": {
     "appliedSeq": 1,
@@ -1215,6 +1285,12 @@ export const log_event__input_delivered = {
   "type": "input.delivered"
 } satisfies LogEvent;
 
+export const log_event__input_steering = {
+  "inputId": "example",
+  "runId": "example",
+  "type": "input.steering"
+} satisfies LogEvent;
+
 export const log_event__item_approval_request = {
   "engineLocator": null,
   "item": {
@@ -1999,6 +2075,15 @@ export const log_line__input_delivered = {
   "runId": "example",
   "seq": 1,
   "type": "input.delivered",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__input_steering = {
+  "at": "2026-11-28T10:00:00Z",
+  "inputId": "example",
+  "runId": "example",
+  "seq": 1,
+  "type": "input.steering",
   "v": 1
 } satisfies LogLine;
 

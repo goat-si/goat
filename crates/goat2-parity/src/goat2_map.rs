@@ -119,6 +119,7 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
         | LogEvent::RequestOpened(_)
         | LogEvent::RequestResolved(_)
         | LogEvent::UserNotified(_)
+        | LogEvent::InputSteering(_)
         | LogEvent::Checkpoint(_) => {}
     }
     Ok(out)
