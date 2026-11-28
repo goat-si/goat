@@ -1,0 +1,574 @@
+//! The engine seam shared by the host and every engine driver.
+//!
+//! `goat2-host` drives engines only through [EngineFactory] and [EngineSession]; drivers
+//! (`goat2-engine-codex` in Part 1, Claude and ACP in Part 2) implement them. Trait and types
+//! only, so drivers never depend on the host (`structure/40_deps.md`). Owner: lane E.
+//!
+//! Driver results follow `structure/30_wire.md`: a steer or turn start answers
+//! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
+
+use async_trait::async_trait;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use goat2_contracts::{
+    ChatAttachment, EngineConfig, EngineItemLocator, EngineRef, InputId, ItemId,
+    ProviderAuthMethod, ProviderAuthState, ProviderCapabilities, ProviderInstallState,
+    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, ThreadId, TurnItem,
+    TurnItemStatus,
+};
+use tokio::sync::mpsc;
+
+/// Where the engine reaches the GOAT MCP server for this thread and process generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpEndpoint {
+    /// `http://127.0.0.1:<port>/mcp`
+    pub url: String,
+    /// Bearer token bound to (thread, process generation, host generation).
+    pub bearer_token: String,
+}
+
+/// Everything a driver needs to start or resume one thread's engine process.
+#[derive(Debug, Clone)]
+pub struct SessionSpec {
+    pub thread_id: ThreadId,
+    pub engine: EngineConfig,
+    /// Last seen engine session pointer; resume it when present.
+    pub resume: Option<EngineRef>,
+    pub mcp: McpEndpoint,
+    /// Host generation (bumped on every host start).
+    pub host_generation: u64,
+    /// Process generation for this thread (bumped on every engine start or resume).
+    pub process_generation: u64,
+    /// Text GOAT adds to the engine's own instructions (bot brief, GOAT rules). None = nothing.
+    pub instructions: Option<Instructions>,
+    /// The provider instance this session runs as: its launch settings and its private home.
+    /// None = the driver's defaults (its CLI on PATH, the shared home).
+    pub instance: Option<ProviderTarget>,
+}
+
+impl SessionSpec {
+    /// How to launch the engine binary. None = the driver's default (its CLI on PATH).
+    pub fn launch(&self) -> Option<&LaunchSpec> {
+        self.instance.as_ref()?.launch.as_ref()
+    }
+}
+
+/// Instructions GOAT injects. Each driver maps them to its engine's mechanism (Claude
+/// `--append-system-prompt`, ACP `session/new` `systemPrompt {mode: append}`, Codex
+/// developer instructions).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Instructions {
+    /// Appended to the engine's system prompt.
+    pub append_system_prompt: Option<String>,
+    /// Put before the first user message of a new session, for engines without a system slot.
+    pub first_message_preamble: Option<String>,
+}
+
+/// Executable, arguments and environment for one engine process (v1 provider settings
+/// `binaryPath`, `launchArgs`, instance env; ACP registry commands per runtime mode).
+/// `Debug` prints environment keys only: an instance env can hold API keys.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct LaunchSpec {
+    /// None = the driver's default binary name, looked up on PATH.
+    pub binary: Option<PathBuf>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for LaunchSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env: BTreeMap<&str, &str> = self
+            .env
+            .keys()
+            .map(|k| (k.as_str(), "<redacted>"))
+            .collect();
+        f.debug_struct("LaunchSpec")
+            .field("binary", &self.binary)
+            .field("args", &self.args)
+            .field("env", &env)
+            .finish()
+    }
+}
+
+/// One input handed to the engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineInput {
+    pub input_id: InputId,
+    pub text: String,
+    pub attachments: Vec<ChatAttachment>,
+}
+
+/// Per-turn engine settings, read from the card when the run starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnSettings {
+    /// v1 `ModelSelection` (instance, model, options).
+    pub model_selection: goat2_contracts::ModelSelection,
+    pub runtime_mode: goat2_contracts::RuntimeMode,
+}
+
+/// Answer to a turn start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnStartResult {
+    /// The engine accepted the turn (Codex `turn/start` response).
+    Accepted { turn_id: String },
+    /// Refused before anything ran, such as a start onto a native turn GOAT never owned
+    /// (v1 `CodexTurnStartGuard.ts:113-172`). Fails closed: nothing is re-sent.
+    RefusedUnowned { reason: String },
+    /// Refused before anything ran for another stated reason.
+    Declined { reason: String },
+    /// No answer; the turn may or may not have reached the engine.
+    Unknown { reason: String },
+}
+
+/// Answer to a steer into the running turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SteerResult {
+    Accepted,
+    /// The engine declined after admission; the host re-queues the input as a followup with
+    /// the same inputId (v1 `EffectWorker.ts:310-360`).
+    Declined {
+        reason: String,
+    },
+    /// The running turn is not one GOAT owns; fails closed.
+    RefusedUnowned {
+        reason: String,
+    },
+    Unknown {
+        reason: String,
+    },
+}
+
+/// How an accepted steer settled (v1 `steer.updated` status `completed | cancelled`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SteerStatus {
+    /// The engine read the steer into the turn.
+    Completed,
+    /// Accepted earlier but never ran: cancelled, discarded or refused by the engine, or left
+    /// unread when the turn ended.
+    Cancelled { reason: String },
+}
+
+/// How a turn ended, as the engine reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Done,
+    Failed { reason: String },
+    Interrupted,
+}
+
+/// Decision for an engine request (approval or question).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestAnswer {
+    pub outcome: goat2_contracts::RequestOutcome,
+    pub text: Option<String>,
+    pub answers: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// Events from a running engine process, in order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineEvent {
+    /// Assistant text shorthand for ContentDelta with AssistantText. Never stored.
+    TextDelta {
+        turn_id: String,
+        item_id: ItemId,
+        text: String,
+    },
+    /// Streaming text for an unfinished item of the given kind. Never stored.
+    /// Reasoning deltas use the reasoning item id, followed by ItemCompleted with that id.
+    ContentDelta {
+        turn_id: String,
+        item_id: ItemId,
+        stream_kind: goat2_contracts::ContentStreamKind,
+        text: String,
+    },
+    /// A finished item.
+    ItemCompleted {
+        turn_id: String,
+        item: Box<TurnItem>,
+        locator: Option<EngineItemLocator>,
+    },
+    /// The engine needs a person (approval, question, sign-in). `key` is the driver's own
+    /// handle used to answer it. It belongs to the running turn named by `turn_id`: the host
+    /// declines (`answer_request(key, Decline)`) one that names another turn or arrives while
+    /// no turn runs. Work outside a turn uses [EngineEvent::SessionRequestOpened].
+    RequestOpened {
+        turn_id: String,
+        key: String,
+        item_id: Option<ItemId>,
+        kind: RequestKind,
+        summary: String,
+        /// The waiting TurnItem v1 emits for this request (`approval_request` with requestKind,
+        /// prompt, reason, options; `user_input_request` with questions), so the UI can render
+        /// the choices (v1 `CodexAdapterV2.ts:3576-3777`). The host records it in the timeline.
+        item: Option<Box<TurnItem>>,
+    },
+    /// The engine resolved or withdrew a request by itself.
+    RequestClosed { key: String },
+    /// A request the engine raised outside any GOAT-started turn: a background subagent's
+    /// approval (Muse, v1 `provider-muse adapter.ts:1053-1069`, `subagentOrigin`) or an extension
+    /// dialog (Pi, v1 `provider-pi adapter.ts:1693-1700` session-scoped `extension_ui_request`, handled at `:1991-1993`). It is explicit, so a late in-turn
+    /// `RequestOpened` with a stale `turn_id` never becomes one by accident.
+    ///
+    /// The host files it on the thread with no run (`run_id` None). It counts in
+    /// `card.openAsks` and reaches the inbox like any open request, so the person sees it. It
+    /// lives until the person answers it (`answer_request(key, ..)`), the engine closes it
+    /// (`RequestClosed`), or the session ends. Keys follow the sign-in rules: one request per
+    /// key, each key answered at most once per session. Sent by Muse and Pi; OpenCode only for
+    /// its background turns; never by Codex, Claude or Cursor.
+    /// The host files the waiting `item` inline in `request.opened.item` (there is no run for
+    /// an `item.completed`); a card past the store's line limit is left out and the summary
+    /// alone is filed. An open runless request keeps its session from the idle stop. A key the
+    /// host has settled is ignored when repeated; a request the host could not record is
+    /// declined at once.
+    SessionRequestOpened {
+        key: String,
+        item_id: Option<ItemId>,
+        kind: RequestKind,
+        summary: String,
+        item: Option<Box<TurnItem>>,
+    },
+    /// The engine finished background work and holds a turn of its own that it wants to run
+    /// (v1 wake offers: `provider-muse adapter.ts:1308-1334`, `wakeOffers.ts:9-35`,
+    /// `provider-core ProviderContinuationRequests.ts:15-59`). The host records it like a child
+    /// wake: `input.accepted { from: system, text, clientRequestId: "continuation:<key>" }`,
+    /// shown in the timeline as a quiet system line, not as a person's message. It runs through
+    /// the normal queue when the thread is free, started with [EngineSession::start_continuation].
+    /// A later `ContinuationRequested` for the thread replaces a pending one (the earlier input
+    /// is cancelled while still queued). That is GOAT 2's rule: v1's queue keeps distinct offers
+    /// and replaces only one with the same key. Sent by Muse and Pi; OpenCode
+    /// only for its background turns. A continuation still queued when its session ends (or the
+    /// host restarts) is dropped, never sent as a fresh prompt.
+    ContinuationRequested { key: String, text: String },
+    /// The engine withdrew a pending continuation it no longer holds: the host cancels its input
+    /// while still queued; once its run has started this is ignored. A GOAT 2 event: v1 Muse
+    /// drops a held wake when it is consumed, fails or its session closes, and v1 OpenCode keeps
+    /// a wake it already offered (`backgroundTurns.ts:215-221`); here a driver says so explicitly.
+    ContinuationWithdrawn { key: String },
+    /// The engine needs the person to sign in (Antigravity authorization URL, ACP authenticate,
+    /// Claude "not logged in"). The host records it as `request.opened` kind `signin` on the run
+    /// named by `turn_id` when there is one.
+    AuthRequired {
+        /// Engine handle answered through `answer_request` with Accept or Decline when the
+        /// person resolves sign-in (v1 ACP URL elicitation: provider-acp/src/server/adapter.ts:5329-5362).
+        /// Unique per engine request within a session: the host answers each key at most once,
+        /// gives a key at most one sign-in request, and ignores later events naming a key it
+        /// already answered.
+        key: Option<String>,
+        turn_id: Option<String>,
+        url: Option<String>,
+        message: String,
+    },
+    /// Cumulative and last-turn usage reported by the engine. Cost is present only when
+    /// reported by the engine; the host never estimates it.
+    TokenUsage {
+        turn_id: Option<String>,
+        usage: goat2_contracts::ThreadTokenUsageSnapshot,
+    },
+    /// Progress of an engine-native subagent (Claude `task_*`, ACP `subagent_update`). Not stored;
+    /// the finished subagent arrives as `ItemCompleted` with `TurnItemBody::Subagent`.
+    SubagentUpdate {
+        turn_id: Option<String>,
+        subagent_id: String,
+        /// v1 subagent status values.
+        status: TurnItemStatus,
+        title: Option<String>,
+        progress: Option<String>,
+    },
+    /// A steer the driver already answered `Accepted` settled later (v1 provider event
+    /// `steer.updated`, `ProviderAdapter.ts:149-157`; Claude `command_lifecycle`, Pi). An
+    /// accepted steer is v1 `pending` until the engine reads it. Not stored as such; the host
+    /// decides what a cancelled steer means for its inputs.
+    ///
+    /// Contract: a driver whose engine can hold an accepted steer unread (Claude, Pi, OpenCode)
+    /// reports `SteerUpdated` for each such steer, `Cancelled` for any left unread, before that
+    /// turn's `TurnFinished`. The host reads events in order, so a cancel lands while its run is
+    /// still active; one after `TurnFinished` is ignored. An accepted steer with no
+    /// `SteerUpdated` is treated as `Completed`. That is the host's v1-compatible policy, not
+    /// proof the engine read it: v1 never emits `steer.updated` for Codex, and the Codex driver
+    /// sends none, although Codex queues an accepted steer and can discard queued input. Known
+    /// limitation: such an input is not requeued.
+    SteerUpdated {
+        turn_id: String,
+        input_ids: Vec<InputId>,
+        status: SteerStatus,
+    },
+    TurnFinished {
+        turn_id: String,
+        outcome: TurnOutcome,
+    },
+    /// The process ended. Nothing more follows.
+    Exited { reason: String },
+}
+
+/// Engine error outside turn results (start, resume, transport).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EngineError {
+    #[error("engine unavailable: {0}")]
+    Unavailable(String),
+    #[error("engine start failed: {0}")]
+    StartFailed(String),
+    #[error("engine transport failed: {0}")]
+    Transport(String),
+    /// The driver does not support this operation (see its capabilities).
+    #[error("not supported by this engine: {0}")]
+    Unsupported(String),
+}
+
+/// A started engine process for one thread.
+pub struct EngineHandle {
+    pub session: Box<dyn EngineSession>,
+    pub events: mpsc::UnboundedReceiver<EngineEvent>,
+    /// The engine's session pointer (Codex threadId), written to the card as `engineRef`.
+    pub engine_ref: EngineRef,
+}
+
+impl std::fmt::Debug for EngineHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineHandle")
+            .field("engine_ref", &self.engine_ref)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Starts engine processes. One process per thread.
+#[async_trait]
+pub trait EngineFactory: Send + Sync + 'static {
+    async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// v1 capability flags for this driver kind; the host chooses steer vs interrupt-restart and
+    /// whether to call [EngineSession::set_config] from them.
+    fn capabilities(&self) -> ProviderCapabilities;
+    /// Install, version, sign-in state and models, without starting a session. The host probes
+    /// every registered provider through this, without knowing the driver crate.
+    async fn probe(&self) -> Result<ProviderProbeResult, EngineError> {
+        Err(EngineError::Unsupported("probe".into()))
+    }
+    /// [Self::probe] for one provider instance (its launch settings and home: a second
+    /// account's sign-in state differs from the first). The host probes every instance through
+    /// this, the default one included. Default: [Self::probe].
+    async fn probe_instance(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        let _ = target;
+        self.probe().await
+    }
+
+    // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
+    // driver owns the provider-specific steps; the host routes commands, shows the latest state
+    // on the provider entry and re-probes after a success. Stream rule for every flow: the
+    // returned value is the state at start; every later phase change goes on `updates`; the
+    // driver drops the sender after a terminal phase (succeeded, failed, cancelled). The host
+    // never invents phases and drops a flow on restart (v1 marks it failed). An
+    // `authorizationUrl` stays in host memory and on the providers frame, never in a log.
+
+    /// v1 provider setup flags: whether GOAT can sign in to or install this provider.
+    fn setup(&self) -> ProviderSetup {
+        ProviderSetup {
+            can_authenticate: false,
+            can_install: false,
+            documentation_url: None,
+        }
+    }
+    /// The sign-in methods the provider offers for this instance.
+    async fn auth_methods(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<Vec<ProviderAuthMethod>, EngineError> {
+        let _ = target;
+        Err(EngineError::Unsupported("auth_methods".into()))
+    }
+    /// Start a sign-in. Every state returned or sent carries `target.instance_id`. Each start
+    /// returns a new `flow_id`: the host tells flows apart by it (an older flow's late update
+    /// never touches the new one), and `auth_respond` answers must carry the same id.
+    async fn auth_start(
+        &self,
+        target: &ProviderTarget,
+        method_id: Option<String>,
+        updates: mpsc::UnboundedSender<ProviderAuthState>,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let _ = (target, method_id, updates);
+        Err(EngineError::Unsupported("auth_start".into()))
+    }
+    /// Answer what a running sign-in flow waits for (v1 `provider.auth.respond`): the
+    /// `ProviderAuthInteraction` with id `interaction_id` on flow `flow_id`, e.g. an API key
+    /// for `Credentials`. Stream rule as for [Self::auth_start]: the returned value is the state
+    /// after the answer; later phases go on the flow's `updates` from its start. A kind the
+    /// driver does not use is refused with `Unsupported`.
+    ///
+    /// Credential values and terminal data are secrets: the host passes them straight through
+    /// and drops them; a driver never logs them, stores them outside the provider's own
+    /// credential store, or echoes them in a state, event or error.
+    async fn auth_respond(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+        interaction_id: &str,
+        response: goat2_contracts::ProviderAuthResponse,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let _ = (target, flow_id, interaction_id, response);
+        Err(EngineError::Unsupported("auth_respond".into()))
+    }
+    async fn auth_cancel(
+        &self,
+        target: &ProviderTarget,
+        flow_id: &str,
+    ) -> Result<ProviderAuthState, EngineError> {
+        let _ = (target, flow_id);
+        Err(EngineError::Unsupported("auth_cancel".into()))
+    }
+    async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
+        let _ = target;
+        Err(EngineError::Unsupported("auth_logout".into()))
+    }
+    /// Install or update the provider. Each start returns a new `operation_id`, which the host
+    /// uses to tell operations apart (per driver: `ProviderInstallState.driver` is this
+    /// factory's kind).
+    async fn install_start(
+        &self,
+        launch: Option<&LaunchSpec>,
+        updates: mpsc::UnboundedSender<ProviderInstallState>,
+    ) -> Result<ProviderInstallState, EngineError> {
+        let _ = (launch, updates);
+        Err(EngineError::Unsupported("install_start".into()))
+    }
+    async fn install_cancel(
+        &self,
+        operation_id: &str,
+    ) -> Result<ProviderInstallState, EngineError> {
+        let _ = operation_id;
+        Err(EngineError::Unsupported("install_cancel".into()))
+    }
+}
+
+/// One provider instance, as a session, probe or sign-in runs it: several instances can share
+/// one driver kind, each with its own binary, environment and home (v1 provider instances).
+///
+/// `home` is a private folder the host owns for this instance
+/// (`<dataDir>/provider-homes/<instanceId>`, mode 0700, created by the host before it hands the
+/// target over). The driver lays out its own files in it (Codex: v1's auth overlay shadow
+/// home, CodexHomeLayout.ts) and points its CLI there. None = the driver's shared home (the
+/// default instance, whose id is the driver kind). `shared_home` is the shared home a person
+/// set for the instance (v1 provider settings `homePath`); None = the driver's default (e.g.
+/// `~/.codex`).
+///
+/// Lifetime: turning an instance off or removing it never deletes its home; its credentials
+/// stay until the person signs out (`auth_logout`), as in v1. Home paths are never written to
+/// goat.jsonl, tracing or the providers frame: `Debug` prints whether they are set, not the
+/// paths, and the launch environment's keys only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProviderTarget {
+    pub instance_id: ProviderInstanceId,
+    pub launch: Option<LaunchSpec>,
+    pub home: Option<PathBuf>,
+    pub shared_home: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for ProviderTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let set = |p: &Option<PathBuf>| if p.is_some() { "<set>" } else { "<none>" };
+        f.debug_struct("ProviderTarget")
+            .field("instance_id", &self.instance_id)
+            .field("launch", &self.launch)
+            .field("home", &set(&self.home))
+            .field("shared_home", &set(&self.shared_home))
+            .finish()
+    }
+}
+
+/// Controls one engine process.
+///
+/// The host's thread actor awaits `start_turn`, `start_continuation`, `steer`, `interrupt` and
+/// `answer_request` one at a time and handles no engine event of that thread while one is
+/// pending. So none of them may wait on something only the host can provide (an answer to a
+/// request it raised, a later event being consumed): answer as soon as the engine accepted or
+/// refused, and report later outcomes as events (e.g. OpenCode accepts, sends once background
+/// work is idle, and reports a failed send as `TurnFinished` failed).
+#[async_trait]
+pub trait EngineSession: Send + Sync {
+    /// Start a turn. `settings` carries the thread's current model and runtime mode, so a
+    /// `change_thread` takes effect from the next run (Codex accepts both per turn).
+    async fn start_turn(
+        &self,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult;
+    async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult;
+    /// Run a continuation the engine offered ([EngineEvent::ContinuationRequested]): resume the
+    /// turn it holds under `key`, with `inputs` (the continuation's own input). A driver that
+    /// no longer holds `key` (a restart, a later offer replaced it, the workflow ended) answers
+    /// `Declined`; the host then drops that input and never sends its text as a fresh prompt.
+    /// The default declines, for engines that never offer continuations.
+    async fn start_continuation(
+        &self,
+        key: &str,
+        inputs: Vec<EngineInput>,
+        settings: &TurnSettings,
+    ) -> TurnStartResult {
+        let _ = (key, inputs, settings);
+        TurnStartResult::Declined {
+            reason: "continuation no longer available".into(),
+        }
+    }
+    async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError>;
+    async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError>;
+    /// Change model or runtime mode inside the running session (Claude `set_model` /
+    /// `set_permission_mode`, ACP `session/set_mode` / `set_model`). The host calls it only when
+    /// the capabilities allow a switch in session; otherwise settings apply from the next turn.
+    async fn set_config(&self, settings: &TurnSettings) -> Result<(), EngineError> {
+        let _ = settings;
+        Err(EngineError::Unsupported("set_config".into()))
+    }
+    /// Read one finished item back from the engine's own record (lazy details: tool output,
+    /// diffs). The host calls it through a live or resumed session, with the locator recorded on
+    /// `item.completed`.
+    async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
+        let _ = locator;
+        Err(EngineError::Unsupported("read_item".into()))
+    }
+    /// Resident memory of the engine's whole process group, when the driver can measure it
+    /// (lane B `ChildProcess::group_rss_bytes()`). Sampled by the host's memory policy.
+    fn group_rss_bytes(&self) -> Option<u64> {
+        None
+    }
+    /// The engine's process group id, recorded in `host.json` so the next start can kill it
+    /// if this host dies.
+    fn process_group_id(&self) -> Option<i32> {
+        None
+    }
+    /// Stop the process group (lane B `kill_group()`). Idempotent.
+    async fn shutdown(&self);
+}
+
+#[cfg(test)]
+mod launch_spec_tests {
+    use super::{LaunchSpec, ProviderTarget};
+
+    #[test]
+    fn debug_never_prints_environment_values() {
+        let spec = LaunchSpec {
+            binary: Some("/usr/local/bin/codex".into()),
+            args: vec!["--profile".into(), "work".into()],
+            env: [("OPENAI_API_KEY".to_owned(), "sk-SECRET-VALUE".to_owned())].into(),
+        };
+        let target = ProviderTarget {
+            instance_id: "codex".into(),
+            launch: Some(spec.clone()),
+            home: Some("/data/provider-homes/codex-2".into()),
+            shared_home: Some("/Users/someone/.codex-work".into()),
+        };
+        for printed in [
+            format!("{spec:?}"),
+            format!("{target:?}"),
+            format!("{target:#?}"),
+        ] {
+            assert!(!printed.contains("sk-SECRET-VALUE"), "{printed}");
+            assert!(printed.contains("OPENAI_API_KEY"), "{printed}");
+            assert!(printed.contains("/usr/local/bin/codex"), "{printed}");
+        }
+        for printed in [format!("{target:?}"), format!("{target:#?}")] {
+            assert!(!printed.contains("provider-homes"), "{printed}");
+            assert!(!printed.contains(".codex-work"), "{printed}");
+        }
+    }
+}

@@ -1,0 +1,29 @@
+# 40 Dependencies
+
+```mermaid
+flowchart BT
+  contracts["goat2-contracts"]
+  store["goat2-thread-store"] --> contracts
+  api["goat2-engine-api (trait + types)"] --> contracts
+  codex["goat2-engine-codex"] --> api
+  host["goat2-host"] --> store
+  host --> api
+  host --> codex
+  host --> contracts
+  parity["goat2-parity"] --> contracts
+  tsgen["packages/contracts-rs (generated)"] -.from.-> contracts
+  web["apps/web"] --> tsgen
+  desktop["apps/desktop"] -. "spawns (target: or attaches)" .-> host
+```
+
+- Only `goat2-host` combines crates. Store and drivers never depend on each other or on the host.
+- Engines plug in through `goat2-engine-api` (`EngineFactory` / `EngineSession` / `EngineEvent`, owned by lane E); every driver (Codex now, Claude/ACP in Part 2) implements it.
+- `apps/web` reaches the host only through `packages/contracts-rs` types over WebSocket; no Node
+  server, no Electron IPC for thread data.
+- `apps/desktop` knows the host only as a binary path + env (data dir, port, token), or (target) the `host.json` of a running host.
+- Root `Cargo.toml`: no `[patch]`. Keep trees small; `libc` only under `cfg(unix)`.
+- One shared build cache (kache) for every worktree.
+
+- Part 2 (planned): `goat2-engine-sdk` -> `goat2-engine-api`, `goat2-contracts`; `goat2-host` -> `goat2-engine-sdk` (via the factory registry). Drivers never depend on `goat2-host`.
+- Part 2 (planned): `goat2-engine-acp` -> `goat2-engine-api`, `goat2-contracts`; it spawns `goat2-acp-mcp-bridge` as a separate binary (found beside the running exe or `$GOAT2_ACP_MCP_BRIDGE`), not a crate dependency. `goat2-acp-mcp-bridge` depends on no goat2-* crate.
+- `goat2-engine-codex` -> `url` 2 (WHATWG URL parsing with UTS46/IDNA, same as v1 `new URL`) for OpenAI-route classification; owner decision 2026-11-29 instead of a hand parser.

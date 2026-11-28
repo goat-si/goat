@@ -1,0 +1,287 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { createMuseHost, museEnvironment, museServeArgs } from "../src/engines/muse/sdk.ts";
+import * as fixture from "./fakes/muse-sdk.ts";
+
+const fixturePath = fileURLToPath(new URL("./fakes/muse-sdk.ts", import.meta.url));
+
+test("Muse SDK host configures and closes the handshake", async () => {
+  fixture.reset();
+  process.env.GOAT2_ENGINE_HELPER_SDK_MUSE = fixturePath;
+  try {
+    const { close } = await createMuseHost({ binary: "fixture", args: ["--flag"], cwd: "/tmp", env: { meta_api_key: "private", TEST: "value" }, fullAccess: true });
+    assert.deepEqual(fixture.launches[0], { command: "fixture", args: ["--flag", "serve", "--trust-workspace", "--disable-sandbox"], cwd: "/tmp", env: { TEST: "value", MUSE_NO_AUTO_UPDATE: "1" }, shutdownTimeoutMs: 10000 });
+    assert.deepEqual(fixture.calls[1], { clientInfo: { name: "t3_code", title: "T3 Code", version: "1" }, capabilities: { requestedCapabilities: ["sessionMcp"] } });
+    await Promise.all([close(), close()]);
+    assert.equal(fixture.closes, 1);
+  } finally { delete process.env.GOAT2_ENGINE_HELPER_SDK_MUSE; }
+});
+
+test("failed handshake closes the child", async () => {
+  fixture.reset();
+  process.env.GOAT2_ENGINE_HELPER_SDK_MUSE = fixturePath;
+  process.env.GOAT2_MUSE_FAKE_FAIL = "1";
+  try {
+    await assert.rejects(createMuseHost({ binary: "fixture" }), /fixture failure/);
+    assert.equal(fixture.closes, 1);
+  } finally {
+    delete process.env.GOAT2_ENGINE_HELPER_SDK_MUSE;
+    delete process.env.GOAT2_MUSE_FAKE_FAIL;
+  }
+});
+
+test("Muse serve defaults and environment are safe", () => {
+  assert.deepEqual(museServeArgs(false), ["serve", "--trust-workspace"]);
+  assert.deepEqual(museEnvironment({ META_API_KEY: "private", HOME: "/tmp" }), { HOME: "/tmp", MUSE_NO_AUTO_UPDATE: "1" });
+});
+
+import { museEngine } from "../src/engines/muse/index.ts";
+import type { EngineEvent, InitializeParams } from "../src/protocol.ts";
+const init: InitializeParams = { protocol: 1, engine: "muse", threadId: "t", cwd: "/tmp", resume: null, modelSelection: { instanceId: "muse", model: "muse-example" }, runtimeMode: "full-access", mcp: { url: "http://127.0.0.1:9/mcp", bearerToken: "dummy" }, instructions: { appendSystemPrompt: "system text", firstMessagePreamble: "first text" }, launch: { binary: process.execPath, args: [], env: {} } };
+const settings = { modelSelection: init.modelSelection, runtimeMode: init.runtimeMode };
+const input = (text: string) => [{ inputId: "i", text, attachments: [] }];
+function setup() {
+  fixture.reset();
+  process.env.GOAT2_ENGINE_HELPER_SDK_MUSE = fixturePath;
+  const events: EngineEvent[] = [];
+  const host = { emit: (event: EngineEvent) => events.push(event), fail: (reason: string) => { throw new Error(reason); }, log: () => {}, now: () => "2026-01-01T00:00:00Z" };
+  const wait = async (predicate: (event: EngineEvent) => boolean) => {
+    for (let n = 0; n < 100; n++) { const found = events.find(predicate); if (found) return found; await new Promise((resolve) => setTimeout(resolve, 5)); }
+    throw new Error("Expected Muse event did not arrive");
+  };
+  return { host, events, wait };
+}
+
+test("turn streams, projects tool, injects MCP and preamble once, and resumes", async () => {
+  const h = setup();
+  const session = await museEngine.start(init, h.host);
+  const sessionCall = fixture.calls.find((c) => c.method === "session/start")!;
+  assert.deepEqual(sessionCall.params.config.mcpServers.goat, { transport: "streamableHttp", mode: "optional", url: init.mcp!.url, headers: { Authorization: "Bearer dummy" } });
+  const first = await session.startTurn(input("hello"), settings);
+  assert.equal(first.status, "accepted");
+  await h.wait((e) => e.type === "turn_finished");
+  assert.equal(h.events.filter((e) => e.type === "turn_finished").length, 1);
+  assert.equal(h.events.filter((e) => e.type === "text_delta").map((e) => e.type === "text_delta" ? e.text : "").join(""), "hello");
+  assert.ok(h.events.some((e) => e.type === "item_completed" && e.item.type === "dynamic_tool" && e.item.toolName === "goat_call" && e.item.toolSummary === "Read thread"));
+  const start = fixture.calls.find((c) => c.method === "turn/start")!;
+  assert.equal(start.params.input[0].text, "system text\n\nfirst text");
+  await session.shutdown();
+  const resumed = await museEngine.start({ ...init, resume: session.engineRef }, h.host);
+  await resumed.startTurn(input("hello"), settings);
+  assert.equal(fixture.calls.findLast((c) => c.method === "session/resume")?.params.sessionId, session.engineRef);
+  assert.equal(fixture.calls.findLast((c) => c.method === "turn/start")?.params.input[0].text, "hello");
+  await resumed.shutdown();
+});
+
+test("steer and interrupt target the active turn", async () => {
+  const h = setup(); const session = await museEngine.start(init, h.host);
+  const started = await session.startTurn(input("hold"), settings);
+  assert.equal(started.status, "accepted"); if (started.status !== "accepted") throw new Error("not started");
+  assert.equal((await session.steer(started.turnId, input("more"))).status, "accepted");
+  assert.equal((await session.steer("other", input("more"))).status, "declined");
+  await session.interrupt(started.turnId);
+  const finished = await h.wait((e) => e.type === "turn_finished");
+  assert.deepEqual(finished.type === "turn_finished" && finished.outcome, { type: "interrupted" });
+  const settled = h.events.findIndex((e) => e.type === "steer_updated");
+  assert.deepEqual(h.events[settled], { type: "steer_updated", turnId: started.turnId, inputIds: ["i"], status: { type: "completed" } });
+  assert.equal(h.events.filter((e) => e.type === "steer_updated").length, 1, "only the accepted steer is settled");
+  assert.ok(settled < h.events.indexOf(finished), "steer settled before turn_finished");
+  await session.shutdown();
+});
+
+test("approval and question round trip to MSP", async () => {
+  for (const scenario of ["approval", "question"] as const) {
+    const h = setup(); const session = await museEngine.start(init, h.host);
+    await session.startTurn(input(scenario), settings);
+    const opened = await h.wait((e) => e.type === "request_opened");
+    assert.equal(opened.type, "request_opened"); if (opened.type !== "request_opened") throw new Error("missing request");
+    await session.answerRequest(opened.key, scenario === "approval" ? { outcome: "accept" } : { outcome: "answered", answers: { q: "blue" } });
+    await h.wait((e) => e.type === "turn_finished");
+    assert.ok(h.events.some((e) => e.type === "request_closed" && e.key === opened.key));
+    const call = fixture.calls.find((c) => c.method === (scenario === "approval" ? "approval/decide" : "userInput/answer"))!;
+    if (scenario === "approval") assert.equal(call.params.choiceId, "yes");
+    else assert.deepEqual(call.params.answers, [{ questionId: "q", selectedLabel: "blue" }]);
+    await session.shutdown();
+  }
+});
+
+test("turn errors do not leak SDK error messages and auth errors emit auth_required", async () => {
+  const h = setup(); const session = await museEngine.start(init, h.host);
+  assert.deepEqual(await session.startTurn(input("start-fail"), settings), { status: "declined", reason: "Muse could not start the turn" });
+  await session.startTurn(input("turn-fail"), settings);
+  assert.equal((await h.wait((e) => e.type === "auth_required")).type, "auth_required");
+  const end = await h.wait((e) => e.type === "turn_finished");
+  assert.equal(end.type === "turn_finished" && end.outcome.type, "failed");
+  assert.deepEqual(await session.startTurn(input("start-unknown"), settings), { status: "unknown", reason: "Muse turn admission is unknown" });
+  assert.equal((await session.startTurn(input("hello"), settings)).status, "declined");
+  await session.shutdown();
+});
+
+test("a turn/start that times out after it was sent reports unknown, never declined", async (t) => {
+  fixture.reset(); process.env.GOAT2_ENGINE_HELPER_SDK_MUSE = fixturePath;
+  const failures: string[] = [];
+  const host = { emit: () => {}, fail: (reason: string) => failures.push(reason), log: () => {}, now: () => "2026-01-01T00:00:00Z" };
+  const session = await museEngine.start(init, host);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pending = session.startTurn(input("start-stall"), settings);
+  t.mock.timers.tick(30_000);
+  // The input may already be in Muse: a declined answer would make the host send it again.
+  assert.deepEqual(await pending, { status: "unknown", reason: "Muse turn admission is unknown" });
+  assert.deepEqual(failures, ["Muse request timed out"]);
+  t.mock.timers.reset();
+  await session.shutdown();
+});
+
+test("Muse context and turn token usage reach token_usage as v1 projects them; bad values are ignored", async () => {
+  const h = setup(); const session = await museEngine.start(init, h.host);
+  const result = await session.startTurn(input("hold"), settings);
+  assert.equal(result.status, "accepted");
+  const turnId = result.status === "accepted" ? result.turnId : "";
+  await new Promise((resolve) => setImmediate(resolve));
+  const usage = () => h.events.filter((e) => e.type === "token_usage");
+  fixture.sendNotification("session/contextUsage", { sessionId: session.engineRef, usedTokens: -1, windowTokens: 1000 });
+  fixture.sendNotification("session/tokenUsage", { sessionId: session.engineRef, turnId, promptTokens: 5, usage: { inputTokens: 5, outputTokens: 1 } });
+  assert.deepEqual(usage(), []);
+  fixture.sendNotification("session/contextUsage", { sessionId: session.engineRef, usedTokens: 1200, windowTokens: 200000 });
+  fixture.sendNotification("session/tokenUsage", { sessionId: session.engineRef, turnId, promptTokens: 900, usage: { inputTokens: 900, outputTokens: 300, cacheReadTokens: 100, reasoningTokens: 50 } });
+  fixture.sendNotification("session/contextUsage", { sessionId: session.engineRef, usedTokens: 1500 });
+  assert.deepEqual(usage(), [
+    { type: "token_usage", turnId, usage: { usedTokens: 1200, maxTokens: 200000 } },
+    { type: "token_usage", turnId, usage: { usedTokens: 1200, maxTokens: 200000, inputTokens: 900, outputTokens: 300, cachedInputTokens: 100, reasoningOutputTokens: 50 } },
+    { type: "token_usage", turnId, usage: { usedTokens: 1500, maxTokens: 200000, inputTokens: 900, outputTokens: 300, cachedInputTokens: 100, reasoningOutputTokens: 50 } },
+  ]);
+  await session.shutdown();
+});
+
+test("probe reads version and catalog without creating a session", async () => {
+  const h = setup();
+  const probe = await museEngine.probe!({ protocol: 1, engine: "muse", cwd: "/tmp", launch: { binary: process.execPath } }, h.host);
+  assert.equal(probe.installed, true); assert.equal(probe.status, "ready"); assert.equal(probe.auth.status, "unknown");
+  assert.match(probe.version!, /^\d+\.\d+\.\d+/); assert.equal(probe.models[0]?.slug, "muse-example");
+  assert.ok(fixture.calls.some((c) => c.method === "model/list"));
+  assert.ok(!fixture.calls.some((c) => c.method === "turn/start" || c.method === "session/start"));
+  assert.deepEqual(fixture.launches[0].args, ["serve", "--disable-shell", "--disable-write", "--no-session-log"]);
+});
+
+import { projectMuseItem } from "../src/engines/muse/presentation.ts";
+test("native tool, file, reasoning, web and subagent rows map to contract types", () => {
+  const project = (kind: string, fields: Record<string, unknown> = {}) => projectMuseItem({ itemId: kind, kind, status: "completed", revision: 1, ...fields }, "turn", `turn:${kind}`, "2026-01-01T00:00:00Z", "muse");
+  const command = project("toolCall", { tool: "shell", args: JSON.stringify({ command: "ls" }) });
+  assert.equal(command?.type, "command_execution");
+  if (command?.type === "command_execution") { assert.equal(command.input, "ls"); assert.equal(command.outputOmitted, true); }
+  const file = project("toolCall", { tool: "edit", args: JSON.stringify({ path: "a.txt" }) });
+  assert.equal(file?.type, "file_change");
+  if (file?.type === "file_change") assert.equal(file.patchOmitted, true);
+  assert.equal(project("reasoning", { text: "thinking" })?.type, "reasoning");
+  assert.equal(project("toolCall", { tool: "web_search", args: JSON.stringify({ query: "topic" }) })?.type, "web_search");
+  assert.equal(project("subagent", { subagentId: "child", objective: "research" })?.type, "subagent");
+  assert.equal(project("toolCall", { tool: "write_todos" }), undefined);
+});
+
+test("delivery gap terminates an accepted turn exactly once and fails the host", async () => {
+  fixture.reset(); process.env.GOAT2_ENGINE_HELPER_SDK_MUSE = fixturePath;
+  const events: EngineEvent[] = []; const failures: string[] = [];
+  const host = { emit: (event: EngineEvent) => events.push(event), fail: (reason: string) => failures.push(reason), log: () => {}, now: () => "2026-01-01T00:00:00Z" };
+  const session = await museEngine.start(init, host);
+  const result = await session.startTurn(input("hold"), settings);
+  assert.equal(result.status, "accepted");
+  fixture.sendNotification("view/gap", { sessionId: session.engineRef });
+  fixture.sendNotification("view/gap", { sessionId: session.engineRef });
+  assert.equal(events.filter((e) => e.type === "turn_finished").length, 1);
+  assert.equal(failures.length, 1);
+  await session.shutdown();
+});
+
+test("configured bearer is redacted even across streaming chunks", async () => {
+  const h = setup(); const session = await museEngine.start(init, h.host);
+  const result = await session.startTurn(input("hold"), settings);
+  assert.equal(result.status, "accepted"); if (result.status !== "accepted") throw new Error("not started");
+  await new Promise((resolve) => setImmediate(resolve));
+  const base = { sessionId: session.engineRef, turnId: result.turnId };
+  fixture.sendNotification("item/started", { ...base, item: { itemId: "message", turnId: result.turnId, kind: "agentMessage", status: "inProgress", revision: 1 } });
+  fixture.sendNotification("item/delta", { ...base, itemId: "message", delta: "dum" });
+  fixture.sendNotification("item/delta", { ...base, itemId: "message", delta: "my" });
+  fixture.sendNotification("item/completed", { ...base, item: { itemId: "message", turnId: result.turnId, kind: "agentMessage", status: "completed", revision: 2, text: "dummy" } });
+  fixture.sendNotification("turn/completed", { ...base, terminal: "completed" });
+  assert.ok(!JSON.stringify(h.events).includes("dummy"));
+  assert.equal(h.events.filter((e) => e.type === "text_delta").map((e) => e.type === "text_delta" ? e.text : "").join(""), "[redacted]");
+  await session.shutdown();
+});
+
+test("child approval after turn is runless and answer closes it", async () => {
+  const h = setup(); const session = await museEngine.start(init, h.host);
+  await session.startTurn(input("hello"), settings);
+  await new Promise(resolve => setImmediate(resolve));
+  fixture.sendNotification("approval/requested", { sessionId: session.engineRef, turnId: "old-child", subagentOrigin: { subagentId: "child" }, approvalId: "a", currentRequirementId: { approvalId: "a", sourceIndex: 0 }, availableChoices: [{ choiceId: "yes", decision: "approved", scope: "once" }] });
+  const opened = h.events.find(e => e.type === "session_request_opened");
+  assert.ok(opened && opened.type === "session_request_opened");
+  await session.answerRequest(opened.key, { outcome: "accept" });
+  assert.equal(fixture.calls.findLast(c => c.method === "approval/decide")?.params.choiceId, "yes");
+  assert.ok(h.events.some(e => e.type === "request_closed" && e.key === opened.key));
+  await session.shutdown();
+});
+
+test("held wake is offered and continued once", async () => {
+  const h = setup(); const session = await museEngine.start(init, h.host);
+  fixture.sendNotification("turn/started", { sessionId: session.engineRef, turnId: "wake" });
+  fixture.sendNotification("turn/completed", { sessionId: session.engineRef, turnId: "wake", terminal: "completed" });
+  const offer = h.events.find(e => e.type === "continuation_requested");
+  assert.ok(offer && offer.type === "continuation_requested");
+  const started = await session.startContinuation!(offer.key, input("wake"), settings);
+  assert.equal(started.status, "accepted");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(h.events.some(e => e.type === "turn_finished" && started.status === "accepted" && e.turnId === started.turnId));
+  assert.equal((await session.startContinuation!(offer.key, input("wake"), settings)).status, "declined");
+  await session.shutdown();
+});
+
+test("wake consumed by another turn is withdrawn", async () => {
+  const h = setup(); const session = await museEngine.start(init, h.host);
+  fixture.sendNotification("turn/started", { sessionId: session.engineRef, turnId: "wake" });
+  const offer = h.events.find(e => e.type === "continuation_requested");
+  assert.ok(offer && offer.type === "continuation_requested");
+  await session.startTurn(input("hello"), settings);
+  assert.ok(h.events.some(e => e.type === "continuation_withdrawn" && e.key === offer.key));
+  await session.shutdown();
+});
+
+test("background question survives another turn and settles without its native turn id", async () => {
+  const h = setup(); const session = await museEngine.start(init, h.host);
+  await session.startTurn(input("hold"), settings);
+  await new Promise(resolve => setImmediate(resolve));
+  fixture.sendNotification("userInput/requested", { sessionId: session.engineRef, turnId: "old-child", userInputId: "q", questions: [{ id: "q", question: "Choose", options: [{ label: "blue" }], selection: { mode: "single" } }] });
+  const opened = h.events.find(e => e.type === "session_request_opened");
+  assert.ok(opened && opened.type === "session_request_opened");
+  await session.answerRequest(opened.key, { outcome: "answered", answers: { q: "blue" } });
+  assert.ok(h.events.some(e => e.type === "request_closed" && e.key === opened.key));
+  await session.shutdown();
+});
+
+test("session failure withdraws a held wake", async () => {
+  fixture.reset(); process.env.GOAT2_ENGINE_HELPER_SDK_MUSE = fixturePath;
+  const events: EngineEvent[] = []; const failures: string[] = [];
+  const session = await museEngine.start(init, { emit: e => events.push(e), fail: reason => failures.push(reason), log: () => {}, now: () => "2026-01-01T00:00:00Z" });
+  fixture.sendNotification("turn/started", { sessionId: session.engineRef, turnId: "wake" });
+  fixture.sendNotification("view/gap", { sessionId: session.engineRef });
+  assert.ok(events.some(e => e.type === "continuation_withdrawn" && e.key === "wake"));
+  assert.equal(failures.length, 1);
+  assert.equal((await session.startContinuation!("wake", input("wake"), settings)).status, "declined");
+});
+
+test("Muse streams reasoning and command output on completed item ids", async () => {
+  const h = setup();
+  let finish!: () => void;
+  const finished = new Promise<void>(resolve => { finish = resolve; });
+  const session = await museEngine.start(init, { ...h.host, emit: event => { h.host.emit(event); if (event.type === "turn_finished") finish(); } });
+  try {
+    const started = await session.startTurn(input("hello"), settings);
+    assert.equal(started.status, "accepted");
+    await finished;
+    for (const [kind, expected] of [["reasoning_text", "think"], ["command_output", "file"]]) {
+      const deltas = h.events.filter(e => e.type === "content_delta" && e.streamKind === kind);
+      assert.equal(deltas.map(e => e.type === "content_delta" ? e.text : "").join(""), expected);
+      for (const delta of deltas) if (delta.type === "content_delta") assert.ok(h.events.findIndex(e => e.type === "item_completed" && e.item.id === delta.itemId) > h.events.indexOf(delta));
+    }
+  } finally { await session.shutdown(); }
+});

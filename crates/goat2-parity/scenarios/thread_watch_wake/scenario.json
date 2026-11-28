@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "name": "thread_watch_wake",
+  "summary": "thread watch wake",
+  "spec": [
+    "docs/parity/README.md"
+  ],
+  "v1Refs": [
+    "apps/server/src/orchestration-v2/testkit/fixtures/simple/codex_transcript.ndjson:1",
+    "apps/server/src/orchestration-v2/testkit/fixtures/simple/input.ts:1",
+    "apps/server/src/orchestration-v2/testkit/fixtures/simple/codex_output.ts:20"
+  ],
+  "streams": {
+    "codex": {
+      "engine": "codex",
+      "transcript": "transcripts/codex.ndjson",
+      "provenance": {
+        "source": "apps/server/src/orchestration-v2/testkit/fixtures/simple/codex_transcript.ndjson",
+        "commit": "916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4",
+        "sourceSha256": "c82c1fc6f08764155e16ea83b28e336bd4912349adf6d263b2654a115209183e",
+        "sha256": "c82c1fc6f08764155e16ea83b28e336bd4912349adf6d263b2654a115209183e"
+      }
+    }
+  },
+  "threads": {
+    "t1": {
+      "kind": "user",
+      "stream": "codex"
+    }
+  },
+  "steps": [],
+  "expect": {
+    "complete": false,
+    "exhaustive": [],
+    "threads": {
+      "t1": []
+    },
+    "happensBefore": []
+  },
+  "targets": {
+    "v1": {
+      "status": "unsupported",
+      "reason": "v1 cannot be driven from recorded sessions: a thread.watch wake queues or steers a wake input into the watching thread (launchWatch.ts:735-781, threadWake.ts:8-29), which needs recorded Codex frames for that turn, and the watch path needs the real LaunchWatchService, which v1's MCP toolkit test mocks (OrchestratorMcpToolkit.integration.test.ts:224-228). No Codex recording contains a watch wake. GOAT 2 defers thread.watch (owner decision 2026-11-28, goat2-design prd-src/decisions.md:73) (goat2 target unsupported)."
+    },
+    "goat2": {
+      "status": "unsupported",
+      "reason": "GOAT 2 Part 1 defers thread.watch (owner decision 2026-11-28, goat2-design prd-src/decisions.md:73; owner 2026-11-29: source-only)"
+    }
+  }
+}

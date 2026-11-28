@@ -1,0 +1,90 @@
+# engine-helper stdio protocol (v1)
+
+`apps/engine-helper` runs GOAT v1 engines that only exist as Node SDKs (Cursor @cursor/sdk,
+OpenCode @opencode-ai/sdk/v2, Muse @muse-code/sdk) behind one stdio shape. The Rust side is
+crates/goat2-engine-sdk (HelperFactory), which implements goat2-engine-api over it.
+
+## Processes
+
+- **One helper process per GOAT thread**, started by the host like a Codex app-server: own process
+  group, nice +10, killed with its group. A crash (SDK bug, OOM, process.exit in a library) ends
+  only that thread's run; other threads and engines keep running.
+- Entry: node apps/engine-helper/src/main.ts (Node >= 22.18 strips types; GOAT 2 pins 26.12.1).
+  SDK packages stay in node_modules beside the entry (the Cursor SDK loads Webpack chunks and
+  native modules from disk, v1 provider-cursor/src/server/sdk.ts:1-6).
+- stdout carries protocol lines only. The helper re-routes console.* and stray
+  process.stdout.write to stderr before any SDK loads. stderr is diagnostics; the host keeps a
+  tail and never logs credentials from it.
+- stdin closing means the host is gone: the helper shuts the engine down and exits.
+
+## Framing
+
+UTF-8 JSON, one object per line, LF-terminated (a trailing CR is stripped). Lines that are not JSON
+objects are ignored and logged by length only (v1 provider-pi/src/server/rpc.ts framer rule).
+
+## Host -> helper: requests
+
+Every request has a numeric id and gets exactly one response {id, result} or
+{id, error: {code, message}}. code is one of bad_request | unavailable | start_failed | unsupported | transport,
+mapped to EngineError on the Rust side.
+
+| method | params | result |
+|---|---|---|
+| initialize | {protocol: 1, engine: cursor/opencode/muse/fake, threadId, cwd, resume: string or null, modelSelection, runtimeMode, mcp: {url, bearerToken}, instructions: {appendSystemPrompt?, firstMessagePreamble?} or null, launch: {binary?, args?, env?} or null} | {engineRef, unreadSteersCancelledOnExit?: true} (engineRef: the engine's own session id, written to the card; unreadSteersCancelledOnExit: the engine takes back accepted steers it has not settled if the helper dies, so the driver reports them steer_updated cancelled before exited and the host requeues them; without it an accepted steer with no steer_updated counts as read) |
+| turn.start | {inputs: [{inputId, text, attachments}], settings: {modelSelection, runtimeMode}} | TurnStartResult |
+
+Each attachment is a goat2-contracts ChatAttachment plus path: the absolute path of its saved file
+(resolved by the host's AttachmentResolver), or null when the host could not find it.
+| turn.steer | {turnId, inputs} | SteerResult |
+| turn.continue | {key, inputs, settings} | TurnStartResult: run the continuation offered under key; declined when the engine has no continuations or no longer holds the key (the host then drops the input) |
+| turn.interrupt | {turnId} | {} |
+| request.answer | {key, answer: {outcome, text?, answers?}} | {} |
+| session.set_config | {settings: {modelSelection, runtimeMode}} | {}; error code unsupported when the engine has no in-session switch (EngineError::Unsupported) |
+| shutdown | {} | {}, then the helper exits 0 |
+
+probe answers a goat2-contracts ProviderProbeResult. It may add capabilities: a ProviderCapabilities
+the engine selected for what is installed (OpenCode reports its generation's flags). HelperFactory
+then returns them from capabilities() until the next successful probe (status ready or warning);
+a successful probe without the field goes back to the static set in
+crates/goat2-engine-sdk/src/capabilities/. A probe answering status error or disabled leaves the
+last successful capabilities in place.
+
+TurnStartResult: {status: "accepted", turnId} or {status: "declined" / "refused_unowned" / "unknown",
+reason}. SteerResult: {status: "accepted"} or {status: "declined" / "refused_unowned" / "unknown",
+reason}. Same meaning as goat2-engine-api (structure/30_wire.md).
+
+## Helper -> host: events
+
+{event: EngineEvent} lines, in order. EngineEvent mirrors goat2_engine_api::EngineEvent:
+
+| type | fields |
+|---|---|
+| text_delta | turnId, itemId, text (never stored) |
+| session_request_opened | key, itemId or null, kind, summary, item or null: a request outside any GOAT turn (EngineEvent::SessionRequestOpened); answered with request.answer, closed with request_closed |
+| continuation_requested | key, text: the engine holds a turn it wants to run when the thread is free (EngineEvent::ContinuationRequested); a later one replaces a pending one |
+| continuation_withdrawn | key: the engine no longer holds that continuation (EngineEvent::ContinuationWithdrawn) |
+| content_delta | turnId, itemId, streamKind (goat2-contracts ContentStreamKind: assistant_text, reasoning_text, reasoning_summary_text, plan_text, command_output, file_change_output, unknown), text (never stored). Stream on the item's own id, then item_completed with the same id; an item's first delta fixes its kind. text_delta is the assistant_text shorthand. |
+| item_completed | turnId, item, locator: {turnId, itemId} or null |
+| request_opened | turnId, key, itemId or null, kind: approval/question/signin, summary, item or null |
+| request_closed | key |
+| auth_required | turnId or null, url or null, message, key (optional, string or null: answered later with request.answer accepted/declined, each key at most once) (sign-in needed; host opens a signin request) |
+| token_usage | turnId or null, usage: goat2-contracts ThreadTokenUsageSnapshot (camelCase; usedTokens required) (the run's latest snapshot; not stored as an item) |
+| subagent_update | turnId or null, subagentId, status (TurnItemStatus), title or null, progress or null (not stored) |
+| turn_finished | turnId, outcome: {type: "done"} / {type: "failed", reason} / {type: "interrupted"} |
+| steer_updated | turnId, inputIds (the steer's inputIds), status: {type: "completed"} (the engine read it into the turn) / {type: "cancelled", reason} (accepted but never ran) (not stored) |
+| exited | reason (the engine is gone; the helper exits right after) |
+
+item is a goat2-contracts TurnItem without threadId, runId, ordinal and providerThreadId; the Rust
+driver fills those (thread id from the session, ordinal counted per session, provider thread id =
+engineRef) and validates the result against TurnItem. An item that does not validate is dropped with
+a log line, never forwarded half-formed.
+
+{log: {level: debug/info/warn/error, message}} lines are diagnostics for the host log.
+
+## Fakes
+
+engine "fake" is a scripted engine for driver tests: plain text echoes with deltas, "ask" opens a
+question, "approve" opens an approval, "crash" exits mid-turn, "hang" never finishes until
+interrupted. Per-engine fake SDKs replace the real package: GOAT2_ENGINE_HELPER_SDK_<ENGINE>=<module
+path> (for example GOAT2_ENGINE_HELPER_SDK_CURSOR) makes the engine import that module instead of
+the npm package. Tests never need a login or a network.

@@ -1,0 +1,20 @@
+{
+  "bot": {
+    "botId": "example",
+    "face": {
+      "color": "example",
+      "goat": true,
+      "shape": "example"
+    },
+    "name": "example",
+    "purpose": "example",
+    "role": "main",
+    "sessionThreadId": "example",
+    "defaultModelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    }
+  },
+  "subId": "example",
+  "type": "bot_changed"
+}

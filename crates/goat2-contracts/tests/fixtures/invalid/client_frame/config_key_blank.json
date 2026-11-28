@@ -1,0 +1,25 @@
+{
+  "type": "set_provider_instance",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "instanceId": "codex-work",
+  "driver": "codex",
+  "enabled": true,
+  "config": {
+    "homePath": "/Users/example/.codex-work",
+    "launchArgs": "--profile work",
+    "binaryPath": null,
+    " ": "x"
+  },
+  "environment": [
+    {
+      "name": "OPENAI_API_KEY",
+      "value": "example",
+      "sensitive": true
+    },
+    {
+      "name": "OLD_VAR",
+      "value": null
+    }
+  ]
+}

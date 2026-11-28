@@ -1,0 +1,72 @@
+[
+ {
+  "key": "M1",
+  "id": "1RMD-2",
+  "name": "M1 \u00b7 Machines \u2014 this Mac",
+  "page": "p-8-1",
+  "jsxBytes": 86939,
+  "jsx": "1RMD-2.jsx",
+  "jpg": "1RMD-2.jpg"
+ },
+ {
+  "key": "M2",
+  "id": "1RWE-2",
+  "name": "M2 \u00b7 Machine detail \u2014 Mac Studio (menu open)",
+  "page": "p-8-1",
+  "jsxBytes": 100553,
+  "jsx": "1RWE-2.jsx",
+  "jpg": "1RWE-2.jpg"
+ },
+ {
+  "key": "M3",
+  "id": "1S8H-2",
+  "name": "M3 \u00b7 Add a machine \u2014 choose how",
+  "page": "p-8-1",
+  "jsxBytes": 79055,
+  "jsx": "1S8H-2.jsx",
+  "jpg": "1S8H-2.jpg"
+ },
+ {
+  "key": "M4",
+  "id": "1SHN-2",
+  "name": "M4 \u00b7 Add over SSH \u2014 checks + sign-in prompt",
+  "page": "p-8-1",
+  "jsxBytes": 78817,
+  "jsx": "1SHN-2.jsx",
+  "jpg": "1SHN-2.jpg"
+ },
+ {
+  "key": "M5",
+  "id": "1T69-2",
+  "name": "M5 \u00b7 Pair with a link or QR",
+  "page": "p-8-1",
+  "jsxBytes": 97635,
+  "jsx": "1T69-2.jsx",
+  "jpg": "1T69-2.jpg"
+ },
+ {
+  "key": "M6",
+  "id": "1TLF-2",
+  "name": "M6 \u00b7 Problems \u2014 unreachable, unreadable list, and other recoveries",
+  "page": "p-8-1",
+  "jsxBytes": 87999,
+  "jsx": "1TLF-2.jsx",
+  "jpg": "1TLF-2.jpg"
+ },
+ {
+  "key": "M7",
+  "id": "1U8U-2",
+  "name": "M7 \u00b7 Fleet \u2014 live, rail (operate only; config \u2192 Settings \u203a Machines)",
+  "page": "p-8-1",
+  "jsxBytes": 94504,
+  "jsx": "1U8U-2.jsx",
+  "jpg": "1U8U-2.jpg"
+ },
+ {
+  "id": "2O2I-3",
+  "name": "Rule \u00b7 Settings configures, rail operates",
+  "jsx": "2O2I-3.jsx",
+  "jpg": "2O2I-3.jpg",
+  "jsxBytes": 9604
+ }
+]

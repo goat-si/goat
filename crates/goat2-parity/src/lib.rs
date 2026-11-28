@@ -1,0 +1,13 @@
+//! GOAT v1 behaviour specs and recorded-session scenarios for equal-behaviour checks.
+pub mod scenario;
+pub mod trace;
+
+pub mod compare;
+pub mod goat2_map;
+pub mod goat2_runner;
+pub mod loader;
+pub mod refs;
+pub mod target;
+pub mod transcript;
+
+pub mod fake_codex;

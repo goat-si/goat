@@ -1,0 +1,18 @@
+// A settings section GOAT 2 has not built yet: its title and the Planned tag (planned/registry.ts), nothing behind it.
+import { Planned } from "../planned/Planned.tsx";
+import { INK, MUTED, text } from "../providers/ui.tsx";
+
+export function PlannedSettingsPage({ label }: { label: string }) {
+  return (
+    <div data-settings-page="planned" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", justifyContent: "center", minWidth: 0, overflow: "auto" }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8, maxWidth: 720, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
+        <div style={{ alignItems: "center", display: "flex", gap: 10 }}>
+          <h1 style={{ margin: 0, ...text(20, INK, 600) }}>{label}</h1>
+          <Planned id="settings-section" />
+        </div>
+        <div style={text(13, MUTED)}>This part of Settings comes in a later GOAT 2 release.</div>
+      </div>
+    </div>
+  );
+}
+

@@ -1,0 +1,16 @@
+{
+  "clientRequestId": "example",
+  "face": {
+    "color": "example",
+    "goat": true,
+    "shape": "example"
+  },
+  "name": "example",
+  "purpose": "example",
+  "reqId": "example",
+  "type": "create_bot",
+  "modelSelection": {
+    "instanceId": "codex",
+    "model": "example"
+  }
+}

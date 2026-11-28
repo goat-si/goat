@@ -1,0 +1,147 @@
+{
+  "type": "set_provider_instance",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "instanceId": "codex-work",
+  "driver": "codex",
+  "enabled": true,
+  "config": {
+    "homePath": "/Users/example/.codex-work",
+    "launchArgs": "--profile work",
+    "binaryPath": null
+  },
+  "environment": [
+    {
+      "name": "V0",
+      "value": "x"
+    },
+    {
+      "name": "V1",
+      "value": "x"
+    },
+    {
+      "name": "V2",
+      "value": "x"
+    },
+    {
+      "name": "V3",
+      "value": "x"
+    },
+    {
+      "name": "V4",
+      "value": "x"
+    },
+    {
+      "name": "V5",
+      "value": "x"
+    },
+    {
+      "name": "V6",
+      "value": "x"
+    },
+    {
+      "name": "V7",
+      "value": "x"
+    },
+    {
+      "name": "V8",
+      "value": "x"
+    },
+    {
+      "name": "V9",
+      "value": "x"
+    },
+    {
+      "name": "V10",
+      "value": "x"
+    },
+    {
+      "name": "V11",
+      "value": "x"
+    },
+    {
+      "name": "V12",
+      "value": "x"
+    },
+    {
+      "name": "V13",
+      "value": "x"
+    },
+    {
+      "name": "V14",
+      "value": "x"
+    },
+    {
+      "name": "V15",
+      "value": "x"
+    },
+    {
+      "name": "V16",
+      "value": "x"
+    },
+    {
+      "name": "V17",
+      "value": "x"
+    },
+    {
+      "name": "V18",
+      "value": "x"
+    },
+    {
+      "name": "V19",
+      "value": "x"
+    },
+    {
+      "name": "V20",
+      "value": "x"
+    },
+    {
+      "name": "V21",
+      "value": "x"
+    },
+    {
+      "name": "V22",
+      "value": "x"
+    },
+    {
+      "name": "V23",
+      "value": "x"
+    },
+    {
+      "name": "V24",
+      "value": "x"
+    },
+    {
+      "name": "V25",
+      "value": "x"
+    },
+    {
+      "name": "V26",
+      "value": "x"
+    },
+    {
+      "name": "V27",
+      "value": "x"
+    },
+    {
+      "name": "V28",
+      "value": "x"
+    },
+    {
+      "name": "V29",
+      "value": "x"
+    },
+    {
+      "name": "V30",
+      "value": "x"
+    },
+    {
+      "name": "V31",
+      "value": "x"
+    },
+    {
+      "name": "V32",
+      "value": "x"
+    }
+  ]
+}

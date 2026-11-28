@@ -1,0 +1,144 @@
+# GOAT 2 Part 1 lanes (Rust host)
+
+Design source of truth (read first): https://goat2.lidgeai.com/prd/part1/
+(source `goat-si/goat2-design/prd-src/part1/*.md`, local `~/Developer/goat2-design`).
+Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `storage`, `runtime`,
+`mcp`, `plan` (decisions, "host is Rust", "GOAT v1 equal-behaviour port", lane table).
+
+## Lift from GOAT v1 first (owner rule, 2026-11-28, applies to every lane)
+- **Anything that can be carried over from GOAT v1 must be carried over.** Before writing a component, type,
+  algorithm, UI piece, copy string, icon, token or test, look for it in v1 (`~/Developer/goat`, `origin/dev`)
+  and lift it: same structure, same values, same names where they still fit. New code only where v1 has nothing
+  usable or where a written GOAT 2 decision says to differ.
+- **Always read the actual v1 source code** (`git show origin/dev:<path>`, `git grep`), never a screenshot, a
+  running app, memory or a description of it. UI work resolves v1's Tailwind classes against v1
+  `apps/web/src/index.css` tokens; Rust ports keep v1's semantics with file:line refs.
+- Every lift is recorded in `docs/PROVENANCE.md` (GOAT 2 path, v1 path at `origin/dev` commit, verbatim /
+  adapted / ported-to-Rust). PR/merge notes list what was lifted vs written new and why.
+- Paper boards follow the same rule: screens are drawn from v1 component code (structure, sizes, colors,
+  copy), not re-imagined.
+
+## structure/ (code-structure SSOT)
+- `structure/` on `goat2` is the single source of truth for where code lives and how parts talk
+  (map, processes, data, wire, deps, lanes, gaps). Read it before adding a crate, module, frame or dependency.
+- Code must match it. Do not edit it yourself: propose changes with
+  `aside session queue <owner> "[goat2_<lane> thread <id>] structure: <file> - <what/why>"`; the owner updates it.
+
+## PRD repo
+- PRD source: `goat-si/goat2-design` (local `~/Developer/goat2-design`, pages in `prd-src/`, Part 1 in
+  `prd-src/part1/*.md`, decisions in `prd-src/decisions.md`, roadmap in `prd-src/roadmap.md`).
+- When your work shows the PRD is wrong, missing or out of date, **ask the design owner first**
+  (`aside session queue abQKPhrntOQV9jG1 "[goat2_<lane> thread <id>] PRD update: <page> - <what and why>"`).
+  Only after an OK: edit just those lines, `npm run build` must pass, commit only your files
+  (`git add <files>`, never `npm run ship` / `git add -A`, other agents edit the same repo),
+  `git pull --rebase origin main`, `git push origin HEAD:main`, then send the commit hash back.
+
+## Fixed decisions (do not reopen; ask if you think one is wrong)
+- Host is Rust, UI stays TypeScript/React. Data dir `~/.goat2`.
+- Per-thread folder `threads/<id>/{goat.jsonl, card.json, blobs/}`; `goat.jsonl` is the only source,
+  card index (`cards.sqlite`) is a rebuildable cache. No "read every thread body" API. No migrations
+  of the log (per-line `v`). Cursor `(epoch, seq)`. Append-only text streaming `{itemId, offset, text}`.
+- Copy user messages and final assistant text; tools as name/summary/engine locator only; no deltas stored.
+- Follow-ups: human/worker threads `steer`, bot threads `followup`, `interrupt` only by explicit button.
+  As in v1: a steer refused at admission (or a start onto a native turn GOAT never owned,
+  `CodexTurnStartGuard.ts:113-172`) fails closed; a steer the engine declines after admission becomes a
+  queued followup with the same message id, child-result wakes too (`EffectWorker.ts:310-360`). No
+  interrupt demotion: Stop holds the queue, stops wait-mode children, async children keep running and
+  report later as inputs (`ChildNeedsStop.ts:5-50`). Owner decision 2026-11-28, see docs/parity/.
+- Caps: 4 concurrent runs, 2 concurrent starts, 4 children per bot, depth 1.
+- One Codex app-server process per thread; idle 10 min -> stop. Agent commands under `nice -n 10`.
+- Stopping this machine's GOAT server ends the work on this machine only (owner 2026-11-29; was worded "quitting the
+  app ends the work"); on its next start running runs become `interrupted` / `unknown` (`unknown` is never
+  auto-resent). Work on another machine never stops because this app or server quit, slept or disconnected. One
+  server per machine: never start a second server next to a running one (docs/DECISIONS.md 2026-11-29). Cloud execution is a separate later design.
+- GOAT v1 (`goat-si/goat` dev, `~/Developer/goat`) is the behaviour reference. Port with **equal
+  behaviour**: v1 capability flags (`packages/contracts/src/providerCapabilityParts.ts`) and
+  thread/queue/child semantics (`thread.send/wait/watch/report_result`, `queue.*`, child wakes).
+  Lift once, do not chase v1 or upstream.
+
+## Workspace
+- Rust workspace at repo root `Cargo.toml`; crates under `crates/goat2-*`. Only touch your lane's
+  crate(s) plus files the lane table lists. Shared types go through `goat2-contracts` (lane C).
+- Branch and worktree: `goat2_<lane>` at `~/Developer/goat2_<lane>`, based on `goat2`.
+- One shared Rust build cache: **kache** (global `rustc-wrapper = "kache"` in `~/.cargo/config.toml`). Never override
+  `RUSTC_WRAPPER`, never re-enable `CARGO_INCREMENTAL`. Other hosts: `cargo install kache --locked && kache init &&
+  kache doctor --probe` before building. Report `kache stats` hit rate in PRs.
+- Toolchain 1.95 (`rust-toolchain.toml`). `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test -p <crate>`.
+
+## How to work
+- Run under the **cxc-loop** skill (`$cxc-loop`), required: `cxc loop init --objective ... --session <threadId>
+  --criterion ...` (criteria = your lane's done criteria), phases via `cxc orchestrate <phase>` (PABCD gates),
+  tasks via `cxc loop add-work-phase` / `add-task` / `complete-task`, `meet-criterion` with evidence,
+  owner questions via `cxc loop ask` plus `aside session queue`.
+- Use subagents on `gpt-6.1-terra` (Codex instance) freely for parallel implementation, tests and
+  review. Heavy builds/tests may go to other GOAT hosts with `goat_task_create`
+  (`target.host`: `linux` 32 cores, `mac-studio`, `lidge`, `desktop-c795oh4` for Windows), which
+  clone/fetch `goat-si/goat` branch `goat2_<lane>` themselves.
+- Research with Aside before design decisions: `zsh -l -c 'aside exec --json "<question>"'`
+  (web + browser). Cite the URLs you used in the PR body.
+- Ask the design owner (Aside session `abQKPhrntOQV9jG1`) when a decision is unclear or you want to
+  change a fixed decision:
+  `zsh -l -c 'aside session queue abQKPhrntOQV9jG1 "[goat2_<lane> thread <threadId>] <question>"'`
+  Include your GOAT threadId; the answer comes back as a message in your GOAT thread. Keep working on
+  other parts while waiting.
+
+## Delivery (owner rule 2026-11-28: merge locally now, remote CI later)
+- Commit on `goat2_<lane>` and push it. When green locally, merge into `goat2` **locally**, one merger at a time:
+  ```sh
+  L=/tmp/goat2-merge.lock; ME="goat2_<lane> $$"
+  until mkdir "$L" 2>/dev/null; do sleep 5; done; echo "$ME" > "$L/owner"
+  release() { [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ] && rm -rf "$L"; }   # only ever remove YOUR lock
+  cd ~/Developer/goat2
+  cleanup() { git merge --abort 2>/dev/null; git reset -q --hard origin/goat2; release; }
+  trap cleanup ERR                       # any failure: drop the local merge BEFORE releasing the lock
+  git fetch -q origin goat2 && git reset -q --hard origin/goat2
+  git merge --no-ff goat2_<lane> -m "merge goat2_<lane>: <what>"
+  pnpm install --frozen-lockfile         # engine helpers' Node deps (goat2-engine-sdk tests need them)
+  cargo fmt --check && cargo clippy --workspace -- -D warnings && cargo test --workspace
+  pnpm -r typecheck                      # the TS side must stay green too
+  ! git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design'   # no conflict markers (diff3 too)
+  git push origin goat2                  # plain push, NEVER force: a rejection means another lane (maybe on
+                                         # another machine) merged first -> cleanup, then redo merge + gates
+  trap - ERR; release
+  ```
+- **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
+  cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2`,
+  `~/Developer/goat2-design`, `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own
+  `~/Developer/goat2` checkout under its own `/tmp/goat2-merge.lock`; across machines the **non-force push** is the
+  lock (GitHub accepts only a fast-forward of `goat2`). Never `--force`/`--force-with-lease` on `goat2`.
+  Heavy commands (cargo test --workspace, pnpm build, Playwright) run on the lane's own machine only.
+- **The PRD is private** (owner rule 2026-11-29): https://goat2.lidgeai.com (Cloudflare Access, jun@lidgeai.com); the `goat2-design` repo is private and GitHub Pages is off. This `goat2` repo is public: never put third-party/proprietary source analysis here, link to the PRD instead. UI prototype deploys go to the private site (`goat2-design` `app/`, then `wrangler pages deploy`), never to a public host.
+- The lock is a directory with an `owner` file. **Never `rmdir`/`rm` a lock you did not create** (a failed `mkdir`
+  means someone else holds it). Builds never run in `~/Developer/goat2`; lane G builds in its own detached worktree.
+- Never leave an unpushed merge in `~/Developer/goat2` when you release the lock (a later lane would push it
+  under its own name). Informational steps go before taking the lock, never under the lock with `set -e`.
+- Merge only after a **fresh independent review passes** on the exact lane head (findings fixed or rebutted with
+  evidence). Green tests alone are not enough.
+- `goat2` must always build: `cargo test --workspace` and `pnpm -r typecheck` green after every merge. A
+  contract change that breaks another lane's code is announced to that lane before merging, and the fix lands
+  right after (or in the same merge if small).
+- Then rebase your lane branch on the new `goat2`. Remote CI and PRs come later. Never touch `dev`.
+  Author `JUN <jun@lidgeai.com>`.
+
+## Lanes
+| Lane | Branch / folder | Crates | Done when |
+|---|---|---|---|
+| C contracts | `goat2_contracts` | `goat2-contracts` | ThreadCard, the 12 log events, TurnItem subset (from v1 `orchestrationV2.ts`), capability flags (from v1 `providerCapabilityParts.ts`), subscribe frames; `ts-rs` TS output + JSON Schema generated into `packages/contracts-rs/`; round-trip tests. **Ship a first cut early** (types only) so A/B can depend on it. |
+| A thread_store | `goat2_thread_store` | `goat2-thread-store` | Append, card fold with `appliedSeq`, atomic card.json, cards.sqlite rebuild from folders, `read(after)` / `readPage(before, limit)` / reset reasons, blobs >64 KB, startup with 1,000 threads measured and reported. |
+| B engine_codex | `goat2_engine_codex` | `goat2-engine-codex` | Driver on `codex-app-server-protocol`: thread start/resume, turn start/steer/interrupt, item/completed -> log events, approvals, GOAT MCP injection, process group + nice; fake codex replaying recorded sessions; capability flags equal to v1 `CodexCapabilities.ts`. |
+| D parity | `goat2_parity` | `goat2-parity`, `docs/parity/` | Written v1 behaviour spec (follow-up modes, steer refusal, child wake, restart settlement, thread.send/wait/watch/report_result, queue edit/promote) with v1 file:line refs; recorded Codex scenarios runnable against v1 and later GOAT 2; Claude stream-json control protocol notes (Agent SDK subtypes) for Part 2. |
+| E host | `goat2_host` | `goat2-host` (+ MCP module) | One process tying it together: thread store + Codex driver + per-thread mailbox/lane + caps (4 runs / 2 starts / 4 children / depth 1) + follow-up modes + child wake + restart settlement + MCP (`rmcp`, v1 agent-surface shape, 10 paths in PRD `mcp.md`) + WebSocket API for the UI (`subscribeCards`, `subscribeThread`, commands) on 127.0.0.1 with a token. Stall recorder from day one. |
+| F ui | `goat2_ui` | `apps/web`, `packages/*` (TS) | The Paper look, 1:1 from `design/paper/part1/` (boards listed in its README), wired to the host WebSocket API through TS types generated by goat2-contracts. Bot home (rail with main bot + "…", pinned tiles, bot chat, right panel with worker threads), thread view, send-first cold start. Side-by-side screenshot vs the board's `.jpg` at the board size for every screen. |
+| G desktop | `goat2_desktop` | `apps/desktop`, `scripts/` | Electron shell that spawns and supervises `goat2-host` (target: attach if this machine's host already runs, never a second one), loads the UI, and packages **GOAT 2 (Dev)**: `/Applications/GOAT 2 (Dev).app`, bundle id `si.goat.goat2.dev`, data dir `~/.goat2-dev`, ad-hoc signed is fine. `scripts/build-dev-app.sh` rebuilds and reinstalls from current `goat2`; run it after every merge into `goat2` so the owner can keep using the latest build. |
+
+## Paper is part of Part 1
+Part 1 ships the Paper look, not a throwaway test screen. Boards and exports: `design/paper/part1/`.
+Code follows the boards 1:1 (`docs/PAPER.md`); interactive pieces copy values from the exports only.
+Lanes do not edit Paper: if a board is missing a state you need, ask the owner (`aside session queue`).
+
+## GOAT 2 (Dev) build
+- Built and installed by lane G's `scripts/build-dev-app.sh`, run in a GOAT thread (never in Aside bash).
+- Separate from GOAT v1 Nightly: own app name, bundle id, data dir `~/.goat2-dev`, host port.
+- After each merge into `goat2` that touches host/ui/desktop, the merging lane runs the script (or asks
+  lane G) and reports the installed version (`goat2` commit hash shown in the app's About/title).
+

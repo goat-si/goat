@@ -1,0 +1,5576 @@
+//! Host core behaviour on the fake engine: caps, follow-up modes, Stop, child wake, restart
+//! settlement, MCP caller rules, memory limit, command dedupe.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{
+    BotRole, ChildResultStatus, ClientFrame, DeliveredAs, DeliveryOutcome, InputMode, InputSource,
+    LogEvent, ModelSelection, RequestKind, RequestOutcome, RunOutcome, StartMode, ThreadId,
+    ThreadKind,
+};
+use goat2_host::api::{Caller, McpHost, SurfaceResult, ThreadStartArgs, UserSendArgs, WsHost};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use goat2_host::engine::{SteerResult, TurnStartResult};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+
+struct T {
+    host: Host,
+    fake: FakeEngine,
+    _dir: Option<tempfile::TempDir>,
+}
+
+fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
+    HostOptions {
+        idle_stop: Duration::from_secs(30),
+        collect_window: Duration::from_millis(150),
+        child_coalesce: Duration::from_millis(150),
+        memory_limit_bytes: 1_000,
+        memory_sample: Duration::from_secs(3600),
+        max_wait: Duration::from_secs(5),
+        ..HostOptions::new(
+            dir.to_path_buf(),
+            generation,
+            "ui-token".into(),
+            "/tmp".into(),
+        )
+    }
+}
+
+async fn open_at(
+    path: &std::path::Path,
+    dir: Option<tempfile::TempDir>,
+    fake: FakeEngine,
+    generation: u64,
+) -> T {
+    let (store, report) = LaneAStore::open(path).unwrap();
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let store = Arc::new(store);
+    let stall = StallRecorder::open(path).unwrap();
+    let host = Host::open(opts(path, generation), store, Arc::new(fake.clone()), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&settled).await.unwrap();
+    T {
+        host,
+        fake,
+        _dir: dir,
+    }
+}
+
+async fn setup(script: FakeScript) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    open_at(&path, Some(dir), FakeEngine::new(script), 1).await
+}
+
+fn manual() -> FakeScript {
+    FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    }
+}
+
+async fn eventually(what: &str, f: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn events(t: &T, id: &ThreadId) -> Vec<LogEvent> {
+    t.host
+        .store()
+        .read_after(id, 0)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.event)
+        .collect()
+}
+
+fn count(t: &T, id: &ThreadId, tag: &str) -> usize {
+    events(t, id).iter().filter(|e| e.type_tag() == tag).count()
+}
+
+fn selection() -> ModelSelection {
+    ModelSelection {
+        instance_id: "codex".into(),
+        model: "test-model".into(),
+        options: None,
+    }
+}
+
+async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
+    let value = t
+        .host
+        .command(ClientFrame::StartThread {
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            kind: ThreadKind::User,
+            title: Some(key.into()),
+            bot_id: None,
+            parent: None,
+            model_selection: selection(),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: text.map(str::to_owned),
+            mode: None,
+        })
+        .await
+        .unwrap();
+    value.thread_id.unwrap()
+}
+
+async fn send(
+    t: &T,
+    id: &ThreadId,
+    key: &str,
+    text: &str,
+    mode: InputMode,
+) -> goat2_contracts::CommandValue {
+    t.host
+        .command(ClientFrame::SendInput {
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            thread_id: id.clone(),
+            text: text.into(),
+            mode,
+            attachments: None,
+        })
+        .await
+        .unwrap()
+}
+
+fn main_bot(t: &T) -> ThreadId {
+    t.host
+        .bots()
+        .into_iter()
+        .find(|b| b.role == BotRole::Main)
+        .unwrap()
+        .session_thread_id
+}
+
+fn turns(t: &T, id: &ThreadId) -> Vec<Vec<String>> {
+    t.fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Turn {
+                thread_id,
+                input_ids,
+                ..
+            } if &thread_id == id => Some(input_ids),
+            _ => None,
+        })
+        .collect()
+}
+
+fn running(t: &T, id: &ThreadId) -> bool {
+    t.fake.active_turn(id).is_some()
+}
+
+/// The MCP caller for a thread's current process and run.
+async fn caller(t: &T, id: &ThreadId) -> Caller {
+    let token = t
+        .fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if &thread_id == id => Some(mcp_token),
+            _ => None,
+        })
+        .expect("engine started");
+    let grant = t.host.grant(&token).expect("token valid");
+    // The engine turn starts a moment before the host records the run as active.
+    let start = Instant::now();
+    loop {
+        match t.host.caller(&grant).await {
+            Ok(caller) => return caller,
+            Err(err) if start.elapsed() < Duration::from_secs(5) => {
+                let _ = err;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(err) => panic!("no active run: {err:?}"),
+        }
+    }
+}
+
+fn child_id(result: &SurfaceResult) -> ThreadId {
+    let SurfaceResult::Ok { value } = result else {
+        panic!("not ok: {result:?}")
+    };
+    ThreadId::new(value["started"]["childThreadId"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn caps_limit_runs_to_four_and_starts_to_two() {
+    let t = setup(FakeScript {
+        auto_finish: false,
+        start_ms: 60,
+        ..FakeScript::default()
+    })
+    .await;
+    let mut ids = Vec::new();
+    for i in 0..6 {
+        ids.push(start_user_thread(&t, &format!("cap-{i}"), Some("go")).await);
+    }
+    eventually("four runs", || {
+        ids.iter().filter(|id| running(&t, id)).count() == 4
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        ids.iter().filter(|id| running(&t, id)).count(),
+        4,
+        "never more than 4 runs"
+    );
+    assert!(
+        t.fake.max_concurrent_starts() <= 2,
+        "starts: {}",
+        t.fake.max_concurrent_starts()
+    );
+    let first = ids.iter().find(|id| running(&t, id)).unwrap().clone();
+    t.fake.finish_turn(&first, "done");
+    eventually("a waiting thread gets the slot", || {
+        ids.iter().filter(|id| running(&t, id)).count() == 4 && turns(&t, &first).len() == 1
+    })
+    .await;
+    assert_eq!(ids.iter().filter(|id| !turns(&t, id).is_empty()).count(), 5);
+}
+
+#[tokio::test]
+async fn declined_steer_is_requeued_as_followup_with_the_same_input_id() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "steer", Some("first")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.push_steer_result(
+        &id,
+        SteerResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    let sent = send(&t, &id, "steer-2", "second", InputMode::Steer).await;
+    let input_id = sent.input_id.unwrap();
+    assert!(events(&t, &id).iter().any(|e| matches!(e,
+        LogEvent::InputDelivered(d) if d.input_id == input_id && d.delivered_as == DeliveredAs::Steer && d.outcome == DeliveryOutcome::Declined)));
+    t.fake.finish_turn(&id, "one");
+    eventually("second turn", || turns(&t, &id).len() == 2).await;
+    assert_eq!(turns(&t, &id)[1], vec![input_id.to_string()]);
+    assert_eq!(
+        count(&t, &id, "input.accepted"),
+        2,
+        "no new input for the requeue"
+    );
+
+    // An accepted steer joins the running turn.
+    let sent = send(&t, &id, "steer-3", "third", InputMode::Steer).await;
+    assert!(sent.run_id.is_some());
+    assert!(t.fake.calls().iter().any(|c| matches!(c, FakeCall::Steer { input_ids, .. } if input_ids == &vec![sent.input_id.clone().unwrap().to_string()])));
+}
+
+#[tokio::test]
+async fn refused_turn_start_fails_closed_and_holds_the_queue() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "refuse", None).await;
+    t.fake.push_turn_result(
+        &id,
+        TurnStartResult::RefusedUnowned {
+            reason: "native turn not owned".into(),
+        },
+    );
+    send(&t, &id, "refuse-1", "hello", InputMode::Steer).await;
+    eventually("run failed", || count(&t, &id, "run.finished") == 1).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(turns(&t, &id).is_empty(), "nothing was sent again");
+    assert!(
+        events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Failed))
+    );
+}
+
+#[tokio::test]
+async fn interrupt_goes_first_and_collect_merges() {
+    // A collect window long enough that both collect inputs land in it on a loaded machine.
+    let t = setup_with(manual(), |o| o.collect_window = Duration::from_secs(1)).await;
+    let id = start_user_thread(&t, "int", Some("long job")).await;
+    eventually("running", || running(&t, &id)).await;
+    let queued = send(&t, &id, "int-f", "later", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    let urgent = send(&t, &id, "int-i", "now!", InputMode::Interrupt)
+        .await
+        .input_id
+        .unwrap();
+    eventually("interrupt turn", || turns(&t, &id).len() == 2).await;
+    assert_eq!(turns(&t, &id)[1], vec![urgent.to_string()]);
+    assert!(
+        events(&t, &id)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Interrupted))
+    );
+    t.fake.finish_turn(&id, "ok");
+    eventually("followup turn", || turns(&t, &id).len() == 3).await;
+    assert_eq!(turns(&t, &id)[2], vec![queued.to_string()]);
+    t.fake.finish_turn(&id, "ok");
+    eventually("idle", || !running(&t, &id)).await;
+    let a = send(&t, &id, "col-a", "a", InputMode::Collect)
+        .await
+        .input_id
+        .unwrap();
+    let b = send(&t, &id, "col-b", "b", InputMode::Collect)
+        .await
+        .input_id
+        .unwrap();
+    eventually("collect turn", || turns(&t, &id).len() == 4).await;
+    assert_eq!(turns(&t, &id)[3], vec![a.to_string(), b.to_string()]);
+}
+
+#[tokio::test]
+async fn child_cap_depth_and_child_wake_order() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "bot-1", "do things", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let mut children = Vec::new();
+    for i in 0..4 {
+        let r = t
+            .host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: format!("task {i}"),
+                    ..Default::default()
+                },
+            )
+            .await;
+        children.push(child_id(&r));
+    }
+    let fifth = t
+        .host
+        .thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "task 5".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    match fifth {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.reason, "child_budget");
+            assert!(error.retryable);
+        }
+        other => panic!("expected child_budget, got {other:?}"),
+    }
+    // The bot holds one of the 4 run slots, so 3 children run now.
+    eventually("three children running", || {
+        children.iter().filter(|c| running(&t, c)).count() == 3
+    })
+    .await;
+    let busy = children.iter().find(|c| running(&t, c)).unwrap().clone();
+    let worker = caller(&t, &busy).await;
+    assert_eq!(worker.kind, ThreadKind::Worker);
+    match t
+        .host
+        .thread_start(
+            &worker,
+            ThreadStartArgs {
+                task: "grandchild".into(),
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        SurfaceResult::Error { error } => assert_eq!(error.reason, "depth_limit"),
+        other => panic!("expected depth_limit, got {other:?}"),
+    }
+    // Bot run ends; two children finish close together -> one coalesced wake.
+    t.fake.finish_turn(&bot, "started them");
+    eventually("all four children running", || {
+        children.iter().all(|c| running(&t, c))
+    })
+    .await;
+    t.fake.finish_turn(&children[0], "result zero");
+    t.fake.finish_turn(&children[1], "result one");
+    eventually("bot woken", || turns(&t, &bot).len() == 2).await;
+    assert_eq!(turns(&t, &bot)[1].len(), 2, "both results in one run");
+    let ev = events(&t, &bot);
+    let first_report = ev
+        .iter()
+        .position(|e| matches!(e, LogEvent::ChildReported(_)))
+        .unwrap();
+    let first_child_input = ev
+        .iter()
+        .position(|e| matches!(e, LogEvent::InputAccepted(i) if matches!(i.from, InputSource::Child { .. })))
+        .unwrap();
+    assert!(
+        first_report < first_child_input,
+        "child.reported is written before the wake input"
+    );
+    assert!(ev.iter().any(|e| matches!(e, LogEvent::ChildReported(r) if r.summary == "result zero" && r.status == ChildResultStatus::Completed)));
+}
+
+#[tokio::test]
+async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "s-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let async_child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "async".into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    let host = t.host.clone();
+    let me2 = me.clone();
+    let wait_call = tokio::spawn(async move {
+        host.thread_start(
+            &me2,
+            ThreadStartArgs {
+                task: "wait".into(),
+                mode: Some(StartMode::Wait),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    eventually("two children", || {
+        t.host
+            .store()
+            .cards()
+            .iter()
+            .filter(|c| c.kind == ThreadKind::Worker)
+            .count()
+            == 2
+    })
+    .await;
+    let wait_child = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.kind == ThreadKind::Worker && c.id != async_child)
+        .unwrap()
+        .id;
+    eventually("children running", || {
+        running(&t, &async_child) && running(&t, &wait_child)
+    })
+    .await;
+    let queued = send(&t, &bot, "s-2", "queued meanwhile", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    t.host
+        .command(ClientFrame::StopThread {
+            req_id: "r".into(),
+            client_request_id: "stop-1".into(),
+            thread_id: bot.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("bot stopped", || !running(&t, &bot)).await;
+    eventually("wait child stopped", || !running(&t, &wait_child)).await;
+    assert!(running(&t, &async_child), "async child keeps running");
+    let released = wait_call.await.unwrap();
+    assert!(
+        matches!(&released, SurfaceResult::Ok { value } if value["released"] == "cancelled"),
+        "{released:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(turns(&t, &bot).len(), 1, "queue held after Stop");
+    t.host
+        .command(ClientFrame::ResumeQueue {
+            req_id: "r".into(),
+            client_request_id: "resume-1".into(),
+            thread_id: bot.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("queue resumed", || turns(&t, &bot).len() == 2).await;
+    assert!(turns(&t, &bot)[1].contains(&queued.to_string()));
+}
+
+#[tokio::test]
+async fn wait_mode_returns_the_result_without_an_extra_parent_input() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "w-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let host = t.host.clone();
+    let call = tokio::spawn(async move {
+        host.thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "quick".into(),
+                mode: Some(StartMode::Wait),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    eventually("child exists", || {
+        t.host
+            .store()
+            .cards()
+            .iter()
+            .any(|c| c.kind == ThreadKind::Worker)
+    })
+    .await;
+    let child = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.kind == ThreadKind::Worker)
+        .unwrap()
+        .id;
+    eventually("child running", || running(&t, &child)).await;
+    t.fake.finish_turn(&child, "the answer");
+    let result = call.await.unwrap();
+    assert!(
+        matches!(&result, SurfaceResult::Ok { value } if value["result"]["summary"] == "the answer"),
+        "{result:?}"
+    );
+    eventually("reported", || count(&t, &bot, "child.reported") == 1).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(!events(&t, &bot).iter().any(
+        |e| matches!(e, LogEvent::InputAccepted(i) if matches!(i.from, InputSource::Child { .. }))
+    ));
+}
+
+#[tokio::test]
+async fn mcp_caller_needs_an_active_run_and_a_current_process() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "mcp", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let token = t
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            FakeCall::Start { mcp_token, .. } => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        t.host
+            .user_send(
+                &me,
+                UserSendArgs {
+                    kind: goat2_contracts::NotifyKind::Ack,
+                    text: "on it".into()
+                }
+            )
+            .await
+            .is_ok()
+    );
+    let again = t
+        .host
+        .user_send(
+            &me,
+            UserSendArgs {
+                kind: goat2_contracts::NotifyKind::Ack,
+                text: "again".into(),
+            },
+        )
+        .await;
+    assert!(matches!(again, SurfaceResult::Error { ref error } if error.reason == "already_sent"));
+    t.fake.finish_turn(&id, "bye");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    let grant = t.host.grant(&token).unwrap();
+    let refused = t.host.caller(&grant).await.unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+    // Crash -> token revoked.
+    t.fake.crash(&id, "boom");
+    eventually("revoked", || t.host.grant(&token).is_none()).await;
+}
+
+#[tokio::test]
+async fn memory_limit_kills_only_that_thread_and_fails_the_run() {
+    let t = setup(manual()).await;
+    let a = start_user_thread(&t, "mem-a", Some("big")).await;
+    let b = start_user_thread(&t, "mem-b", Some("small")).await;
+    eventually("both running", || running(&t, &a) && running(&t, &b)).await;
+    t.fake.set_rss(&a, 5_000);
+    t.fake.set_rss(&b, 100);
+    t.host.sample_memory();
+    eventually("a failed", || events(&t, &a).iter().any(|e| matches!(e, LogEvent::RunFinished(f) if f.reason.as_deref() == Some("memory_limit") && f.outcome == RunOutcome::Failed))).await;
+    assert!(
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Shutdown { thread_id } if thread_id == &a))
+    );
+    assert!(running(&t, &b));
+    assert_eq!(
+        t.host.store().card(&a).unwrap().status,
+        goat2_contracts::ThreadStatus::Failed
+    );
+}
+
+#[tokio::test]
+async fn commands_are_deduped_by_client_request_id() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "dd", None).await;
+    let first = send(&t, &id, "dd-1", "hello", InputMode::Followup).await;
+    let again = send(&t, &id, "dd-1", "hello", InputMode::Followup).await;
+    assert_eq!(again.input_id, first.input_id);
+    assert_eq!(again.deduped, Some(true));
+    assert_eq!(count(&t, &id, "input.accepted"), 1);
+    let conflict = t
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "x".into(),
+            client_request_id: "dd-1".into(),
+            thread_id: id.clone(),
+            text: "different".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.reason, "idempotency_conflict");
+}
+
+#[tokio::test]
+async fn queue_edit_cancel_reorder_and_promote() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "q", Some("busy")).await;
+    eventually("running", || running(&t, &id)).await;
+    let a = send(&t, &id, "q-a", "a", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    let b = send(&t, &id, "q-b", "b", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    let c = send(&t, &id, "q-c", "c", InputMode::Followup)
+        .await
+        .input_id
+        .unwrap();
+    let cmd = |frame| t.host.command(frame);
+    cmd(ClientFrame::EditQueued {
+        req_id: "1".into(),
+        client_request_id: "e1".into(),
+        thread_id: id.clone(),
+        input_id: a.clone(),
+        text: "a2".into(),
+    })
+    .await
+    .unwrap();
+    cmd(ClientFrame::CancelQueued {
+        req_id: "2".into(),
+        client_request_id: "e2".into(),
+        thread_id: id.clone(),
+        input_id: b.clone(),
+    })
+    .await
+    .unwrap();
+    cmd(ClientFrame::ReorderQueued {
+        req_id: "3".into(),
+        client_request_id: "e3".into(),
+        thread_id: id.clone(),
+        input_ids: vec![c.clone(), a.clone()],
+    })
+    .await
+    .unwrap();
+    let fold = t.host.store().fold(&id).unwrap();
+    let order: Vec<_> = fold
+        .queued_inputs
+        .iter()
+        .map(|q| (q.input_id.clone(), q.text.clone()))
+        .collect();
+    assert_eq!(
+        order,
+        vec![(c.clone(), "c".to_owned()), (a.clone(), "a2".to_owned())]
+    );
+    let missing = cmd(ClientFrame::CancelQueued {
+        req_id: "4".into(),
+        client_request_id: "e4".into(),
+        thread_id: id.clone(),
+        input_id: b.clone(),
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(missing.reason, "not_queued");
+    cmd(ClientFrame::PromoteToSteer {
+        req_id: "5".into(),
+        client_request_id: "e5".into(),
+        thread_id: id.clone(),
+        input_id: c.clone(),
+    })
+    .await
+    .unwrap();
+    assert!(t.fake.calls().iter().any(|call| matches!(call, FakeCall::Steer { input_ids, .. } if input_ids == &vec![c.to_string()])));
+    assert!(
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .queued_inputs
+            .iter()
+            .all(|q| q.input_id != c)
+    );
+}
+
+#[tokio::test]
+async fn restart_settles_runs_and_wakes_parents() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    // First host generation on its own runtime: dropping the runtime drops the host and the
+    // store, which releases the data folder lock (lane A store.lock).
+    let phase1_path = path.clone();
+    let (unknown_thread, accepted_thread, bot, child, held_input) = std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let out = rt.block_on(async move {
+            let path = phase1_path;
+            let t = open_at(&path, None, FakeEngine::new(manual()), 1).await;
+            let bot = main_bot(&t);
+            // A run that reached the engine.
+            let accepted_thread = start_user_thread(&t, "acc", Some("x")).await;
+            eventually("running", || running(&t, &accepted_thread)).await;
+            // A run that never got an answer: the fake hangs before answering turn/start.
+            let unknown_thread = start_user_thread(&t, "unk", None).await;
+            // A bot with a running child.
+            send(&t, &bot, "b", "go", InputMode::Followup).await;
+            eventually("bot running", || running(&t, &bot)).await;
+            let me = caller(&t, &bot).await;
+            let child = child_id(
+                &t.host
+                    .thread_start(
+                        &me,
+                        ThreadStartArgs {
+                            task: "child".into(),
+                            ..Default::default()
+                        },
+                    )
+                    .await,
+            );
+            eventually("child running", || running(&t, &child)).await;
+            t.fake.finish_turn(&bot, "ok");
+            eventually("bot idle", || !running(&t, &bot)).await;
+            // Simulate a crash between run.started and the engine's answer.
+            let store = t.host.store().clone();
+            let accepted = store
+                .append(
+                    &unknown_thread,
+                    vec![LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                        input_id: "in_held".into(),
+                        from: InputSource::User,
+                        mode: InputMode::Followup,
+                        text: "maybe sent".into(),
+                        attachments: vec![],
+                        client_request_id: "held-1".into(),
+                    })],
+                )
+                .unwrap();
+            assert_eq!(accepted.fold.queued_inputs.len(), 1);
+            store
+                .append(
+                    &unknown_thread,
+                    vec![LogEvent::RunStarted(goat2_contracts::RunStarted {
+                        run_id: "run_lost".into(),
+                        input_ids: vec!["in_held".into()],
+                        generation: 1,
+                        engine_ref: None,
+                    })],
+                )
+                .unwrap();
+            let held_input = goat2_contracts::InputId::new("in_held");
+            t.host.shutdown().await;
+            (unknown_thread, accepted_thread, bot, child, held_input)
+        });
+        drop(rt);
+        out
+    })
+    .join()
+    .unwrap();
+    // Next host generation on the same folder.
+    let t = {
+        let (store, report) = LaneAStore::open(&path).unwrap();
+        let settled: Vec<ThreadId> = report
+            .settled
+            .iter()
+            .map(|s| ThreadId::new(s.thread_id.clone()))
+            .collect();
+        let store = Arc::new(store);
+        let stall = StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(manual());
+        let host = Host::open(opts(&path, 2), store, Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&settled).await.unwrap();
+        (host, fake)
+    };
+    let (host, fake) = t;
+    let ev = |id: &ThreadId| -> Vec<LogEvent> {
+        host.store()
+            .read_after(id, 0)
+            .unwrap()
+            .into_iter()
+            .map(|l| l.event)
+            .collect()
+    };
+    assert!(
+        ev(&accepted_thread)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Interrupted))
+    );
+    assert!(
+        ev(&unknown_thread)
+            .iter()
+            .any(|e| matches!(e, LogEvent::RunFinished(f) if f.outcome == RunOutcome::Unknown))
+    );
+    let fold = host.store().fold(&unknown_thread).unwrap();
+    assert_eq!(fold.held_inputs.len(), 1);
+    assert!(
+        fold.open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Resend)
+    );
+    assert_eq!(
+        host.store().card(&unknown_thread).unwrap().status,
+        goat2_contracts::ThreadStatus::NeedsYou
+    );
+    // The child that ran at restart wakes the bot.
+    let start = Instant::now();
+    loop {
+        let bot_ev = ev(&bot);
+        if bot_ev.iter().any(|e| matches!(e, LogEvent::ChildReported(r) if r.child_thread_id == child && r.status == ChildResultStatus::InterruptedByRestart))
+            && bot_ev.iter().any(|e| matches!(e, LogEvent::InputAccepted(i) if matches!(&i.from, InputSource::Child { thread_id } if thread_id == &child)))
+        {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "bot not woken: {bot_ev:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Nothing is re-sent automatically for the unknown run; resend sends the same input.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == &unknown_thread))
+    );
+    let request_id = fold
+        .open_requests
+        .iter()
+        .find(|r| r.kind == RequestKind::Resend)
+        .unwrap()
+        .request_id
+        .clone();
+    host.command(ClientFrame::ResolveRequest {
+        req_id: "r".into(),
+        client_request_id: "resend-1".into(),
+        thread_id: unknown_thread.clone(),
+        request_id,
+        outcome: RequestOutcome::Resend,
+        text: None,
+        answers: None,
+        option_id: None,
+    })
+    .await
+    .unwrap();
+    let start = Instant::now();
+    while !fake.calls().iter().any(|c| matches!(c, FakeCall::Turn { thread_id, input_ids, .. } if thread_id == &unknown_thread && input_ids == &vec![held_input.to_string()])) {
+        assert!(start.elapsed() < Duration::from_secs(5), "resend not sent");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+// ---------------------------------------------------------------- review round 1 regressions
+
+#[tokio::test]
+async fn stop_cancels_a_wait_child_that_has_not_started_yet() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "pre-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    // Child processes now take a while to start.
+    t.fake.set_script(FakeScript {
+        auto_finish: false,
+        start_ms: 300,
+        ..FakeScript::default()
+    });
+    let host = t.host.clone();
+    let call = tokio::spawn(async move {
+        host.thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "slow".into(),
+                mode: Some(StartMode::Wait),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    eventually("child exists", || {
+        t.host
+            .store()
+            .cards()
+            .iter()
+            .any(|c| c.kind == ThreadKind::Worker)
+    })
+    .await;
+    let child = t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .find(|c| c.kind == ThreadKind::Worker)
+        .unwrap()
+        .id;
+    t.host
+        .command(ClientFrame::StopThread {
+            req_id: "r".into(),
+            client_request_id: "stop-pre".into(),
+            thread_id: bot.clone(),
+        })
+        .await
+        .unwrap();
+    let _ = call.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        turns(&t, &child).is_empty(),
+        "a stopped child must not start its turn later"
+    );
+    assert!(!running(&t, &child));
+}
+
+#[tokio::test]
+async fn parallel_child_starts_cannot_pass_the_cap() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "par-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let calls: Vec<_> = (0..8)
+        .map(|i| {
+            let (host, me) = (t.host.clone(), me.clone());
+            tokio::spawn(async move {
+                host.thread_start(
+                    &me,
+                    ThreadStartArgs {
+                        task: format!("t{i}"),
+                        ..Default::default()
+                    },
+                )
+                .await
+            })
+        })
+        .collect();
+    let mut ok = 0;
+    let mut budget = 0;
+    for call in calls {
+        match call.await.unwrap() {
+            SurfaceResult::Ok { .. } => ok += 1,
+            SurfaceResult::Error { error } if error.reason == "child_budget" => budget += 1,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!((ok, budget), (4, 4));
+}
+
+#[tokio::test]
+async fn four_parents_waiting_on_children_do_not_starve_them() {
+    let t = setup(manual()).await;
+    let mut parents = Vec::new();
+    for i in 0..4 {
+        parents.push(start_user_thread(&t, &format!("park-{i}"), Some("go")).await);
+    }
+    eventually("four parents running", || {
+        parents.iter().all(|p| running(&t, p))
+    })
+    .await;
+    let mut calls = Vec::new();
+    for p in &parents {
+        let me = caller(&t, p).await;
+        let host = t.host.clone();
+        calls.push(tokio::spawn(async move {
+            host.thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "child".into(),
+                    mode: Some(StartMode::Wait),
+                    ..Default::default()
+                },
+            )
+            .await
+        }));
+    }
+    eventually("four children running", || {
+        t.host
+            .store()
+            .cards()
+            .iter()
+            .filter(|c| c.kind == ThreadKind::Worker && running(&t, &c.id))
+            .count()
+            == 4
+    })
+    .await;
+    for c in t
+        .host
+        .store()
+        .cards()
+        .into_iter()
+        .filter(|c| c.kind == ThreadKind::Worker)
+    {
+        t.fake.finish_turn(&c.id, "done");
+    }
+    for call in calls {
+        let result = call.await.unwrap();
+        assert!(
+            matches!(&result, SurfaceResult::Ok { value } if value["released"] == "completed"),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "sr", Some("first")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.push_steer_result(
+        &id,
+        SteerResult::RefusedUnowned {
+            reason: "not ours".into(),
+        },
+    );
+    let refused = t
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "sr-1".into(),
+            thread_id: id.clone(),
+            text: "x".into(),
+            mode: InputMode::Steer,
+            attachments: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "steer_refused");
+    assert!(
+        t.host.store().fold(&id).unwrap().queued_inputs.is_empty(),
+        "refused input left the queue"
+    );
+    t.fake.push_steer_result(
+        &id,
+        SteerResult::Unknown {
+            reason: "timeout".into(),
+        },
+    );
+    send(&t, &id, "sr-2", "maybe", InputMode::Steer).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert_eq!(fold.held_inputs.len(), 1);
+    assert!(
+        fold.open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Resend),
+        "a person decides"
+    );
+}
+
+#[tokio::test]
+async fn child_report_and_wake_input_are_written_together() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "tog-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "c".into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    t.fake.finish_turn(&bot, "ok");
+    eventually("child running", || running(&t, &child)).await;
+    t.fake.finish_turn(&child, "result");
+    eventually("wake", || count(&t, &bot, "child.reported") == 1).await;
+    let lines = t.host.store().read_after(&bot, 0).unwrap();
+    let report = lines
+        .iter()
+        .position(|l| matches!(l.event, LogEvent::ChildReported(_)))
+        .unwrap();
+    assert!(
+        matches!(&lines[report + 1].event, LogEvent::InputAccepted(i) if matches!(i.from, InputSource::Child { .. }))
+    );
+}
+
+// ---------------------------------------------------------------- final review round regressions
+
+/// Run the first host generation on its own runtime; dropping it releases the store lock.
+fn first_generation<R: Send + 'static>(
+    path: std::path::PathBuf,
+    f: impl FnOnce(T) -> std::pin::Pin<Box<dyn std::future::Future<Output = R> + Send>> + Send + 'static,
+) -> R {
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let out = rt.block_on(async move {
+            let t = open_at(&path, None, FakeEngine::new(manual()), 1).await;
+            f(t).await
+        });
+        drop(rt);
+        out
+    })
+    .join()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_wait_result_lost_in_a_crash_wakes_the_parent_after_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (bot, child) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            send(&t, &bot, "lw-1", "work", InputMode::Followup).await;
+            eventually("bot running", || running(&t, &bot)).await;
+            let me = caller(&t, &bot).await;
+            let host = t.host.clone();
+            let call = tokio::spawn(async move {
+                host.thread_start(
+                    &me,
+                    ThreadStartArgs {
+                        task: "c".into(),
+                        mode: Some(StartMode::Wait),
+                        ..Default::default()
+                    },
+                )
+                .await
+            });
+            eventually("child", || {
+                t.host
+                    .store()
+                    .cards()
+                    .iter()
+                    .any(|c| c.kind == ThreadKind::Worker)
+            })
+            .await;
+            let child = t
+                .host
+                .store()
+                .cards()
+                .into_iter()
+                .find(|c| c.kind == ThreadKind::Worker)
+                .unwrap()
+                .id;
+            eventually("child running", || running(&t, &child)).await;
+            t.fake.finish_turn(&child, "the result");
+            // The wait got it; the parent run is still active when the process "crashes".
+            let _ = call.await.unwrap();
+            eventually("reported", || count(&t, &bot, "child.reported") == 1).await;
+            (bot, child)
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    eventually("parent woken with the lost result", || {
+        events(&t, &bot).iter().any(|e| matches!(e,
+            LogEvent::InputAccepted(i) if matches!(&i.from, InputSource::Child { thread_id } if thread_id == &child) && i.text.contains("the result")))
+    })
+    .await;
+    drop(keep);
+}
+
+#[tokio::test]
+async fn mcp_keys_survive_a_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (bot, first_child, first_input) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            send(&t, &bot, "mk-1", "work", InputMode::Followup).await;
+            eventually("bot running", || running(&t, &bot)).await;
+            let me = caller(&t, &bot).await;
+            let child = child_id(
+                &t.host
+                    .thread_start(
+                        &me,
+                        ThreadStartArgs {
+                            task: "c".into(),
+                            client_request_id: Some("start-key".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await,
+            );
+            let sent = t
+                .host
+                .thread_send(
+                    &me,
+                    goat2_host::api::ThreadSendArgs {
+                        thread_id: child.clone(),
+                        text: "more".into(),
+                        mode: None,
+                        client_request_id: Some("send-key".into()),
+                    },
+                )
+                .await;
+            let SurfaceResult::Ok { value } = sent else {
+                panic!("{sent:?}")
+            };
+            (bot, child, value["inputId"].as_str().unwrap().to_owned())
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    send(&t, &bot, "mk-2", "again", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let again = t
+        .host
+        .thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "c".into(),
+                client_request_id: Some("start-key".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert_eq!(child_id(&again), first_child, "same key, same child");
+    assert_eq!(
+        t.host
+            .store()
+            .cards()
+            .iter()
+            .filter(|c| c.kind == ThreadKind::Worker)
+            .count(),
+        1
+    );
+    let resent = t
+        .host
+        .thread_send(
+            &me,
+            goat2_host::api::ThreadSendArgs {
+                thread_id: first_child.clone(),
+                text: "more".into(),
+                mode: None,
+                client_request_id: Some("send-key".into()),
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value } = resent else {
+        panic!("{resent:?}")
+    };
+    assert_eq!(value["inputId"], first_input.as_str());
+    assert_eq!(value["deduplicated"], true);
+    drop(keep);
+}
+
+// ---------------------------------------------------------------- final review round 3 regressions
+
+#[tokio::test]
+async fn a_keyed_retry_finishes_a_half_made_child() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "half-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    // An earlier attempt created the child and crashed before child.started and its first input.
+    let child = ThreadId::new(format!(
+        "thr_{}",
+        goat2_host::util::stable_id(&[bot.as_str(), "thread.start", "half-key"])
+    ));
+    let parent_card = t.host.store().card(&bot).unwrap();
+    t.host
+        .store()
+        .create(
+            &child,
+            goat2_contracts::ThreadCreated {
+                kind: ThreadKind::Worker,
+                title: "half".into(),
+                project_id: None,
+                bot_id: parent_card.bot_id.clone(),
+                parent: Some(goat2_contracts::ParentRef {
+                    thread_id: bot.clone(),
+                    by_item_id: "mcp:old:thread.start:half-key".into(),
+                }),
+                engine: parent_card.engine.clone(),
+                follow_up_mode: goat2_contracts::FollowUpMode::Steer,
+            },
+        )
+        .unwrap();
+    let retry = t
+        .host
+        .thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "the task".into(),
+                client_request_id: Some("half-key".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value } = &retry else {
+        panic!("{retry:?}")
+    };
+    assert_eq!(
+        value["completedSteps"],
+        serde_json::json!(["child.started", "first input"])
+    );
+    assert!(
+        events(&t, &bot)
+            .iter()
+            .any(|e| matches!(e, LogEvent::ChildStarted(c) if c.child_thread_id == child))
+    );
+    eventually("the child runs its task", || turns(&t, &child).len() == 1).await;
+}
+
+#[tokio::test]
+async fn recovery_cut_short_by_a_crash_is_finished_by_the_next_start() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (bot, child) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            send(&t, &bot, "cs-1", "work", InputMode::Followup).await;
+            eventually("bot running", || running(&t, &bot)).await;
+            let me = caller(&t, &bot).await;
+            let host = t.host.clone();
+            let call = tokio::spawn(async move {
+                host.thread_start(
+                    &me,
+                    ThreadStartArgs {
+                        task: "c".into(),
+                        mode: Some(StartMode::Wait),
+                        ..Default::default()
+                    },
+                )
+                .await
+            });
+            eventually("child", || {
+                t.host
+                    .store()
+                    .cards()
+                    .iter()
+                    .any(|c| c.kind == ThreadKind::Worker)
+            })
+            .await;
+            let child = t
+                .host
+                .store()
+                .cards()
+                .into_iter()
+                .find(|c| c.kind == ThreadKind::Worker)
+                .unwrap()
+                .id;
+            eventually("child running", || running(&t, &child)).await;
+            t.fake.finish_turn(&child, "kept result");
+            let _ = call.await.unwrap();
+            eventually("reported", || count(&t, &bot, "child.reported") == 1).await;
+            (bot, child)
+        })
+    });
+    // Second start: the store opens and settles the bot's run, then the host "crashes" before
+    // its recovery writes the wake input.
+    {
+        let (store, report) = LaneAStore::open(&path).unwrap();
+        assert!(report.settled.iter().any(|s| s.thread_id == bot.as_str()));
+        drop(store);
+    }
+    // Third start: the bot is no longer "settled now", but its lost result still wakes it.
+    let t = open_at(&path, None, FakeEngine::new(manual()), 3).await;
+    eventually("parent woken with the lost result", || {
+        events(&t, &bot).iter().any(|e| matches!(e,
+            LogEvent::InputAccepted(i) if matches!(&i.from, InputSource::Child { thread_id } if thread_id == &child) && i.text.contains("kept result")))
+    })
+    .await;
+    drop(keep);
+}
+
+#[tokio::test]
+async fn keyed_send_is_found_past_the_recent_lines() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "far-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "c".into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    let first = t
+        .host
+        .thread_send(
+            &me,
+            goat2_host::api::ThreadSendArgs {
+                thread_id: child.clone(),
+                text: "x".into(),
+                mode: Some(InputMode::Followup),
+                client_request_id: Some("far-key".into()),
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value: first } = first else {
+        panic!("{first:?}")
+    };
+    for _ in 0..600 {
+        t.host
+            .store()
+            .append(
+                &child,
+                vec![LogEvent::ThreadChanged(
+                    goat2_contracts::ThreadChanged::default(),
+                )],
+            )
+            .unwrap();
+    }
+    let again = t
+        .host
+        .thread_send(
+            &me,
+            goat2_host::api::ThreadSendArgs {
+                thread_id: child.clone(),
+                text: "x".into(),
+                mode: Some(InputMode::Followup),
+                client_request_id: Some("far-key".into()),
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value } = again else {
+        panic!("{again:?}")
+    };
+    assert_eq!(value["inputId"], first["inputId"]);
+    assert_eq!(value["deduplicated"], true);
+}
+
+// ---------------------------------------------------------------- final review round 4 regressions
+
+#[tokio::test]
+async fn recovery_tells_apart_two_results_of_the_same_child() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (bot, child) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            send(&t, &bot, "two-1", "work", InputMode::Followup).await;
+            eventually("bot running", || running(&t, &bot)).await;
+            let me = caller(&t, &bot).await;
+            let child = child_id(
+                &t.host
+                    .thread_start(
+                        &me,
+                        ThreadStartArgs {
+                            task: "c".into(),
+                            ..Default::default()
+                        },
+                    )
+                    .await,
+            );
+            // Inside this parent run the child reported twice; only the second run's wake was
+            // written before the crash.
+            let cursor = goat2_contracts::ThreadCursor {
+                epoch: t.host.store().card(&child).unwrap().epoch,
+                seq: 1,
+            };
+            let reported = |run: &str, text: &str| {
+                LogEvent::ChildReported(goat2_contracts::ChildReported {
+                    child_thread_id: child.clone(),
+                    child_run_id: Some(run.into()),
+                    status: ChildResultStatus::Completed,
+                    summary: text.into(),
+                    child_cursor: cursor.clone(),
+                })
+            };
+            t.host
+                .store()
+                .append(&bot, vec![reported("run_a", "first result")])
+                .unwrap();
+            t.host
+                .store()
+                .append(
+                    &bot,
+                    vec![
+                        reported("run_b", "second result"),
+                        LogEvent::InputAccepted(goat2_contracts::InputAccepted {
+                            input_id: "in_wake_b".into(),
+                            from: InputSource::Child {
+                                thread_id: child.clone(),
+                            },
+                            mode: InputMode::Followup,
+                            text: "second result".into(),
+                            attachments: vec![],
+                            client_request_id: format!("child:{child}:run_b"),
+                        }),
+                    ],
+                )
+                .unwrap();
+            (bot, child)
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    eventually("the first result wakes the parent too", || {
+        events(&t, &bot).iter().any(|e| {
+            matches!(e,
+            LogEvent::InputAccepted(i) if i.client_request_id == format!("child:{child}:run_a"))
+        })
+    })
+    .await;
+    drop(keep);
+}
+
+#[tokio::test]
+async fn a_keyed_wait_mode_retry_still_waits() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "wr-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    // First attempt: wait mode, its wait times out (the reply was lost to the agent).
+    let first = t
+        .host
+        .thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "c".into(),
+                mode: Some(StartMode::Wait),
+                timeout_ms: Some(50),
+                client_request_id: Some("wait-key".into()),
+                ..Default::default()
+            },
+        )
+        .await;
+    let child = child_id(&first);
+    eventually("child running", || running(&t, &child)).await;
+    // Retry with the same key waits for the child's result again.
+    let host = t.host.clone();
+    let me2 = me.clone();
+    let retry = tokio::spawn(async move {
+        host.thread_start(
+            &me2,
+            ThreadStartArgs {
+                task: "c".into(),
+                mode: Some(StartMode::Wait),
+                client_request_id: Some("wait-key".into()),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    eventually("the retry is waiting on the child", || {
+        t.host.waiting_on(&child)
+    })
+    .await;
+    assert!(!retry.is_finished(), "the retry waits");
+    t.fake.finish_turn(&child, "done now");
+    let result = retry.await.unwrap();
+    let SurfaceResult::Ok { value } = &result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(value["deduplicated"], true);
+    assert_eq!(value["wait"]["released"], "completed");
+    assert_eq!(value["wait"]["result"]["summary"], "done now");
+}
+
+#[tokio::test]
+async fn an_unreadable_log_refuses_a_keyed_write() {
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "ul-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "c".into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    let before = count(&t, &child, "input.accepted");
+    // The child's log cannot be read: the host cannot tell whether the key was used.
+    let log = t
+        ._dir
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("threads")
+        .join(child.as_str())
+        .join("goat.jsonl");
+    let saved = std::fs::read(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    let sent = t
+        .host
+        .thread_send(
+            &me,
+            goat2_host::api::ThreadSendArgs {
+                thread_id: child.clone(),
+                text: "x".into(),
+                mode: Some(InputMode::Followup),
+                client_request_id: Some("ul-key".into()),
+            },
+        )
+        .await;
+    match &sent {
+        SurfaceResult::Error { error } => {
+            assert_eq!(error.reason, "log_unreadable");
+            assert!(error.retryable);
+        }
+        other => panic!("expected log_unreadable, got {other:?}"),
+    }
+    std::fs::write(&log, saved).unwrap();
+    assert_eq!(
+        count(&t, &child, "input.accepted"),
+        before,
+        "nothing was written"
+    );
+}
+
+type Snapshots = Arc<std::sync::Mutex<Vec<(u64, Vec<i32>)>>>;
+
+#[tokio::test]
+async fn the_newest_engine_group_snapshot_is_the_live_set() {
+    let t = setup(FakeScript {
+        auto_finish: false,
+        start_ms: 5,
+        ..FakeScript::default()
+    })
+    .await;
+    let seen: Snapshots = Arc::default();
+    {
+        let seen = seen.clone();
+        t.host.on_engine_groups(move |seq, mut groups| {
+            groups.sort();
+            seen.lock().unwrap().push((seq, groups));
+        });
+    }
+    let mut ids = Vec::new();
+    for i in 0..4 {
+        let id = start_user_thread(&t, &format!("pg-{i}"), None).await;
+        t.fake.set_pgid(&id, 70_000 + i);
+        ids.push(id);
+    }
+    // All four engines start at about the same time.
+    for (i, id) in ids.iter().enumerate() {
+        send(&t, id, &format!("pg-go-{i}"), "go", InputMode::Followup).await;
+    }
+    eventually("four engines", || ids.iter().all(|id| running(&t, id))).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let seen = seen.lock().unwrap().clone();
+    let newest = seen.iter().max_by_key(|(seq, _)| *seq).unwrap();
+    assert_eq!(
+        newest.1,
+        vec![70_000, 70_001, 70_002, 70_003],
+        "snapshots: {seen:?}"
+    );
+    // Seq numbers are unique and follow capture order.
+    let mut seqs: Vec<u64> = seen.iter().map(|(s, _)| *s).collect();
+    seqs.dedup();
+    assert_eq!(seqs.len(), seen.len());
+}
+
+#[tokio::test]
+async fn an_engine_sign_in_need_becomes_a_signin_request() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "auth", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    // A long link with a one-time code in its query, also repeated in the message.
+    let url = format!(
+        "https://auth.example.invalid/device?user_code=SECRET-CODE&pad={}",
+        "p".repeat(600)
+    );
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            key: None,
+            turn_id: t.fake.active_turn(&id),
+            url: Some(url.clone()),
+            message: format!("Sign in to Codex at {url}"),
+        },
+    );
+    eventually("needs you: signin", || {
+        t.host
+            .store()
+            .card(&id)
+            .and_then(|c| c.needs_you)
+            .is_some_and(|n| n.kind == RequestKind::Signin)
+    })
+    .await;
+    let opened = signins(&t, &id);
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].summary, "Sign in to continue");
+    assert_eq!(opened[0].run_id.as_ref(), last_run(&t, &id).as_ref());
+    // The full link is held in memory for the providers module, never written to disk.
+    let links = t.host.signin_links();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].url, url);
+    assert_eq!(links[0].request_id, opened[0].request_id);
+    assert!(!data_contains(&t, "SECRET-CODE"));
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "auth-done".into(),
+            thread_id: id.clone(),
+            request_id: opened[0].request_id.clone(),
+            outcome: RequestOutcome::Answered,
+            text: Some("signed in".into()),
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    assert!(t.host.store().fold(&id).unwrap().open_requests.is_empty());
+    assert!(t.host.signin_links().is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_in_for_an_ended_turn_is_dropped_and_run_end_closes_the_current_one() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "auth-turns", Some("one")).await;
+    eventually("first turn", || running(&t, &id)).await;
+    let first = t.fake.active_turn(&id).unwrap();
+    t.fake.finish_turn(&id, "done");
+    eventually("first run finished", || count(&t, &id, "run.finished") == 1).await;
+    send(&t, &id, "auth-two", "two", InputMode::Followup).await;
+    eventually("second turn", || running(&t, &id)).await;
+    let second = t.fake.active_turn(&id).unwrap();
+    assert_ne!(first, second);
+    let auth =
+        |turn: &str, url: &str, message: &str| goat2_host::engine::EngineEvent::AuthRequired {
+            key: None,
+            turn_id: Some(turn.to_owned()),
+            url: Some(url.to_owned()),
+            message: message.to_owned(),
+        };
+    t.fake
+        .emit(&id, auth(&first, "https://stale.invalid/login", "stale"));
+    t.fake
+        .emit(&id, auth(&second, "https://fresh.invalid/login", "fresh"));
+    eventually("sign-in link", || !t.host.signin_links().is_empty()).await;
+    let opened = signins(&t, &id);
+    assert_eq!(
+        opened.len(),
+        1,
+        "only the running turn's sign-in: {opened:?}"
+    );
+    assert_eq!(opened[0].summary, "Sign in to continue");
+    assert_eq!(t.host.signin_links()[0].url, "https://fresh.invalid/login");
+    assert_eq!(opened[0].run_id.as_ref(), last_run(&t, &id).as_ref());
+    // A repeat in the same run refreshes the link without a second request.
+    t.fake.emit(
+        &id,
+        auth(&second, "https://fresh.invalid/again", "fresh again"),
+    );
+    eventually("refreshed link", || {
+        t.host.signin_links().first().map(|l| l.url.as_str()) == Some("https://fresh.invalid/again")
+    })
+    .await;
+    assert_eq!(signins(&t, &id).len(), 1);
+    t.fake.finish_turn(&id, "done");
+    eventually("sign-in closed with the run", || {
+        t.host.store().fold(&id).unwrap().open_requests.is_empty()
+    })
+    .await;
+    assert_eq!(
+        resolved_text(&t, &id, &opened[0].request_id),
+        Some("the run ended".into())
+    );
+    assert!(t.host.signin_links().is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_in_outside_a_turn_lasts_until_the_engine_stops() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "auth-session", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            key: None,
+            turn_id: None,
+            url: Some("https://auth.example.invalid/login?state=SECRET-STATE".into()),
+            message: "Not logged in".into(),
+        },
+    );
+    eventually("sign-in link", || !t.host.signin_links().is_empty()).await;
+    let opened = signins(&t, &id);
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].run_id, None);
+    // The run ending does not close it: it belongs to the engine session.
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    assert_eq!(t.host.store().fold(&id).unwrap().open_requests.len(), 1);
+    t.fake.crash(&id, "gone");
+    eventually("sign-in closed with the engine", || {
+        t.host.store().fold(&id).unwrap().open_requests.is_empty()
+    })
+    .await;
+    assert_eq!(
+        resolved_text(&t, &id, &opened[0].request_id),
+        Some("the engine stopped".into())
+    );
+    assert!(t.host.signin_links().is_empty());
+    assert!(!data_contains(&t, "SECRET-STATE"));
+}
+
+#[tokio::test]
+async fn a_sign_in_message_never_reaches_the_log() {
+    // Secrets in forms a redaction would miss: a URL only in the message, a mailto: link, a
+    // bracket inside a URL path, and a bare code.
+    let messages = [
+        "Open https://host.invalid/device/SECRET-PATH to sign in",
+        "Mail mailto:auth@host.invalid?body=SECRET-MAIL to sign in",
+        "Open https://host.invalid/a_(b)/SECRET-PAREN to sign in",
+        "Enter code SECRET-CODE at the device page",
+    ];
+    for (n, message) in messages.into_iter().enumerate() {
+        let t = setup(manual()).await;
+        let id = start_user_thread(&t, &format!("auth-message-{n}"), Some("hello")).await;
+        eventually("running", || running(&t, &id)).await;
+        t.fake.emit(
+            &id,
+            goat2_host::engine::EngineEvent::AuthRequired {
+                key: None,
+                turn_id: t.fake.active_turn(&id),
+                url: None,
+                message: message.into(),
+            },
+        );
+        eventually("needs you: signin", || signins(&t, &id).len() == 1).await;
+        assert_eq!(signins(&t, &id)[0].summary, "Sign in to continue");
+        assert!(t.host.signin_links().is_empty(), "no url field, no link");
+        assert!(!data_contains(&t, "SECRET"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn part2_fields_carry_what_the_host_knows() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "p2-fields", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    // request.ask's detail becomes the request's context, trimmed and bounded.
+    let long = format!(
+        "  {}  ",
+        "d".repeat(goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS + 50)
+    );
+    let asked = t
+        .host
+        .request_ask(
+            &me,
+            goat2_host::api::RequestAskArgs {
+                kind: goat2_host::api::AskKind::Question,
+                summary: "Which branch?".into(),
+                detail: Some(long),
+                options: Vec::new(),
+                client_request_id: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    let context = events(&t, &id)
+        .into_iter()
+        .find_map(|e| match e {
+            LogEvent::RequestOpened(o) if o.summary == "Which branch?" => Some(o.context),
+            _ => None,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        context.chars().count(),
+        goat2_contracts::limits::REQUEST_CONTEXT_MAX_CHARS
+    );
+    assert!(context.starts_with('d'));
+    // user.send by the agent is recorded as written by its session.
+    t.host
+        .user_send(
+            &me,
+            UserSendArgs {
+                kind: goat2_contracts::NotifyKind::Ack,
+                text: "on it".into(),
+            },
+        )
+        .await;
+    assert!(events(&t, &id).iter().any(|e| matches!(
+        e,
+        LogEvent::UserNotified(n)
+            if n.source == Some(goat2_contracts::NotificationSource::Session)
+    )));
+    // A Part 2 command whose module has not landed is refused as not available.
+    let refused = t
+        .host
+        .command(ClientFrame::ProviderInstallStart {
+            req_id: "r".into(),
+            client_request_id: "p2-install".into(),
+            instance_id: "codex".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "not_available");
+    assert_eq!(
+        refused.code,
+        goat2_contracts::AgentSurfaceErrorCode::Unavailable
+    );
+}
+
+#[tokio::test]
+async fn a_late_item_goes_to_its_origin_run_and_never_to_another() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "late", Some("one")).await;
+    eventually("first turn", || running(&t, &id)).await;
+    let first = t.fake.active_turn(&id).unwrap();
+    let run1 = last_run(&t, &id).unwrap();
+    t.fake.finish_turn(&id, "first answer");
+    eventually("first run finished", || count(&t, &id, "run.finished") == 1).await;
+    send(&t, &id, "late-two", "two", InputMode::Followup).await;
+    eventually("second turn", || running(&t, &id)).await;
+    let run2 = last_run(&t, &id).unwrap();
+    assert_ne!(run1, run2);
+    // While run 2 runs: an item for an unknown turn is dropped, the first turn's late items go
+    // to run 1 (a background subagent result and a late assistant message).
+    let emit = |turn: &str, item: goat2_contracts::TurnItem| {
+        t.fake.emit(
+            &id,
+            goat2_host::engine::EngineEvent::ItemCompleted {
+                turn_id: turn.to_owned(),
+                item: Box::new(item),
+                locator: None,
+            },
+        )
+    };
+    emit("no-such-turn", late_text(&id, "stray", "stray"));
+    emit(&first, subagent_item(&id, "sub-1", None));
+    emit(
+        &first,
+        late_text(&id, "late-text", "late answer from run 1"),
+    );
+    eventually("late items", || item_run(&t, &id, "late-text").is_some()).await;
+    assert_eq!(item_run(&t, &id, "sub-1"), Some(run1.clone()));
+    assert_eq!(item_run(&t, &id, "late-text"), Some(run1.clone()));
+    assert_eq!(item_run(&t, &id, "stray"), None);
+    // Run 2 keeps its own answer.
+    t.fake.finish_turn(&id, "second answer");
+    eventually("second run finished", || {
+        count(&t, &id, "run.finished") == 2
+    })
+    .await;
+    let finished = events(&t, &id)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::RunFinished(f) => Some(f.run_id),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        finished,
+        vec![run1.clone(), run2.clone()],
+        "no run reopened or finished twice"
+    );
+    // While idle: still filed on run 1.
+    emit(&first, subagent_item(&id, "sub-2", None));
+    eventually("idle late item", || item_run(&t, &id, "sub-2").is_some()).await;
+    assert_eq!(item_run(&t, &id, "sub-2"), Some(run1));
+    assert_eq!(count(&t, &id, "run.finished"), 2);
+}
+
+#[tokio::test]
+async fn a_running_background_subagent_keeps_the_engine_from_idle_stopping() {
+    let t = setup_with(manual(), |o| o.idle_stop = Duration::from_millis(150)).await;
+    let id = start_user_thread(&t, "bg", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::SubagentUpdate {
+            turn_id: Some(turn.clone()),
+            subagent_id: "bg-1".into(),
+            status: goat2_contracts::TurnItemStatus::Running,
+            title: None,
+            progress: None,
+        },
+    );
+    t.fake.finish_turn(&id, "done for now");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !shut_down(&t, &id),
+        "not idle-stopped while the subagent runs"
+    );
+    // The subagent finishes late: its item lands on the run, then the idle stop follows.
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ItemCompleted {
+            turn_id: turn,
+            item: Box::new(subagent_item(&id, "bg-1-item", Some("bg-1"))),
+            locator: None,
+        },
+    );
+    eventually("idle stop after the subagent", || shut_down(&t, &id)).await;
+    assert!(item_run(&t, &id, "bg-1-item").is_some());
+}
+
+async fn setup_with(script: FakeScript, tweak: impl FnOnce(&mut HostOptions)) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let fake = FakeEngine::new(script);
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let mut options = opts(&path, 1);
+    tweak(&mut options);
+    let stall = StallRecorder::open(&path).unwrap();
+    let host = Host::open(options, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    T {
+        host,
+        fake,
+        _dir: Some(dir),
+    }
+}
+
+fn shut_down(t: &T, id: &ThreadId) -> bool {
+    t.fake
+        .calls()
+        .iter()
+        .any(|c| matches!(c, FakeCall::Shutdown { thread_id } if thread_id == id))
+}
+
+fn item_run(t: &T, id: &ThreadId, item_id: &str) -> Option<goat2_contracts::RunId> {
+    events(t, id).into_iter().find_map(|e| match e {
+        LogEvent::ItemCompleted(i) if i.item.id.as_str() == item_id => Some(i.run_id),
+        _ => None,
+    })
+}
+
+fn late_text(id: &ThreadId, item_id: &str, text: &str) -> goat2_contracts::TurnItem {
+    goat2_host::engine::fake::assistant_item(id, &item_id.into(), "late", text)
+}
+
+/// A finished engine-native subagent item (`subagent_id` defaults to the item id).
+fn subagent_item(
+    id: &ThreadId,
+    item_id: &str,
+    subagent_id: Option<&str>,
+) -> goat2_contracts::TurnItem {
+    let mut item = late_text(id, item_id, "");
+    item.body = goat2_contracts::TurnItemBody::Subagent {
+        subagent_id: subagent_id.unwrap_or(item_id).to_owned(),
+        origin: goat2_contracts::SubagentOrigin::ProviderNative,
+        driver: "claudeAgent".into(),
+        provider_instance_id: "claudeAgent".into(),
+        child_thread_id: None,
+        prompt: "look around".into(),
+        progress: None,
+        result: Some("found it".into()),
+    };
+    item
+}
+
+#[tokio::test]
+async fn a_steer_the_engine_cancels_is_requeued_as_a_followup() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "steer-cancel", Some("start")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    send(&t, &id, "steer-cancel-more", "also this", InputMode::Steer).await;
+    let steered = t
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            FakeCall::Steer { input_ids, .. } => input_ids.first().cloned(),
+            _ => None,
+        })
+        .expect("the steer reached the engine");
+    let accepted_before = count(&t, &id, "input.accepted");
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::SteerUpdated {
+            turn_id: turn,
+            input_ids: vec![steered.as_str().into()],
+            status: goat2_host::engine::SteerStatus::Cancelled {
+                reason: "discarded".into(),
+            },
+        },
+    );
+    eventually("requeued", || {
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .queued_inputs
+            .iter()
+            .any(|q| q.input_id.as_str() == steered && q.mode == InputMode::Followup)
+    })
+    .await;
+    assert_eq!(
+        count(&t, &id, "input.accepted"),
+        accepted_before,
+        "no second message"
+    );
+    // The next turn carries it.
+    t.fake.finish_turn(&id, "done");
+    eventually("next turn with the input", || {
+        t.fake.calls().iter().any(|c| {
+            matches!(
+                c,
+                FakeCall::Turn { input_ids, .. } if input_ids.contains(&steered)
+            )
+        })
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_turn_with_a_live_subagent_outlives_the_turn_cap() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "cap", Some("turn 1")).await;
+    eventually("turn 1", || running(&t, &id)).await;
+    let first = t.fake.active_turn(&id).unwrap();
+    let run1 = last_run(&t, &id).unwrap();
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::SubagentUpdate {
+            turn_id: Some(first.clone()),
+            subagent_id: "long-1".into(),
+            status: goat2_contracts::TurnItemStatus::Running,
+            title: None,
+            progress: None,
+        },
+    );
+    let mut second = None;
+    // 65 more turns: past the 64 turns the host remembers.
+    for n in 1..=65usize {
+        t.fake.finish_turn(&id, "ok");
+        eventually("run finished", || count(&t, &id, "run.finished") == n).await;
+        send(&t, &id, &format!("cap-{n}"), "next", InputMode::Followup).await;
+        eventually("next turn", || running(&t, &id)).await;
+        if n == 1 {
+            second = t.fake.active_turn(&id);
+        }
+    }
+    let emit = |turn: &str, item: goat2_contracts::TurnItem| {
+        t.fake.emit(
+            &id,
+            goat2_host::engine::EngineEvent::ItemCompleted {
+                turn_id: turn.to_owned(),
+                item: Box::new(item),
+                locator: None,
+            },
+        )
+    };
+    // Turn 2 had no live subagent, so it was forgotten: its late item is dropped. Turn 1's
+    // subagent was still running, so its result lands on run 1.
+    emit(&second.unwrap(), late_text(&id, "late-2", "too late"));
+    emit(&first, subagent_item(&id, "long-1-item", Some("long-1")));
+    eventually("subagent result", || {
+        item_run(&t, &id, "long-1-item").is_some()
+    })
+    .await;
+    assert_eq!(item_run(&t, &id, "long-1-item"), Some(run1));
+    assert_eq!(item_run(&t, &id, "late-2"), None);
+}
+
+#[tokio::test]
+async fn a_subagent_without_a_turn_keeps_its_origin_through_the_turn_cap() {
+    // Reported without a turn while turn 1 runs: turn 1 is its origin.
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "cap-none", Some("turn 1")).await;
+    eventually("turn 1", || running(&t, &id)).await;
+    let first = t.fake.active_turn(&id).unwrap();
+    let run1 = last_run(&t, &id).unwrap();
+    t.fake.emit(
+        &id,
+        subagent_update(None, "anon-1", goat2_contracts::TurnItemStatus::Running),
+    );
+    more_turns(&t, &id, 0, 65).await;
+    emit_item(
+        &t,
+        &id,
+        &first,
+        subagent_item(&id, "anon-1-item", Some("anon-1")),
+    );
+    eventually("subagent result", || {
+        item_run(&t, &id, "anon-1-item").is_some()
+    })
+    .await;
+    assert_eq!(item_run(&t, &id, "anon-1-item"), Some(run1));
+}
+
+#[tokio::test]
+async fn a_subagent_of_unknown_origin_stops_eviction_until_it_ends() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "cap-unknown", Some("turn 1")).await;
+    eventually("turn 1", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "ok");
+    eventually("idle", || count(&t, &id, "run.finished") == 1).await;
+    // No turn running: its origin is unknown, so no turn may be forgotten while it lives.
+    t.fake.emit(
+        &id,
+        subagent_update(None, "anon-2", goat2_contracts::TurnItemStatus::Running),
+    );
+    send(&t, &id, "cap-unknown-2", "turn 2", InputMode::Followup).await;
+    eventually("turn 2", || running(&t, &id)).await;
+    let (second, run2) = (t.fake.active_turn(&id).unwrap(), last_run(&t, &id).unwrap());
+    let mut third = None;
+    for n in 2..=65usize {
+        t.fake.finish_turn(&id, "ok");
+        eventually("run finished", || count(&t, &id, "run.finished") == n).await;
+        send(
+            &t,
+            &id,
+            &format!("cap-unknown-{}", n + 1),
+            "next",
+            InputMode::Followup,
+        )
+        .await;
+        eventually("next turn", || running(&t, &id)).await;
+        if n == 2 {
+            third = t.fake.active_turn(&id);
+        }
+    }
+    // 65 turns later turn 2 is still known.
+    emit_item(&t, &id, &second, late_text(&id, "late-2", "still known"));
+    eventually("turn 2 item", || item_run(&t, &id, "late-2").is_some()).await;
+    assert_eq!(item_run(&t, &id, "late-2"), Some(run2));
+    // Once it ends and its finished item is recorded, the next turn trims the record back under
+    // the cap: turn 3 is forgotten.
+    t.fake.emit(
+        &id,
+        subagent_update(None, "anon-2", goat2_contracts::TurnItemStatus::Completed),
+    );
+    emit_item(
+        &t,
+        &id,
+        &second,
+        subagent_item(&id, "anon-2-item", Some("anon-2")),
+    );
+    eventually("anon-2 item", || item_run(&t, &id, "anon-2-item").is_some()).await;
+    more_turns(&t, &id, 65, 1).await;
+    emit_item(
+        &t,
+        &id,
+        &third.unwrap(),
+        late_text(&id, "late-3", "forgotten"),
+    );
+    // Barrier: an item of the running turn, handled after the one above.
+    let now = t.fake.active_turn(&id).unwrap();
+    emit_item(&t, &id, &now, late_text(&id, "barrier", "current"));
+    eventually("barrier", || item_run(&t, &id, "barrier").is_some()).await;
+    assert_eq!(item_run(&t, &id, "late-3"), None);
+}
+
+/// Finish the running turn and start `n` more; `done` runs have finished before.
+async fn more_turns(t: &T, id: &ThreadId, done: usize, n: usize) {
+    for k in 1..=n {
+        t.fake.finish_turn(id, "ok");
+        eventually("run finished", || count(t, id, "run.finished") == done + k).await;
+        send(
+            t,
+            id,
+            &format!("more-{}-{}", id.as_str(), done + k),
+            "next",
+            InputMode::Followup,
+        )
+        .await;
+        eventually("next turn", || running(t, id)).await;
+    }
+}
+
+fn subagent_update(
+    turn_id: Option<String>,
+    subagent_id: &str,
+    status: goat2_contracts::TurnItemStatus,
+) -> goat2_host::engine::EngineEvent {
+    goat2_host::engine::EngineEvent::SubagentUpdate {
+        turn_id,
+        subagent_id: subagent_id.into(),
+        status,
+        title: None,
+        progress: None,
+    }
+}
+
+fn emit_item(t: &T, id: &ThreadId, turn: &str, item: goat2_contracts::TurnItem) {
+    t.fake.emit(
+        id,
+        goat2_host::engine::EngineEvent::ItemCompleted {
+            turn_id: turn.to_owned(),
+            item: Box::new(item),
+            locator: None,
+        },
+    );
+}
+
+#[tokio::test]
+async fn an_ended_subagent_keeps_its_origin_until_its_item_arrives() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "ended-origin", Some("turn 1")).await;
+    eventually("turn 1", || running(&t, &id)).await;
+    let first = t.fake.active_turn(&id).unwrap();
+    let run1 = last_run(&t, &id).unwrap();
+    t.fake.emit(
+        &id,
+        subagent_update(
+            Some(first.clone()),
+            "bg",
+            goat2_contracts::TurnItemStatus::Running,
+        ),
+    );
+    // It reports its end; its finished item only comes after 65 more turns.
+    t.fake.emit(
+        &id,
+        subagent_update(
+            Some(first.clone()),
+            "bg",
+            goat2_contracts::TurnItemStatus::Completed,
+        ),
+    );
+    more_turns(&t, &id, 0, 65).await;
+    emit_item(&t, &id, &first, subagent_item(&id, "bg-item", Some("bg")));
+    eventually("subagent result", || item_run(&t, &id, "bg-item").is_some()).await;
+    assert_eq!(item_run(&t, &id, "bg-item"), Some(run1));
+}
+
+#[tokio::test]
+async fn an_ended_subagent_holds_the_idle_stop_until_its_item_arrives() {
+    let t = setup_with(manual(), |o| o.idle_stop = Duration::from_millis(150)).await;
+    let id = start_user_thread(&t, "ended-idle", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    t.fake.emit(
+        &id,
+        subagent_update(
+            Some(turn.clone()),
+            "bg",
+            goat2_contracts::TurnItemStatus::Running,
+        ),
+    );
+    t.fake.finish_turn(&id, "done for now");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    t.fake.emit(
+        &id,
+        subagent_update(
+            Some(turn.clone()),
+            "bg",
+            goat2_contracts::TurnItemStatus::Completed,
+        ),
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !shut_down(&t, &id),
+        "not idle-stopped while its item is on the way"
+    );
+    emit_item(&t, &id, &turn, subagent_item(&id, "bg-item", Some("bg")));
+    eventually("idle stop after the item", || shut_down(&t, &id)).await;
+    assert!(item_run(&t, &id, "bg-item").is_some());
+}
+
+#[tokio::test]
+async fn an_ended_subagent_whose_item_never_comes_stops_holding_after_the_grace() {
+    let t = setup_with(manual(), |o| {
+        o.idle_stop = Duration::from_millis(150);
+        o.subagent_item_grace = Duration::from_millis(400);
+    })
+    .await;
+    let id = start_user_thread(&t, "ended-grace", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    t.fake.emit(
+        &id,
+        subagent_update(
+            Some(turn.clone()),
+            "bg",
+            goat2_contracts::TurnItemStatus::Running,
+        ),
+    );
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    t.fake.emit(
+        &id,
+        subagent_update(Some(turn), "bg", goat2_contracts::TurnItemStatus::Completed),
+    );
+    eventually("idle stop after the grace", || shut_down(&t, &id)).await;
+}
+
+#[tokio::test]
+async fn a_failed_approval_answer_never_returns_the_engine_text() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "approval-fail", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: t.fake.active_turn(&id).unwrap(),
+            key: "key-SECRET-1".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Run the command?".into(),
+            item: None,
+        },
+    );
+    let approval = || {
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .open_requests
+            .iter()
+            .find(|r| r.kind == RequestKind::Approval)
+            .map(|r| r.request_id.clone())
+    };
+    eventually("approval open", || approval().is_some()).await;
+    t.fake.fail_answers(true);
+    let refused = t
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "approval-fail-1".into(),
+            thread_id: id.clone(),
+            request_id: approval().unwrap(),
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.message, "the engine did not take the answer");
+}
+
+#[tokio::test]
+async fn a_steer_settled_after_its_turn_ended_is_ignored() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "late-steer", Some("start")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    send(&t, &id, "late-steer-more", "also this", InputMode::Steer).await;
+    let steered = steered_input(&t);
+    t.fake.finish_turn(&id, "ok");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    let delivered_before = count(&t, &id, "input.delivered");
+    t.fake
+        .emit(&id, steer_cancelled(&turn, vec![steered.as_str()]));
+    // Barrier: a later event of the same session is handled after the cancel.
+    t.fake.emit(
+        &id,
+        subagent_update(None, "barrier", goat2_contracts::TurnItemStatus::Running),
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        count(&t, &id, "input.delivered"),
+        delivered_before,
+        "nothing written"
+    );
+    assert!(
+        t.host.store().fold(&id).unwrap().queued_inputs.is_empty(),
+        "not requeued"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_requeues_only_inputs_this_turn_accepted_as_steers() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "stray-steer", Some("start")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    send(&t, &id, "stray-steer-more", "also this", InputMode::Steer).await;
+    let steered = steered_input(&t);
+    // A stray id and a duplicate next to the real one: the real one is requeued once.
+    t.fake.emit(
+        &id,
+        steer_cancelled(
+            &turn,
+            vec!["in_not_a_steer", steered.as_str(), steered.as_str()],
+        ),
+    );
+    eventually("requeued", || {
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .queued_inputs
+            .iter()
+            .any(|q| q.input_id.as_str() == steered)
+    })
+    .await;
+    assert_eq!(t.host.store().fold(&id).unwrap().queued_inputs.len(), 1);
+}
+
+#[tokio::test]
+async fn a_live_and_an_ended_subagent_still_let_the_idle_stop_happen() {
+    let t = setup_with(manual(), |o| {
+        o.idle_stop = Duration::from_millis(150);
+        o.subagent_item_grace = Duration::from_millis(400);
+    })
+    .await;
+    let id = start_user_thread(&t, "mixed", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    let running_ = goat2_contracts::TurnItemStatus::Running;
+    t.fake
+        .emit(&id, subagent_update(Some(turn.clone()), "live", running_));
+    t.fake
+        .emit(&id, subagent_update(Some(turn.clone()), "ended", running_));
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    // One ends (its item never comes) while the other still runs; an idle check passes in that
+    // state and does not re-arm. Then the other's item arrives without an end update.
+    t.fake.emit(
+        &id,
+        subagent_update(
+            Some(turn.clone()),
+            "ended",
+            goat2_contracts::TurnItemStatus::Completed,
+        ),
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!shut_down(&t, &id));
+    emit_item(
+        &t,
+        &id,
+        &turn,
+        subagent_item(&id, "live-item", Some("live")),
+    );
+    eventually("idle stop after the grace", || shut_down(&t, &id)).await;
+}
+
+#[tokio::test]
+async fn a_subagent_first_heard_of_at_its_end_holds_until_its_item() {
+    let t = setup_with(manual(), |o| o.idle_stop = Duration::from_millis(150)).await;
+    let id = start_user_thread(&t, "first-end", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    t.fake.emit(
+        &id,
+        subagent_update(
+            Some(turn.clone()),
+            "quick",
+            goat2_contracts::TurnItemStatus::Completed,
+        ),
+    );
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!shut_down(&t, &id), "held while its item is on the way");
+    emit_item(
+        &t,
+        &id,
+        &turn,
+        subagent_item(&id, "quick-item", Some("quick")),
+    );
+    eventually("idle stop after the item", || shut_down(&t, &id)).await;
+}
+
+fn steered_input(t: &T) -> String {
+    t.fake
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            FakeCall::Steer { input_ids, .. } => input_ids.first().cloned(),
+            _ => None,
+        })
+        .expect("the steer reached the engine")
+}
+
+fn steer_cancelled(turn: &str, ids: Vec<&str>) -> goat2_host::engine::EngineEvent {
+    goat2_host::engine::EngineEvent::SteerUpdated {
+        turn_id: turn.to_owned(),
+        input_ids: ids.into_iter().map(Into::into).collect(),
+        status: goat2_host::engine::SteerStatus::Cancelled {
+            reason: "discarded".into(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn providers_list_refresh_and_instance_settings() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    // The initial probe may have run before the fake had a probe set: refresh once.
+    t.host.command(refresh("prov-0", None)).await.unwrap();
+    let codex = eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+    assert!(codex.enabled);
+    assert_eq!(codex.driver, "codex");
+    assert_eq!(
+        codex.capabilities,
+        goat2_host::engine::codex::codex_capabilities()
+    );
+    assert_eq!(codex.probe.models[0].slug, "gpt-6.1-terra");
+    // Refresh probes again and pushes the new result.
+    t.fake.set_probe(Ok(ready_probe("0.168.0")));
+    t.host
+        .command(refresh("prov-1", Some("codex")))
+        .await
+        .unwrap();
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.168.0")).await;
+    // Unknown instance.
+    let missing = t
+        .host
+        .command(refresh("prov-2", Some("nope")))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "provider_not_found");
+    // Turn it off: listed as disabled, saved.
+    t.host
+        .command(set_instance("prov-3", "codex", "codex", false))
+        .await
+        .unwrap();
+    let off = eventually_provider(&t, |e| !e.enabled).await;
+    assert_eq!(
+        off.probe.status,
+        goat2_contracts::ServerProviderState::Disabled
+    );
+    let saved = std::fs::read_to_string(
+        t._dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("provider-instances.json"),
+    )
+    .unwrap();
+    assert!(saved.contains("\"enabled\": false"), "{saved}");
+    // A driver this build does not have is refused.
+    let grok = t
+        .host
+        .command(set_instance("prov-4", "grok", "grok", true))
+        .await
+        .unwrap_err();
+    assert_eq!(grok.reason, "driver_unavailable");
+    // Back on: probed again.
+    t.host
+        .command(set_instance("prov-5", "codex", "codex", true))
+        .await
+        .unwrap();
+    let on = eventually_provider(&t, |e| {
+        e.enabled && e.probe.status == goat2_contracts::ServerProviderState::Ready
+    })
+    .await;
+    assert_eq!(on.probe.version.as_deref(), Some("0.168.0"));
+}
+
+#[tokio::test]
+async fn a_driver_that_cannot_probe_is_listed_with_that_reason() {
+    let t = setup(manual()).await;
+    let codex = eventually_provider(&t, |_| true).await;
+    assert_eq!(
+        codex.probe.status,
+        goat2_contracts::ServerProviderState::Warning
+    );
+    assert_eq!(
+        codex.probe.message.as_deref(),
+        Some("This driver cannot report its status yet.")
+    );
+    // Not "not found": the row does not know whether the provider is installed.
+    assert!(codex.probe.installed);
+}
+
+#[tokio::test]
+async fn an_engine_sign_in_link_shows_on_its_provider() {
+    let t = setup(manual()).await;
+    eventually_provider(&t, |_| true).await;
+    let id = start_user_thread(&t, "prov-auth", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            turn_id: t.fake.active_turn(&id),
+            key: None,
+            url: Some("https://auth.example.invalid/device?code=ABC".into()),
+            message: "Sign in to Codex".into(),
+        },
+    );
+    let codex = eventually_provider(&t, |e| e.probe.auth.action.is_some()).await;
+    let action = codex.probe.auth.action.unwrap();
+    assert_eq!(action.url, "https://auth.example.invalid/device?code=ABC");
+    assert_eq!(action.message, "Sign in to Codex");
+    // Settling the request takes the link off the entry.
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "prov-auth-done".into(),
+            thread_id: id.clone(),
+            request_id: action.elicitation_id.as_str().into(),
+            outcome: RequestOutcome::Answered,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually_provider(&t, |e| e.probe.auth.action.is_none()).await;
+}
+
+fn ready_probe(version: &str) -> goat2_contracts::ProviderProbeResult {
+    serde_json::from_value(serde_json::json!({
+        "installed": true, "version": version, "status": "ready",
+        "auth": { "status": "authenticated", "type": "chatgpt" },
+        "models": [{ "slug": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "isCustom": false, "isDefault": true, "capabilities": null }],
+        "checkedAt": "2026-11-29T00:00:00Z"
+    }))
+    .unwrap()
+}
+
+fn refresh(key: &str, instance: Option<&str>) -> ClientFrame {
+    ClientFrame::RefreshProviders {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        instance_id: instance.map(Into::into),
+        refresh_models: None,
+    }
+}
+
+fn set_instance(key: &str, id: &str, driver: &str, enabled: bool) -> ClientFrame {
+    ClientFrame::SetProviderInstance {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        instance_id: id.into(),
+        driver: driver.into(),
+        acp_agent_id: None,
+        enabled,
+        display_name: None,
+        config: Default::default(),
+        environment: Vec::new(),
+    }
+}
+
+/// The codex entry of the providers list once `pred` holds for it.
+async fn eventually_provider(
+    t: &T,
+    pred: impl Fn(&goat2_contracts::ServerProviderEntry) -> bool,
+) -> goat2_contracts::ServerProviderEntry {
+    let rx = t.host.watch_providers();
+    let find = || {
+        rx.borrow()
+            .as_ref()
+            .and_then(|l| {
+                l.iter()
+                    .find(|e| e.instance_id.as_str() == "codex")
+                    .cloned()
+            })
+            .filter(|e| pred(e))
+    };
+    eventually("provider entry", || find().is_some()).await;
+    find().unwrap()
+}
+
+#[tokio::test]
+async fn provider_instance_settings_survive_a_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            t.host
+                .command(set_instance("prov-restart", "codex", "codex", false))
+                .await
+                .unwrap();
+            eventually_provider(&t, |e| !e.enabled).await;
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    let codex = eventually_provider(&t, |_| true).await;
+    assert!(!codex.enabled);
+    assert_eq!(
+        codex.probe.status,
+        goat2_contracts::ServerProviderState::Disabled
+    );
+}
+
+#[tokio::test]
+async fn a_provider_sign_in_flow_is_shown_and_settles() {
+    let t = setup(manual()).await;
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "chatgpt", "name": "Sign in with ChatGPT", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    t.fake.set_provider_setup(
+        Some((
+            vec![method],
+            auth_state("codex", "waiting", Some("https://auth.example.invalid/x")),
+        )),
+        None,
+    );
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host.command(refresh("auth-0", None)).await.unwrap();
+    let idle = eventually_provider(&t, |e| e.auth_flow.is_some()).await;
+    assert!(idle.setup.as_ref().unwrap().can_authenticate);
+    let flow = idle.auth_flow.unwrap();
+    assert_eq!(flow.phase, goat2_contracts::ProviderAuthPhase::Idle);
+    assert_eq!(flow.methods.unwrap()[0].id, "chatgpt");
+    // Start: the driver's state is answered and shown.
+    let started = t.host.command(auth_start("auth-1")).await.unwrap();
+    let state = started.auth_state.unwrap();
+    assert_eq!(state.phase, goat2_contracts::ProviderAuthPhase::Waiting);
+    assert_eq!(
+        state.authorization_url.as_deref(),
+        Some("https://auth.example.invalid/x")
+    );
+    eventually_provider(&t, |e| {
+        e.auth_flow
+            .as_ref()
+            .is_some_and(|a| a.phase == goat2_contracts::ProviderAuthPhase::Waiting)
+    })
+    .await;
+    // A second start while it runs answers the running flow; the driver is not asked again.
+    let again = t.host.command(auth_start("auth-2")).await.unwrap();
+    assert_eq!(again.auth_state.unwrap().flow_id.as_deref(), Some("flow-1"));
+    assert_eq!(t.fake.auth_starts(), 1);
+    // An update for another instance is dropped; success is shown and the provider re-probed.
+    let updates = t.fake.auth_updates().unwrap();
+    updates
+        .send(auth_state("other", "succeeded", None))
+        .unwrap();
+    t.fake.set_probe(Ok(ready_probe("0.168.0")));
+    updates
+        .send(auth_state("codex", "succeeded", None))
+        .unwrap();
+    let done = eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.168.0")).await;
+    assert_eq!(
+        done.auth_flow.unwrap().phase,
+        goat2_contracts::ProviderAuthPhase::Succeeded
+    );
+}
+
+#[tokio::test]
+async fn a_provider_install_is_shown_and_settles() {
+    let t = setup(manual()).await;
+    t.fake
+        .set_provider_setup(None, Some(install_state("downloading")));
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host.command(refresh("inst-0", None)).await.unwrap();
+    eventually_provider(&t, |e| e.setup.as_ref().is_some_and(|s| s.can_install)).await;
+    let started = t
+        .host
+        .command(ClientFrame::ProviderInstallStart {
+            req_id: "r".into(),
+            client_request_id: "inst-1".into(),
+            instance_id: "codex".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        started.install_state.unwrap().phase,
+        goat2_contracts::ProviderInstallPhase::Downloading
+    );
+    eventually_provider(&t, |e| e.install.is_some()).await;
+    t.fake.set_probe(Ok(ready_probe("0.169.0")));
+    t.fake
+        .install_updates()
+        .unwrap()
+        .send(install_state("succeeded"))
+        .unwrap();
+    let done = eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.169.0")).await;
+    assert_eq!(
+        done.install.unwrap().phase,
+        goat2_contracts::ProviderInstallPhase::Succeeded
+    );
+}
+
+fn auth_state(
+    instance: &str,
+    phase: &str,
+    url: Option<&str>,
+) -> goat2_contracts::ProviderAuthState {
+    serde_json::from_value(serde_json::json!({
+        "instanceId": instance, "phase": phase, "flowId": "flow-1", "authorizationUrl": url,
+        "expiresAt": null, "message": null
+    }))
+    .unwrap()
+}
+
+fn install_state(phase: &str) -> goat2_contracts::ProviderInstallState {
+    serde_json::from_value(serde_json::json!({
+        "driver": "codex", "operationId": "op-1", "phase": phase, "downloadedBytes": 0,
+        "totalBytes": null, "version": "0.169.0", "installedVersion": "0.167.0", "canRemove": false,
+        "message": null
+    }))
+    .unwrap()
+}
+
+fn auth_start(key: &str) -> ClientFrame {
+    ClientFrame::ProviderAuthStart {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        instance_id: "codex".into(),
+        method_id: Some("chatgpt".into()),
+    }
+}
+
+#[tokio::test]
+async fn a_thread_starts_on_its_provider_instance_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let codex = FakeEngine::new(manual());
+    let claude = FakeEngine::new(manual());
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let host = Host::open_with_factories(
+        opts(&path, 1),
+        Arc::new(store),
+        std::collections::BTreeMap::from([
+            (
+                "codex".to_owned(),
+                Arc::new(codex.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
+            ),
+            (
+                "claudeAgent".to_owned(),
+                Arc::new(claude.clone()) as Arc<dyn goat2_host::engine::EngineFactory>,
+            ),
+        ]),
+        StallRecorder::open(&path).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let t = T {
+        host,
+        fake: claude.clone(),
+        _dir: Some(dir),
+    };
+    let id = start_thread_on(&t, "on-claude", "claudeAgent").await;
+    eventually("claude started", || running(&t, &id)).await;
+    assert!(
+        codex.calls().is_empty(),
+        "codex never started: {:?}",
+        codex.calls().len()
+    );
+    // A provider that is turned off cannot start a thread: the run fails with that reason.
+    t.host
+        .command(set_instance("prov-off", "codex", "codex", false))
+        .await
+        .unwrap();
+    let off = start_thread_on(&t, "on-codex-off", "codex").await;
+    eventually("refused run", || {
+        events(&t, &off).iter().any(|e| matches!(e, LogEvent::RunFinished(f)
+            if f.reason.as_deref().is_some_and(|r| r.contains("provider codex is turned off in settings"))))
+    })
+    .await;
+    assert!(codex.calls().is_empty());
+}
+
+async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
+    t.host
+        .command(ClientFrame::StartThread {
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            kind: ThreadKind::User,
+            title: Some(key.into()),
+            bot_id: None,
+            parent: None,
+            model_selection: ModelSelection {
+                instance_id: instance.into(),
+                model: "test-model".into(),
+                options: None,
+            },
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("hi".into()),
+            mode: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_slow_probe_never_holds_other_commands() {
+    let t = setup(manual()).await;
+    eventually_provider(&t, |_| true).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.fake.set_probe_delay(Duration::from_secs(2));
+    let started = Instant::now();
+    t.host
+        .command(refresh("slow-1", Some("codex")))
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "refresh answers at once"
+    );
+    // Another command completes while the probe still runs.
+    let other = Instant::now();
+    start_user_thread(&t, "slow-other", None).await;
+    assert!(
+        other.elapsed() < Duration::from_millis(500),
+        "not held behind the probe"
+    );
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+}
+
+#[tokio::test]
+async fn a_slow_probe_never_overwrites_a_newer_setting() {
+    // The initial on-demand probe is slow; the provider is turned off while it runs.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let fake = FakeEngine::new(manual());
+    fake.set_probe(Ok(ready_probe("0.167.0")));
+    fake.set_probe_delay(Duration::from_millis(400));
+    let t = open_at(&path, Some(dir), fake, 1).await;
+    // The first subscription starts the initial probes; let that slow probe start (it reads
+    // the settings, then waits).
+    let _rx = t.host.watch_providers();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    t.host
+        .command(set_instance("over-2", "codex", "codex", false))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let codex = eventually_provider(&t, |_| true).await;
+    assert!(!codex.enabled);
+    assert_eq!(
+        codex.probe.status,
+        goat2_contracts::ServerProviderState::Disabled
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_sign_in_link_is_not_attached() {
+    let t = setup(manual()).await;
+    eventually_provider(&t, |_| true).await;
+    let id = start_user_thread(&t, "bad-link", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            turn_id: t.fake.active_turn(&id),
+            key: None,
+            url: Some(" https://auth.example.invalid/x".into()),
+            message: "Sign in".into(),
+        },
+    );
+    eventually("sign-in request", || signins(&t, &id).len() == 1).await;
+    // A later change publishes the list; the bad link is left off, so the list still serializes.
+    t.fake.set_probe(Ok(ready_probe("0.170.0")));
+    t.host.command(refresh("bad-link-r", None)).await.unwrap();
+    let codex = eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.170.0")).await;
+    assert!(codex.probe.auth.action.is_none());
+    serde_json::to_value(&codex).expect("the entry serializes");
+}
+
+#[tokio::test]
+async fn a_failed_settings_save_changes_nothing() {
+    let t = setup(manual()).await;
+    eventually_provider(&t, |_| true).await;
+    // The temporary file cannot be created: a folder is in its place.
+    std::fs::create_dir(
+        t._dir
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("provider-instances.json.tmp"),
+    )
+    .unwrap();
+    let refused = t
+        .host
+        .command(set_instance("save-fail", "codex", "codex", false))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "internal");
+    t.host.command(refresh("save-fail-r", None)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(eventually_provider(&t, |_| true).await.enabled, "still on");
+}
+
+#[tokio::test]
+async fn a_driver_sign_in_url_that_is_not_valid_is_dropped() {
+    let t = setup(manual()).await;
+    let mut start = auth_state("codex", "waiting", None);
+    start.authorization_url = Some(" https://auth.example.invalid/padded\n".into());
+    t.fake.set_provider_setup(Some((Vec::new(), start)), None);
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host.command(refresh("bad-url-0", None)).await.unwrap();
+    eventually_provider(&t, |e| e.setup.as_ref().is_some_and(|s| s.can_authenticate)).await;
+    let started = t.host.command(auth_start("bad-url-1")).await.unwrap();
+    let state = started.auth_state.unwrap();
+    assert_eq!(state.phase, goat2_contracts::ProviderAuthPhase::Waiting);
+    assert_eq!(
+        state.authorization_url, None,
+        "the bad URL is dropped, the phase stays"
+    );
+    let codex = eventually_provider(&t, |e| e.auth_flow.is_some()).await;
+    serde_json::to_value(&codex).expect("the entry still serializes");
+}
+
+#[tokio::test]
+async fn cancelling_an_older_flow_keeps_the_running_one() {
+    let t = setup(manual()).await;
+    t.fake.set_provider_setup(
+        Some((
+            Vec::new(),
+            auth_state("codex", "waiting", Some("https://auth.example.invalid/x")),
+        )),
+        None,
+    );
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host.command(refresh("old-flow-0", None)).await.unwrap();
+    eventually_provider(&t, |e| e.setup.as_ref().is_some_and(|s| s.can_authenticate)).await;
+    t.host.command(auth_start("old-flow-1")).await.unwrap();
+    t.host
+        .command(ClientFrame::ProviderAuthCancel {
+            req_id: "r".into(),
+            client_request_id: "old-flow-2".into(),
+            instance_id: "codex".into(),
+            flow_id: "flow-0".into(),
+        })
+        .await
+        .unwrap();
+    let codex = eventually_provider(&t, |e| e.auth_flow.is_some()).await;
+    let flow = codex.auth_flow.unwrap();
+    assert_eq!(flow.flow_id.as_deref(), Some("flow-1"));
+    assert_eq!(flow.phase, goat2_contracts::ProviderAuthPhase::Waiting);
+}
+
+#[tokio::test]
+async fn turning_a_provider_back_on_never_sends_an_empty_list() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    let mut rx = t.host.watch_providers();
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+    t.host
+        .command(set_instance("chk-off", "codex", "codex", false))
+        .await
+        .unwrap();
+    eventually_provider(&t, |e| !e.enabled).await;
+    t.fake.set_probe_delay(Duration::from_millis(300));
+    rx.borrow_and_update();
+    t.host
+        .command(set_instance("chk-on", "codex", "codex", true))
+        .await
+        .unwrap();
+    // Every list sent until the probe lands keeps the codex row (as being checked).
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let changed = tokio::time::timeout_at(deadline.into(), rx.changed()).await;
+        let list = rx.borrow_and_update().clone().unwrap();
+        let codex = list.iter().find(|e| e.instance_id.as_str() == "codex");
+        assert!(codex.is_some(), "a list without the codex row: {list:?}");
+        let codex = codex.unwrap();
+        if codex.probe.status == goat2_contracts::ServerProviderState::Ready || changed.is_err() {
+            assert!(codex.enabled);
+            break;
+        }
+        assert_eq!(codex.probe.message.as_deref(), Some("Checking status…"));
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_during_the_initial_probe_never_sends_an_empty_first_list() {
+    // A UI subscribes (starting the initial probe) and refreshes at once: the refresh makes
+    // the initial probe's results stale, yet the first list must still list the provider.
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.fake.set_probe_delay(Duration::from_millis(300));
+    let mut rx = t.host.watch_providers();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    t.host.command(refresh("first-1", None)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(3), rx.changed())
+        .await
+        .expect("a first list")
+        .unwrap();
+    let list = rx.borrow_and_update().clone().unwrap();
+    let codex = list.iter().find(|e| e.instance_id.as_str() == "codex");
+    assert!(codex.is_some(), "first published list: {list:?}");
+    assert_eq!(codex.unwrap().probe.version.as_deref(), Some("0.167.0"));
+}
+
+#[tokio::test]
+async fn providers_are_probed_on_demand_and_once() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(t.fake.probes(), 0, "no probe at startup");
+    // A full refresh before anyone subscribes is the initial probe.
+    t.host.command(refresh("once-1", None)).await.unwrap();
+    let _a = t.host.watch_providers();
+    let _b = t.host.watch_providers();
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        t.fake.probes(),
+        1,
+        "subscriptions after a full refresh probe nothing more"
+    );
+}
+
+#[tokio::test]
+async fn an_unsafe_instance_id_is_refused_before_any_folder_exists() {
+    let t = setup(manual()).await;
+    let long = "a".repeat(65);
+    for (n, id) in [
+        "../x",
+        "a/b",
+        "..",
+        ".hidden",
+        "x\0y",
+        "",
+        " codex-2",
+        "2nd",
+        long.as_str(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refused = t
+            .host
+            .command(set_instance(&format!("unsafe-{n}"), id, "codex", true))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.reason, "invalid_request", "{id:?}");
+    }
+    t.host.command(refresh("unsafe-r", None)).await.unwrap();
+    eventually_provider(&t, |_| true).await;
+    let data = t._dir.as_ref().unwrap().path();
+    assert!(
+        !data.join("provider-homes").exists(),
+        "no home for the default instance or a refused id"
+    );
+    assert!(!data.join("x").exists() && !data.parent().unwrap().join("x").exists());
+}
+
+#[tokio::test]
+async fn each_provider_instance_runs_with_its_own_home() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host
+        .command(set_instance("home-1", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    t.host.command(refresh("home-r", None)).await.unwrap();
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+    let home = t
+        ._dir
+        .as_ref()
+        .unwrap()
+        .path()
+        .join("provider-homes")
+        .join("codex-2");
+    eventually("both instances probed", || {
+        let seen = t.fake.probe_targets();
+        seen.iter().any(|p| p.instance_id.as_str() == "codex")
+            && seen.iter().any(|p| p.instance_id.as_str() == "codex-2")
+    })
+    .await;
+    for target in t.fake.probe_targets() {
+        match target.instance_id.as_str() {
+            // The default instance keeps the driver's shared home.
+            "codex" => assert_eq!(target.home, None),
+            "codex-2" => assert_eq!(target.home.as_deref(), Some(home.as_path())),
+            other => panic!("unexpected instance {other}"),
+        }
+    }
+    let meta = std::fs::metadata(&home).unwrap();
+    assert!(meta.is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+    }
+    // A thread on the second instance starts with that instance and its home.
+    t.host
+        .command(ClientFrame::StartThread {
+            req_id: "r-home-thread".into(),
+            client_request_id: "home-thread".into(),
+            kind: ThreadKind::User,
+            title: Some("second account".into()),
+            bot_id: None,
+            parent: None,
+            model_selection: ModelSelection {
+                instance_id: "codex-2".into(),
+                model: "test-model".into(),
+                options: None,
+            },
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("hi".into()),
+            mode: None,
+        })
+        .await
+        .unwrap();
+    eventually("started", || !t.fake.start_targets().is_empty()).await;
+    let started = t.fake.start_targets().pop().unwrap().expect("an instance");
+    assert_eq!(started.instance_id.as_str(), "codex-2");
+    assert_eq!(started.home.as_deref(), Some(home.as_path()));
+    // Turning it off keeps its home (credentials stay until sign-out).
+    t.host
+        .command(set_instance("home-off", "codex-2", "codex", false))
+        .await
+        .unwrap();
+    assert!(home.is_dir());
+}
+
+#[tokio::test]
+async fn instance_ids_that_differ_only_in_case_are_refused() {
+    // macOS folders ignore case: such ids would share one home and its credentials.
+    let t = setup(manual()).await;
+    t.host
+        .command(set_instance("case-1", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    for (n, id) in ["Codex-2", "CODEX"].into_iter().enumerate() {
+        let refused = t
+            .host
+            .command(set_instance(&format!("case-r{n}"), id, "codex", true))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.reason, "invalid_request", "{id}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_linked_provider_home_is_never_used() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    let data = t._dir.as_ref().unwrap().path().to_path_buf();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::create_dir(data.join("provider-homes")).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.path(),
+        data.join("provider-homes").join("codex-2"),
+    )
+    .unwrap();
+    t.host
+        .command(set_instance("link-1", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    t.host.command(refresh("link-r", None)).await.unwrap();
+    let rx = t.host.watch_providers();
+    eventually("codex-2 reported as an error", || {
+        rx.borrow()
+            .as_ref()
+            .and_then(|l| {
+                l.iter()
+                    .find(|e| e.instance_id.as_str() == "codex-2")
+                    .cloned()
+            })
+            .is_some_and(|e| e.probe.status == goat2_contracts::ServerProviderState::Error)
+    })
+    .await;
+    assert!(
+        t.fake
+            .probe_targets()
+            .iter()
+            .all(|p| p.instance_id.as_str() != "codex-2"),
+        "never probed through the link"
+    );
+    // A thread on it never starts (no fallback to the shared home).
+    t.host
+        .command(ClientFrame::StartThread {
+            req_id: "r-link-thread".into(),
+            client_request_id: "link-thread".into(),
+            kind: ThreadKind::User,
+            title: Some("linked".into()),
+            bot_id: None,
+            parent: None,
+            model_selection: ModelSelection {
+                instance_id: "codex-2".into(),
+                model: "test-model".into(),
+                options: None,
+            },
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("hi".into()),
+            mode: None,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(t.fake.start_targets().is_empty(), "no session started");
+    assert!(
+        std::fs::read_dir(elsewhere.path())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_invalid_instance_id_in_the_file_is_kept_but_never_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let file = path.join("provider-instances.json");
+    std::fs::write(
+        &file,
+        r#"[{"instanceId":"../x","driver":"codex","enabled":true}]"#,
+    )
+    .unwrap();
+    let fake = FakeEngine::new(manual());
+    fake.set_probe(Ok(ready_probe("0.167.0")));
+    let t = open_at(&path, Some(dir), fake, 1).await;
+    t.host.command(refresh("bad-file", None)).await.unwrap();
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+    let list = t.host.watch_providers().borrow().clone().unwrap();
+    assert!(
+        list.iter().all(|e| e.instance_id.as_str() != "../x"),
+        "{list:?}"
+    );
+    assert!(
+        t.fake
+            .probe_targets()
+            .iter()
+            .all(|p| p.instance_id.as_str() != "../x")
+    );
+    let refused = t
+        .host
+        .command(refresh("bad-one", Some("../x")))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "provider_not_found");
+    assert!(!path.join("provider-homes").exists());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("../x"));
+}
+
+fn signins(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RequestOpened> {
+    events(t, id)
+        .into_iter()
+        .filter_map(|e| match e {
+            LogEvent::RequestOpened(o) if o.kind == RequestKind::Signin => Some(o),
+            _ => None,
+        })
+        .collect()
+}
+
+fn last_run(t: &T, id: &ThreadId) -> Option<goat2_contracts::RunId> {
+    events(t, id).into_iter().rev().find_map(|e| match e {
+        LogEvent::RunStarted(s) => Some(s.run_id),
+        _ => None,
+    })
+}
+
+fn resolved_text(t: &T, id: &ThreadId, request_id: &goat2_contracts::RequestId) -> Option<String> {
+    events(t, id).into_iter().find_map(|e| match e {
+        LogEvent::RequestResolved(r) if &r.request_id == request_id => r.text,
+        _ => None,
+    })
+}
+
+/// Whether any file under the host's data dir contains `needle`.
+fn data_contains(t: &T, needle: &str) -> bool {
+    fn walk(dir: &std::path::Path, needle: &[u8]) -> bool {
+        std::fs::read_dir(dir).unwrap().flatten().any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, needle)
+            } else {
+                std::fs::read(&path)
+                    .is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
+            }
+        })
+    }
+    walk(t._dir.as_ref().unwrap().path(), needle.as_bytes())
+}
+
+#[tokio::test]
+async fn usage_is_live_and_only_finished_snapshot_is_durable() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "usage", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let (mut rx, _) = t.host.watch_thread(&id);
+    let usage = |n| serde_json::from_value(serde_json::json!({"usedTokens": n})).unwrap();
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::TokenUsage {
+            turn_id: Some("stale".into()),
+            usage: usage(31_415_926),
+        },
+    );
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::TokenUsage {
+            turn_id: None,
+            usage: usage(27_182_818),
+        },
+    );
+    let live = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let goat2_host::api::ThreadLive::Usage { usage, updated_at } =
+                rx.recv().await.unwrap()
+            {
+                break (usage, updated_at);
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(live.0.used_tokens, 27_182_818);
+    assert!(chrono::DateTime::parse_from_rfc3339(&live.1).is_ok());
+    t.fake.finish_turn(&id, "done");
+    eventually("finished", || count(&t, &id, "run.finished") == 1).await;
+    let finished = events(&t, &id)
+        .into_iter()
+        .find_map(|e| match e {
+            LogEvent::RunFinished(e) => Some(e),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(finished.token_usage.unwrap().used_tokens, 27_182_818);
+    assert_eq!(
+        t.host
+            .store()
+            .card(&id)
+            .unwrap()
+            .context_usage
+            .unwrap()
+            .used_tokens,
+        27_182_818
+    );
+    assert!(!data_contains(&t, "thread_usage"));
+    assert!(!data_contains(&t, "31415926"));
+}
+
+#[tokio::test]
+async fn keyed_signin_answers_engine_and_declines_at_run_end() {
+    for (requested, expected) in [
+        (RequestOutcome::Answered, RequestOutcome::Accept),
+        (RequestOutcome::Decline, RequestOutcome::Decline),
+        (RequestOutcome::Cancel, RequestOutcome::Decline),
+    ] {
+        let t = setup(manual()).await;
+        let id = start_user_thread(&t, "keyed", Some("hello")).await;
+        eventually("running", || running(&t, &id)).await;
+        t.fake.emit(
+            &id,
+            goat2_host::engine::EngineEvent::AuthRequired {
+                key: Some("SECRET-KEY".into()),
+                turn_id: t.fake.active_turn(&id),
+                url: None,
+                message: "signin".into(),
+            },
+        );
+        eventually("signin", || !signins(&t, &id).is_empty()).await;
+        let request_id = signins(&t, &id)[0].request_id.clone();
+        t.host
+            .command(ClientFrame::ResolveRequest {
+                req_id: "r".into(),
+                client_request_id: "resolve".into(),
+                thread_id: id.clone(),
+                request_id,
+                outcome: requested,
+                text: None,
+                answers: None,
+                option_id: None,
+            })
+            .await
+            .unwrap();
+        assert!(t.fake.calls().iter().any(|c| matches!(c, FakeCall::Answer { key, outcome, .. } if key == "SECRET-KEY" && *outcome == expected)));
+        assert!(!data_contains(&t, "SECRET-KEY"));
+    }
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "keyed-end", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            key: Some("KEY-END".into()),
+            turn_id: t.fake.active_turn(&id),
+            url: None,
+            message: "signin".into(),
+        },
+    );
+    eventually("signin", || !signins(&t, &id).is_empty()).await;
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    assert!(t.fake.calls().iter().any(|c| matches!(c, FakeCall::Answer { key, outcome: RequestOutcome::Decline, .. } if key == "KEY-END")));
+    assert!(!data_contains(&t, "KEY-END"));
+}
+
+#[tokio::test]
+async fn a_repeated_keyed_signin_declines_the_replaced_key_and_errors_never_show_a_key() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "keyed-repeat", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let auth = |key: &str| goat2_host::engine::EngineEvent::AuthRequired {
+        key: Some(key.to_owned()),
+        turn_id: t.fake.active_turn(&id),
+        url: None,
+        message: "signin".into(),
+    };
+    t.fake.emit(&id, auth("KEY-FIRST-7731"));
+    eventually("signin", || !signins(&t, &id).is_empty()).await;
+    t.fake.emit(&id, auth("KEY-SECOND-7732"));
+    eventually("first key declined", || {
+        t.fake.calls().iter().any(|c| matches!(c, FakeCall::Answer { key, outcome: RequestOutcome::Decline, .. } if key == "KEY-FIRST-7731"))
+    })
+    .await;
+    assert_eq!(signins(&t, &id).len(), 1, "one request per scope");
+    // The engine fails the answer with an error naming the key: the reply carries no key.
+    t.fake.fail_answers(true);
+    let request_id = signins(&t, &id)[0].request_id.clone();
+    let reply = t
+        .host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "resolve-fail".into(),
+            thread_id: id.clone(),
+            request_id,
+            outcome: RequestOutcome::Answered,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await;
+    let shown = format!("{reply:?}");
+    assert!(reply.is_err(), "{shown}");
+    assert!(!shown.contains("KEY-SECOND-7732"), "{shown}");
+    assert!(t.fake.calls().iter().any(|c| matches!(c, FakeCall::Answer { key, outcome: RequestOutcome::Accept, .. } if key == "KEY-SECOND-7732")));
+    assert!(!data_contains(&t, "KEY-FIRST-7731"));
+    assert!(!data_contains(&t, "KEY-SECOND-7732"));
+}
+
+#[tokio::test]
+async fn a_late_keyed_signin_is_declined_and_a_failed_decline_is_retried() {
+    // A keyed sign-in naming a turn that already ended is declined, not left waiting.
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "keyed-late", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let ended = t.fake.active_turn(&id).unwrap();
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            key: Some("KEY-LATE-4401".into()),
+            turn_id: Some(ended),
+            url: None,
+            message: "signin".into(),
+        },
+    );
+    eventually("late key declined", || {
+        t.fake.calls().iter().any(|c| matches!(c, FakeCall::Answer { key, outcome: RequestOutcome::Decline, .. } if key == "KEY-LATE-4401"))
+    })
+    .await;
+    assert!(signins(&t, &id).is_empty(), "no request for an ended turn");
+
+    // A decline that fails while a newer key replaces the old one is retried at run end.
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "keyed-retry", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let auth = |key: &str| goat2_host::engine::EngineEvent::AuthRequired {
+        key: Some(key.to_owned()),
+        turn_id: t.fake.active_turn(&id),
+        url: None,
+        message: "signin".into(),
+    };
+    t.fake.emit(&id, auth("KEY-OLD-4402"));
+    eventually("signin", || !signins(&t, &id).is_empty()).await;
+    t.fake.fail_answers(true);
+    t.fake.emit(&id, auth("KEY-NEW-4403"));
+    let declines = |key: &'static str| {
+        t.fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Answer { key: k, outcome: RequestOutcome::Decline, .. } if k == key))
+            .count()
+    };
+    eventually("first decline attempted", || declines("KEY-OLD-4402") == 1).await;
+    t.fake.fail_answers(false);
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    eventually("old key retried", || declines("KEY-OLD-4402") == 2).await;
+    assert_eq!(
+        declines("KEY-NEW-4403"),
+        1,
+        "the current key is declined at run end"
+    );
+    assert!(!data_contains(&t, "KEY-OLD-4402"));
+}
+
+#[tokio::test]
+async fn a_key_answered_after_a_failed_decline_is_never_declined_later() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "keyed-aba", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let auth = |key: &str| goat2_host::engine::EngineEvent::AuthRequired {
+        key: Some(key.to_owned()),
+        turn_id: t.fake.active_turn(&id),
+        url: None,
+        message: "signin".into(),
+    };
+    let answers = |key: &'static str, outcome: RequestOutcome| {
+        t.fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Answer { key: k, outcome: o, .. } if k == key && *o == outcome))
+            .count()
+    };
+    // A, then B while declines fail (A waits for a retry), then A again.
+    t.fake.emit(&id, auth("KEY-A-5501"));
+    eventually("signin", || !signins(&t, &id).is_empty()).await;
+    t.fake.fail_answers(true);
+    t.fake.emit(&id, auth("KEY-B-5502"));
+    eventually("A decline failed", || {
+        answers("KEY-A-5501", RequestOutcome::Decline) == 1
+    })
+    .await;
+    t.fake.emit(&id, auth("KEY-B-5502"));
+    t.fake.emit(&id, auth("KEY-A-5501"));
+    eventually("B decline attempted", || {
+        answers("KEY-B-5502", RequestOutcome::Decline) >= 1
+    })
+    .await;
+    t.fake.fail_answers(false);
+    // The person accepts A; the run end must not decline it afterwards.
+    let request_id = signins(&t, &id)[0].request_id.clone();
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "resolve-a".into(),
+            thread_id: id.clone(),
+            request_id,
+            outcome: RequestOutcome::Answered,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(answers("KEY-A-5501", RequestOutcome::Accept), 1);
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    eventually("B retried", || {
+        answers("KEY-B-5502", RequestOutcome::Decline) >= 2
+    })
+    .await;
+    assert_eq!(
+        answers("KEY-A-5501", RequestOutcome::Decline),
+        1,
+        "A was only declined while it was replaced"
+    );
+    let b_retries = answers("KEY-B-5502", RequestOutcome::Decline);
+    assert_eq!(b_retries, 2, "B is queued once and retried once");
+}
+
+#[tokio::test]
+async fn one_engine_key_has_one_signin_and_one_answer() {
+    for (requested, expected) in [
+        (RequestOutcome::Answered, RequestOutcome::Accept),
+        (RequestOutcome::Decline, RequestOutcome::Decline),
+    ] {
+        let t = setup(manual()).await;
+        let id = start_user_thread(&t, "keyed-shared", Some("hello")).await;
+        eventually("running", || running(&t, &id)).await;
+        let answers = || {
+            t.fake
+                .calls()
+                .iter()
+                .filter(|c| matches!(c, FakeCall::Answer { key, .. } if key == "KEY-SHARED-6601"))
+                .count()
+        };
+        let turn = t.fake.active_turn(&id).unwrap();
+        // The engine raises the same key at session level and for the running turn.
+        for turn_id in [None, Some(turn.clone())] {
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::AuthRequired {
+                    key: Some("KEY-SHARED-6601".into()),
+                    turn_id,
+                    url: None,
+                    message: "signin".into(),
+                },
+            );
+        }
+        // A probe key on a turn that never ran is declined after both, settling the order.
+        t.fake.emit(
+            &id,
+            goat2_host::engine::EngineEvent::AuthRequired {
+                key: Some("KEY-PROBE-6602".into()),
+                turn_id: Some("turn-never".into()),
+                url: None,
+                message: "signin".into(),
+            },
+        );
+        eventually("probe declined", || {
+            t.fake
+                .calls()
+                .iter()
+                .any(|c| matches!(c, FakeCall::Answer { key, .. } if key == "KEY-PROBE-6602"))
+        })
+        .await;
+        assert_eq!(signins(&t, &id).len(), 1, "one key, one sign-in request");
+        // The person answers it: exactly one engine answer, with the person's outcome.
+        let request_id = signins(&t, &id)[0].request_id.clone();
+        t.host
+            .command(ClientFrame::ResolveRequest {
+                req_id: "r".into(),
+                client_request_id: "resolve-shared".into(),
+                thread_id: id.clone(),
+                request_id,
+                outcome: requested,
+                text: None,
+                answers: None,
+                option_id: None,
+            })
+            .await
+            .unwrap();
+        assert!(t.fake.calls().iter().any(|c| matches!(c, FakeCall::Answer { key, outcome, .. } if key == "KEY-SHARED-6601" && *outcome == expected)));
+        // Neither the run end nor a late repeat answers that key again.
+        t.fake.finish_turn(&id, "done");
+        eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+        t.fake.emit(
+            &id,
+            goat2_host::engine::EngineEvent::AuthRequired {
+                key: Some("KEY-PROBE-6603".into()),
+                turn_id: Some("turn-never".into()),
+                url: None,
+                message: "signin".into(),
+            },
+        );
+        eventually("second probe declined", || {
+            t.fake
+                .calls()
+                .iter()
+                .any(|c| matches!(c, FakeCall::Answer { key, .. } if key == "KEY-PROBE-6603"))
+        })
+        .await;
+        assert_eq!(answers(), 1, "the shared key is answered once");
+    }
+}
+
+#[tokio::test]
+async fn a_settled_signin_key_is_never_answered_again() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "keyed-settled", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    let auth = |key: &str, turn_id: Option<String>| goat2_host::engine::EngineEvent::AuthRequired {
+        key: Some(key.to_owned()),
+        turn_id,
+        url: None,
+        message: "signin".into(),
+    };
+    let answered = |key: &'static str| {
+        t.fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Answer { key: k, .. } if k == key))
+            .count()
+    };
+    let probe = |n: &'static str| async move {
+        eventually("probe", || answered(n) == 1).await;
+    };
+    // The person accepts K.
+    t.fake.emit(&id, auth("KEY-K-7701", Some(turn.clone())));
+    eventually("signin", || signins(&t, &id).len() == 1).await;
+    let request_id = signins(&t, &id)[0].request_id.clone();
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "resolve-k".into(),
+            thread_id: id.clone(),
+            request_id,
+            outcome: RequestOutcome::Answered,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(answered("KEY-K-7701"), 1);
+    // K again for the live turn, at session level, and for a turn that ended: all ignored.
+    t.fake.emit(&id, auth("KEY-K-7701", Some(turn.clone())));
+    t.fake.emit(&id, auth("KEY-K-7701", None));
+    t.fake
+        .emit(&id, auth("KEY-K-7701", Some("turn-gone".into())));
+    t.fake
+        .emit(&id, auth("KEY-PROBE-7702", Some("turn-gone".into())));
+    probe("KEY-PROBE-7702").await;
+    assert_eq!(answered("KEY-K-7701"), 1, "K is answered once");
+    assert_eq!(
+        signins(&t, &id).len(),
+        1,
+        "no new request for a settled key"
+    );
+
+    // L: the first decline fails, a later one succeeds; the run end does not answer it again.
+    t.fake.fail_answers(true);
+    t.fake
+        .emit(&id, auth("KEY-L-7703", Some("turn-gone".into())));
+    eventually("failed decline", || answered("KEY-L-7703") == 1).await;
+    t.fake.fail_answers(false);
+    t.fake
+        .emit(&id, auth("KEY-L-7703", Some("turn-gone".into())));
+    eventually("successful decline", || answered("KEY-L-7703") == 2).await;
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    t.fake
+        .emit(&id, auth("KEY-PROBE-7704", Some("turn-gone".into())));
+    probe("KEY-PROBE-7704").await;
+    assert_eq!(
+        answered("KEY-L-7703"),
+        2,
+        "no retry after a successful decline"
+    );
+}
+
+#[tokio::test]
+async fn a_completed_steer_is_not_requeued_by_a_later_cancel() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "steer-completed", Some("start")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    send(
+        &t,
+        &id,
+        "steer-completed-more",
+        "also this",
+        InputMode::Steer,
+    )
+    .await;
+    let steered = t
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            FakeCall::Steer { input_ids, .. } => input_ids.first().cloned(),
+            _ => None,
+        })
+        .expect("the steer reached the engine");
+    let delivered = |t: &T| count(t, &id, "input.delivered");
+    let before = delivered(&t);
+    for status in [
+        goat2_host::engine::SteerStatus::Completed,
+        goat2_host::engine::SteerStatus::Cancelled {
+            reason: "discarded".into(),
+        },
+    ] {
+        t.fake.emit(
+            &id,
+            goat2_host::engine::EngineEvent::SteerUpdated {
+                turn_id: turn.clone(),
+                input_ids: vec![steered.as_str().into()],
+                status,
+            },
+        );
+    }
+    // The turn ends after both events were handled; the read steer never comes back.
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    assert_eq!(
+        delivered(&t),
+        before,
+        "no second input.delivered for a read steer"
+    );
+    assert!(
+        !t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .queued_inputs
+            .iter()
+            .any(|q| q.input_id.as_str() == steered),
+        "the read steer is not queued again"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_closed_keyed_signin_closes_and_is_never_answered() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "keyed-closed", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id);
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            key: Some("KEY-C-8801".into()),
+            turn_id: turn.clone(),
+            url: None,
+            message: "signin".into(),
+        },
+    );
+    eventually("signin", || signins(&t, &id).len() == 1).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestClosed {
+            key: "KEY-C-8801".into(),
+        },
+    );
+    eventually("closed", || {
+        t.host.store().fold(&id).unwrap().open_requests.is_empty()
+    })
+    .await;
+    // A later repeat of the closed key and the run end never answer it.
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::AuthRequired {
+            key: Some("KEY-C-8801".into()),
+            turn_id: turn,
+            url: None,
+            message: "signin".into(),
+        },
+    );
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    assert_eq!(signins(&t, &id).len(), 1, "no new request for a closed key");
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Answer { key, .. } if key == "KEY-C-8801")),
+        "the engine is never answered for a key it closed"
+    );
+}
+
+#[tokio::test]
+async fn an_engine_closed_key_waiting_for_a_retry_is_never_answered() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "keyed-closed-retry", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id);
+    let auth = |key: &str| goat2_host::engine::EngineEvent::AuthRequired {
+        key: Some(key.to_owned()),
+        turn_id: turn.clone(),
+        url: None,
+        message: "signin".into(),
+    };
+    let answers = |key: &'static str| {
+        t.fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Answer { key: k, .. } if k == key))
+            .count()
+    };
+    // A is replaced by B while declines fail: A waits for a retry.
+    t.fake.emit(&id, auth("KEY-A-8901"));
+    eventually("signin", || signins(&t, &id).len() == 1).await;
+    t.fake.fail_answers(true);
+    t.fake.emit(&id, auth("KEY-B-8902"));
+    eventually("A decline failed", || answers("KEY-A-8901") == 1).await;
+    t.fake.fail_answers(false);
+    // The engine closes A itself; a repeat of A and the run end never answer it again.
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestClosed {
+            key: "KEY-A-8901".into(),
+        },
+    );
+    t.fake.emit(&id, auth("KEY-A-8901"));
+    t.fake.finish_turn(&id, "done");
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    eventually("B declined at run end", || answers("KEY-B-8902") == 1).await;
+    assert_eq!(
+        answers("KEY-A-8901"),
+        1,
+        "A is not retried after the engine closed it"
+    );
+    assert_eq!(
+        signins(&t, &id).len(),
+        1,
+        "a closed key opens no new request"
+    );
+}
+
+/// A store whose appends can be made to fail, to check that a failed log write fences the thread.
+struct FlakyStore {
+    inner: LaneAStore,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+    /// Fail only appends that carry an event of this type (e.g. "run.started").
+    fail_type: Arc<std::sync::Mutex<Option<&'static str>>>,
+}
+
+impl goat2_host::store::ThreadStore for FlakyStore {
+    fn index_epoch(&self) -> goat2_contracts::Epoch {
+        self.inner.index_epoch()
+    }
+    fn create(
+        &self,
+        id: &ThreadId,
+        created: goat2_contracts::ThreadCreated,
+    ) -> goat2_host::store::StoreResult<goat2_host::store::Appended> {
+        self.inner.create(id, created)
+    }
+    fn append(
+        &self,
+        id: &ThreadId,
+        events: Vec<LogEvent>,
+    ) -> goat2_host::store::StoreResult<goat2_host::store::Appended> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(goat2_host::store::StoreError::Io(std::io::Error::other(
+                "injected append failure",
+            )));
+        }
+        if let Some(tag) = *self.fail_type.lock().unwrap()
+            && events.iter().any(|e| e.type_tag() == tag)
+        {
+            return Err(goat2_host::store::StoreError::Io(std::io::Error::other(
+                "injected append failure",
+            )));
+        }
+        self.inner.append(id, events)
+    }
+    fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
+        self.inner.card(id)
+    }
+    fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+        self.inner.fold(id)
+    }
+    fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
+        self.inner.cards()
+    }
+    fn cards_after(
+        &self,
+        after: Option<&goat2_contracts::CardCursor>,
+    ) -> goat2_host::store::CardsAfter {
+        self.inner.cards_after(after)
+    }
+    fn delete(&self, id: &ThreadId) -> goat2_host::store::StoreResult<()> {
+        self.inner.delete(id)
+    }
+    fn thread_epoch(&self, id: &ThreadId) -> Option<goat2_contracts::Epoch> {
+        self.inner.thread_epoch(id)
+    }
+    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.last_seq(id)
+    }
+    fn read_after(
+        &self,
+        id: &ThreadId,
+        after: u64,
+    ) -> goat2_host::store::StoreResult<Vec<goat2_contracts::LogLine>> {
+        self.inner.read_after(id, after)
+    }
+    fn read_page(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> goat2_host::store::StoreResult<(Vec<goat2_contracts::LogLine>, bool)> {
+        self.inner.read_page(id, before, limit)
+    }
+    fn latest_checkpoint_seq(&self, id: &ThreadId) -> goat2_host::store::StoreResult<Option<u64>> {
+        self.inner.latest_checkpoint_seq(id)
+    }
+    fn flush(&self) -> goat2_host::store::StoreResult<()> {
+        self.inner.flush()
+    }
+}
+
+/// A host on a [FlakyStore]: `fail` fails every append, `fail_type` only appends with that event.
+async fn flaky_setup(
+    script: FakeScript,
+) -> (
+    T,
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<std::sync::Mutex<Option<&'static str>>>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let fake = FakeEngine::new(script);
+    let (inner, _) = LaneAStore::open(&path).unwrap();
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fail_type = Arc::new(std::sync::Mutex::new(None));
+    let store = FlakyStore {
+        inner,
+        fail: fail.clone(),
+        fail_type: fail_type.clone(),
+    };
+    let host = Host::open(
+        opts(&path, 1),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        StallRecorder::open(&path).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    (
+        T {
+            host,
+            fake,
+            _dir: Some(dir),
+        },
+        fail,
+        fail_type,
+    )
+}
+
+fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
+    ClientFrame::SendInput {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+        text: key.into(),
+        mode,
+        attachments: None,
+    }
+}
+
+fn turns_of(t: &T, id: &ThreadId) -> usize {
+    t.fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == id))
+        .count()
+}
+
+#[tokio::test]
+async fn a_failed_run_start_fences_the_thread_and_input_is_refused_visibly() {
+    let (t, _fail, fail_type) = flaky_setup(manual()).await;
+    let id = start_user_thread(&t, "wf-start", None).await;
+    // The durable run start cannot be written: no turn reaches the engine, the thread fences.
+    *fail_type.lock().unwrap() = Some("run.started");
+    t.host
+        .command(send_frame(&id, "wf-start-1", InputMode::Followup))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(turns_of(&t, &id), 0);
+    *fail_type.lock().unwrap() = None;
+    // Writes work again, but the fenced thread refuses input instead of accepting it silently.
+    let refused = t
+        .host
+        .command(send_frame(&id, "wf-start-2", InputMode::Followup))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "restart_required");
+    assert_eq!(turns_of(&t, &id), 0);
+}
+
+#[tokio::test]
+async fn a_steer_whose_outcome_cannot_be_saved_is_not_acknowledged() {
+    let (t, _fail, fail_type) = flaky_setup(manual()).await;
+    let id = start_user_thread(&t, "wf-steer", Some("start")).await;
+    eventually("running", || running(&t, &id)).await;
+    *fail_type.lock().unwrap() = Some("input.delivered");
+    let refused = t
+        .host
+        .command(send_frame(&id, "wf-steer-1", InputMode::Steer))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "restart_required");
+}
+
+#[tokio::test]
+async fn a_start_in_flight_does_not_cross_the_fence() {
+    let (t, fail, _fail_type) = flaky_setup(FakeScript {
+        auto_finish: false,
+        start_ms: 300,
+        ..FakeScript::default()
+    })
+    .await;
+    let id = start_user_thread(&t, "wf-flight", Some("go")).await;
+    // While the engine starts, a write fails and fences the thread.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = t
+        .host
+        .command(send_frame(&id, "wf-flight-1", InputMode::Followup))
+        .await;
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    eventually("late start shut down", || shut_down(&t, &id)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(turns_of(&t, &id), 0, "no run after the fence");
+}
+
+#[tokio::test]
+async fn a_session_signin_on_an_idle_thread_closes_after_a_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "wf-idle-signin", Some("go")).await;
+            eventually("running", || running(&t, &id)).await;
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::AuthRequired {
+                    turn_id: None,
+                    key: None,
+                    url: None,
+                    message: "Sign in".into(),
+                },
+            );
+            eventually("sign-in open", || {
+                t.host.store().fold(&id).unwrap().open_requests.len() == 1
+            })
+            .await;
+            t.fake.finish_turn(&id, "done");
+            eventually("idle", || count(&t, &id, "run.finished") == 1).await;
+            id
+        })
+    });
+    // The next process: the thread is idle (nothing queued), its stale sign-in still closes.
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    eventually("stale sign-in closed", || {
+        t.host.store().fold(&id).unwrap().open_requests.is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_log_write_fences_the_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let fake = FakeEngine::new(manual());
+    let (inner, _) = LaneAStore::open(&path).unwrap();
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let store = FlakyStore {
+        inner,
+        fail: fail.clone(),
+        fail_type: Arc::new(std::sync::Mutex::new(None)),
+    };
+    let stall = StallRecorder::open(&path).unwrap();
+    let host = Host::open(
+        opts(&path, 1),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        stall,
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let t = T {
+        host,
+        fake,
+        _dir: Some(dir),
+    };
+    let id = start_user_thread(&t, "fenced", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    // The engine asks for approval, but the request cannot be written: nobody could see it,
+    // so the engine must not keep waiting. The thread stops its engine.
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: t.fake.active_turn(&id).unwrap(),
+            key: "key-unrecorded".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Run the command?".into(),
+            item: None,
+        },
+    );
+    eventually("engine stopped", || shut_down(&t, &id)).await;
+    // Writes work again, but the fenced thread starts no run until the host restarts.
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let turns = || {
+        t.fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == &id))
+            .count()
+    };
+    let before = turns();
+    let _ = t
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "after-fence".into(),
+            thread_id: id.clone(),
+            text: "more".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+        })
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(turns(), before, "a fenced thread starts no run");
+}
+
+#[tokio::test]
+async fn a_session_signin_left_by_a_restart_is_closed() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "stale-signin", Some("go")).await;
+            eventually("running", || running(&t, &id)).await;
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::AuthRequired {
+                    key: Some("KEY-STALE-9101".into()),
+                    turn_id: None,
+                    url: None,
+                    message: "signin".into(),
+                },
+            );
+            eventually("session signin", || signins(&t, &id).len() == 1).await;
+            id
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    // Any message wakes the thread's actor; its start closes the stale sign-in.
+    let _ = t
+        .host
+        .command(ClientFrame::SendInput {
+            req_id: "r".into(),
+            client_request_id: "wake".into(),
+            thread_id: id.clone(),
+            text: "hello again".into(),
+            mode: InputMode::Followup,
+            attachments: None,
+        })
+        .await;
+    eventually("stale sign-in closed", || {
+        !t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Signin)
+    })
+    .await;
+    drop(keep);
+}
+
+#[tokio::test]
+async fn a_fenced_thread_drops_its_unfinished_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let fake = FakeEngine::new(manual());
+    let (inner, _) = LaneAStore::open(&path).unwrap();
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let store = FlakyStore {
+        inner,
+        fail: fail.clone(),
+        fail_type: Arc::new(std::sync::Mutex::new(None)),
+    };
+    let stall = StallRecorder::open(&path).unwrap();
+    let host = Host::open(
+        opts(&path, 1),
+        Arc::new(store),
+        Arc::new(fake.clone()),
+        stall,
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let t = T {
+        host,
+        fake,
+        _dir: Some(dir),
+    };
+    let id = start_user_thread(&t, "fenced-stream", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ContentDelta {
+            turn_id: turn.clone(),
+            item_id: "think-1".into(),
+            stream_kind: goat2_contracts::ContentStreamKind::ReasoningText,
+            text: "half a thought".into(),
+        },
+    );
+    eventually("streaming", || !t.host.watch_thread(&id).1.is_empty()).await;
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: turn,
+            key: "key-unrecorded".into(),
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Run the command?".into(),
+            item: None,
+        },
+    );
+    eventually("engine stopped", || shut_down(&t, &id)).await;
+    eventually("no unfinished stream for a later subscriber", || {
+        t.host.watch_thread(&id).1.is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_engine_sign_in_request_rechecks_its_provider_at_once() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+    let id = start_user_thread(&t, "rejected", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    // The engine finds the saved credentials rejected; the next probe would say so.
+    t.fake.set_probe(Ok(ready_probe("0.168.0")));
+    let rejected = |t: &T| goat2_host::engine::EngineEvent::AuthRequired {
+        turn_id: t.fake.active_turn(&id),
+        key: None,
+        url: None,
+        message: "Codex rejected this provider's credentials.".into(),
+    };
+    t.fake.emit(&id, rejected(&t));
+    // Shown without a manual refresh.
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.168.0")).await;
+    // A repeat right after probes no more (an engine may repeat AuthRequired).
+    let probes = t.fake.probes();
+    t.fake.emit(&id, rejected(&t));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(t.fake.probes(), probes);
+}
+
+fn open_requests(t: &T, id: &ThreadId) -> Vec<goat2_contracts::RequestOpened> {
+    t.host.store().fold(id).unwrap().open_requests
+}
+
+fn session_request(key: &str, summary: &str) -> goat2_host::engine::EngineEvent {
+    goat2_host::engine::EngineEvent::SessionRequestOpened {
+        key: key.into(),
+        item_id: None,
+        kind: RequestKind::Approval,
+        summary: summary.into(),
+        item: None,
+    }
+}
+
+fn continuation_starts(t: &T) -> Vec<(String, Vec<String>)> {
+    t.fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Continuation { key, input_ids, .. } => Some((key, input_ids)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An idle thread whose engine session is still alive.
+async fn idle_with_session(t: &T, key: &str) -> ThreadId {
+    let id = start_user_thread(t, key, Some("hi")).await;
+    eventually("running", || running(t, &id)).await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("idle", || {
+        !running(t, &id) && t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+    id
+}
+
+#[tokio::test]
+async fn a_runless_engine_request_is_answered_through_the_session_and_ends_with_it() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "sr").await;
+    t.fake
+        .emit(&id, session_request("k1", "Allow the background edit?"));
+    eventually("filed with no run", || open_requests(&t, &id).len() == 1).await;
+    let open = open_requests(&t, &id).remove(0);
+    assert_eq!(open.run_id, None);
+    assert_eq!(open.kind, RequestKind::Approval);
+    assert!(t.host.store().card(&id).unwrap().open_asks >= 1);
+    // One request per key.
+    t.fake.emit(&id, session_request("k1", "again"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(open_requests(&t, &id).len(), 1);
+    // The person's answer reaches the engine through the session.
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "sr-answer".into(),
+            thread_id: id.clone(),
+            request_id: open.request_id.clone(),
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    assert!(t.fake.calls().iter().any(|c| matches!(
+        c,
+        FakeCall::Answer { key, outcome: RequestOutcome::Accept, .. } if key == "k1"
+    )));
+    assert!(open_requests(&t, &id).is_empty());
+    // A settled key opens nothing again in this session.
+    t.fake.emit(&id, session_request("k1", "late repeat"));
+    // The engine closes one itself.
+    t.fake.emit(&id, session_request("k2", "Second"));
+    eventually("k2 open", || open_requests(&t, &id).len() == 1).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestClosed { key: "k2".into() },
+    );
+    eventually("k2 closed by the engine", || {
+        open_requests(&t, &id).is_empty()
+    })
+    .await;
+    // The session ends: its runless requests close.
+    t.fake.emit(&id, session_request("k3", "Third"));
+    eventually("k3 open", || open_requests(&t, &id).len() == 1).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::Exited {
+            reason: "gone".into(),
+        },
+    );
+    eventually("k3 closed with the session", || {
+        open_requests(&t, &id).is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_engine_continuation_runs_through_the_queue_and_a_later_offer_replaces_it() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "cont", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    let offer = |key: &str, text: &str| goat2_host::engine::EngineEvent::ContinuationRequested {
+        key: key.into(),
+        text: text.into(),
+    };
+    t.fake.emit(&id, offer("c1", "background work 1 finished"));
+    eventually("c1 queued", || {
+        t.host.store().fold(&id).unwrap().queued_inputs.len() == 1
+    })
+    .await;
+    t.fake.emit(&id, offer("c2", "background work 2 finished"));
+    eventually("c2 replaced c1", || {
+        let q = t.host.store().fold(&id).unwrap().queued_inputs;
+        q.len() == 1 && q[0].text == "background work 2 finished"
+    })
+    .await;
+    let queued = t.host.store().fold(&id).unwrap().queued_inputs.remove(0);
+    assert_eq!(queued.source, InputSource::System);
+    assert!(events(&t, &id).iter().any(|e| matches!(
+        e,
+        LogEvent::InputAccepted(a) if a.input_id == queued.input_id
+            && a.client_request_id == "continuation:c2"
+    )));
+    // The turn ends: the held turn resumes through start_continuation, never as a prompt.
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("continuation started", || {
+        !continuation_starts(&t).is_empty()
+    })
+    .await;
+    assert_eq!(
+        continuation_starts(&t),
+        vec![("c2".to_owned(), vec![queued.input_id.to_string()])]
+    );
+    assert!(!t.fake.calls().iter().any(|c| matches!(
+        c,
+        FakeCall::Turn { input_ids, .. } if input_ids.contains(&queued.input_id.to_string())
+    )));
+    // A withdrawn offer never runs.
+    eventually("continuation running", || running(&t, &id)).await;
+    t.fake.emit(&id, offer("c3", "background work 3 finished"));
+    eventually("c3 queued", || {
+        t.host.store().fold(&id).unwrap().queued_inputs.len() == 1
+    })
+    .await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ContinuationWithdrawn { key: "c3".into() },
+    );
+    eventually("c3 withdrawn", || {
+        t.host.store().fold(&id).unwrap().queued_inputs.is_empty()
+    })
+    .await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(continuation_starts(&t).len(), 1);
+}
+
+#[tokio::test]
+async fn a_declined_continuation_is_dropped_and_never_sent_as_a_prompt() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "decl").await;
+    t.fake.decline_continuations(true);
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ContinuationRequested {
+            key: "gone".into(),
+            text: "background work finished".into(),
+        },
+    );
+    eventually("offered to the engine", || {
+        !continuation_starts(&t).is_empty()
+    })
+    .await;
+    eventually("dropped from the queue", || {
+        let f = t.host.store().fold(&id).unwrap();
+        f.queued_inputs.is_empty() && f.active_run_id.is_none()
+    })
+    .await;
+    let turns = |t: &T| {
+        t.fake
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, FakeCall::Turn { .. }))
+            .count()
+    };
+    assert_eq!(turns(&t), 1, "only the first user turn");
+    // Nothing is held: the next message runs.
+    send(&t, &id, "decl-next", "next", InputMode::Followup).await;
+    eventually("next turn", || turns(&t) == 2).await;
+}
+
+#[tokio::test]
+async fn a_continuation_and_a_runless_request_do_not_outlive_their_session() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "stale", Some("hi")).await;
+            eventually("running", || running(&t, &id)).await;
+            t.fake.emit(&id, session_request("k1", "Allow?"));
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::ContinuationRequested {
+                    key: "c1".into(),
+                    text: "background work finished".into(),
+                },
+            );
+            eventually("both recorded", || {
+                let f = t.host.store().fold(&id).unwrap();
+                f.queued_inputs.len() == 1 && f.open_requests.iter().any(|r| r.run_id.is_none())
+            })
+            .await;
+            id
+        })
+    });
+    // The host restarts: the session that held both is gone.
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    eventually("runless request closed and continuation dropped", || {
+        let f = t.host.store().fold(&id).unwrap();
+        f.queued_inputs.is_empty() && !f.open_requests.iter().any(|r| r.run_id.is_none())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(continuation_starts(&t).is_empty());
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. })),
+        "the continuation is never sent as a prompt"
+    );
+}
+
+#[tokio::test]
+async fn a_runless_request_carries_its_card_inline_and_an_oversized_card_never_fences() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "card").await;
+    let card = |key: &str, text: &str| goat2_host::engine::EngineEvent::SessionRequestOpened {
+        key: key.into(),
+        item_id: None,
+        kind: RequestKind::Question,
+        summary: "Pick one".into(),
+        item: Some(Box::new(late_text(&id, &format!("card-{key}"), text))),
+    };
+    t.fake.emit(&id, card("k1", "Which branch? main or dev"));
+    eventually("filed", || open_requests(&t, &id).len() == 1).await;
+    let open = open_requests(&t, &id).remove(0);
+    let item = open.item.expect("the waiting card is inline");
+    assert_eq!(item.thread_id, id);
+    assert_eq!(item.run_id, None);
+    assert!(matches!(
+        &item.body,
+        goat2_contracts::TurnItemBody::AssistantMessage { text, .. } if text.contains("main or dev")
+    ));
+    // A card past the line limit is left out; the request is still filed, the thread unfenced.
+    let huge = "x".repeat(goat2_contracts::limits::BLOB_THRESHOLD_BYTES + 1024);
+    t.fake.emit(&id, card("k2", &huge));
+    eventually("second filed", || open_requests(&t, &id).len() == 2).await;
+    let second = open_requests(&t, &id)
+        .into_iter()
+        .find(|r| r.request_id != open.request_id)
+        .unwrap();
+    assert!(second.item.is_none());
+    assert_eq!(second.summary, "Pick one");
+    send(&t, &id, "card-next", "still writable", InputMode::Followup).await;
+    eventually("next turn runs", || running(&t, &id)).await;
+}
+
+#[tokio::test]
+async fn an_open_runless_request_keeps_its_session_from_the_idle_stop() {
+    let t = setup_with(manual(), |o| o.idle_stop = Duration::from_millis(150)).await;
+    let id = start_user_thread(&t, "keep", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake
+        .emit(&id, session_request("k1", "Allow the background edit?"));
+    eventually("filed", || open_requests(&t, &id).len() == 1).await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    // Several idle periods pass: the session stays, so the request stays answerable.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(
+        !shut_down(&t, &id),
+        "the idle stop ended a session with an open request"
+    );
+    assert_eq!(open_requests(&t, &id).len(), 1);
+    let open = open_requests(&t, &id).remove(0);
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "keep-answer".into(),
+            thread_id: id.clone(),
+            request_id: open.request_id,
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    // Answered: the idle stop applies again.
+    eventually("idle stop after the answer", || shut_down(&t, &id)).await;
+}
+
+#[tokio::test]
+async fn a_continuation_with_no_answer_is_dropped_never_offered_for_resend() {
+    let t = setup(manual()).await;
+    let id = idle_with_session(&t, "unk").await;
+    t.fake.unknown_continuations(true);
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ContinuationRequested {
+            key: "c1".into(),
+            text: "background work finished".into(),
+        },
+    );
+    eventually("offered to the engine", || {
+        !continuation_starts(&t).is_empty()
+    })
+    .await;
+    eventually("nothing held or queued", || {
+        let f = t.host.store().fold(&id).unwrap();
+        f.queued_inputs.is_empty()
+            && f.held_inputs.is_empty()
+            && !f
+                .open_requests
+                .iter()
+                .any(|r| r.kind == RequestKind::Resend)
+            && f.active_run_id.is_none()
+    })
+    .await;
+    assert!(events(&t, &id).iter().any(|e| matches!(
+        e,
+        LogEvent::RequestResolved(r) if r.outcome == RequestOutcome::Dropped
+    )));
+}
+
+#[tokio::test]
+async fn a_continuation_cut_off_by_a_crash_is_never_resent() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = idle_with_session(&t, "crash").await;
+            // The engine never answers before the host dies: run.started is on disk.
+            t.fake.set_continuation_delay(Duration::from_secs(30));
+            t.fake.emit(
+                &id,
+                goat2_host::engine::EngineEvent::ContinuationRequested {
+                    key: "c1".into(),
+                    text: "background work finished".into(),
+                },
+            );
+            eventually("continuation run started", || {
+                t.host.store().fold(&id).unwrap().active_run_id.is_some()
+            })
+            .await;
+            id
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    eventually("the cut-off continuation is dropped", || {
+        let f = t.host.store().fold(&id).unwrap();
+        f.held_inputs.is_empty()
+            && f.queued_inputs.is_empty()
+            && !f
+                .open_requests
+                .iter()
+                .any(|r| r.kind == RequestKind::Resend)
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. })),
+        "never sent as a prompt"
+    );
+}
+
+#[tokio::test]
+async fn an_in_turn_request_for_a_turn_that_is_not_running_is_declined() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "late-req", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    let request = |turn: &str, key: &str| goat2_host::engine::EngineEvent::RequestOpened {
+        turn_id: turn.into(),
+        key: key.into(),
+        item_id: None,
+        kind: RequestKind::Approval,
+        summary: "Allow?".into(),
+        item: None,
+    };
+    let declined = |t: &T, key: &str| {
+        t.fake.calls().iter().any(|c| {
+            matches!(
+                c,
+                FakeCall::Answer { key: k, outcome: RequestOutcome::Decline, .. } if k == key
+            )
+        })
+    };
+    t.fake.emit(&id, request("turn-from-before", "k-stale"));
+    eventually("stale turn declined", || declined(&t, "k-stale")).await;
+    assert!(open_requests(&t, &id).is_empty());
+    // The running turn's own request is filed as before.
+    t.fake
+        .emit(&id, request(&t.fake.active_turn(&id).unwrap(), "k-now"));
+    eventually("filed on the run", || open_requests(&t, &id).len() == 1).await;
+    // With no turn running, a request is declined, not dropped.
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("idle", || {
+        t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+    t.fake.emit(&id, request("turn-gone", "k-idle"));
+    eventually("idle request declined", || declined(&t, "k-idle")).await;
+}
+
+fn auth_respond_frame(key: &str, flow: &str, secret: &str) -> ClientFrame {
+    ClientFrame::ProviderAuthRespond {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        instance_id: "codex".into(),
+        flow_id: flow.into(),
+        interaction_id: "creds-1".into(),
+        response: goat2_contracts::ProviderAuthResponse::Credentials {
+            values: [("apiKey".to_owned(), secret.to_owned())].into(),
+        },
+    }
+}
+
+fn files_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files_under(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_api_key_reaches_the_driver_and_is_never_kept() {
+    let t = setup(manual()).await;
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "apiKey", "name": "Use an API key", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    t.fake.set_provider_setup(
+        Some((vec![method], auth_state("codex", "waiting", None))),
+        None,
+    );
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host.command(refresh("key-0", None)).await.unwrap();
+    eventually_provider(&t, |e| e.auth_flow.is_some()).await;
+    t.host.command(auth_start("key-1")).await.unwrap();
+    let secret = "sk-SECRET-never-kept-7f3a";
+    let answered = t
+        .host
+        .command(auth_respond_frame("key-2", "flow-1", secret))
+        .await
+        .unwrap();
+    let state = answered.auth_state.unwrap();
+    assert_eq!(state.phase, goat2_contracts::ProviderAuthPhase::Verifying);
+    assert_eq!(
+        t.fake.auth_responses(),
+        vec![(
+            "flow-1".to_owned(),
+            "creds-1".to_owned(),
+            vec!["apiKey".to_owned()]
+        )]
+    );
+    eventually_provider(&t, |e| {
+        e.auth_flow
+            .as_ref()
+            .is_some_and(|a| a.phase == goat2_contracts::ProviderAuthPhase::Verifying)
+    })
+    .await;
+    // A retry is answered from the dedupe without asking the driver again; the same request id
+    // with another answer is refused (the dedupe compares digests, it keeps no value).
+    let again = t
+        .host
+        .command(auth_respond_frame("key-2", "flow-1", secret))
+        .await
+        .unwrap();
+    assert_eq!(again.deduped, Some(true));
+    assert_eq!(t.fake.auth_responses().len(), 1);
+    let conflict = t
+        .host
+        .command(auth_respond_frame("key-2", "flow-1", "sk-another"))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.reason, "idempotency_conflict");
+    // An answer for another flow is refused before it reaches the driver.
+    let stale = t
+        .host
+        .command(auth_respond_frame("key-3", "flow-0", "sk-for-an-old-flow"))
+        .await
+        .unwrap_err();
+    assert_eq!(stale.reason, "provider_not_found");
+    assert_eq!(t.fake.auth_responses().len(), 1);
+    // The flow finished meanwhile: a late answer for it is refused and the result stays.
+    t.fake
+        .auth_updates()
+        .unwrap()
+        .send(auth_state("codex", "succeeded", None))
+        .unwrap();
+    eventually_provider(&t, |e| {
+        e.auth_flow
+            .as_ref()
+            .is_some_and(|a| a.phase == goat2_contracts::ProviderAuthPhase::Succeeded)
+    })
+    .await;
+    let late = t
+        .host
+        .command(auth_respond_frame("key-4", "flow-1", secret))
+        .await
+        .unwrap_err();
+    assert_eq!(late.reason, "provider_not_found");
+    assert_eq!(t.fake.auth_responses().len(), 1);
+    let codex = eventually_provider(&t, |_| true).await;
+    assert_eq!(
+        codex.auth_flow.unwrap().phase,
+        goat2_contracts::ProviderAuthPhase::Succeeded
+    );
+    // Nothing the host wrote holds the key.
+    let mut files = Vec::new();
+    files_under(t._dir.as_ref().unwrap().path(), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let bytes = std::fs::read(&file).unwrap_or_default();
+        assert!(
+            !String::from_utf8_lossy(&bytes).contains(secret),
+            "the key reached {}",
+            file.display()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_finished_sign_in_or_install_never_shows_running_again() {
+    let t = setup(manual()).await;
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "chatgpt", "name": "Sign in with ChatGPT", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    t.fake.set_provider_setup(
+        Some((vec![method], auth_state("codex", "waiting", None))),
+        Some(install_state("downloading")),
+    );
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host.command(refresh("term-0", None)).await.unwrap();
+    eventually_provider(&t, |e| e.auth_flow.is_some()).await;
+    // Sign-in: cancelled, then a Waiting the driver queued before the cancel arrives.
+    t.host.command(auth_start("term-1")).await.unwrap();
+    let updates = t.fake.auth_updates().unwrap();
+    let cancelled = t
+        .host
+        .command(ClientFrame::ProviderAuthCancel {
+            req_id: "r".into(),
+            client_request_id: "term-2".into(),
+            instance_id: "codex".into(),
+            flow_id: "flow-1".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        cancelled.auth_state.unwrap().phase,
+        goat2_contracts::ProviderAuthPhase::Cancelled
+    );
+    updates.send(auth_state("codex", "waiting", None)).unwrap();
+    // Install: failed on the stream, then a stale Downloading.
+    t.host
+        .command(ClientFrame::ProviderInstallStart {
+            req_id: "r".into(),
+            client_request_id: "term-3".into(),
+            instance_id: "codex".into(),
+        })
+        .await
+        .unwrap();
+    let installs = t.fake.install_updates().unwrap();
+    installs.send(install_state("failed")).unwrap();
+    installs.send(install_state("downloading")).unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let codex = eventually_provider(&t, |_| true).await;
+    assert_eq!(
+        codex.auth_flow.unwrap().phase,
+        goat2_contracts::ProviderAuthPhase::Cancelled
+    );
+    assert_eq!(
+        codex.install.unwrap().phase,
+        goat2_contracts::ProviderInstallPhase::Failed
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_answer_for_another_flow_is_refused_and_an_instant_success_reprobes() {
+    let t = setup(manual()).await;
+    let method: goat2_contracts::ProviderAuthMethod = serde_json::from_value(serde_json::json!({
+        "id": "apiKey", "name": "Use an API key", "description": null, "type": "agent"
+    }))
+    .unwrap();
+    t.fake.set_provider_setup(
+        Some((vec![method], auth_state("codex", "waiting", None))),
+        None,
+    );
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host.command(refresh("af-0", None)).await.unwrap();
+    eventually_provider(&t, |e| e.auth_flow.is_some()).await;
+    t.host.command(auth_start("af-1")).await.unwrap();
+    // The driver answers naming another flow: refused, and the running flow is kept.
+    t.fake.set_auth_respond_answer(
+        Some("flow-x"),
+        goat2_contracts::ProviderAuthPhase::Verifying,
+    );
+    let refused = t
+        .host
+        .command(auth_respond_frame("af-2", "flow-1", "sk-first"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "internal");
+    let codex = eventually_provider(&t, |_| true).await;
+    let flow = codex.auth_flow.unwrap();
+    assert_eq!(flow.flow_id.as_deref(), Some("flow-1"));
+    assert_eq!(flow.phase, goat2_contracts::ProviderAuthPhase::Waiting);
+    // The driver checks the key on submit and answers Succeeded: the provider is re-probed.
+    t.fake.set_probe(Ok(ready_probe("0.168.0")));
+    t.fake.set_auth_respond_answer(
+        Some("flow-1"),
+        goat2_contracts::ProviderAuthPhase::Succeeded,
+    );
+    let answered = t
+        .host
+        .command(auth_respond_frame("af-3", "flow-1", "sk-second"))
+        .await
+        .unwrap();
+    assert_eq!(
+        answered.auth_state.unwrap().phase,
+        goat2_contracts::ProviderAuthPhase::Succeeded
+    );
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.168.0")).await;
+}
+
+#[tokio::test]
+async fn inputs_behind_a_continuation_with_no_answer_still_run() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "stall", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.unknown_continuations(true);
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ContinuationRequested {
+            key: "c1".into(),
+            text: "background work finished".into(),
+        },
+    );
+    eventually("continuation queued", || {
+        t.host.store().fold(&id).unwrap().queued_inputs.len() == 1
+    })
+    .await;
+    send(&t, &id, "stall-next", "after it", InputMode::Followup).await;
+    let turns = |t: &T| {
+        t.fake
+            .calls()
+            .into_iter()
+            .filter(|c| matches!(c, FakeCall::Turn { .. }))
+            .count()
+    };
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("continuation offered", || {
+        !continuation_starts(&t).is_empty()
+    })
+    .await;
+    eventually("the follow-up behind it runs", || turns(&t) == 2).await;
+}
+
+#[tokio::test]
+async fn a_queued_continuation_cannot_be_steered_or_edited_and_a_cancel_drops_it() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "cq", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ContinuationRequested {
+            key: "c1".into(),
+            text: "background work finished".into(),
+        },
+    );
+    eventually("continuation queued", || {
+        t.host.store().fold(&id).unwrap().queued_inputs.len() == 1
+    })
+    .await;
+    let input_id = t.host.store().fold(&id).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    // Never into the running turn as a prompt.
+    let promoted = t
+        .host
+        .command(ClientFrame::PromoteToSteer {
+            req_id: "r".into(),
+            client_request_id: "cq-1".into(),
+            thread_id: id.clone(),
+            input_id: input_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(promoted.reason, "steer_refused");
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Steer { .. })),
+        "nothing was steered"
+    );
+    // The engine's text is not edited.
+    let edited = t
+        .host
+        .command(ClientFrame::EditQueued {
+            req_id: "r".into(),
+            client_request_id: "cq-2".into(),
+            thread_id: id.clone(),
+            input_id: input_id.clone(),
+            text: "changed".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(edited.reason, "not_allowed");
+    let queued = t.host.store().fold(&id).unwrap().queued_inputs;
+    assert_eq!(queued[0].text, "background work finished");
+    assert_eq!(queued[0].mode, InputMode::Followup);
+    // A cancel removes it for good: it never starts.
+    t.host
+        .command(ClientFrame::CancelQueued {
+            req_id: "r".into(),
+            client_request_id: "cq-3".into(),
+            thread_id: id.clone(),
+            input_id,
+        })
+        .await
+        .unwrap();
+    assert!(t.host.store().fold(&id).unwrap().queued_inputs.is_empty());
+    assert!(t.fake.finish_turn(&id, "done"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(continuation_starts(&t).is_empty());
+}
+
+fn set_instance_with(
+    key: &str,
+    id: &str,
+    driver: &str,
+    config: &[(&str, Option<&str>)],
+    environment: &[(&str, Option<&str>)],
+) -> ClientFrame {
+    ClientFrame::SetProviderInstance {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        instance_id: id.into(),
+        driver: driver.into(),
+        acp_agent_id: None,
+        enabled: true,
+        display_name: None,
+        config: goat2_contracts::ProviderConfigPatch(
+            config
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.map(str::to_owned)))
+                .collect(),
+        ),
+        environment: environment
+            .iter()
+            .map(|(n, v)| goat2_contracts::ProviderEnvironmentPatch {
+                name: (*n).to_owned(),
+                value: v.map(str::to_owned),
+                sensitive: None,
+            })
+            .collect(),
+    }
+}
+
+fn provider_entry(t: &T, id: &str) -> Option<goat2_contracts::ServerProviderEntry> {
+    t.host
+        .watch_providers()
+        .borrow()
+        .as_ref()
+        .and_then(|l| l.iter().find(|e| e.instance_id.as_str() == id).cloned())
+}
+
+#[tokio::test]
+async fn an_instance_runs_with_its_settings_and_its_variable_values_stay_private() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    eventually_provider(&t, |_| true).await;
+    let data = t._dir.as_ref().unwrap().path().to_path_buf();
+    let shadow = data.join("chosen").join("codex-work");
+    let secret = "tok-SECRET-never-on-the-frame";
+    t.host
+        .command(set_instance_with(
+            "cfg-1",
+            "codex-2",
+            "codex",
+            &[
+                ("binaryPath", Some("/opt/codex/bin/codex")),
+                ("launchArgs", Some("--enable foo -c 'a b'")),
+                ("homePath", Some("/Users/someone/.codex-work")),
+                ("shadowHomePath", Some(shadow.to_str().unwrap())),
+            ],
+            &[
+                ("OPENAI_BASE_URL", Some("https://proxy.invalid/v1")),
+                ("MY_TOKEN", Some(secret)),
+            ],
+        ))
+        .await
+        .unwrap();
+    // The frame lists names only.
+    eventually("names listed", || {
+        provider_entry(&t, "codex-2").is_some_and(|e| {
+            e.config == ["binaryPath", "homePath", "launchArgs", "shadowHomePath"]
+                && e.environment == ["MY_TOKEN", "OPENAI_BASE_URL"]
+        })
+    })
+    .await;
+    let frame = serde_json::to_string(&*t.host.watch_providers().borrow()).unwrap();
+    assert!(
+        !frame.contains(secret) && !frame.contains("/Users/someone"),
+        "{frame}"
+    );
+    // The driver gets the instance's program, arguments, variables and homes.
+    eventually("probed with the settings", || {
+        t.fake
+            .probe_targets()
+            .iter()
+            .any(|p| p.instance_id.as_str() == "codex-2" && p.launch.is_some())
+    })
+    .await;
+    let target = t
+        .fake
+        .probe_targets()
+        .into_iter()
+        .rfind(|p| p.instance_id.as_str() == "codex-2")
+        .unwrap();
+    let launch = target.launch.clone().unwrap();
+    assert_eq!(
+        launch.binary.as_deref(),
+        Some(std::path::Path::new("/opt/codex/bin/codex"))
+    );
+    assert_eq!(launch.args, ["--enable", "foo", "-c", "a b"]);
+    assert_eq!(launch.env.get("MY_TOKEN").map(String::as_str), Some(secret));
+    assert_eq!(
+        target.shared_home.as_deref(),
+        Some(std::path::Path::new("/Users/someone/.codex-work"))
+    );
+    assert_eq!(target.home.as_deref(), Some(shadow.as_path()));
+    assert!(shadow.is_dir());
+    // Values live apart from the instances file; both files are this user's only.
+    let instances_file = data.join("provider-instances.json");
+    let secrets_file = data.join("provider-secrets.json");
+    assert!(
+        !std::fs::read_to_string(&instances_file)
+            .unwrap()
+            .contains(secret)
+    );
+    assert!(
+        std::fs::read_to_string(&secrets_file)
+            .unwrap()
+            .contains(secret)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in [&instances_file, &secrets_file] {
+            let mode = std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", file.display());
+        }
+        assert_eq!(
+            std::fs::metadata(&shadow).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    // A later update without config keeps it; removing a variable removes its value.
+    t.host
+        .command(set_instance_with(
+            "cfg-2",
+            "codex-2",
+            "codex",
+            &[],
+            &[("MY_TOKEN", None)],
+        ))
+        .await
+        .unwrap();
+    eventually("variable removed", || {
+        provider_entry(&t, "codex-2")
+            .is_some_and(|e| e.config.len() == 4 && e.environment == ["OPENAI_BASE_URL"])
+    })
+    .await;
+    assert!(
+        !std::fs::read_to_string(&secrets_file)
+            .unwrap()
+            .contains(secret)
+    );
+}
+
+#[tokio::test]
+async fn provider_settings_a_driver_does_not_honour_are_refused() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    eventually_provider(&t, |_| true).await;
+    let refused = [
+        set_instance_with(
+            "bad-1",
+            "codex-2",
+            "codex",
+            &[("customModels", Some("x"))],
+            &[],
+        ),
+        set_instance_with(
+            "bad-2",
+            "codex-2",
+            "codex",
+            &[("binaryPath", Some("bin/codex"))],
+            &[],
+        ),
+        set_instance_with(
+            "bad-3",
+            "codex",
+            "codex",
+            &[("shadowHomePath", Some("/tmp/somewhere"))],
+            &[],
+        ),
+        set_instance_with("bad-4", "codex-2", "codex", &[], &[("PATH", Some("/x"))]),
+        set_instance_with(
+            "bad-5",
+            "codex-2",
+            "codex",
+            &[],
+            &[("GOAT2_HOST_TOKEN", Some("x"))],
+        ),
+        set_instance_with(
+            "bad-6",
+            "codex-2",
+            "codex",
+            &[],
+            &[("CODEX_HOME", Some("/x"))],
+        ),
+    ];
+    for frame in refused {
+        let err = t.host.command(frame).await.unwrap_err();
+        assert_eq!(err.reason, "invalid_request", "{}", err.message);
+    }
+    // Nothing was stored.
+    assert!(provider_entry(&t, "codex-2").is_none());
+    let data = t._dir.as_ref().unwrap().path();
+    assert!(!data.join("provider-secrets.json").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chosen_private_home_given_with_a_trailing_slash_is_still_never_a_link() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    eventually_provider(&t, |_| true).await;
+    let data = t._dir.as_ref().unwrap().path().to_path_buf();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = data.join("home-link");
+    std::os::unix::fs::symlink(elsewhere.path(), &link).unwrap();
+    let with_slash = format!("{}/", link.display());
+    t.host
+        .command(set_instance_with(
+            "slash-1",
+            "codex-2",
+            "codex",
+            &[("shadowHomePath", Some(&with_slash))],
+            &[],
+        ))
+        .await
+        .unwrap();
+    eventually("reported as an error", || {
+        provider_entry(&t, "codex-2")
+            .is_some_and(|e| e.probe.status == goat2_contracts::ServerProviderState::Error)
+    })
+    .await;
+    assert!(
+        t.fake
+            .probe_targets()
+            .iter()
+            .all(|p| p.instance_id.as_str() != "codex-2"),
+        "never probed through the link"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(elsewhere.path())
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_ne!(mode, 0o700, "the link target's mode was changed");
+}
+
+#[tokio::test]
+async fn a_parent_hears_at_once_that_its_child_was_fenced() {
+    let (t, _fail, fail_type) = flaky_setup(manual()).await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "fn-1", "delegate", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "child work".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let child = child_id(&started);
+    eventually("child running", || running(&t, &child)).await;
+    let child_run = last_run(&t, &child).unwrap();
+    // Only the child's next write fails: an item.completed line (the parent writes none).
+    *fail_type.lock().unwrap() = Some("item.completed");
+    t.fake.emit(
+        &child,
+        goat2_host::engine::EngineEvent::ItemCompleted {
+            turn_id: t.fake.active_turn(&child).unwrap(),
+            item: Box::new(late_text(&child, "fn-item", "partial work")),
+            locator: None,
+        },
+    );
+    // The parent learns now, not after a restart, that the child's run failed.
+    eventually("parent told", || {
+        events(&t, &bot).iter().any(|e| {
+            matches!(
+                e,
+                LogEvent::ChildReported(r) if r.child_thread_id == child
+                    && r.child_run_id.as_ref() == Some(&child_run)
+                    && r.status == goat2_contracts::ChildResultStatus::Failed
+            )
+        })
+    })
+    .await;
+}

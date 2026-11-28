@@ -1,0 +1,88 @@
+// The Settings sidebar (board 2O2I-3 rule: Settings configures, the rail operates; boards 1PBB-2 and siblings in the
+// Settings frame): search, then the sections in the boards' groups. Icons are v1's Solar glyphs
+// (components/settings/SettingsSidebarNav.tsx SETTINGS_SECTION_ICONS, lifted under src/v1). Providers and Bots are
+// live; the other sections open a Planned page until GOAT 2 builds them.
+import { useEffect, useRef, useState, type ComponentType } from "react";
+import {
+  ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, PaletteIcon,
+  ServerIcon, Settings2Icon, SnapShotIcon,
+} from "../v1/components/solar/index.tsx";
+import { FAINT, INK, text } from "../providers/ui.tsx";
+import { SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./SettingsMode.tsx";
+
+export interface SettingsSection { path: string; label: string; icon: ComponentType<{ size?: number }>; live: boolean }
+export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyArray<SettingsSection> }> = [
+  { label: "General", sections: [
+    { path: "/settings/general", label: "General", icon: Settings2Icon, live: false },
+    { path: "/settings/appearance", label: "Appearance", icon: PaletteIcon, live: false },
+    { path: "/settings/notifications", label: "Notifications", icon: BellIcon, live: false },
+    { path: "/settings/keybindings", label: "Shortcuts", icon: KeyboardIcon, live: false },
+  ] },
+  { label: "Agents", sections: [
+    { path: SETTINGS_PROVIDERS_PATH, label: "Providers", icon: BotIcon, live: true },
+    { path: SETTINGS_GOAT_BOT_PATH, label: "Bots", icon: MessageCircleIcon, live: true },
+    { path: "/settings/integrations", label: "Skills & MCP", icon: BlocksIcon, live: false },
+  ] },
+  { label: "Machines", sections: [{ path: "/settings/machines", label: "Machines", icon: ServerIcon, live: false }] },
+  { label: "Data", sections: [
+    { path: "/settings/memory", label: "Memory", icon: BrainIcon, live: false },
+    { path: "/settings/archived", label: "Archived threads", icon: ArchiveIcon, live: false },
+    { path: "/settings/snap-shot", label: "Snapshots", icon: SnapShotIcon, live: false },
+  ] },
+  { label: "Advanced", sections: [
+    { path: "/settings/developer", label: "Developer", icon: CodeIcon, live: false },
+    { path: "/settings/about", label: "About", icon: InfoIcon, live: false },
+  ] },
+];
+export const settingsSection = (path: string) => SETTINGS_GROUPS.flatMap((g) => g.sections).find((s) => s.path === path) ?? null;
+
+export function SettingsNav({ path, onOpen }: { path: string; onOpen: (path: string) => void }) {
+  const [query, setQuery] = useState("");
+  const input = useRef<HTMLInputElement>(null);
+  // "/" focuses the search, as the board's key hint says (not while typing elsewhere).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || t?.closest("input, textarea, [contenteditable=true]")) return;
+      e.preventDefault();
+      input.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  const q = query.trim().toLowerCase();
+  const groups = SETTINGS_GROUPS.map((g) => ({ ...g, sections: g.sections.filter((s) => !q || s.label.toLowerCase().includes(q) || g.label.toLowerCase().includes(q)) }))
+    .filter((g) => g.sections.length > 0);
+  return (
+    <nav aria-label="Settings" data-settings-nav="" style={{ alignSelf: "stretch", backgroundColor: "#F7F7F7", borderRight: "1px solid #ECECEC", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, paddingBottom: 8, paddingInline: 8, paddingTop: 10, width: 256, minHeight: 0, overflow: "auto" }}>
+      <label style={{ alignItems: "center", backgroundColor: "#EDEDED", borderRadius: 8, display: "flex", flexShrink: 0, gap: 8, height: 32, paddingInline: 10 }}>
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="2" /><path d="m20 20-3.5-3.5" stroke={FAINT} strokeWidth="2" strokeLinecap="round" /></svg>
+        <input ref={input} aria-label="Search settings" placeholder="Search settings" value={query} onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Escape") { setQuery(""); input.current?.blur(); } if (e.key === "Enter" && groups[0]) onOpen(groups[0].sections[0]!.path); }}
+          style={{ all: "unset", flex: 1, minWidth: 0, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: INK }} />
+        <span aria-hidden="true" style={{ border: "1px solid #DADADA", borderRadius: 4, paddingBlock: 1, paddingInline: 5, ...text(11, FAINT), lineHeight: "14px" }}>/</span>
+      </label>
+      <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+        {groups.map((g) => (
+          <div key={g.label} role="group" aria-label={g.label} style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+            <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12, ...text(12, FAINT), lineHeight: "16px" }}>{g.label}</div>
+            {g.sections.map((s) => {
+              const on = s.path === path;
+              const Icon = s.icon;
+              return (
+                <button key={s.path} type="button" aria-current={on ? "page" : undefined} onClick={() => onOpen(s.path)}
+                  style={{ all: "unset", boxSizing: "border-box", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, gap: 10, height: 30, paddingInline: 8, cursor: "pointer", color: on ? INK : "#5D5D5D",
+                    ...(on ? { backgroundColor: "#EAEAEA" } : {}) }}>
+                  <Icon size={16} />
+                  <span style={{ fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "16px", color: on ? INK : "#3C3C3C", ...(on ? { fontWeight: 500 } : {}) }}>{s.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        ))}
+        {groups.length === 0 ? <div style={{ ...text(12, FAINT), padding: "12px 8px" }}>No setting matches.</div> : null}
+      </div>
+    </nav>
+  );
+}
+

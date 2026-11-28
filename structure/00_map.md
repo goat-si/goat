@@ -1,0 +1,35 @@
+# 00 Map
+
+State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, to remove.
+
+| Path | Lang | Purpose | Lane | State |
+|---|---|---|---|---|
+| `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | - | Rust workspace (edition 2024, toolchain 1.95), no `[patch]`; `Cargo.lock` committed (binary workspace) | owner | real |
+| `crates/goat2-contracts` | Rust | Wire + disk types (card, 14 log events, frames, TurnItem subset, capability flags, limits). Generates TS + JSON Schema into `packages/contracts-rs/` | C | done: 15 events, frames, commands, BotProfile, v1 names, freeze rule, 73+ fixtures |
+| `crates/goat2-thread-store` | Rust | `~/.goat2*/threads/<id>/` folders, `goat.jsonl` append, card fold, `cards.sqlite` index, `(epoch, seq)` reads, pages, blobs | A | **done for Part 1** (`13fd36b`, reviews 11-14 PASS): format v1 frozen; 1,000 threads warm 2.9 ms / rebuild 104 ms / unclean 236 ms (quiet M5 Max); in-run append 3.8 ms, 20 threads 8.0 ms / ~2,350/s (group commit); 91 tests |
+| `crates/goat2-engine-api` | Rust | Engine seam: trait + types every driver implements (start, start_turn, steer, interrupt, answer_request, group RSS, events) | E | real: Part 2 additions `6943b67`; sign-in/install, auth_respond, continuations (E) |
+| `crates/goat2-engine-codex` | Rust | Codex app-server driver on pinned JSON Schema (`schema/codex-0.167.0/`), process group, steer/turn results | B | real: driver + host wiring `3debd30`, probe `ca2b097`, per-instance homes `0005ccb`, sign-in via Codex login `2219cf1` |
+| `crates/goat2-parity` | Rust | v1 behaviour scenarios (recorded sessions) runnable against v1 and GOAT 2 | D | real: Part 1 v1 parity `cb60db2` (14 PASS), GOAT 2 real-host Codex parity `3ef59c5` (9 PASS) |
+| `crates/goat2-host` | Rust (bin `goat2-host`) | The host: mailbox/lane, caps, follow-ups, child wake, restart settlement, MCP (`rmcp`), WebSocket API | E | real: host `635e915`, providers `1a7ef85`, write-failure fence `1348bab`, continuations/runless requests `761e737`, Codex/Claude/ACP factories registered |
+| `packages/contracts-rs` | TS (generated) | TS types + JSON Schema from goat2-contracts. Never hand-edit | C | generated (`a2c6b7c`) |
+| `apps/web` | TS/React | UI: Paper look 1:1 (bot home, thread view), talks only to the host WebSocket; generated parts `src/paper/parts.tsx`, Planned shells `src/planned/` | F | real: bot home, thread mode, worker panel, new bot `4810055`/`a114b0e`; v1 component lift and providers UI in progress |
+| `apps/desktop` | TS/Electron | Window shell; spawns and supervises `goat2-host` (target: or attaches to the machine's running one); packages GOAT 2 (Dev) | G | real: v1 desktop lift `1212962`, mac-studio Dev builds `d8fc0b4`, login-shell PATH + Restart Host `ba5ef66` |
+| ~~`apps/server`~~ | - | removed `5d9368c` | - | gone |
+| `packages/contracts` | TS | v1-lifted provider/model/bot types used by the UI | F | real, keep until UI only needs contracts-rs |
+| `packages/provider-icons` | TS | Real provider marks from v1 + `ProviderChip` | F | real |
+| `packages/runtime-stamp` | TS | RuntimeStamp schema | F | real |
+| `packages/bot-face` | TS | Face poses + motion tokens | F | real |
+| `design/paper/part1/` | - | Paper exports (JSX + jpg + manifest) the UI follows | owner | generated |
+| `scripts/paper-parts.py` | Py | Paper export → `apps/web/src/paper/parts.tsx` | F | real |
+| `scripts/build-dev-app.sh` | sh | Build + install GOAT 2 (Dev), only from `goat2`, gate: `pnpm -r typecheck` + `cargo test --workspace --locked` | G | real (`1212962`) |
+| `docs/` | md | DECISIONS, PAPER, DESIGN, MOTION, PROVENANCE, lanes, parity (D) | owner + lanes | real |
+| `structure/` | md | This SSOT | owner | real |
+
+## Part 2 additions (status 2026-11-29)
+| Path | Lang | Role | Lane | State |
+|---|---|---|---|---|
+| `crates/goat2-engine-sdk` | Rust | Driver for Cursor, OpenCode (1.x and 2 via v1's version selector), Muse over `apps/engine-helper`; Pi/OmO RPC driven directly | P2-S | on `goat2_engine_sdk` |
+| `crates/goat2-engine-claude` | Rust | Claude CLI stream-json driver, sign-in in a pty, background wake turns | P2-A | real: `c96ce92`, host `209587b`, sign-in `5a6cb3a` |
+| `crates/goat2-engine-acp` | Rust | ACP driver on Zed `agent-client-protocol` + registry (Grok, fx, Antigravity, registry agents) | P2-B | real: `a12d6c5`; host registers grok/fx/antigravity `86dab7e`; registry agents not yet registered in host |
+| `crates/goat2-acp-mcp-bridge` | Rust (lib + bin) | v1 `goat acp-mcp-bridge`: stdio MCP <-> GOAT HTTP MCP for agents without HTTP MCP; deps tokio/reqwest/serde_json only, no goat2-* deps; credential via env `GOAT_ACP_MCP_AUTHORIZATION`, never argv | P2-B | real: `a12d6c5` |
+| `apps/engine-helper` | Node/TS | One helper process per thread wrapping the Node-only SDKs; protocol `apps/engine-helper/PROTOCOL.md` | P2-S | on `goat2_engine_sdk` |
