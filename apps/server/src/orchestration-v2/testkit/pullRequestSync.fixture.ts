@@ -177,6 +177,7 @@ interface HarnessOptions {
   ) => Effect.Effect<PullRequestStack | null, PullRequestOperationError>;
   readonly onLink?: (command: LinkCommand) => Effect.Effect<unknown>;
   readonly onSync?: (command: SyncCommand) => Effect.Effect<unknown>;
+  readonly onProjectionRead?: () => Effect.Effect<unknown>;
 }
 
 export const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (
@@ -251,8 +252,9 @@ export const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (
       subscribePullRequestStateChanges: Effect.succeed(Stream.empty),
     }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
-      getThreadsWithPullRequests: (threadId) =>
+      getThreadsWithPullRequests: (threadId, page) =>
         Queue.offer(snapshotReads, undefined).pipe(
+          Effect.andThen(options.onProjectionRead?.() ?? Effect.void),
           Effect.andThen(Ref.get(snapshots)),
           Effect.map((snapshot) =>
             snapshot.threads
@@ -262,6 +264,11 @@ export const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (
                   thread.archivedAt === null &&
                   thread.pullRequests.length > 0,
               )
+              .toSorted((a, b) =>
+                snapshot.threads.length <= 200 ? 0 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+              )
+              .filter((thread) => page?.cursor == null || thread.id > page.cursor.threadId)
+              .slice(0, page === undefined ? undefined : 200)
               .map((thread) => ({
                 id: thread.id,
                 projectId: thread.projectId,

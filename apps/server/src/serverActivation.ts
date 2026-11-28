@@ -52,7 +52,11 @@ export const forkParkedFiber = Effect.fnUntraced(function* <A, E, R>(
   }
   const parked = yield* Deferred.make<void>();
   const fiber = yield* Effect.forkScoped(
-    Deferred.succeed(parked, undefined).pipe(Effect.andThen(activation), Effect.andThen(effect)),
+    Deferred.succeed(parked, undefined).pipe(
+      Effect.andThen(activation),
+      Effect.andThen(Effect.sleep("10 seconds")),
+      Effect.andThen(effect),
+    ),
   );
   yield* Deferred.await(parked);
   return fiber;

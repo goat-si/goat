@@ -62,7 +62,7 @@ import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
-import { forkParked, forkParkedFiber, SignalServerCommandReady } from "./serverActivation.ts";
+import { forkParked, withoutParentSpan, SignalServerCommandReady } from "./serverActivation.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
@@ -520,7 +520,7 @@ export const startEffectWorkerWithRelay = Effect.fn(
   readonly startRelay: Effect.Effect<void, never, RelayContext>;
   readonly workerFiberRef: Ref.Ref<Fiber.Fiber<void, never> | null>;
 }) {
-  const workerFiber = yield* forkParkedFiber(input.runWorker);
+  const workerFiber = yield* Effect.forkScoped(withoutParentSpan(input.runWorker));
   yield* Ref.set(input.workerFiberRef, workerFiber);
   yield* input.startRelay.pipe(
     Effect.onExit((exit) => {
@@ -888,7 +888,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       }),
     );
 
-    yield* options?.activate ?? Effect.void;
     yield* Effect.logDebug("Accepting commands");
     yield* commandGate.signalCommandReady;
     yield* yield* SignalServerCommandReady;
@@ -923,6 +922,12 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ...(updateOutcome === undefined ? {} : { updateOutcome }),
         },
       }),
+    );
+    yield* runStartupPhase("activation", options?.activate ?? Effect.void).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("server activation failed", { cause: Cause.pretty(cause) }),
+      ),
+      Effect.forkScoped,
     );
     yield* Ref.set(startupPhase, "complete");
     yield* Effect.logDebug("startup phase: complete");

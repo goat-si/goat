@@ -13,6 +13,7 @@ import { DEFAULT_SIGNAL_EXPORT } from "@goat/shared/observability";
 import * as OtelEnvironment from "@goat/shared/otelEnvironment";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import { HttpServer } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as NetAddress from "effect/net/NetAddress";
@@ -276,6 +277,7 @@ it.effect.each([
 
           yield* Deferred.succeed(commitTrial, undefined);
           yield* Deferred.await(activation);
+          yield* TestClock.adjust("10 seconds");
           expect(yield* Deferred.await(statusCalled)).toBe(cwd);
           // statusDetails can never finish; readiness must not depend on it.
           yield* startup.awaitCommandReady;

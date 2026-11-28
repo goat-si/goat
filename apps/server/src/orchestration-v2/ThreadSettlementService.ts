@@ -843,14 +843,14 @@ export const make = Effect.gen(function* () {
       const settledAtMs = toMillis(thread.settledAt);
       if (settledAtMs === null || settleActionRunAt.get(threadId) === settledAtMs) return;
       // Archived threads count: unarchiving one resumes it in the same checkout.
-      const sharers = (yield* projections.getThreadWorktreePaths({ includeArchived: true })).filter(
-        (entry) => entry.threadId !== threadId && entry.worktreePath === worktreePath,
-      );
+      const sharers = (yield* projections.getThreadIdsSharingWorktree(worktreePath, {
+        includeArchived: true,
+      })).filter((id) => id !== threadId);
       // A task lane settles on its own while others on its checkout, settled or not, can resume there.
       if (thread.lineage.relationshipToParent === "subagent" && sharers.length > 0) return;
       // Another unsettled thread on the checkout may still be working there.
       for (const sharer of sharers) {
-        const other = yield* readThreadMetadata(sharer.threadId);
+        const other = yield* readThreadMetadata(sharer);
         if (other.archivedAt === null && other.settledOverride !== "settled") return;
       }
       const run = yield* projectScripts.runForThread({
@@ -895,7 +895,7 @@ export const make = Effect.gen(function* () {
         return Effect.sync(() => {
           shellClosedThreads.delete(event.threadId);
         }).pipe(
-          Effect.andThen(cleanUpSettledThread(event.threadId)),
+          Effect.andThen(NodeSqliteClient.backgroundReads(cleanUpSettledThread(event.threadId))),
           Effect.andThen(admission.enqueueFull),
         );
       case "thread.pull-request-link-updated":
