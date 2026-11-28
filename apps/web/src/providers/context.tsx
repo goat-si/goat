@@ -41,9 +41,10 @@ export function useProviderCall() {
 export function useAction() {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const run = useCallback(async (key: string, f: () => Promise<unknown>) => {
+  /** Runs the action; resolves true when it went through, false when it failed (the sentence is in error). */
+  const run = useCallback(async (key: string, f: () => Promise<unknown>): Promise<boolean> => {
     setBusy(key); setError(null);
-    try { await f(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(null); }
+    try { await f(); return true; } catch (e) { setError(e instanceof Error ? e.message : String(e)); return false; } finally { setBusy(null); }
   }, []);
   return { busy, error, setError, run };
 }

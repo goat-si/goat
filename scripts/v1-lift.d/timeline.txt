@@ -123,3 +123,7 @@ packages/client-runtime/src/state/contextWindow.ts
 packages/client-runtime/src/state/userInputDraft.ts
 packages/shared/src/composerContextLegacy.ts
 packages/shared/src/turnCapabilities.ts
+# thread sidebar Working rows: v1 ProjectFavicon fallback (no favicon service in GOAT 2) = ProjectMonogram
+apps/web/src/components/ProjectMonogram.tsx
+apps/web/src/projectIdentity.ts
+apps/web/src/projectIconColors.ts

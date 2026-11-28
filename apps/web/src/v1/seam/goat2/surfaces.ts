@@ -11,9 +11,13 @@ import { Goat2ModelPicker } from "./Goat2ModelPicker";
 import { BotModelSettings as BotModel } from "./BotModelSettings";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
+import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
+import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
+export const GoatWordmark: typeof Api.GoatWordmark = Wordmark;
+export const ProjectAvatar: typeof Api.ProjectAvatar = Avatar;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.

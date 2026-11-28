@@ -110,10 +110,11 @@ Newest at the bottom.
   `scripts/install-goat-server.sh`) and run it as a service (launchd, systemd user unit, Windows Task Scheduler
   as Pen does). On a desktop, keeping the server after the app quits is a setting (proposed default: app-owned,
   ask before quitting while this machine has running work). Part 1 behaviour stays valid for the app-owned mode;
-  the target changes (lanes E, G, Part 3): a live answering host is attached, not killed; the token is per server
+  the target changes (lanes E, G, Part 4 = device mesh and remote): a live answering host is attached, not killed; the token is per server
   start, read from `host.json`; quit never stops a server the app did not start. Design (private PRD):
   https://goat2.lidgeai.com/prd/lifecycle
 - **The device mesh keeps working when any one machine or relay is down; the goal is agentic Kubernetes** (owner,
-  2026-11-29). No master node; LAN direct paths are built from the first remote step (decided). Proposal, not yet
+  2026-11-29). No single point: a person-chosen Home machine is the preferred leader of a small replicated control
+  log (proposal: openraft over a Pen service stream, 1/3/5 always-on voters) and hands over when it is down; LAN direct paths are built from the first remote step (decided). Proposal, not yet
   fixed here: Pen nearly as is (shared Go node with GOAT v1), relay metered from day one, direct free, no model
   traffic relayed by default, no connect-all at startup, at least two relays. https://goat2.lidgeai.com/prd/mesh-design

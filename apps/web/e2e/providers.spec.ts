@@ -321,8 +321,9 @@ test("a slow host: quick picks build on each other and a message stays in the co
   const box = page.getByRole("textbox").first();
   await box.fill("go");
   await page.keyboard.press("Enter");
-  // While the changes are pending the message stays in the composer and nothing is sent.
+  // While the changes are pending the message stays in the composer, nothing is sent, and the chip says why.
   expect(await sent(page, "send_input")).toHaveLength(0);
+  await expect(page.getByRole("status").filter({ hasText: "Applying model…" })).toBeVisible();
   await expect(box).toHaveValue("go");
   // Once the host answered both changes, Enter sends.
   await expect.poll(() => page.getByRole("button", { name: /^Reviewer reasoning:/ }).textContent()).toBe("Medium");
@@ -357,4 +358,32 @@ test("a refused model change keeps the message in the composer instead of sendin
   await expect(page.getByRole("alert").filter({ hasText: "That model is not available." })).toBeVisible();
   await expect(box).toHaveValue("run this on terra");
   expect(await sent(page, "send_input")).toEqual([]);
+});
+
+test("Details: program, home and variables by name; a value goes out once and is never shown or stored", async ({ page }) => {
+  await page.goto("/?fake=1PBB-2");
+  await expect(main(page).getByRole("button", { name: /^Details/ })).toContainText("Program /Users/you/.local/bin/codex · 2 variables · id codex");
+  await main(page).getByRole("button", { name: /^Details/ }).click();
+  await expect(main(page)).toContainText("HTTPS_PROXY");
+  await main(page).getByRole("button", { name: "Remove OPENAI_ORG_ID" }).click();
+  await expect.poll(async () => (await sent(page, "set_provider_instance")).at(-1)).toEqual(expect.objectContaining({ instanceId: "codex", environment: [{ name: "OPENAI_ORG_ID", value: null }] }));
+  // The demo host keeps no settings (lane C: it refuses config/environment); the refusal shows as a sentence.
+  await expect(main(page).getByRole("alert")).toContainText("not available in the demo host");
+  await main(page).getByLabel("Variable name").fill("MY_TOKEN");
+  await main(page).getByLabel("Variable value").fill("secret-value-123");
+  await main(page).getByRole("button", { name: "Add", exact: true }).click();
+  await expect(main(page).getByLabel("Variable value")).toHaveValue("");
+  const frames = JSON.stringify(await sent(page, "set_provider_instance"));
+  expect(frames).toContain("MY_TOKEN");
+  expect(frames).not.toContain("secret-value-123");
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("secret-value-123");
+});
+
+test("Details: a path the host refuses stays in the field with the reason", async ({ page }) => {
+  await page.goto("/?fake=1PBB-2");
+  await main(page).getByRole("button", { name: /^Details/ }).click();
+  await main(page).getByLabel("Program path").fill("~/bin/codex-dev");
+  await main(page).getByRole("button", { name: "Set", exact: true }).first().click();
+  await expect(main(page).getByRole("alert")).toContainText("not available in the demo host");
+  await expect(main(page).getByLabel("Program path")).toHaveValue("~/bin/codex-dev");
 });

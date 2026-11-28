@@ -304,8 +304,8 @@ function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
 }
 
 function BotModelPicker({ bot }: { bot: BotRowData }) {
-  const { change, error, selection } = useThreadModelChange(bot.threadId, bot.card?.engine.modelSelection);
-  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} />;
+  const { change, error, selection, applying } = useThreadModelChange(bot.threadId, bot.card?.engine.modelSelection);
+  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} />;
 }
 
 function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string) => void }) {
