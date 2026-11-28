@@ -804,7 +804,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     }).pipe(Effect.forever);
     yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
       Effect.andThen(autoPullOnFetchInterval),
-      forkParked,
+      (effect) => forkParked(effect, { settleDelay: true }),
     );
 
     const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(

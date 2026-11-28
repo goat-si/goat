@@ -73,6 +73,6 @@ export const layer = Layer.effectDiscard(
     );
 
     yield* forkParked(archive.changes.pipe(Stream.runForEach(record)));
-    yield* forkParked(reconcile);
+    yield* forkParked(reconcile, { settleDelay: true });
   }),
 );
