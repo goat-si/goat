@@ -400,9 +400,32 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   const call = useProviderCall();
   const act = useAction();
   const [name, setName] = useState(e.displayName ?? "");
+  const [program, setProgram] = useState("");
+  const [home, setHome] = useState("");
+  const [varName, setVarName] = useState("");
+  const [varValue, setVarValue] = useState("");
   useEffect(() => setName(e.displayName ?? ""), [e.displayName, e.instanceId]);
-  const summary = [e.probe.binaryPath ? `Program ${e.probe.binaryPath}` : null, `id ${e.instanceId}`].filter(Boolean).join(" · ");
+  useEffect(() => { setProgram(""); setHome(""); setVarName(""); setVarValue(""); }, [e.instanceId]);
+  const config = e.config ?? [];
+  const variables = e.environment ?? [];
+  const homeKey = HOME_KEYS[e.driver];
+  const customHome = homeKey ? config.includes(homeKey) : false;
+  // Board 1PBB-2 / principle 5: the collapsed row prints what is inside.
+  const summary = [
+    e.probe.binaryPath ? `Program ${e.probe.binaryPath}` : null,
+    variables.length ? `${variables.length} variable${variables.length === 1 ? "" : "s"}` : null,
+    customHome ? "custom home" : null,
+    `id ${e.instanceId}`,
+  ].filter(Boolean).join(" · ");
+  // Settings go to the host with set_provider_instance (lane E: config keys per driver, variables write-only; the
+  // providers frame lists names only). Omitted keys stay; null removes.
+  const patch = (key: string, body: { config?: Record<string, string | null>; environment?: Array<{ name: string; value: string | null; sensitive?: boolean }> }) =>
+    act.run(key, () => call("goat2.setProviderInstance", { ...wireInstance(e, {}), ...body }));
   const save = () => act.run("name", () => call("goat2.setProviderInstance", wireInstance(e, { displayName: name.trim() || null })));
+  const field = (label: string, value: string, set: (v: string) => void, placeholder: string, secret = false) => (
+    <input aria-label={label} value={value} placeholder={placeholder} type={secret ? "password" : "text"} autoComplete="off" onChange={(ev) => set(ev.target.value)}
+      style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+  );
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBlock: 16 }}>
       <LinkButton onClick={onToggle} expanded={open}>
@@ -410,13 +433,42 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
       </LinkButton>
       {open ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingLeft: 22 }}>
-          <Row label="Program">{e.probe.binaryPath ?? "Not found"}</Row>
+          <Row label="Program" actions={config.includes("binaryPath")
+            ? <Button onClick={() => void patch("program-clear", { config: { binaryPath: null } })} disabled={act.busy !== null}>Use the default</Button>
+            : <Button onClick={() => void patch("program", { config: { binaryPath: program.trim() } }).then(() => setProgram(""))} disabled={act.busy !== null || !program.trim()}>Set</Button>}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span>{e.probe.binaryPath ?? "Not found"}{config.includes("binaryPath") ? <span style={{ color: FAINT }}> · set here</span> : null}</span>
+              {!config.includes("binaryPath") ? field("Program path", program, setProgram, "/path/to/program or ~/...") : null}
+            </div>
+          </Row>
+          {homeKey ? (
+            <Row label="Home folder" actions={customHome
+              ? <Button onClick={() => void patch("home-clear", { config: { [homeKey]: null } })} disabled={act.busy !== null}>Use the default</Button>
+              : <Button onClick={() => void patch("home", { config: { [homeKey]: home.trim() } }).then(() => setHome(""))} disabled={act.busy !== null || !home.trim()}>Set</Button>}>
+              {customHome ? "Custom home set" : field("Home folder", home, setHome, "Default; or an absolute path or ~/...")}
+            </Row>
+          ) : null}
+          <Row label="Variables">
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {variables.length === 0 ? <span style={{ color: FAINT }}>None</span> : variables.map((v) => (
+                <span key={v} style={{ alignItems: "center", display: "flex", gap: 8 }}>
+                  <span style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 12 }}>{v}</span>
+                  <Button label={`Remove ${v}`} onClick={() => void patch(`var-${v}`, { environment: [{ name: v, value: null }] })} disabled={act.busy !== null}>Remove</Button>
+                </span>
+              ))}
+              <span style={{ alignItems: "center", display: "flex", gap: 6 }}>
+                {field("Variable name", varName, setVarName, "NAME")}
+                {field("Variable value", varValue, setVarValue, "value (kept private)", true)}
+                <Button disabled={act.busy !== null || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(varName.trim())}
+                  onClick={() => { const nm = varName.trim(); const val = varValue; setVarValue(""); void patch("var-add", { environment: [{ name: nm, value: val, sensitive: true }] }).then(() => setVarName("")); }}>Add</Button>
+              </span>
+            </div>
+          </Row>
           <Row label="Version">{e.probe.version ?? "Unknown"}</Row>
           <Row label="Instance id">{e.instanceId}</Row>
           {e.driver !== "acpRegistry" ? (
             <Row label="Account label" actions={<Button onClick={() => void save()} disabled={act.busy !== null || name.trim() === (e.displayName ?? "")}>Save</Button>}>
-              <input aria-label="Account label" value={name} placeholder="Work, Personal, ..." onChange={(ev) => setName(ev.target.value)}
-                style={{ all: "unset", boxSizing: "border-box", width: "100%", height: 28, paddingInline: 8, borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", ...text(13) }} />
+              {field("Account label", name, setName, "Work, Personal, ...")}
             </Row>
           ) : null}
           <ErrorLine error={act.error} />
@@ -425,6 +477,9 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
     </div>
   );
 }
+
+/** The home-folder setting each driver takes (lane E providers module: codex and claudeAgent homePath). */
+const HOME_KEYS: Readonly<Record<string, string>> = { codex: "homePath", claudeAgent: "homePath" };
 
 /** Opens an http(s) sign-in or docs link in the system browser (the desktop shell's window-open handler). The wire's
  * SignInUrl scheme check is case-insensitive, so this one is too. */

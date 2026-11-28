@@ -52,7 +52,7 @@ export function demoProviderEntries(at: string): ServerProviderEntry[] {
     e("codex", "codex", probe(at, { installed: true, version: "0.167.0", cli: "present", status: "ready", binaryPath: "/Users/you/.local/bin/codex",
       auth: { status: "authenticated", type: "chatgpt", label: "ChatGPT Pro", email: "you@example.com", canLogout: true },
       models: codexModels }),
-      { displayName: "Personal", setup: setup(true, true) }),
+      { displayName: "Personal", setup: setup(true, true), environment: ["HTTPS_PROXY", "OPENAI_ORG_ID"] }),
     e("codex-2", "codex", probe(at, { installed: true, version: "0.167.0", cli: "present", status: "ready", binaryPath: "/Users/you/.local/bin/codex",
       auth: { status: "authenticated", type: "chatgpt", label: "ChatGPT Team", email: "you@example.com", canLogout: true },
       models: codexModels }),
