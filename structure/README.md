@@ -22,6 +22,7 @@ The owner updates it after every merge into `goat2` that changes a boundary.
 | [60_planned.md](60_planned.md) | UI shells for surfaces whose backend is later or undecided |
 | [70_needs_you_dock.md](70_needs_you_dock.md) | Asks at the composer: approvals, questions (paging 1/2/3), secrets, bot decisions |
 | [71_inbox.md](71_inbox.md) | What reaches the person's inbox, counts, ordering, notifications, close rules (v1 audit) |
+| [72_thread_sidebar.md](72_thread_sidebar.md) | Thread-mode sidebar: Pinned + Priority, dispatched threads fold under their parent, finished work in a collapsed Threads fold |
 | [90_gaps.md](90_gaps.md) | Known gaps between this structure and the code |
 
 Last synced: goat2 `387cb19` + owner decisions 2026-11-28 ~21:40 KST.

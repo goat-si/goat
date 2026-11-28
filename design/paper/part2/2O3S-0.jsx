@@ -47,7 +47,12 @@
                       High
                     </div>
                   </div>
-                  <div style={{ backgroundColor: '#0D0D0D', borderRadius: '99px', boxSizing: 'border-box', flexShrink: '0', height: '28px', marginLeft: '6px', width: '28px' }} />
+                  <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
+                      <path d="M12 19V5" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+                      <path d="m5 12 7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </div>
                 </div>
                 <div style={{ alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: '24px', boxShadow: '#00000014 0px 0px 0px 1px inset, #0000000A 0px 1px 3px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '2px', paddingBlock: '6px', paddingLeft: '16px', paddingRight: '6px', width: '600px' }}>
                   <div style={{ boxSizing: 'border-box', color: '#5D5D5D', flexBasis: '0%', flexGrow: '1', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -71,7 +76,12 @@
                       High
                     </div>
                   </div>
-                  <div style={{ backgroundColor: '#0D0D0D', borderRadius: '99px', boxSizing: 'border-box', flexShrink: '0', height: '28px', marginLeft: '6px', width: '28px' }} />
+                  <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
+                      <path d="M12 19V5" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+                      <path d="m5 12 7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </div>
                 </div>
               </div>
             </div>
@@ -152,7 +162,12 @@
                     High
                   </div>
                 </div>
-                <div style={{ backgroundColor: '#0D0D0D', borderRadius: '99px', boxSizing: 'border-box', flexShrink: '0', height: '28px', marginLeft: '6px', width: '28px' }} />
+                <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
+                    <path d="M12 19V5" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+                    <path d="m5 12 7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </div>
               </div>
             </div>
           </div>
@@ -320,7 +335,12 @@
                     High
                   </div>
                 </div>
-                <div style={{ backgroundColor: '#0D0D0D', borderRadius: '99px', boxSizing: 'border-box', flexShrink: '0', height: '28px', marginLeft: '6px', width: '28px' }} />
+                <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
+                    <path d="M12 19V5" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+                    <path d="m5 12 7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </div>
               </div>
             </div>
           </div>
@@ -491,7 +511,12 @@
                     High
                   </div>
                 </div>
-                <div style={{ backgroundColor: '#0D0D0D', borderRadius: '99px', boxSizing: 'border-box', flexShrink: '0', height: '28px', marginLeft: '6px', width: '28px' }} />
+                <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', flexShrink: 0 }}>
+                    <path d="M12 19V5" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" />
+                    <path d="m5 12 7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </div>
               </div>
             </div>
           </div>
