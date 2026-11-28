@@ -5640,3 +5640,124 @@ async fn a_run_records_the_driver_of_its_own_session() {
     })
     .await;
 }
+
+fn resend_open(t: &T, id: &ThreadId) -> Option<goat2_contracts::RequestOpened> {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .open_requests
+        .into_iter()
+        .find(|r| r.kind == RequestKind::Resend)
+}
+
+/// Texts of the inputs held behind resend requests.
+fn held_texts(t: &T, id: &ThreadId) -> Vec<String> {
+    t.host
+        .store()
+        .fold(id)
+        .unwrap()
+        .held_inputs
+        .into_iter()
+        .flat_map(|h| h.inputs)
+        .map(|q| q.text)
+        .collect()
+}
+
+#[tokio::test]
+async fn an_engine_that_cannot_start_waits_for_resend_or_drop() {
+    let t = setup(FakeScript {
+        fail_start: Some("transport down".into()),
+        ..manual()
+    })
+    .await;
+    let id = start_user_thread(&t, "nostart", Some("hi")).await;
+    eventually("waiting for the person", || {
+        t.host.store().card(&id).unwrap().status == goat2_contracts::ThreadStatus::NeedsYou
+    })
+    .await;
+    let request = resend_open(&t, &id).expect("a resend request");
+    assert_eq!(
+        request.summary,
+        "The engine could not start. Retry or drop?"
+    );
+    // Not retried in a loop.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(count(&t, &id, "run.started"), 1);
+    // The person resends once the engine can start: the inputs run.
+    t.fake.set_script(manual());
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "nostart-resend".into(),
+            thread_id: id.clone(),
+            request_id: request.request_id,
+            outcome: RequestOutcome::Resend,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("running after resend", || running(&t, &id)).await;
+}
+
+#[tokio::test]
+async fn a_declined_start_waits_for_resend_or_drop() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "declined", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("idle", || {
+        t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+    t.fake.push_turn_result(
+        &id,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &id, "declined-next", "again", InputMode::Followup).await;
+    eventually("waiting for the person", || resend_open(&t, &id).is_some()).await;
+    assert_eq!(
+        resend_open(&t, &id).unwrap().summary,
+        "The engine could not start. Retry or drop?"
+    );
+    assert_eq!(
+        t.host.store().card(&id).unwrap().status,
+        goat2_contracts::ThreadStatus::NeedsYou
+    );
+    assert_eq!(held_texts(&t, &id), vec!["again".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_start_failure_still_waits_for_the_person_after_a_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            t.fake.set_script(FakeScript {
+                fail_start: Some("transport down".into()),
+                ..manual()
+            });
+            let id = start_user_thread(&t, "nostart-restart", Some("hi")).await;
+            eventually("waiting", || resend_open(&t, &id).is_some()).await;
+            id
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        resend_open(&t, &id).is_some(),
+        "the request survives a restart"
+    );
+    assert_eq!(held_texts(&t, &id), vec!["hi".to_owned()]);
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. })),
+        "nothing runs until the person decides"
+    );
+}
