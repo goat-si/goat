@@ -37,7 +37,7 @@ it.effect("publishes ready and accepts commands before activation begins", () =>
         ),
       },
       Option.none(),
-      Effect.succeed(Option.none()),
+      Effect.succeedNone,
       Deferred.await(activated),
     );
     assert.deepStrictEqual(log, [
@@ -100,7 +100,7 @@ it.effect("activation defects are logged without revoking readiness", () =>
         ),
       },
       Option.none(),
-      Effect.succeed(Option.none()),
+      Effect.succeedNone,
       Deferred.await(started).pipe(Effect.andThen(TestClock.adjust(0))),
     ).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
     assert.isTrue(

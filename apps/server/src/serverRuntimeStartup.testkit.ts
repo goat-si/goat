@@ -378,7 +378,7 @@ export const bootstrapScenario = (
                   awaitAuxiliaryParked: Effect.sync(() => {
                     ordering.log.push("aux-parked");
                   }).pipe(Effect.andThen(Deferred.await(ordering.auxiliary))),
-                  activate: ordering.activate,
+                  ...(ordering.activate === undefined ? {} : { activate: ordering.activate }),
                 }
               : undefined,
           ).pipe(Layer.provide(dependencies)),

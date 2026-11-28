@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import { ThreadId } from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -32,8 +33,13 @@ it.effect(
       const ids = yield* store
         .getThreadIdsSharingWorktree("/Work/tree", { includeArchived: true })
         .pipe(Effect.withTracer(tracer));
-      assert.deepEqual([...ids].sort(), ["thread:active", "thread:archived"]);
-      assert.deepEqual(yield* store.getThreadIdsSharingWorktree("/Work/tree"), ["thread:active"]);
+      assert.deepEqual([...ids].sort(), [
+        ThreadId.make("thread:active"),
+        ThreadId.make("thread:archived"),
+      ]);
+      assert.deepEqual(yield* store.getThreadIdsSharingWorktree("/Work/tree"), [
+        ThreadId.make("thread:active"),
+      ]);
       assert.include(
         yield* queryPlanFor(statements, "threads"),
         "orchestration_v2_projection_threads_worktree_path_key_idx",
