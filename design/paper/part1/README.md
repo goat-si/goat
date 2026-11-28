@@ -82,3 +82,5 @@ answer ("Type your own answer, or leave this blank to use the selected option") 
 (input disabled: "Choose an option above"), sign-in code, command approval (input: "Send a message to decline and
 redirect the agent"; More / Decline / Approve), file change approval, child-thread approvals collapsed to one row.
 Approval labels keep v1's warning amber. Stray tooltip nodes removed from 2R-1.
+
+**No placeholder icons (2026-11-29).** Solid squares/circles that stood in for icons were replaced with real SVGs: thread-row and model-chip provider marks = the OpenAI mark from v1 `Icons.tsx` (rows 14px #0D0D0D at 60% opacity, as v1 `ProviderInstanceIcon` grayscale opacity-60); the sidebar GOAT mark = v1 `assets/prod/logo.svg`. Regenerate parts from these exports.

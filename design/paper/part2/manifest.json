@@ -3,7 +3,7 @@
   "board": "P1",
   "id": "1PBB-2",
   "jsxBytes": 90699,
-  "name": "P1 \u00b7 Providers \u2014 list + detail (GOAT 2)",
+  "name": "P1 · Providers — list + detail (GOAT 2)",
   "jsx": "1PBB-2.jsx",
   "jpg": "1PBB-2.jpg"
  },
@@ -11,7 +11,7 @@
   "board": "P2",
   "id": "1Q0P-2",
   "jsxBytes": 86134,
-  "name": "P2 \u00b7 Providers \u2014 sign-in in the browser",
+  "name": "P2 · Providers — sign-in in the browser",
   "jsx": "1Q0P-2.jsx",
   "jpg": "1Q0P-2.jpg"
  },
@@ -19,31 +19,31 @@
   "board": "P3",
   "id": "1QAN-2",
   "jsxBytes": 106254,
-  "name": "P3 \u00b7 Add a provider \u2014 one catalog",
+  "name": "P3 · Add a provider — one catalog",
   "jsx": "1QAN-2.jsx",
   "jpg": "1QAN-2.jpg"
  },
  {
   "board": "P4",
   "id": "1QM8-2",
-  "jsxBytes": 43452,
-  "name": "P4 \u00b7 Composer model picker",
+  "jsxBytes": 54109,
+  "name": "P4 · Composer model picker",
   "jsx": "1QM8-2.jsx",
   "jpg": "1QM8-2.jpg"
  },
  {
   "board": "P4b",
   "id": "2O3S-0",
-  "jsxBytes": 73089,
-  "name": "P4b \u00b7 Composer model picker \u2014 states",
+  "jsxBytes": 75589,
+  "name": "P4b · Composer model picker — states",
   "jsx": "2O3S-0.jsx",
   "jpg": "2O3S-0.jpg"
  },
  {
   "board": "P5",
   "id": "1QYE-2",
-  "jsxBytes": 58243,
-  "name": "P5 \u00b7 Bot model",
+  "jsxBytes": 68373,
+  "name": "P5 · Bot model",
   "jsx": "1QYE-2.jsx",
   "jpg": "1QYE-2.jpg"
  },
@@ -51,7 +51,7 @@
   "board": "P6",
   "id": "2LET-2",
   "jsxBytes": 93192,
-  "name": "P6 \u00b7 Providers \u2014 cloud opt-in (Claude Cloud)",
+  "name": "P6 · Providers — cloud opt-in (Claude Cloud)",
   "jsx": "2LET-2.jsx",
   "jpg": "2LET-2.jpg"
  },
@@ -59,7 +59,7 @@
   "board": "P7",
   "id": "2LEU-2",
   "jsxBytes": 87741,
-  "name": "P7 \u00b7 Providers \u2014 repair, install, update, another account",
+  "name": "P7 · Providers — repair, install, update, another account",
   "jsx": "2LEU-2.jsx",
   "jpg": "2LEU-2.jpg"
  },
@@ -67,7 +67,7 @@
   "board": "P8",
   "id": "2LEV-2",
   "jsxBytes": 63033,
-  "name": "P8 \u00b7 Providers \u2014 first run",
+  "name": "P8 · Providers — first run",
   "jsx": "2LEV-2.jsx",
   "jpg": "2LEV-2.jpg"
  }

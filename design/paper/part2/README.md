@@ -70,3 +70,5 @@ slot shown on P7). Placeholder data only.
   forms in the rail view.
 - Rule board: "Rule · Settings configures, rail operates" (2O2I-3, p-8-1).
 - Settings nav icons are simple line glyphs drawn for the board (not v1 Solar paths yet).
+
+**No placeholder icons (2026-11-29).** Picker/bot-settings bot avatars use the GOAT 2 bot faces (`packages/bot-face` shapes: GOAT round with horns, Reviewer squircle, CI Watch bean, Release pebble); blank send circles got the up-arrow glyph.
