@@ -415,6 +415,12 @@ impl<C: Clone + Send + 'static, L: Clone + Send + 'static> RuntimeCoordinator<C,
             .map(|p| p.action.clone())
     }
 
+    /// The instance ids whose pending sign-in changed, for a host that rebuilds every instance's
+    /// status at once (v1 runs one [Self::watch_url_auth_action] per instance driver).
+    pub fn url_auth_changes(&self) -> impl Stream<Item = String> + Send + 'static {
+        subscribe(None, self.url_updates.subscribe(), |(id, _)| Some(id))
+    }
+
     /// v1 `AcpRegistryRuntimeCoordinator.ts:384-400`: the pending action, then each change
     /// (None when it ends).
     pub fn watch_url_auth_action(

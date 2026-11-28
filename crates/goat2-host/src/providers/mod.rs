@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use goat2_contracts::{
@@ -39,6 +39,16 @@ const CHECKING: &str = "Checking status…";
 const SECRETS_FILE: &str = "provider-secrets.json";
 
 mod settings;
+
+/// v1 `ProviderDriverKind` of registry agents: an instance names its agent with `acpAgentId`.
+const ACP_REGISTRY: &str = "acpRegistry";
+
+/// Where `acpRegistry` instances get their factory, one per agent id (built in `engine::acp`).
+pub trait RegistryAgents: Send + Sync {
+    fn factory(&self, agent_id: &str) -> Arc<dyn EngineFactory>;
+    /// The instance's sign-in waiting for the person's consent (v1 `auth.action`).
+    fn url_auth_action(&self, instance_id: &str) -> Option<AcpRegistryUrlAuthAction>;
+}
 
 /// v1 settings `providerInstances` entry.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +119,8 @@ pub struct Providers {
     /// `<dataDir>/provider-homes`: one private folder per non-default instance.
     homes: PathBuf,
     factories: BTreeMap<String, Arc<dyn EngineFactory>>,
+    /// Factories of `acpRegistry` instances, by agent id (none: the driver is not in this build).
+    registry: OnceLock<Arc<dyn RegistryAgents>>,
     state: Mutex<State>,
     list: watch::Sender<ProviderList>,
     /// Set by the first subscription, which starts the initial probes.
@@ -180,6 +192,7 @@ impl Providers {
             secrets_path,
             homes: data_dir.join(HOMES),
             factories,
+            registry: OnceLock::new(),
             state: Mutex::new(State {
                 instances,
                 probes: HashMap::new(),
@@ -196,6 +209,20 @@ impl Providers {
 
     pub fn subscribe(&self) -> watch::Receiver<ProviderList> {
         self.list.subscribe()
+    }
+
+    /// Serve `acpRegistry` instances from `registry` (set once, before the first probe).
+    pub fn set_registry(&self, registry: Arc<dyn RegistryAgents>) {
+        let _ = self.registry.set(registry);
+    }
+
+    /// The factory an instance runs on: its driver's, or for `acpRegistry` its agent's.
+    fn factory_of(&self, instance: &ProviderInstance) -> Option<Arc<dyn EngineFactory>> {
+        if instance.driver == ACP_REGISTRY {
+            let agent_id = instance.acp_agent_id.as_deref().filter(|a| !a.is_empty())?;
+            return Some(self.registry.get()?.factory(agent_id));
+        }
+        self.factories.get(&instance.driver).cloned()
     }
 
     /// True exactly once: the caller starts the initial probes.
@@ -232,9 +259,7 @@ impl Providers {
             return Err(format!("provider {instance_id} is turned off in settings"));
         }
         let factory = self
-            .factories
-            .get(&instance.driver)
-            .cloned()
+            .factory_of(&instance)
             .ok_or_else(|| format!("this host has no {} driver", instance.driver))?;
         // Folder work outside the providers lock.
         Ok((factory, self.target_of(&instance)?))
@@ -287,7 +312,8 @@ impl Providers {
         };
         let probes =
             futures_util::future::join_all(targets.iter().map(|(i, generation)| async move {
-                let factory = self.factories[&i.driver].as_ref();
+                let factory = self.factory_of(i).expect("a listed instance has a factory");
+                let factory = factory.as_ref();
                 // A turned-off instance gets no folder; one whose home cannot be prepared is
                 // never probed (it would fall back to the shared home's credentials).
                 let (probe, target) = if !i.enabled {
@@ -552,7 +578,7 @@ impl Providers {
             .instances
             .iter()
             .find(|i| i.instance_id == instance_id && valid_instance_id(&i.instance_id))
-            .and_then(|i| Some((i.clone(), self.factories.get(&i.driver)?.clone())))
+            .and_then(|i| Some((i.clone(), self.factory_of(i)?)))
             .ok_or_else(|| {
                 ProviderRefusal::NotFound(format!("No provider instance {instance_id}."))
             })
@@ -647,7 +673,15 @@ impl Providers {
                 "instanceId must start with a letter and use only letters, digits, '_' or '-' (at most 64)".into(),
             ));
         }
-        if !self.factories.contains_key(&next.driver) {
+        if next.driver == ACP_REGISTRY
+            && self.registry.get().is_some()
+            && next.acp_agent_id.as_deref().is_none_or(str::is_empty)
+        {
+            return Err(ProviderRefusal::Invalid(
+                "An acpRegistry instance needs its acpAgentId.".into(),
+            ));
+        }
+        if self.factory_of(&next).is_none() {
             return Err(ProviderRefusal::DriverUnavailable(format!(
                 "This GOAT 2 build has no {} driver yet.",
                 next.driver
@@ -769,13 +803,25 @@ impl Providers {
             if !valid_instance_id(&instance.instance_id) {
                 continue; // Kept in the file, never listed or given a home.
             }
-            let Some(factory) = self.factories.get(&instance.driver) else {
+            let Some(factory) = self.factory_of(instance) else {
                 continue; // A driver this build does not have: kept in the file, not listed.
             };
             let Some(probe) = state.probes.get(&instance.instance_id) else {
                 continue;
             };
             let mut probe = probe.clone();
+            // v1 applyAcpRegistryUrlAuthAction (driverSnapshots.ts:108-120): a registry agent's
+            // sign-in waiting for consent is the row's action.
+            if let Some(registry) = self
+                .registry
+                .get()
+                .filter(|_| instance.driver == ACP_REGISTRY)
+                && let Some(action) = registry
+                    .url_auth_action(&instance.instance_id)
+                    .filter(|a| valid_sign_in_url(&a.url))
+            {
+                probe.auth.action = Some(action);
+            }
             if probe.auth.action.is_none()
                 // Newest link first; one that is not a usable sign-in URL is never attached (it
                 // would not serialize and would stop the whole frame).
@@ -960,7 +1006,7 @@ fn install_terminal(phase: &ProviderInstallPhase) -> bool {
 impl Providers {
     /// Listed: a valid id and a driver this build has.
     fn listed(&self, instance: &ProviderInstance) -> bool {
-        valid_instance_id(&instance.instance_id) && self.factories.contains_key(&instance.driver)
+        valid_instance_id(&instance.instance_id) && self.factory_of(instance).is_some()
     }
 
     /// The instance as a driver runs it. A non-default instance gets its private home,

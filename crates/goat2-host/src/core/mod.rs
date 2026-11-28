@@ -187,6 +187,8 @@ pub(crate) struct Inner {
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
     pub providers: crate::providers::Providers,
+    /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
+    pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -259,6 +261,7 @@ impl Host {
                 memory_warned: Mutex::new(HashSet::new()),
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
+                acp_registry: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
             }),
@@ -291,6 +294,29 @@ impl Host {
 
     pub fn set_mcp_url(&self, url: String) {
         let _ = self.inner.mcp_url.set(url);
+    }
+
+    /// Serve ACP registry agents from `registry`: the registry commands, `acpRegistry`
+    /// instances, and their sign-ins on the providers list (republished when one changes). Set
+    /// once, before [Host::start].
+    pub fn set_acp_registry(&self, registry: crate::engine::acp::RegistrySource) {
+        if self.inner.acp_registry.set(registry.clone()).is_err() {
+            return;
+        }
+        self.inner
+            .providers
+            .set_registry(Arc::new(registry.clone()));
+        let host = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            use futures_util::StreamExt;
+            let mut changes = std::pin::pin!(registry.url_auth_changes());
+            while changes.next().await.is_some() {
+                let Some(inner) = host.upgrade() else { return };
+                let host = Host { inner };
+                host.inner.providers.publish(&host);
+            }
+        });
+        self.track(&task);
     }
 
     pub fn store(&self) -> &Arc<dyn ThreadStore> {

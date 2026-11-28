@@ -182,7 +182,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             "clientRequestId is empty",
         ));
     }
-    let _guard = host.inner.command_lock.lock().await;
+    let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
     if let Some(entry) = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned() {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
@@ -196,7 +196,23 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
+    // A registry search or install can take minutes (index fetch, npm, a download): it runs
+    // without the lock, so other commands are not held behind it.
+    let unlocked = matches!(
+        frame,
+        Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
+    );
+    let guard = if unlocked {
+        drop(guard);
+        None
+    } else {
+        Some(guard)
+    };
     let reply = execute(host, frame).await;
+    let _guard = match guard {
+        Some(guard) => guard,
+        None => host.inner.command_lock.lock().await,
+    };
     let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
     if dedupe.len() >= DEDUPE_KEEP {
         dedupe.clear();
@@ -633,10 +649,35 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..Default::default()
             })
         }
-        Command::AcceptAcpRegistryUrlAuth { .. }
-        | Command::SearchAcpRegistry { .. }
-        | Command::PrepareAcpRegistryAgent { .. }
-        | Command::UpdateBot { .. }
+        Command::SearchAcpRegistry { query, limit, .. } => {
+            let found = acp_registry(host)?
+                .search(query, limit)
+                .await
+                .map_err(registry_refusal)?;
+            Ok(CommandValue {
+                registry_search: Some(found),
+                ..Default::default()
+            })
+        }
+        Command::PrepareAcpRegistryAgent { agent_id, .. } => {
+            let prepared = acp_registry(host)?
+                .prepare(agent_id)
+                .await
+                .map_err(registry_refusal)?;
+            Ok(CommandValue {
+                registry_prepare: Some(prepared),
+                ..Default::default()
+            })
+        }
+        Command::AcceptAcpRegistryUrlAuth {
+            instance_id,
+            elicitation_id,
+            ..
+        } => Ok(CommandValue {
+            accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
+            ..Default::default()
+        }),
+        Command::UpdateBot { .. }
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
@@ -657,6 +698,77 @@ fn provider_refusal(refusal: crate::providers::ProviderRefusal) -> crate::api::C
         R::Invalid(m) => command_error(Reason::InvalidRequest, m),
         R::Internal(m) => command_error(Reason::Internal, m),
     }
+}
+
+// ---------------------------------------------------------------- ACP registry
+
+#[allow(clippy::result_large_err)]
+fn acp_registry(
+    host: &Host,
+) -> Result<&crate::engine::acp::RegistrySource, crate::api::CommandError> {
+    host.inner.acp_registry.get().ok_or_else(|| {
+        command_error(
+            Reason::NotAvailable,
+            "this command is not available in this host build yet",
+        )
+    })
+}
+
+/// v1 `AcpRegistryOperationError` (its message is the catalog's detail) as a command refusal.
+fn registry_refusal(refusal: crate::engine::acp::RegistryRefusal) -> crate::api::CommandError {
+    use crate::engine::acp::RegistryRefusal as R;
+    use goat2_engine_acp::registry::contracts::AcpRegistryOperationErrorReason as Why;
+    match refusal {
+        R::Invalid(m) => command_error(Reason::InvalidRequest, m),
+        R::Failed(e) => command_error(
+            match e.reason {
+                Why::AgentNotFound => Reason::ProviderNotFound,
+                Why::RegistryUnavailable => Reason::NotAvailable,
+                _ => Reason::DriverUnavailable,
+            },
+            e.detail,
+        ),
+    }
+}
+
+/// v1 `server.acceptAcpRegistryUrlAuth`: true when the person's consent reached the agent. A
+/// registry probe's sign-in waits in the coordinator (v1 `acceptUrlAuthentication`); a session's
+/// is the thread's open `signin` request, whose id the provider row shows as its elicitation id,
+/// and is accepted as that request. Anything else (answered, expired, another instance) is false.
+async fn accept_url_auth(
+    host: &Host,
+    instance_id: &ProviderInstanceId,
+    elicitation_id: &str,
+) -> bool {
+    if host
+        .inner
+        .acp_registry
+        .get()
+        .is_some_and(|r| r.accept_url_auth(instance_id.as_str(), elicitation_id))
+    {
+        return true;
+    }
+    let link = host.signin_links().into_iter().find(|link| {
+        link.request_id.as_str() == elicitation_id
+            && host
+                .inner
+                .store
+                .card(&link.thread_id)
+                .is_some_and(|c| &c.engine.provider_instance_id == instance_id)
+    });
+    let Some(link) = link else {
+        return false;
+    };
+    let resolution = Resolution {
+        request_id: link.request_id,
+        outcome: goat2_contracts::RequestOutcome::Accept,
+        option_id: None,
+        text: None,
+        answers: None,
+    };
+    ask(host, &link.thread_id, |tx| Msg::Resolve(resolution, tx))
+        .await
+        .is_ok()
 }
 
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified into the

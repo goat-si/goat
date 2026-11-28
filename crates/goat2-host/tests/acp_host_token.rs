@@ -1,6 +1,7 @@
 //! The host's UI bearer token (`GOAT2_HOST_TOKEN`) and GOAT's own identity never reach an ACP agent
-//! started by a factory from `engine::acp`, from a session or a probe. Its own test binary: it sets
-//! the variables in this process's environment, which the agents would otherwise inherit.
+//! started by a factory from `engine::acp` (Grok, fx, Antigravity and a registry agent), from a
+//! session or a probe. Its own test binary: it sets the variables in this process's environment,
+//! which the agents would otherwise inherit.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -82,4 +83,105 @@ async fn the_host_token_never_reaches_an_acp_agent() {
             assert!(lines.len() > 1, "{driver}: the probe ran the CLI too");
         }
     }
+    registry_agent_never_sees_them(dir.path()).await;
+}
+
+/// The registry index for one npm agent, answered from memory.
+struct Index;
+#[async_trait::async_trait]
+impl goat2_engine_acp::registry::index::cache::RegistryFetch for Index {
+    async fn fetch(&self, _url: &str) -> Result<Vec<u8>, String> {
+        Ok(serde_json::json!({"version": "1.0.0", "agents": [{
+            "id": "example-agent", "name": "Example Agent", "version": "1.2.3",
+            "description": "ACP Registry test agent",
+            "distribution": {"npx": {"package": "@example/acp@1.2.3"}}}]})
+        .to_string()
+        .into_bytes())
+    }
+}
+struct NoDownloads;
+#[async_trait::async_trait]
+impl goat2_engine_acp::registry::ArchiveDownload for NoDownloads {
+    async fn open(
+        &self,
+        _url: &str,
+    ) -> Result<goat2_engine_acp::registry::install::ByteStream, String> {
+        Err("offline".into())
+    }
+}
+
+/// A registry agent installed by v1's fake npm as the stand-in, with the host's real environment
+/// (both variables set), started and probed through the registry source.
+async fn registry_agent_never_sees_them(dir: &Path) {
+    use goat2_engine_acp::registry::{CatalogOptions, HostContext};
+    use goat2_engine_api::ProviderTarget;
+    use goat2_host::engine::acp::RegistrySource;
+    let log = dir.join("registry.log");
+    let agent = stand_in(dir, "registry-agent", &log);
+    let npm = include_str!("../../goat2-engine-acp/src/registry/testing/npm.fixture.sh").replace(
+        r#"printf '#!/bin/sh\n' > "$executable""#,
+        r#"cp "$FAKE_NPM_AGENT" "$executable""#,
+    );
+    let toolchain = dir.join("fake-node/bin");
+    std::fs::create_dir_all(&toolchain).unwrap();
+    std::fs::write(toolchain.join("npm"), npm).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            toolchain.join("npm"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let mut host = HostContext::current();
+    assert_eq!(host.environment["GOAT2_HOST_TOKEN"], "ui-secret");
+    let path = host.environment.get("PATH").cloned().unwrap_or_default();
+    let show = |p: &Path| p.display().to_string();
+    for (name, value) in [
+        ("PATH", format!("{}:{path}", show(&toolchain))),
+        ("FAKE_NPM_LOG", show(&dir.join("npm.log"))),
+        ("FAKE_NPM_PREFIX", show(&dir.join("npm-global"))),
+        ("FAKE_NPM_AGENT", show(&agent)),
+        (
+            "FAKE_NPM_MANIFEST",
+            r#"{"name":"@example/acp","version":"1.2.3","bin":{"example-agent":"cli.js"}}"#.into(),
+        ),
+    ] {
+        host.environment.insert(name.into(), value);
+    }
+    let data = dir.join("registry-data");
+    let registry = RegistrySource::with_transports(
+        &data,
+        CatalogOptions {
+            registry_url: Some("https://registry.test/registry.json".into()),
+            ..CatalogOptions::under(&data)
+        },
+        std::sync::Arc::new(Index),
+        std::sync::Arc::new(NoDownloads),
+        host,
+    );
+    registry.prepare("example-agent".into()).await.unwrap();
+    let factory = registry.factory("example-agent");
+    assert!(
+        factory.start(spec(dir)).await.is_err(),
+        "the stand-in never answers"
+    );
+    let target = ProviderTarget {
+        instance_id: "acp-example-agent".into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+    let _ = factory.probe_instance(&target).await.unwrap();
+    let log = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "the session and the probe ran it: {lines:?}"
+    );
+    assert!(
+        lines.iter().all(|l| *l == "absent"),
+        "registry agent: {lines:?}"
+    );
 }

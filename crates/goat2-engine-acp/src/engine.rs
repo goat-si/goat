@@ -79,6 +79,15 @@ type ValueResponder = Responder<Value, agent_client_protocol::V1>;
 pub type AttachmentResolver =
     Arc<dyn Fn(&ThreadId, &ChatAttachment) -> Option<PathBuf> + Send + Sync>;
 
+/// Where a provider probe takes an agent's URL sign-in (v1 probe.ts:466-487 with a
+/// `runtimeCoordinator`): the action is published and the answer is the person's consent. The
+/// agent's `elicitation/create` stays open until the future answers; it ends with the probe.
+pub type UrlAuthHandler = Arc<
+    dyn Fn(crate::registry::contracts::AcpRegistryUrlAuthAction) -> BoxFuture<'static, bool>
+        + Send
+        + Sync,
+>;
+
 /// Timeouts (v1 `AcpSessionRuntime.ts:117-120`).
 #[derive(Debug, Clone)]
 pub struct AcpTimeouts {
@@ -122,6 +131,8 @@ pub struct AcpEngineFactory {
     /// How long a probe waits for the model catalog and the command list (v1 probe.ts:500-516;
     /// [crate::probe::MODEL_ADVERTISEMENT_GRACE], [crate::probe::COMMAND_ADVERTISEMENT_GRACE]).
     pub(crate) advertisement_graces: (Duration, Duration),
+    /// A probe's URL sign-in goes here (see [UrlAuthHandler]); without it a probe declines.
+    url_auth: Option<UrlAuthHandler>,
 }
 
 impl AcpEngineFactory {
@@ -139,7 +150,15 @@ impl AcpEngineFactory {
                 crate::probe::MODEL_ADVERTISEMENT_GRACE,
                 crate::probe::COMMAND_ADVERTISEMENT_GRACE,
             ),
+            url_auth: None,
         }
+    }
+
+    /// Probes hand an agent's URL sign-in to `handler` and answer the agent with its consent
+    /// (v1 probe.ts:466-487). Sessions keep their own sign-in path.
+    pub fn with_url_auth(mut self, handler: UrlAuthHandler) -> Self {
+        self.url_auth = Some(handler);
+        self
     }
 
     /// Use this debounce instead of [DEFERRED_FINALIZE_DEBOUNCE] (tests).
@@ -310,6 +329,11 @@ struct Shared {
     advertised: watch::Sender<u64>,
     /// A provider probe (see [AcpEngineFactory::for_probe]).
     probe: bool,
+    /// A probe's URL sign-ins go here (see [AcpEngineFactory::with_url_auth]).
+    url_auth: Option<UrlAuthHandler>,
+    /// Sign-ins waiting for consent; aborted when the agent exits or the session is dropped,
+    /// as v1's probe scope interrupts `requestUrlAuthentication` (its cleanup drops the action).
+    url_auth_waits: Mutex<Vec<tokio::task::AbortHandle>>,
     /// The sanitized stderr tail of an agent that exited (the process is gone by then).
     last_stderr: Mutex<String>,
     /// GOAT's MCP endpoint served over this connection, when the agent took it that way.
@@ -320,6 +344,36 @@ struct Shared {
     cwd: String,
     /// The agent program the session launched (v1 Grok runs `grok inspect` with it).
     program: PathBuf,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        abort_url_auth_waits(&self.url_auth_waits);
+    }
+}
+
+fn abort_url_auth_waits(waits: &Mutex<Vec<tokio::task::AbortHandle>>) {
+    for wait in std::mem::take(&mut *waits.lock().unwrap_or_else(|e| e.into_inner())) {
+        wait.abort();
+    }
+}
+
+/// v1 probe.ts:466-481: a URL elicitation as the person sees it (a usable web URL, a bounded id
+/// and message, v1 probeHelpers.ts:9-16); None is declined.
+fn probe_url_auth_action(
+    params: &Value,
+    message: &str,
+) -> Option<crate::registry::contracts::AcpRegistryUrlAuthAction> {
+    use crate::probe::support::{bounded_opaque_value, bounded_text};
+    let url = crate::probe::registry::normalize_web_url(params.get("url")?.as_str()?)?;
+    let elicitation_id = bounded_opaque_value(params.get("elicitationId")?.as_str()?, 128)?;
+    Some(crate::registry::contracts::AcpRegistryUrlAuthAction {
+        elicitation_id,
+        url,
+        message: bounded_text(message, 1_024),
+        created_at: None,
+        expires_at: None,
+    })
 }
 
 fn emit(shared: &Shared, event: EngineEvent) {
@@ -1071,6 +1125,28 @@ impl Shared {
             let Some(turn_id) = state.turn.as_ref().map(|t| t.turn_id.clone()) else {
                 drop(state);
                 if mode == "url" {
+                    // A probe with a URL sign-in handler holds the request open until the person
+                    // answers (v1 probe.ts:466-487).
+                    if self.probe
+                        && let Some(handler) = self.url_auth.clone()
+                        && let Some(action) = probe_url_auth_action(&params, &message)
+                    {
+                        self.auth_required(Some(action.url.clone()), Some(message));
+                        let wait = tokio::spawn(async move {
+                            let accepted = handler(action).await;
+                            let answer = json!(if accepted { "accept" } else { "decline" });
+                            let _ = responder.respond(if nested {
+                                json!({ "action": { "action": answer } })
+                            } else {
+                                json!({ "action": answer })
+                            });
+                        });
+                        self.url_auth_waits
+                            .lock()
+                            .expect("url auth waits")
+                            .push(wait.abort_handle());
+                        return;
+                    }
                     // Outside a turn: the link goes to the host's session sign-in (kept in memory
                     // only) and the agent is told the person has it. A probe declines: nobody can
                     // consent there (v1 probe.ts:440-466 without a coordinator).
@@ -1842,6 +1918,7 @@ impl Shared {
         if self.exited.swap(true, Ordering::SeqCst) {
             return;
         }
+        abort_url_auth_waits(&self.url_auth_waits);
         let mut out = Vec::new();
         {
             let mut guard = self.state.lock().expect("state");
@@ -2835,6 +2912,8 @@ impl AcpEngineFactory {
             advertised: watch::channel(0).0,
             mcp_over_acp: OnceLock::new(),
             probe: self.probe,
+            url_auth: self.url_auth.clone(),
+            url_auth_waits: Mutex::new(Vec::new()),
             last_stderr: Mutex::new(String::new()),
             agent_env,
             deferred_finalize: self.deferred_finalize,
