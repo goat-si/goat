@@ -114,6 +114,7 @@ Newest at the bottom.
   start, read from `host.json`; quit never stops a server the app did not start. Design (private PRD):
   https://goat2.lidgeai.com/prd/lifecycle
 - **The device mesh keeps working when any one machine or relay is down; the goal is agentic Kubernetes** (owner,
-  2026-11-29). No master node; LAN direct paths are built from the first remote step (decided). Proposal, not yet
+  2026-11-29). No single point: a person-chosen Home machine is the preferred leader of a small replicated control
+  log (proposal: openraft over a Pen service stream, 1/3/5 always-on voters) and hands over when it is down; LAN direct paths are built from the first remote step (decided). Proposal, not yet
   fixed here: Pen nearly as is (shared Go node with GOAT v1), relay metered from day one, direct free, no model
   traffic relayed by default, no connect-all at startup, at least two relays. https://goat2.lidgeai.com/prd/mesh-design
