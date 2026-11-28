@@ -5626,3 +5626,19 @@ async fn host_start_reads_no_log_of_an_idle_thread() {
         "start folded {read} threads; idle ones must not be read"
     );
 }
+
+#[tokio::test]
+async fn a_run_records_the_driver_of_its_own_session() {
+    let t = setup(manual()).await;
+    t.fake
+        .set_driver(goat2_contracts::EngineDriver::ClaudeAgent);
+    let id = start_user_thread(&t, "driver", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    eventually("accepted with the session's driver", || {
+        events(&t, &id).iter().any(|e| matches!(
+            e,
+            LogEvent::RunAccepted(a) if a.engine_turn_ref.driver == goat2_contracts::EngineDriver::ClaudeAgent
+        ))
+    })
+    .await;
+}
