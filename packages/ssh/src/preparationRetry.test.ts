@@ -5,6 +5,7 @@ import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import { SshCommandError } from "./errors.ts";
+import { SshPreparationOverloadError } from "./preparationAdmission.ts";
 import {
   isTransientPreparationFailure,
   makePreparationRetries,
@@ -18,6 +19,9 @@ const timedOut = sshFailure(null, "Checking GOAT runtime on devbox timed out aft
 const denied = sshFailure(255, "alex@devbox.example.com: Permission denied (publickey).");
 
 describe("SSH preparation retry policy", () => {
+  it("retries temporary admission overload", () => {
+    assert.isTrue(isTransientPreparationFailure(new SshPreparationOverloadError()));
+  });
   it("retries timeouts and dropped connections, never authentication or remote script failures", () => {
     assert.isTrue(isTransientPreparationFailure(timedOut));
     assert.isTrue(

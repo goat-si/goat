@@ -5,6 +5,12 @@ import * as Effect from "effect/Effect";
 
 import { SshLaunchError } from "./errors.ts";
 
+export class SshPreparationOverloadError extends SshLaunchError {
+  constructor() {
+    super({ message: "SSH preparation queue is full", stdout: "" });
+  }
+}
+
 export const SshPreparationPriority = Context.Reference<"foreground" | "background">(
   "@goat/ssh/SshPreparationPriority",
   { defaultValue: () => "foreground" },
@@ -82,10 +88,7 @@ export function makeSshPreparationAdmission(concurrency = 4) {
             return { owner, active: true, waited: undefined };
           }
           if (foreground.length + background.length >= maxQueued) {
-            return yield* new SshLaunchError({
-              message: "SSH preparation queue is full",
-              stdout: "",
-            });
+            return yield* new SshPreparationOverloadError();
           }
           const waiter: Waiter = { ready: Deferred.makeUnsafe<void>(), granted: false };
           const queue = priority === "background" ? background : foreground;

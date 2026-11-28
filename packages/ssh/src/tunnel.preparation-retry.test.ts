@@ -1,17 +1,43 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
 import { remoteDeadlineSettleMs } from "./remoteDeadline.ts";
-import { SshPreparationAdmission } from "./preparationAdmission.ts";
+import { makeSshPreparationAdmission, SshPreparationAdmission } from "./preparationAdmission.ts";
 import { REMOTE_ARCHIVE_LAUNCH_TIMEOUT_MS } from "./remoteRuntime.ts";
 import * as SshTunnel from "./tunnel.ts";
 import { uploadTarget } from "./tunnel.fixture.ts";
 import { fixture, stopped, successfulStatus } from "./tunnel.runtime-status.fixture.ts";
 
 describe("SSH preparation retry", () => {
+  it.effect("deferred replacement waits for a background preparation permit", () => {
+    const f = fixture({ ...stopped, ready: true });
+    f.setDrainPending();
+    const admission = makeSshPreparationAdmission(1);
+    return Effect.gen(function* () {
+      const manager = yield* SshTunnel.SshEnvironmentManager;
+      const release = yield* Deferred.make<void>();
+      yield* manager.ensureEnvironment(uploadTarget);
+      const held = yield* admission
+        .admit("other", Deferred.await(release))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("11 minutes");
+      assert.equal(admission.stats().queuedBackground, 1);
+      assert.equal(f.calls.launches, 1);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(held);
+      yield* f.launchStarted(2);
+      assert.equal(f.calls.launches, 2);
+    }).pipe(
+      Effect.provide(f.layer),
+      Effect.provideService(SshPreparationAdmission, admission),
+      Effect.scoped,
+    );
+  });
   it.effect(
     "a launch that times out is retried until the host is ready, without a manual retry",
     () => {

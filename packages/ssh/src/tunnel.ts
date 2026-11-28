@@ -167,6 +167,7 @@ import {
 import { preparationIntent } from "./preparationIntent.ts";
 import {
   SshPreparationAdmission,
+  SshPreparationPriority,
   SshPreparationWaitObserver,
   type SshPreparationStats,
 } from "./preparationAdmission.ts";
@@ -3247,6 +3248,11 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
                     };
                   }),
                 ).pipe(
+                  (effect) =>
+                    Effect.flatMap(SshPreparationAdmission, (admission) =>
+                      admission.admit(key, effect),
+                    ),
+                  Effect.provideService(SshPreparationPriority, "background"),
                   withReconnectCost,
                   Effect.provideService(SshReconnectCost, null),
                   Effect.provideService(SshHostAnswered, report.onHostAnswered),
