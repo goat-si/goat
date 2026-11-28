@@ -58,25 +58,7 @@ export async function runLoad(origin: string, credential: string, rounds: number
   });
   let error: string | undefined;
   try {
-    const login = await checkedFetch(`${origin}/api/auth/browser-session`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ credential }),
-    });
-    const cookie = login.headers.get("set-cookie")?.split(";")[0];
-    if (!cookie) throw new Error("Fixture authentication did not issue a cookie");
-    const ticketResponse = await checkedFetch(`${origin}/api/auth/websocket-ticket`, {
-      method: "POST",
-      headers: { cookie },
-    });
-    const { ticket } = decodeTicket(await ticketResponse.json());
-    const socket = Socket.layerWebSocket(
-      `${origin.replace("http:", "ws:")}/ws?wsTicket=${encodeURIComponent(Redacted.value(ticket))}&${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
-    ).pipe(Layer.provide(Layer.succeed(Socket.WebSocketConstructor, (url) => new WebSocket(url))));
-    const protocol = RpcClient.layerProtocolSocket({
-      retryTransientErrors: false,
-      retryPolicy: Schedule.recurs(0),
-    }).pipe(Layer.provide(socket), Layer.provide(RpcSerialization.layerJson));
+    const protocol = await makeProtocol(origin, credential);
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -154,4 +136,27 @@ export async function runLoad(origin: string, credential: string, rounds: number
       [...latencies].map(([kind, samples]) => [kind, distribution(samples)]),
     ),
   };
+}
+
+export async function makeProtocol(origin: string, credential: string) {
+  const login = await checkedFetch(`${origin}/api/auth/browser-session`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ credential }),
+  });
+  const cookie = login.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("Fixture authentication did not issue a cookie");
+  const ticketResponse = await checkedFetch(`${origin}/api/auth/websocket-ticket`, {
+    method: "POST",
+    headers: { cookie },
+  });
+  const { ticket } = decodeTicket(await ticketResponse.json());
+  const socket = Socket.layerWebSocket(
+    `${origin.replace("http:", "ws:")}/ws?wsTicket=${encodeURIComponent(Redacted.value(ticket))}&${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`,
+  ).pipe(Layer.provide(Layer.succeed(Socket.WebSocketConstructor, (url) => new WebSocket(url))));
+  const protocol = RpcClient.layerProtocolSocket({
+    retryTransientErrors: false,
+    retryPolicy: Schedule.recurs(0),
+  }).pipe(Layer.provide(socket), Layer.provide(RpcSerialization.layerJson));
+  return protocol;
 }
