@@ -100,7 +100,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   cargo clippy --workspace -- -D warnings  # the last of an && chain does NOT fire the ERR trap
   cargo test --workspace
   pnpm -r typecheck                      # the TS side must stay green too
-  ! git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design'   # no conflict markers (diff3 too)
+  if git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design'; then cleanup; exit 1; fi   # no conflict markers (diff3 too); `! cmd` never fires ERR
   git push origin goat2                  # plain push, NEVER force: a rejection means another lane (maybe on
                                          # another machine) merged first -> cleanup, then redo merge + gates
   trap - ERR; release
