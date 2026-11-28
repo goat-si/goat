@@ -23,6 +23,10 @@ pub struct Report {
     pub outbound_checked: usize,
     pub mismatches: Vec<String>,
     pub synthesized: Vec<String>,
+    /// MCP calls made for goat_mcp_call records, with the host's answer.
+    pub mcp_calls: Vec<String>,
+    /// The texts of requests marked hostTextContains, as the host sent them.
+    pub host_texts: Vec<String>,
 }
 
 pub struct Replay {
@@ -127,6 +131,11 @@ pub fn take_completion(dir: &Path, hold: bool) -> Result<bool, String> {
     Ok(ok)
 }
 
+/// Marks a recorded request whose text the host writes: the strings it must contain.
+const HOST_TEXT: &str = "__parityHostTextContains";
+/// An emitted item that is an MCP call to make, not a frame to write.
+pub const MCP_CALL: &str = "__parityGoatMcpCall";
+
 type Frames = Vec<(bool, Value)>;
 type Sessions = (Vec<Frames>, Vec<(usize, String)>);
 
@@ -151,9 +160,21 @@ fn sessions(transcript: &Path) -> Result<Sessions, String> {
     let mut segments: Vec<Frames> = vec![Vec::new()];
     for record in records {
         match record {
-            Record::ExpectOutbound { frame, .. } => {
+            Record::ExpectOutbound {
+                mut frame,
+                host_text_contains,
+                ..
+            } => {
+                if let Some(want) = host_text_contains {
+                    frame[HOST_TEXT] = json!(want);
+                }
                 segments.last_mut().unwrap().push((true, frame))
             }
+            // Emitted in place as a marker the binary turns into a real MCP call.
+            Record::GoatMcpCall { name, arguments } => segments.last_mut().unwrap().push((
+                false,
+                json!({ MCP_CALL: {"name": name, "arguments": arguments} }),
+            )),
             Record::EmitInbound { frame, .. } => segments.last_mut().unwrap().push((false, frame)),
             Record::RuntimeExit { .. } => segments.push(Vec::new()),
             _ => {}
@@ -300,6 +321,17 @@ impl Replay {
         replay.write_report()?;
         Ok(replay)
     }
+    /// Record the outcome of an MCP call the binary made for a goat_mcp_call record.
+    pub fn note_mcp_call(&mut self, outcome: Result<String, String>) -> Result<(), String> {
+        match outcome {
+            Ok(summary) => self.report.mcp_calls.push(summary),
+            Err(e) => self
+                .report
+                .mismatches
+                .push(format!("goat MCP call failed: {e}")),
+        }
+        self.write_report()
+    }
     pub fn thread(&self) -> &str {
         &self.thread
     }
@@ -374,10 +406,25 @@ impl Replay {
                         self.report.consumed += 1;
                     }
                 }
-                if matches!(m, "turn/start" | "turn/steer")
-                    && text_input(frame) != text_input(&self.exchanges[pos].outbound)
-                {
-                    self.report.mismatches.push(format!("{m} text differs"));
+                if matches!(m, "turn/start" | "turn/steer") {
+                    let sent = text_input(frame);
+                    match self.exchanges[pos].outbound.get(HOST_TEXT) {
+                        Some(want) => {
+                            for s in want.as_array().into_iter().flatten() {
+                                let s = s.as_str().unwrap_or_default();
+                                if !sent.contains(s) {
+                                    self.report
+                                        .mismatches
+                                        .push(format!("{m} host text lacks {s:?}"));
+                                }
+                            }
+                            self.report.host_texts.push(sent);
+                        }
+                        None if sent != text_input(&self.exchanges[pos].outbound) => {
+                            self.report.mismatches.push(format!("{m} text differs"));
+                        }
+                        None => {}
+                    }
                 }
                 if let Some(mismatch) = param_mismatch(m, &self.exchanges[pos].outbound, frame) {
                     self.report.mismatches.push(mismatch);
@@ -671,6 +718,62 @@ mod tests {
         let err = claim_count(&path).unwrap_err();
         let _ = fs::remove_file(&path);
         assert!(err.contains("no response naming its thread"), "{err}");
+    }
+    /// Part 1 demo review r1: a host-written turn text must carry the expected result; a wrong
+    /// one is a mismatch, and the text the host sent is reported.
+    #[test]
+    fn a_host_text_without_the_expected_result_is_a_mismatch() {
+        let src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios/simple_turn/transcripts/codex.ndjson");
+        let text: String = fs::read_to_string(src)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                let mut v: Value = serde_json::from_str(l).unwrap();
+                if v["type"] == "expect_outbound" && v["frame"]["method"] == "turn/start" {
+                    v["hostTextContains"] = json!(["worker result 42"]);
+                }
+                v.to_string() + "\n"
+            })
+            .collect();
+        let path = std::env::temp_dir().join(format!(
+            "goat2-parity-host-text-{}.ndjson",
+            std::process::id()
+        ));
+        fs::write(&path, text).unwrap();
+        let run = |sent: &str| {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "goat2-parity-host-text-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            let mut r = Replay::open(&path, &dir).unwrap();
+            r.handle(&json!({"id":1,"method":"initialize","params":{}}))
+                .unwrap();
+            r.handle(&json!({"method":"initialized"})).unwrap();
+            r.handle(&json!({"id":2,"method":"thread/start","params":{"model":"gpt-6-luna"}}))
+                .unwrap();
+            let thread = r.thread().to_owned();
+            r.handle(&json!({"id":3,"method":"turn/start","params":{"threadId":thread,"model":"gpt-6-luna","input":[{"type":"text","text":sent}]}})).unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            (r.report.mismatches, r.report.host_texts)
+        };
+        let (bad, bad_texts) = run("child finished: MUTATED WRONG RESULT");
+        let (good, good_texts) = run("child finished: worker result 42");
+        let _ = fs::remove_file(&path);
+        assert!(bad.iter().any(|m| m.contains("host text lacks")), "{bad:?}");
+        assert_eq!(bad_texts, ["child finished: MUTATED WRONG RESULT"]);
+        assert!(good.is_empty(), "{good:?}");
+        assert_eq!(good_texts, ["child finished: worker result 42"]);
+    }
+    #[test]
+    fn an_empty_host_text_requirement_is_refused() {
+        let header = r#"{"type":"transcript_start","provider":"codex","protocol":"p","version":"1","scenario":"s"}"#;
+        let rec =
+            r#"{"type":"expect_outbound","frame":{"method":"turn/start"},"hostTextContains":[]}"#;
+        let err = transcript::parse(format!("{header}\n{rec}\n").as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("hostTextContains"), "{err}");
     }
     /// r14: completions are one budget for all fake processes of a run.
     #[test]

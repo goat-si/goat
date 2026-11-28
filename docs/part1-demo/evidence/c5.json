@@ -1,0 +1,234 @@
+{
+  "parentThread": "thr_30767a94eea84b2aae071b3f51498715",
+  "workerThread": "thr_1cda79d906067218928a9a8c652c0dc1",
+  "storeOpenAfterRestart": {
+    "at": "2026-11-28T22:33:01.748Z",
+    "kind": "store_open",
+    "ms": 0,
+    "threads": 3,
+    "index": {
+      "kind": "loaded"
+    },
+    "logsOpened": 1,
+    "refolded": [],
+    "settled": [
+      {
+        "threadId": "thr_1cda79d906067218928a9a8c652c0dc1",
+        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "outcome": "interrupted"
+      }
+    ],
+    "repaired": [],
+    "abandonedCreates": [],
+    "removedDeleted": [],
+    "corrupt": [],
+    "unsupported": [],
+    "unindexed": [],
+    "timings": {
+      "lockMs": 0.056332999999999994,
+      "indexOpenMs": 2.4558750000000003,
+      "loadMs": 0.31254200000000004,
+      "rebuildMs": 0.0,
+      "recoverMs": 0.569416,
+      "settleMs": 14.337833,
+      "totalMs": 17.980208
+    }
+  },
+  "childReported": {
+    "v": 1,
+    "seq": 10,
+    "at": "2026-11-28T22:33:01.799673Z",
+    "type": "child.reported",
+    "childThreadId": "thr_1cda79d906067218928a9a8c652c0dc1",
+    "childRunId": null,
+    "status": "interrupted_by_restart",
+    "summary": "fixture simple ok",
+    "childCursor": {
+      "epoch": "8d8b75ee-562f-4ca7-bd2d-03ebdfb794b0",
+      "seq": 8
+    }
+  },
+  "wakeInputText": "[child thread thr_1cda79d906067218928a9a8c652c0dc1 \"Respond with the following text: fixture simple ok\" finished: interrupted_by_restart]\nfixture simple ok",
+  "workerRunsStarted": 1,
+  "workerEngineRequestsBeforeKill": 5,
+  "workerEngineRequestsAfter": 5,
+  "extraEngineSession": false,
+  "logs": {
+    "parent": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_6a4082b6a9fb4d6ca643bf35bcdb3502",
+        "mode": "followup",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_7fd7a08dd224446988fccd697dc5454a",
+        "inputIds": [
+          "in_6a4082b6a9fb4d6ca643bf35bcdb3502"
+        ]
+      },
+      {
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_7fd7a08dd224446988fccd697dc5454a"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_6a4082b6a9fb4d6ca643bf35bcdb3502",
+        "runId": "run_7fd7a08dd224446988fccd697dc5454a",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "child.started",
+        "childThreadId": "thr_1cda79d906067218928a9a8c652c0dc1"
+      },
+      {
+        "seq": 7,
+        "type": "item.completed",
+        "runId": "run_7fd7a08dd224446988fccd697dc5454a",
+        "item": {
+          "type": "assistant_message",
+          "text": "fixture simple ok"
+        }
+      },
+      {
+        "seq": 8,
+        "type": "run.finished",
+        "runId": "run_7fd7a08dd224446988fccd697dc5454a",
+        "outcome": "completed"
+      },
+      {
+        "seq": 9,
+        "type": "checkpoint"
+      },
+      {
+        "seq": 10,
+        "type": "child.reported",
+        "status": "interrupted_by_restart",
+        "childThreadId": "thr_1cda79d906067218928a9a8c652c0dc1"
+      },
+      {
+        "seq": 11,
+        "type": "input.accepted",
+        "inputId": "in_4613e648b0c94f6080c05ac9676b3752",
+        "mode": "followup",
+        "from": {
+          "kind": "child",
+          "threadId": "thr_1cda79d906067218928a9a8c652c0dc1"
+        },
+        "text": "[child thread thr_1cda79d906067218928a9a8c652c0dc1 \"Respond with the following text: fixture simple ok\" finished: interrupted_by_restart]\nfixture simple ok"
+      },
+      {
+        "seq": 12,
+        "type": "run.started",
+        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f",
+        "inputIds": [
+          "in_4613e648b0c94f6080c05ac9676b3752"
+        ]
+      },
+      {
+        "seq": 13,
+        "type": "run.accepted",
+        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f"
+      },
+      {
+        "seq": 14,
+        "type": "input.delivered",
+        "inputId": "in_4613e648b0c94f6080c05ac9676b3752",
+        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 15,
+        "type": "item.completed",
+        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f",
+        "item": {
+          "type": "assistant_message",
+          "text": "provider thread resume fixture first turn complete\nprovider thread resume fixture second turn complete"
+        }
+      },
+      {
+        "seq": 16,
+        "type": "run.finished",
+        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f",
+        "outcome": "completed"
+      },
+      {
+        "seq": 17,
+        "type": "checkpoint"
+      }
+    ],
+    "worker": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_ffb8801372fd44b084be9a3cf2cc9fae",
+        "mode": "steer",
+        "from": {
+          "kind": "system"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "inputIds": [
+          "in_ffb8801372fd44b084be9a3cf2cc9fae"
+        ]
+      },
+      {
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_ffb8801372fd44b084be9a3cf2cc9fae",
+        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "item.completed",
+        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "item": {
+          "type": "assistant_message",
+          "text": "fixture simple ok"
+        }
+      },
+      {
+        "seq": 7,
+        "type": "run.finished",
+        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "outcome": "interrupted",
+        "reason": "The host restarted before the run finished."
+      },
+      {
+        "seq": 8,
+        "type": "checkpoint"
+      }
+    ]
+  },
+  "fakeMismatches": []
+}

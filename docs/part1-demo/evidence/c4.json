@@ -1,0 +1,207 @@
+{
+  "parentThread": "thr_80d6dc76fdbd4c679dd055e3561f5342",
+  "workerThread": "thr_59e867dd1464f82df7537ab165ecc240",
+  "parentNative": "d0a0000a-f0c0-7481-a417-5e8871805cbc",
+  "note": "worker task: the v1 simple_turn prompt, so the worker replays that recording",
+  "mcpCalls": [
+    "goat_call thread.start: {\"status\":\"ok\",\"value\":{\"started\":{\"childThreadId\":\"thr_59e867dd1464f82df7537ab165ecc240\",\"title\":\"Respond with the following text: fixture simple ok\",\"mode\":\"async\",\"link\":\"[Respond with the following text: fixture simple ok](goat-thread://v1/thr_59e867dd1464f82df7537ab165ecc240)\"},\"next\":\"The child's result wakes this thread when it finishes; do not poll.\"}}"
+  ],
+  "childReported": {
+    "v": 1,
+    "seq": 10,
+    "at": "2026-11-28T22:32:59.201379Z",
+    "type": "child.reported",
+    "childThreadId": "thr_59e867dd1464f82df7537ab165ecc240",
+    "childRunId": "run_54d11325efb045c58b0643b312d50bc7",
+    "status": "completed",
+    "summary": "fixture simple ok",
+    "childCursor": {
+      "epoch": "bff97e1a-b07f-4fda-9be7-a655935da8d8",
+      "seq": 8
+    }
+  },
+  "wakeInput": {
+    "seq": 11,
+    "type": "input.accepted",
+    "inputId": "in_7672c32f602248d19c56202591f5d2c0",
+    "mode": "followup",
+    "from": {
+      "kind": "child",
+      "threadId": "thr_59e867dd1464f82df7537ab165ecc240"
+    },
+    "text": "[child thread thr_59e867dd1464f82df7537ab165ecc240 \"Respond with the following text: fixture simple ok\" finished: completed]\nfixture simple ok"
+  },
+  "logs": {
+    "parent": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_3581cdfc2799416f8e6287457a0dc8e7",
+        "mode": "followup",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_f16d961a64d94238a401cb508e120995",
+        "inputIds": [
+          "in_3581cdfc2799416f8e6287457a0dc8e7"
+        ]
+      },
+      {
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_f16d961a64d94238a401cb508e120995"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_3581cdfc2799416f8e6287457a0dc8e7",
+        "runId": "run_f16d961a64d94238a401cb508e120995",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "child.started",
+        "childThreadId": "thr_59e867dd1464f82df7537ab165ecc240"
+      },
+      {
+        "seq": 7,
+        "type": "item.completed",
+        "runId": "run_f16d961a64d94238a401cb508e120995",
+        "item": {
+          "type": "assistant_message",
+          "text": "fixture simple ok"
+        }
+      },
+      {
+        "seq": 8,
+        "type": "run.finished",
+        "runId": "run_f16d961a64d94238a401cb508e120995",
+        "outcome": "completed"
+      },
+      {
+        "seq": 9,
+        "type": "checkpoint"
+      },
+      {
+        "seq": 10,
+        "type": "child.reported",
+        "status": "completed",
+        "childThreadId": "thr_59e867dd1464f82df7537ab165ecc240"
+      },
+      {
+        "seq": 11,
+        "type": "input.accepted",
+        "inputId": "in_7672c32f602248d19c56202591f5d2c0",
+        "mode": "followup",
+        "from": {
+          "kind": "child",
+          "threadId": "thr_59e867dd1464f82df7537ab165ecc240"
+        },
+        "text": "[child thread thr_59e867dd1464f82df7537ab165ecc240 \"Respond with the following text: fixture simple ok\" finished: completed]\nfixture simple ok"
+      },
+      {
+        "seq": 12,
+        "type": "run.started",
+        "runId": "run_28249a50d7504d83baa39a245b7c3f75",
+        "inputIds": [
+          "in_7672c32f602248d19c56202591f5d2c0"
+        ]
+      },
+      {
+        "seq": 13,
+        "type": "run.accepted",
+        "runId": "run_28249a50d7504d83baa39a245b7c3f75"
+      },
+      {
+        "seq": 14,
+        "type": "input.delivered",
+        "inputId": "in_7672c32f602248d19c56202591f5d2c0",
+        "runId": "run_28249a50d7504d83baa39a245b7c3f75",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 15,
+        "type": "item.completed",
+        "runId": "run_28249a50d7504d83baa39a245b7c3f75",
+        "item": {
+          "type": "assistant_message",
+          "text": "fixture simple ok"
+        }
+      },
+      {
+        "seq": 16,
+        "type": "run.finished",
+        "runId": "run_28249a50d7504d83baa39a245b7c3f75",
+        "outcome": "completed"
+      }
+    ],
+    "worker": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_2fbba0d7d61b404e998678bab046fb3e",
+        "mode": "steer",
+        "from": {
+          "kind": "system"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_54d11325efb045c58b0643b312d50bc7",
+        "inputIds": [
+          "in_2fbba0d7d61b404e998678bab046fb3e"
+        ]
+      },
+      {
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_54d11325efb045c58b0643b312d50bc7"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_2fbba0d7d61b404e998678bab046fb3e",
+        "runId": "run_54d11325efb045c58b0643b312d50bc7",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "item.completed",
+        "runId": "run_54d11325efb045c58b0643b312d50bc7",
+        "item": {
+          "type": "assistant_message",
+          "text": "fixture simple ok"
+        }
+      },
+      {
+        "seq": 7,
+        "type": "run.finished",
+        "runId": "run_54d11325efb045c58b0643b312d50bc7",
+        "outcome": "completed"
+      },
+      {
+        "seq": 8,
+        "type": "checkpoint"
+      }
+    ]
+  },
+  "fakeMismatches": []
+}

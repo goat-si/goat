@@ -1,0 +1,106 @@
+{
+  "cap": 2,
+  "snapshotWhenTwoRunOneWaits": {
+    "thr_01c24bcb5a714282b4488e9685b0bd0e": "running",
+    "thr_59da3927cd6e4341ab0450a77bf689a5": "queued",
+    "thr_72194ef62e9844d7b732d9dbfcb0b868": "running"
+  },
+  "heldAfter500ms": true,
+  "maxRunningAtOnce": 2,
+  "allCompleted": true,
+  "statusTrail": [
+    {
+      "ms": 99.756,
+      "thread": "thr_72194ef62e9844d7b732d9dbfcb0b868",
+      "status": "idle"
+    },
+    {
+      "ms": 106.001,
+      "thread": "thr_72194ef62e9844d7b732d9dbfcb0b868",
+      "status": "queued"
+    },
+    {
+      "ms": 121.462,
+      "thread": "thr_01c24bcb5a714282b4488e9685b0bd0e",
+      "status": "idle"
+    },
+    {
+      "ms": 128.55,
+      "thread": "thr_01c24bcb5a714282b4488e9685b0bd0e",
+      "status": "queued"
+    },
+    {
+      "ms": 145.69,
+      "thread": "thr_59da3927cd6e4341ab0450a77bf689a5",
+      "status": "idle"
+    },
+    {
+      "ms": 151.919,
+      "thread": "thr_59da3927cd6e4341ab0450a77bf689a5",
+      "status": "queued"
+    },
+    {
+      "ms": 466.343,
+      "thread": "thr_01c24bcb5a714282b4488e9685b0bd0e",
+      "status": "running"
+    },
+    {
+      "ms": 468.433,
+      "thread": "thr_72194ef62e9844d7b732d9dbfcb0b868",
+      "status": "running"
+    },
+    {
+      "ms": 1027.475,
+      "thread": "thr_72194ef62e9844d7b732d9dbfcb0b868",
+      "status": "idle"
+    },
+    {
+      "ms": 1037.991,
+      "thread": "thr_01c24bcb5a714282b4488e9685b0bd0e",
+      "status": "idle"
+    },
+    {
+      "ms": 1072.394,
+      "thread": "thr_59da3927cd6e4341ab0450a77bf689a5",
+      "status": "running"
+    },
+    {
+      "ms": 1106.43,
+      "thread": "thr_59da3927cd6e4341ab0450a77bf689a5",
+      "status": "idle"
+    }
+  ],
+  "fakeMismatches": [],
+  "fakeReports": [
+    {
+      "consumed": 5,
+      "significantTotal": 2,
+      "significantConsumed": 2,
+      "outboundChecked": 5,
+      "mismatches": [],
+      "synthesized": [],
+      "mcpCalls": [],
+      "file": "report-0.json"
+    },
+    {
+      "consumed": 5,
+      "significantTotal": 2,
+      "significantConsumed": 2,
+      "outboundChecked": 5,
+      "mismatches": [],
+      "synthesized": [],
+      "mcpCalls": [],
+      "file": "report-1.json"
+    },
+    {
+      "consumed": 5,
+      "significantTotal": 2,
+      "significantConsumed": 2,
+      "outboundChecked": 5,
+      "mismatches": [],
+      "synthesized": [],
+      "mcpCalls": [],
+      "file": "report-2.json"
+    }
+  ]
+}

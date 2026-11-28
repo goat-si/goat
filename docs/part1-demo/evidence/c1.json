@@ -1,0 +1,280 @@
+{
+  "threads10": {
+    "created": 10,
+    "refused": 0,
+    "createMs": 184.231,
+    "restarts": [
+      {
+        "start": {
+          "readyMs": 62.554,
+          "firstCardsFrameMs": 67.512,
+          "cardsCaughtUpMs": 69.947,
+          "cards": 11,
+          "createdThreadCards": 10
+        },
+        "storeOpen": {
+          "threads": 11,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.078541,
+            "indexOpenMs": 1.254125,
+            "loadMs": 1.294083,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.003042,
+            "settleMs": 0.011125,
+            "totalMs": 3.049708
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 68.665,
+          "firstCardsFrameMs": 71.81,
+          "cardsCaughtUpMs": 72.576,
+          "cards": 11,
+          "createdThreadCards": 10
+        },
+        "storeOpen": {
+          "threads": 11,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.055375,
+            "indexOpenMs": 1.154459,
+            "loadMs": 0.695,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.002792,
+            "settleMs": 0.011167,
+            "totalMs": 2.413583
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 55.503,
+          "firstCardsFrameMs": 57.4,
+          "cardsCaughtUpMs": 58.155,
+          "cards": 11,
+          "createdThreadCards": 10
+        },
+        "storeOpen": {
+          "threads": 11,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.099791,
+            "indexOpenMs": 1.111667,
+            "loadMs": 0.558625,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.002583,
+            "settleMs": 0.008624999999999999,
+            "totalMs": 2.826709
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 80.577,
+          "firstCardsFrameMs": 86.372,
+          "cardsCaughtUpMs": 87.363,
+          "cards": 11,
+          "createdThreadCards": 10
+        },
+        "storeOpen": {
+          "threads": 11,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.0505,
+            "indexOpenMs": 1.202542,
+            "loadMs": 0.731834,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.0029170000000000003,
+            "settleMs": 0.011375,
+            "totalMs": 2.43325
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 50.839,
+          "firstCardsFrameMs": 52.517,
+          "cardsCaughtUpMs": 54.253,
+          "cards": 11,
+          "createdThreadCards": 10
+        },
+        "storeOpen": {
+          "threads": 11,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.06483299999999999,
+            "indexOpenMs": 1.260917,
+            "loadMs": 2.7032499999999997,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.003292,
+            "settleMs": 0.026583,
+            "totalMs": 5.185833
+          }
+        }
+      }
+    ],
+    "medianReadyMs": 62.554,
+    "medianFirstCardsFrameMs": 67.512,
+    "medianCardsCaughtUpMs": 69.947,
+    "medianStoreOpenTotalMs": 2.826709,
+    "everyCardRead": true,
+    "noLogOpenedAtStartup": true
+  },
+  "threads1000": {
+    "created": 1000,
+    "refused": 0,
+    "createMs": 17694.076,
+    "restarts": [
+      {
+        "start": {
+          "readyMs": 367.14,
+          "firstCardsFrameMs": 396.837,
+          "cardsCaughtUpMs": 460.71,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.106375,
+            "indexOpenMs": 1.907,
+            "loadMs": 70.176542,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.003375,
+            "settleMs": 0.31325,
+            "totalMs": 75.49837500000001
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 299.251,
+          "firstCardsFrameMs": 327.755,
+          "cardsCaughtUpMs": 396.238,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.162708,
+            "indexOpenMs": 1.416542,
+            "loadMs": 34.339208000000006,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.003084,
+            "settleMs": 0.326625,
+            "totalMs": 39.676375
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 358.356,
+          "firstCardsFrameMs": 401.344,
+          "cardsCaughtUpMs": 475.756,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.07975,
+            "indexOpenMs": 1.3565,
+            "loadMs": 33.933833,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.003125,
+            "settleMs": 0.3935,
+            "totalMs": 37.453792
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 325.33,
+          "firstCardsFrameMs": 357.12,
+          "cardsCaughtUpMs": 434.72,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.068,
+            "indexOpenMs": 1.130875,
+            "loadMs": 36.575458999999995,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.003083,
+            "settleMs": 0.437417,
+            "totalMs": 39.917208
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 322.576,
+          "firstCardsFrameMs": 350.094,
+          "cardsCaughtUpMs": 440.281,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 0,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.07483300000000001,
+            "indexOpenMs": 1.241209,
+            "loadMs": 44.548333,
+            "rebuildMs": 0.0,
+            "recoverMs": 0.0035,
+            "settleMs": 0.495084,
+            "totalMs": 48.33925
+          }
+        }
+      }
+    ],
+    "medianReadyMs": 325.33,
+    "medianFirstCardsFrameMs": 357.12,
+    "medianCardsCaughtUpMs": 440.281,
+    "medianStoreOpenTotalMs": 39.917208,
+    "everyCardRead": true,
+    "noLogOpenedAtStartup": true
+  },
+  "rule": "pass: every restart's store opens 0 goat.jsonl files (store_open logsOpened) and shows every created thread's card, and the median time from spawning the host to its first cards frame with 1,000 threads stays within the PRD's 500 ms startup budget (part1/plan.md:126)",
+  "note": "After the store opens, goat2-host's start reads the whole goat.jsonl of up to 50 most recently updated threads (and any non-idle one) to rebuild send de-duplication (crates/goat2-host/src/core/commands.rs:800-827); its own 'startup' stall note records that step's time. The store itself reads cards only."
+}
