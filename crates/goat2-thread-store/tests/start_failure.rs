@@ -206,3 +206,68 @@ fn a_resend_request_must_name_the_active_run_under_its_id() {
     let out = store.append(&t, vec![start_failed_resend("r2")]);
     assert!(matches!(out, Err(StoreError::InvalidEvent(_))), "{out:?}");
 }
+
+#[test]
+fn a_declined_start_holds_its_inputs_and_drop_empties_the_queue() {
+    // Host contract for a declined start: the request and run.finished {failed}, no per-input
+    // declined deliveries. Either order of declined lines plus the request is refused, so no log
+    // can end with an empty hold while the inputs stay queued (review 20).
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("s", "/w"))
+        .unwrap();
+    store
+        .append(
+            &t,
+            vec![
+                input("i1", "first"),
+                input("i2", "second"),
+                started("r1", &["i1", "i2"]),
+            ],
+        )
+        .unwrap();
+    // Declined lines first, then the request: nothing left to hold.
+    let out = store.append(
+        &t,
+        vec![
+            delivered("i1", "r1", DeliveredAs::Turn, DeliveryOutcome::Declined),
+            delivered("i2", "r1", DeliveredAs::Turn, DeliveryOutcome::Declined),
+            start_failed_resend("r1"),
+            finished("r1", RunOutcome::Failed),
+        ],
+    );
+    assert!(matches!(out, Err(StoreError::InvalidEvent(_))), "{out:?}");
+    // The request first, then declined lines: refused too.
+    let out = store.append(
+        &t,
+        vec![
+            start_failed_resend("r1"),
+            delivered("i1", "r1", DeliveredAs::Turn, DeliveryOutcome::Declined),
+            finished("r1", RunOutcome::Failed),
+        ],
+    );
+    assert!(matches!(out, Err(StoreError::InvalidEvent(_))), "{out:?}");
+    // The contract: request, then run.finished {failed}.
+    let out = store
+        .append(
+            &t,
+            vec![
+                start_failed_resend("r1"),
+                finished("r1", RunOutcome::Failed),
+            ],
+        )
+        .unwrap();
+    assert_eq!(held(&out.fold), vec!["i1", "i2"]);
+    assert!(queued(&out.fold).is_empty());
+    let out = store
+        .append(&t, vec![resolved("resend:r1", RequestOutcome::Dropped)])
+        .unwrap();
+    assert!(
+        queued(&out.fold).is_empty(),
+        "drop must not leave the inputs queued"
+    );
+    assert!(held(&out.fold).is_empty());
+    assert_eq!(replay(dir.path(), "t").1, out.fold);
+}

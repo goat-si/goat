@@ -147,9 +147,10 @@ map is never held while a thread lock is taken.
    a finished delete sync `threads/` before they clear trash or drop the row, because the row may
    cover an earlier delete whose rename was never synced; a failed sync fails `open` and keeps both.
 4. Settle every active run: its open requests resolve `cancelled`, then `run.finished` is
-   `interrupted` when the run reached the engine (`run.accepted`, an item or an engine request for it
-   (not a resend request), or an accepted turn delivery) and `unknown` otherwise. An unknown run opens request `resend:<runId>`
-   (kind resend) holding its undelivered inputs; it is never re-sent automatically.
+   `interrupted` when the run reached the engine (`run.accepted`, an item or an engine request for
+   it, not a resend request, or an accepted turn delivery) and `unknown` otherwise. An unknown run
+   opens request `resend:<runId>` (kind resend) holding its undelivered inputs; it is never re-sent
+   automatically.
 5. `StartupReport`: threads, index outcome, logs opened, refolded, settled, repaired, abandoned creates,
    removed deletes, corrupt and unsupported threads, per-phase timings.
 
@@ -175,9 +176,13 @@ queued entry. input.delivered accepted -> leaves the queue (a turn delivery for 
 reaching the engine; steer deliveries do not); declined -> stays queued and leaves the run's inputs;
 unknown -> held under `resend:<runId>`. run.finished: run inputs still queued are delivered if the run
 reached the engine, held if the outcome is unknown or a `resend:<runId>` request is already open,
-else stay queued. The host opens that request (kind resend, its own summary, only for the active run
-under id `resend:<runId>`) right before `run.finished {failed}` when the engine could not start the
-run, so its inputs wait for resend or drop instead of staying queued forever. request.resolved for a resend
+else stay queued. Host contract for a run the engine could not start (start failure or a declined
+start): append `request.opened {kind: resend, requestId: resend:<runId>, runId, summary}` and then
+`run.finished {failed}`, with no per-input declined deliveries, so its inputs wait for resend or drop
+instead of staying queued forever. The store refuses a resend request for the active run when it has
+no inputs left to hold, and a turn-declined delivery once that request is open. A resend request
+must use id `resend:<runId>` and name the active run, or repeat one that is already open (the host
+repeats the store's own request after `run.finished {unknown}`). request.resolved for a resend
 request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them.
 child.started / child.reported track running children by id. Status: open request -> needs_you;
 active run -> running; queued inputs -> queued; last run failed -> failed; else idle.

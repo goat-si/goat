@@ -5,7 +5,8 @@
 
 use crate::contract::*;
 
-/// Request id of the resend request for an unknown run.
+/// Request id of a run's resend request: an unknown run, an unknown or pending steer, or a run
+/// the engine could not start.
 pub fn resend_request_id(run: &RunId) -> RequestId {
     RequestId::new(format!("resend:{}", run.as_str()))
 }
