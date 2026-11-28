@@ -16,6 +16,8 @@ import * as Context from "effect/Context";
 
 import * as EventLoopMonitor from "./EventLoopMonitor.ts";
 import * as SlowSpanRing from "./slowSpanRing.ts";
+import * as StartupTimingRecord from "./StartupTimingRecord.ts";
+import * as Layer from "effect/Layer";
 
 const ms = (value: number) => value * 1e6;
 
@@ -53,6 +55,25 @@ describe("EventLoopMonitor", () => {
 
 const stallLog = { filePath: "/unused/stalls.ndjson", maxBytes: 262144 };
 const runtimeStall = { ...stalled, delayMaxNs: ms(7_000), activeMs: 7_000 };
+
+it.effect("profiles a runtime stall observed in the first sampling window after readiness", () =>
+  Effect.gen(function* () {
+    const profiles = yield* Queue.unbounded<number>();
+    const monitor = EventLoopMonitor.layerWith(
+      Effect.succeed(Effect.succeed(runtimeStall)),
+      stallLog,
+      () => Effect.void,
+      (at) => Queue.offer(profiles, at).pipe(Effect.asVoid),
+    ).pipe(Layer.provideMerge(StartupTimingRecord.layerWith(() => Effect.void, 0)));
+    yield* Effect.gen(function* () {
+      yield* EventLoopMonitor.EventLoopMonitor;
+      const timing = yield* StartupTimingRecord.StartupTimingRecord;
+      yield* timing.ready;
+      yield* TestClock.adjust("30 seconds");
+      assert.equal(yield* Queue.size(profiles), 1);
+    }).pipe(Effect.provide(monitor));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect("stall records contain only the slowest recent completed spans without attributes", () =>
   Effect.gen(function* () {

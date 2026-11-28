@@ -14,6 +14,7 @@ interface Timing {
   readonly listen: Effect.Effect<void>;
   readonly commandReady: Effect.Effect<void>;
   readonly ready: Effect.Effect<void>;
+  readonly isReady: Effect.Effect<boolean>;
   readonly activationStart: Effect.Effect<void>;
   readonly firstRpc: Effect.Effect<void>;
   readonly firstMcp: Effect.Effect<void>;
@@ -25,6 +26,7 @@ const noop: Timing = {
   listen: Effect.void,
   commandReady: Effect.void,
   ready: Effect.void,
+  isReady: Effect.succeed(false),
   activationStart: Effect.void,
   firstRpc: Effect.void,
   firstMcp: Effect.void,
@@ -92,6 +94,7 @@ export const layerWith = (write: (line: string) => Effect.Effect<void>, startMs:
           Effect.andThen(Deferred.succeed(readySignal, undefined)),
           Effect.asVoid,
         ),
+        isReady: Effect.sync(() => record.readyMs !== null),
         activationStart: mark("activationStartMs"),
         firstRpc: mark("firstRpcMs"),
         firstMcp: mark("firstMcpMs"),

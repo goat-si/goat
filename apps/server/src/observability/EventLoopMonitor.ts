@@ -223,7 +223,8 @@ export const layerWith = (
           Effect.forever,
           Effect.forkScoped,
         );
-      const tick = Effect.fn("EventLoopMonitor.sample")(function* (startup: boolean) {
+      const tick = Effect.fn("EventLoopMonitor.sample")(function* (firstSample: boolean) {
+        const startup = firstSample && !(yield* startupTiming.isReady);
         const readings = yield* sample;
         yield* recordGauges(readings);
         const observedStall = stallMs(readings);
