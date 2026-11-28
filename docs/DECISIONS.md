@@ -110,7 +110,7 @@ Newest at the bottom.
   `scripts/install-goat-server.sh`) and run it as a service (launchd, systemd user unit, Windows Task Scheduler
   as Pen does). On a desktop, keeping the server after the app quits is a setting (proposed default: app-owned,
   ask before quitting while this machine has running work). Part 1 behaviour stays valid for the app-owned mode;
-  the target changes (lanes E, G, Part 3): a live answering host is attached, not killed; the token is per server
+  the target changes (lanes E, G, Part 4 = device mesh and remote): a live answering host is attached, not killed; the token is per server
   start, read from `host.json`; quit never stops a server the app did not start. Design (private PRD):
   https://goat2.lidgeai.com/prd/lifecycle
 - **The device mesh keeps working when any one machine or relay is down; the goal is agentic Kubernetes** (owner,
