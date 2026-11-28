@@ -21,11 +21,17 @@ use crate::store::StoreResult;
 pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> StoreResult<()> {
     let store = host.inner.store.clone();
     let restarted: HashSet<&ThreadId> = settled.iter().collect();
+    // Threads are picked from their cards first: a fold can read the thread's whole log, and
+    // start time must not grow with idle threads (PRD Part 1, demo criterion 1). Only parents
+    // can hold lost child results or children to report; only queued or needs-you threads (and
+    // the ones the store just settled) need their actor woken (card status precedence:
+    // structure/20_data.md, thread-store fold::refresh_status).
+    let cards = store.cards();
     // Every start re-checks every parent whose last run ended without completing (settled now or
     // by an earlier start whose recovery a crash cut short), until each lost result has a
     // durable wake input. Results that already have one are skipped.
     let mut recheck: Vec<ThreadId> = settled.to_vec();
-    for card in store.cards() {
+    for card in cards.iter().filter(|c| c.children.total > 0) {
         if let Some(fold) = store.fold(&card.id)
             && fold.active_run_id.is_none()
             && matches!(
@@ -40,7 +46,7 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
     for parent in &recheck {
         rewake_lost_wait_results(host, parent).await;
     }
-    for parent in store.cards() {
+    for parent in cards.iter().filter(|c| c.children.running > 0) {
         let Some(fold) = store.fold(&parent.id) else {
             continue;
         };
@@ -85,7 +91,15 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
             );
         }
     }
-    for card in store.cards() {
+    for card in cards.iter().filter(|c| {
+        restarted.contains(&c.id)
+            || matches!(
+                c.status,
+                goat2_contracts::ThreadStatus::Queued
+                    | goat2_contracts::ThreadStatus::NeedsYou
+                    | goat2_contracts::ThreadStatus::Running
+            )
+    }) {
         // Queued inputs need their actor; so does a session sign-in or a runless engine request
         // left open by the previous process (an idle thread too): its actor closes it when it
         // starts. Held inputs too: an engine continuation cut off by the restart must be
