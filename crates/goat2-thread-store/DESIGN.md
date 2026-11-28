@@ -147,8 +147,8 @@ map is never held while a thread lock is taken.
    a finished delete sync `threads/` before they clear trash or drop the row, because the row may
    cover an earlier delete whose rename was never synced; a failed sync fails `open` and keeps both.
 4. Settle every active run: its open requests resolve `cancelled`, then `run.finished` is
-   `interrupted` when the run reached the engine (`run.accepted`, an item or request for it, or an
-   accepted turn delivery) and `unknown` otherwise. An unknown run opens request `resend:<runId>`
+   `interrupted` when the run reached the engine (`run.accepted`, an item or an engine request for it
+   (not a resend request), or an accepted turn delivery) and `unknown` otherwise. An unknown run opens request `resend:<runId>`
    (kind resend) holding its undelivered inputs; it is never re-sent automatically.
 5. `StartupReport`: threads, index outcome, logs opened, refolded, settled, repaired, abandoned creates,
    removed deletes, corrupt and unsupported threads, per-phase timings.
@@ -174,7 +174,10 @@ input.accepted -> queue. input.changed: cancelled -> leaves the queue; text / mo
 queued entry. input.delivered accepted -> leaves the queue (a turn delivery for the active run counts as
 reaching the engine; steer deliveries do not); declined -> stays queued and leaves the run's inputs;
 unknown -> held under `resend:<runId>`. run.finished: run inputs still queued are delivered if the run
-reached the engine, held if the outcome is unknown, else stay queued. request.resolved for a resend
+reached the engine, held if the outcome is unknown or a `resend:<runId>` request is already open,
+else stay queued. The host opens that request (kind resend, its own summary, only for the active run
+under id `resend:<runId>`) right before `run.finished {failed}` when the engine could not start the
+run, so its inputs wait for resend or drop instead of staying queued forever. request.resolved for a resend
 request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them.
 child.started / child.reported track running children by id. Status: open request -> needs_you;
 active run -> running; queued inputs -> queued; last run failed -> failed; else idle.

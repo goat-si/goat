@@ -1621,6 +1621,31 @@ impl Store {
             }
             LogEvent::RequestOpened(e) => {
                 e.summary = clamp_chars(&e.summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
+                // A resend request holds a run's inputs: under its run's id, and opened while that run
+                // is active (the store's own unknown-run request may also be repeated afterwards, as
+                // the host does right after run.finished {unknown}: a no-op).
+                if e.kind == RequestKind::Resend {
+                    let Some(run) = e.run_id.as_ref() else {
+                        return invalid(format!(
+                            "resend request {} must name its run",
+                            e.request_id
+                        ));
+                    };
+                    if e.request_id != fold::resend_request_id(run) {
+                        return invalid(format!(
+                            "resend request for run {run} must use id resend:{run}"
+                        ));
+                    }
+                    let already_open = fold
+                        .open_requests
+                        .iter()
+                        .any(|r| r.request_id == e.request_id);
+                    if fold.active_run_id.as_ref() != Some(run) && !already_open {
+                        return invalid(format!(
+                            "resend request for run {run}, which is not the active run"
+                        ));
+                    }
+                }
             }
             LogEvent::ChildStarted(e) => {
                 if fold.running_child_ids.contains(&e.child_thread_id) {
