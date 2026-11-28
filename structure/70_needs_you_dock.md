@@ -11,12 +11,15 @@ behaviour every lane builds against. Paper: the dock board `2TLS-3` and the bot 
 |---|---|---|---|
 | Approval: command, file read, file change, app access, permission | `request.opened` kind approval | `ComposerPendingApprovalPanel.tsx` + `ComposerPendingApprovalActions.tsx` | `warning`, spacious |
 | Question: one or more questions with options | `request.opened` kind user_input (also agent `goat_ask`, bot decisions) | `ComposerPendingUserInputPanel.tsx` (+ `pendingUserInput.ts`, `composerPlaceholder.ts`) | `info` |
-| Secret / sign-in needed | `AuthRequired`, secret request | `SecretRequestCard.tsx` | `info` |
+| Secure input: login, one-time code, secret, payment card (browser / computer use included) | `AuthRequired`, secret request, browser-use secure input (PRD `/secrets`) | `SecretRequestCard.tsx` | `info` |
 | Child thread approvals | child's open request surfaced in the parent | `ChildThreadApprovals.tsx`, `ApprovalDockBanners.tsx` | `warning` |
 | Proposed plan | plan item awaiting "implement" | composer plan follow-up (`composerPlaceholder.ts`) | `info` |
 
 Bot decisions (P2-E decision MCP) are **questions**: the choices are options, the recommended one is marked in its
 description. No separate decision card.
+
+The secure-input card shows which site and which bot asks; the value never reaches the model, the log or a
+screenshot (PRD `/secrets`).
 
 ## Layout
 

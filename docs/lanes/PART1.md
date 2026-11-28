@@ -108,6 +108,9 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   lock (GitHub accepts only a fast-forward of `goat2`). Never `--force`/`--force-with-lease` on `goat2`.
   Heavy commands (cargo test --workspace, pnpm build, Playwright) run on the lane's own machine only.
 - **The PRD is private** (owner rule 2026-11-29): https://goat2.lidgeai.com (Cloudflare Access, jun@lidgeai.com); the `goat2-design` repo is private and GitHub Pages is off. This `goat2` repo is public: never put third-party/proprietary source analysis here, link to the PRD instead. UI prototype deploys go to the private site (`goat2-design` `app/`, then `wrangler pages deploy`), never to a public host.
+- **History restarted 2026-11-29**: public `goat2` began again as one clean commit (`3971402`); the old history and
+  every old `goat2*` branch are in the private `goat-si/goat2-archive`. Never push a branch containing old-history
+  commits to `goat-si/goat` (move work with `~/Developer/goat2-reset/rebase-lane.sh e7a5c79ecf5d6c14f4e7b19b3ad09bfe8dface31`).
 - The lock is a directory with an `owner` file. **Never `rmdir`/`rm` a lock you did not create** (a failed `mkdir`
   means someone else holds it). Builds never run in `~/Developer/goat2`; lane G builds in its own detached worktree.
 - Never leave an unpushed merge in `~/Developer/goat2` when you release the lock (a later lane would push it
