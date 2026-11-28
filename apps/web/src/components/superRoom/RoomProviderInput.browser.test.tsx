@@ -33,3 +33,19 @@ it("selects a specific account by name in the message and continues typing its i
   await userEvent.keyboard("review only");
   await expect.element(input).toHaveValue("Please @Work account review only");
 });
+
+it("inserts an account before an existing instruction without erasing its first word", async () => {
+  await using screen = await render(<Composer />);
+  const input = screen.getByRole("textbox", { name: "Room message" });
+  await userEvent.type(input, "review only");
+  await userEvent.keyboard("{Home}@wor{Enter}");
+  await expect.element(input).toHaveValue("@Work account review only");
+});
+
+it("replaces the whole previous multiword mention from inside its name", async () => {
+  await using screen = await render(<Composer />);
+  const input = screen.getByRole("textbox", { name: "Room message" });
+  await userEvent.type(input, "@Work account review");
+  await userEvent.keyboard("{Home}{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}{Enter}");
+  await expect.element(input).toHaveValue("@Work account review");
+});

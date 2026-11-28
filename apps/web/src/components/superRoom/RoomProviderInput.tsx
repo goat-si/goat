@@ -33,8 +33,21 @@ export function RoomProviderInput({
   const highlighted = candidates[active];
   function insert(provider: RoomProvider) {
     if (token === undefined) return;
-    const suffix = value.slice(caret).replace(/^[a-zA-Z0-9_-]* */u, "");
-    const prefix = value.slice(0, caret - token.length - 1) + "@" + address(provider.handle) + " ";
+    const start = caret - token.length;
+    const existing = value.slice(start);
+    // Replace the rest of a known mention when editing inside it. Ordinary text
+    // after the caret belongs to the instruction, even if it starts with a word.
+    const previous = providers
+      .flatMap((p) => [address(p.handle), p.handle])
+      .filter(
+        (name) =>
+          name.length >= token.length &&
+          existing.toLowerCase().startsWith(name.toLowerCase()) &&
+          !/^[a-zA-Z0-9_-]/u.test(existing.slice(name.length)),
+      )
+      .sort((a, b) => b.length - a.length)[0];
+    const suffix = value.slice(previous ? start + previous.length : caret).replace(/^ /u, "");
+    const prefix = value.slice(0, start) + address(provider.handle) + " ";
     const next = prefix + suffix;
     if (next.length > ROOM_MESSAGE_LIMIT) return;
     flushSync(() => {

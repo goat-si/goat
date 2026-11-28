@@ -131,8 +131,8 @@ export const makeRoomStore = Effect.gen(function* () {
         `;
       return;
     }
-    if (!room.enabled) return yield* refused("Resume Super mode first.");
     if (input.kind === "retry") {
+      if (!room.enabled) return yield* refused("Resume Super mode first.");
       const updated = yield* sql`
           UPDATE super_room_deliveries
           SET state='queued', run=NULL, detail=NULL, attempt=attempt+CASE WHEN run IS NULL THEN 0 ELSE 1 END
@@ -157,6 +157,7 @@ export const makeRoomStore = Effect.gen(function* () {
       if (existing.body !== input.text) return yield* refused("This message ID was already used.");
       return;
     }
+    if (!room.enabled) return yield* refused("Resume Super mode first.");
     const [message] = yield* sql<{
       seq: number;
     }>`INSERT INTO super_room_messages(project,request,body,posted_at) VALUES(${p},${request},${input.text},strftime('%Y-%m-%dT%H:%M:%fZ','now')) RETURNING seq`;

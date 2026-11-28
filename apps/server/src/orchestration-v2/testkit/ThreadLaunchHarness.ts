@@ -37,6 +37,7 @@ import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "../ThreadLaunchService.ts";
 import * as ThreadManagement from "../ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "../ThreadTitleRegenerationService.ts";
+import { refuseFullShellSnapshot } from "./boundedShellSnapshot.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import type * as ProviderAdapter from "@goat/provider-core/server/ProviderAdapter";
 
@@ -86,6 +87,10 @@ export const claudeAdapter = {
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
 interface HarnessOptions {
+  readonly dispatch?: (
+    command: Parameters<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>[0],
+    dispatch: ThreadManagement.ThreadManagementService["Service"]["dispatch"],
+  ) => ReturnType<ThreadManagement.ThreadManagementService["Service"]["dispatch"]>;
   /** The database every layer shares; an in-memory one unless given. */
   readonly databaseLayer?: typeof SqlitePersistence.layerMemory;
   readonly adapter?: ProviderAdapter.ProviderAdapterV2["Service"];
@@ -258,30 +263,28 @@ export function makeHarness(options: HarnessOptions = {}) {
         layerDatabase,
         layerRegistry,
         layerExternalServices,
-        prepared === undefined && options.launchEvents === undefined
-          ? layerThreadManagement
-          : Layer.effect(
-              ThreadManagement.ThreadManagementService,
-              Effect.gen(function* () {
-                const service = yield* ThreadManagement.ThreadManagementService;
-                return ThreadManagement.ThreadManagementService.of({
-                  ...service,
-                  streamStoredEventsFrom:
-                    options.launchEvents?.(service.streamStoredEventsFrom) ??
-                    service.streamStoredEventsFrom,
-                  dispatch: (command) =>
-                    service
-                      .dispatch(command)
-                      .pipe(
-                        Effect.tap(() =>
-                          prepared !== undefined && command.type === "prepared-run.release"
-                            ? Deferred.succeed(prepared, undefined)
-                            : Effect.void,
-                        ),
-                      ),
-                });
-              }),
-            ).pipe(Layer.provide(layerThreadManagement)),
+        Layer.effect(
+          ThreadManagement.ThreadManagementService,
+          Effect.gen(function* () {
+            const service = yield* ThreadManagement.ThreadManagementService;
+            // Launches look up only the threads sharing a worktree.
+            return ThreadManagement.ThreadManagementService.of({
+              ...service,
+              getShellSnapshot: refuseFullShellSnapshot(service.getShellSnapshot),
+              streamStoredEventsFrom:
+                options.launchEvents?.(service.streamStoredEventsFrom) ??
+                service.streamStoredEventsFrom,
+              dispatch: (command) =>
+                (options.dispatch?.(command, service.dispatch) ?? service.dispatch(command)).pipe(
+                  Effect.tap(() =>
+                    prepared !== undefined && command.type === "prepared-run.release"
+                      ? Deferred.succeed(prepared, undefined)
+                      : Effect.void,
+                  ),
+                ),
+            });
+          }),
+        ).pipe(Layer.provide(layerThreadManagement)),
         layerReceipts,
         IdAllocator.layer,
         options.getLaunchSettings === undefined

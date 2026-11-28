@@ -1,3 +1,5 @@
+import { OrchestrationV2TaskRole } from "./orchestrationV2TaskRole.ts";
+export { OrchestrationV2TaskRole } from "./orchestrationV2TaskRole.ts";
 import {
   OrchestrationV2ThreadCreateInitialMessage,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -5,8 +7,6 @@ import {
 export { OrchestrationV2ThreadLaunchWorkspaceStrategy } from "./orchestrationV2Launch.ts";
 import { PreparedRunPinBase, WorktreePreparationBasePin } from "./worktreePreparation.ts";
 import { ThreadResultAttachments } from "./threadResultAttachments.ts";
-import { OrchestrationV2TaskRole } from "./orchestrationV2TaskRole.ts";
-export { OrchestrationV2TaskRole } from "./orchestrationV2TaskRole.ts";
 export type { WorktreePreparationBasePin } from "./worktreePreparation.ts";
 export * from "./orchestrationV2WorkflowFileErrors.ts";
 export { isOrchestrationV2WorkActive } from "./orchestrationV2WorkActive.ts";
@@ -1488,6 +1488,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("assistant_message"),
     phase: ForwardCompatibleOptional(AssistantMessagePhase),
+    /** The provider sent this mid-turn, apart from the turn's answer. */
+    delivery: Schema.optional(Schema.Literal("async")),
     messageId: MessageId,
     channel: ForwardCompatibleOptional(ChannelMessageMeta),
     text: Schema.String,
@@ -2394,6 +2396,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("assistant_message"),
     phase: ForwardCompatibleOptional(AssistantMessagePhase),
+    delivery: Schema.optional(Schema.Literal("async")),
     messageId: MessageId,
     channel: ForwardCompatibleOptional(ChannelMessageMeta),
     text: Schema.String,
@@ -2889,6 +2892,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     projectId: ProjectId,
     title: TrimmedNonEmptyString,
+    titleRenamed: Schema.optional(Schema.Boolean),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
@@ -3851,6 +3855,7 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     ),
     nextCursor: Schema.NullOr(TrimmedNonEmptyString),
     hasMoreHistory: Schema.Boolean,
+    subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
     idTable: IdTableMarker,
   }),
   () => null,

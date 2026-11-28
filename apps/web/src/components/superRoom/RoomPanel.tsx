@@ -64,7 +64,9 @@ export default function RoomPanel({ environmentId, projectId }: Target) {
   const change = useAtomCommand(changeRoom, { reportFailure: false });
   const canWrite = useAtomValue(changeRoom.permissionAtom(environmentId));
   const [data, setData] = useState<SuperRoomView>();
-  const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
+  const [changeError, setChangeError] = useState("");
+  const error = changeError || readError;
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [text, setText] = useState("");
@@ -81,9 +83,10 @@ export default function RoomPanel({ environmentId, projectId }: Target) {
     if (id !== generation.current) return;
     if (result._tag === "Success") {
       setData(result.value);
+      setReadError("");
       return;
     }
-    setError(String(squashAtomCommandFailure(result)));
+    setReadError(String(squashAtomCommandFailure(result)));
   });
   // oxlint-disable-next-line goat/react-effect-budget -- follow the room only while its dialog is mounted.
   useEffect(() => {
@@ -104,7 +107,7 @@ export default function RoomPanel({ environmentId, projectId }: Target) {
     if (lock.current || !canWrite) return false;
     lock.current = true;
     setBusy(true);
-    setError("");
+    setChangeError("");
     let sent = false;
     try {
       const result = await change({ environmentId, input: { projectId, change: c } });
@@ -112,10 +115,10 @@ export default function RoomPanel({ environmentId, projectId }: Target) {
         await refresh(before);
         sent = true;
       } else {
-        setError(String(squashAtomCommandFailure(result)));
+        setChangeError(String(squashAtomCommandFailure(result)));
       }
     } catch (error) {
-      setError(String(error));
+      setChangeError(String(error));
     }
     lock.current = false;
     setBusy(false);

@@ -243,6 +243,7 @@ it.effect(
           getThreadShell: () => Effect.die("unused getThreadShell"),
           getThreadNewestRun: () => Effect.die("unused getThreadNewestRun"),
           findGuestShareThreadId: () => Effect.die("unused findGuestShareThreadId"),
+          findThread: () => Ref.get(projection).pipe(Effect.map((state) => state.thread)),
           getThread: () => Ref.get(projection).pipe(Effect.map((state) => state.thread)),
           getSettlementCandidates: () => Effect.die("unused getSettlementCandidates"),
           getThreadsWithPullRequests: () => Effect.die("unused getThreadsWithPullRequests"),
@@ -268,6 +269,8 @@ it.effect(
           getTurnItem: () => Effect.die("unused turn item read"),
           getReviewLedgerEntries: () => Effect.die("unused review ledger query"),
           getThreadRecords: () => Effect.die("unused record read"),
+          getRunProviderRecords: () => Effect.die("unused provider read"),
+          getRunCardRecords: () => Effect.die("unused card read"),
           getRuntimeRequest: () => Effect.die("unused getRuntimeRequest"),
           getRunningTurnContext: () => Effect.die("unused getRunningTurnContext"),
           getThreadProviderContext: () => Effect.die("unused getThreadProviderContext"),
@@ -459,7 +462,13 @@ it.effect(
               set: () => Effect.void,
               forThread: () =>
                 Effect.succeed([
-                  { itemId: "item-1", server: "srv", tool: "tool", text: "app note" },
+                  {
+                    itemId: "item-1",
+                    server: "srv",
+                    tool: "tool",
+                    text: "app note",
+                    updatedAt: "2026-11-23T14:02:17.000Z",
+                  },
                 ]),
             }),
           ),
@@ -521,7 +530,9 @@ it.effect(
       assert.isTrue(steered.every((text) => text.endsWith(message.text)));
       assert.deepEqual(
         contexts,
-        Array.from({ length: 3 }, () => [{ key: "mcp_app_item-1", text: "app note" }]),
+        Array.from({ length: 3 }, () => [
+          { key: "mcp_app_item-1", text: "app note", updatedAt: "2026-11-23T14:02:17.000Z" },
+        ]),
       );
     }),
 );

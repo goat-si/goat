@@ -1,3 +1,9 @@
+import {
+  isComposerEmpty,
+  useComposerHasAttachments,
+  useComposerHasSshAttachments,
+  useComposerNonPromptContent,
+} from "./chat/composerEmpty";
 import { threadHasStarted } from "../lib/chatThreadActions";
 import { useComposerDraftModelState } from "../composerModelState";
 import { isThreadEnvironmentLocked } from "./chat/threadEnvironmentLock";
@@ -12,11 +18,6 @@ import {
   announcedRun,
   isDetailBehindShell,
 } from "@goat/client-runtime/state/thread-activity-announcement";
-import {
-  EMPTY_PENDING_FILE_SURFACE_IDS,
-  deriveAvailableRevertTurnCounts,
-  presentThreadShellFromProjection,
-} from "./ChatView.logic";
 import { usePullRequestDraftThread } from "./chat/usePullRequestDraftThread";
 import { useComposerSelection } from "./chat/useComposerSelection";
 import { useComposerFocus } from "./chat/useComposerFocus";
@@ -41,16 +42,7 @@ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
-import { resolveDraftHeroState, usageLimitPausedRunId } from "./ChatView.logic";
 import { useQueuedRunEdit } from "./chat/useQueuedRunEdit";
-import {
-  isPaintOnlyThreadTimeline,
-  peekHeldThreadTimeline,
-  peekRememberedThreadTimeline,
-  resolveThreadSwitchTimeline,
-  recallCheckoutIsRepo,
-  rememberCheckoutIsRepo,
-} from "./ChatView.logic";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
@@ -222,9 +214,9 @@ import {
   useSidebarPendingFileDropStore,
 } from "../sidebarPendingFileDropStore";
 import {
-  composerDraftHasUserContent,
   type ComposerFileAttachment,
   type ComposerImageAttachment,
+  type DraftSshDestination,
   type DraftThreadEnvMode,
   useComposerDraftStore,
   DraftId,
@@ -257,6 +249,8 @@ import {
   useThreadStatus,
   useThreadHistory,
   useQuietThreadShell,
+  useProjects,
+  useThreadShell,
   useThreadCheckpointSummaries,
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
@@ -300,6 +294,7 @@ import { SideChatSurface } from "./sideChat/SideChatSurface";
 import { canOpenSideChat } from "./sideChat/sideChat.logic";
 import { NoActiveThreadState } from "./NoActiveThreadState";
 import {
+  offersWorkspaceModes,
   resolveEffectiveEnvMode,
   resolveLocalCheckoutBranchMismatch,
   shouldShowComposerContextStrip,
@@ -309,18 +304,12 @@ import { environmentCatalog } from "../connection/catalog";
 import { isPdfFindShortcut } from "./files/pdf/pdfShortcuts";
 import { useMachinesWithoutProject } from "../hooks/useMachinesWithoutProject";
 import { resolveMachineArrivals } from "../lib/runOnArrival";
-import { useThreadShell } from "../state/entities";
 import {
   getProviderStatusDismissalKey,
   shouldShowProviderStatusBanner,
   useProviderStatusBannerDismissed,
 } from "./chat/ProviderStatusBanner";
-import {
-  getThreadErrorBannerKey,
-  resolveThreadErrorBanner,
-  isThreadErrorBannerDismissedForSession,
-  shouldShowThreadErrorBanner,
-} from "./chat/ThreadErrorBanner";
+import { resolveThreadErrorBanner } from "./chat/ThreadErrorBanner";
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
@@ -362,6 +351,20 @@ import {
   noopHeldRevert,
   noopHeldAttachment,
   ignoreComposerFocus,
+  EMPTY_PENDING_FILE_SURFACE_IDS,
+  deriveAvailableRevertTurnCounts,
+  isPaintOnlyThreadTimeline,
+  peekHeldThreadTimeline,
+  peekRememberedThreadTimeline,
+  presentThreadShellFromProjection,
+  recallCheckoutIsRepo,
+  rememberCheckoutIsRepo,
+  resolveDraftHeroState,
+  resolveThreadSwitchTimeline,
+  usageLimitPausedRunId,
+  isCompactCommandMessage,
+  type LocalThreadErrorEntry,
+  makeThreadErrorSetter,
   hasCompactableConversation,
 } from "./ChatView.logic";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
@@ -386,27 +389,22 @@ import {
 import { useDraftHeroLayoutTransition } from "./chat/useDraftHeroLayoutTransition";
 import { useLocalDispatchState } from "./chat/useLocalDispatchState";
 import { draftFanoutSelectionsAtom, draftSendState } from "./chat/chatViewSend";
-import {
-  isCompactCommandMessage,
-  type LocalThreadErrorEntry,
-  makeThreadErrorSetter,
-} from "./ChatView.logic";
-import { useProjects } from "../state/entities";
-import { GLOBAL_AGENT_TITLE } from "../globalAgentRoute";
+import { GLOBAL_AGENT_TITLE, isGlobalAgentThread } from "../globalAgentRoute";
 import { SshThreadHandoffDialog } from "./chat/SshThreadHandoffDialog";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { findSavedSshWorktreeOption } from "../lib/sshWorktree";
-import { isGlobalAgentThread } from "../globalAgentRoute";
-import { savedSshWorktreeOptions, sshThreadHandoffBlockReason } from "../lib/sshWorktree";
-import { sshWorktreeSelectionBlockReason, sshWorktreeSendBlockReason } from "../lib/sshWorktree";
+import {
+  findSavedSshWorktreeOption,
+  savedSshWorktreeOptions,
+  sshThreadHandoffBlockReason,
+  sshWorktreeSelectionBlockReason,
+  sshWorktreeSendBlockReason,
+} from "../lib/sshWorktree";
 import { subscribeSshThreadHandoff } from "./chat/sshThreadHandoffActionBus";
 import { useBrowserHistoryProject } from "../hooks/useBrowserHistoryProject";
 import { useGlobalAgentStore } from "../globalAgentStore";
-import type { DraftSshDestination } from "../composerDraftStore";
-
+import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
 const sshWorkspaceLaunchCommand = vcsEnvironment.sshWorkspaceLaunch;
 const EMPTY_CHAT_DATA: never[] = [];
-import type { CodexArtifactTemplate } from "@goat/shared/codexArtifactTemplates";
 
 export default function ChatView(props: ChatViewProps) {
   const {
@@ -506,6 +504,7 @@ export default function ChatView(props: ChatViewProps) {
   const queuedRunEdit = useQueuedRunEdit({
     environmentId,
     routeThreadRef,
+    currentRouteThreadKeyRef,
     threadDetailRef: routeThreadDetailRef,
     threadDraftTarget: baseComposerDraftTarget,
     activeThreadId: serverThread !== null || draftThread !== null ? threadId : null,
@@ -568,20 +567,8 @@ export default function ChatView(props: ChatViewProps) {
   const composerInteractionMode = useComposerDraftStore(
     (store) => store.getComposerDraft(composerDraftTarget)?.interactionMode ?? null,
   );
-  const composerHasAttachments = useComposerDraftStore((store) => {
-    const draft = store.getComposerDraft(composerDraftTarget);
-    return (draft?.images.length ?? 0) > 0 || (draft?.files.length ?? 0) > 0;
-  });
-  const composerHasSshAttachments = useComposerDraftStore((store) => {
-    const draft = store.getComposerDraft(composerDraftTarget);
-    return (
-      draft != null &&
-      (draft.images.length > 0 ||
-        draft.files.length > 0 ||
-        draft.nonPersistedImageIds.length > 0 ||
-        draft.persistedAttachments.length > 0)
-    );
-  });
+  const composerHasAttachments = useComposerHasAttachments(composerDraftTarget);
+  const composerHasSshAttachments = useComposerHasSshAttachments(composerDraftTarget);
   const referencedThreadContexts = useComposerDraftStore(
     useShallow((store) => {
       const draft = store.getComposerDraft(composerDraftTarget);
@@ -591,10 +578,7 @@ export default function ChatView(props: ChatViewProps) {
       return draft.threadContexts.filter((record) => referenced.has(record.contextId));
     }),
   );
-  const composerHasNonPromptContent = useComposerDraftStore((store) => {
-    const draft = store.getComposerDraft(composerDraftTarget);
-    return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
-  });
+  const composerHasNonPromptContent = useComposerNonPromptContent(composerDraftTarget);
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const composerImagesRef = useRef<ComposerImageAttachment[]>([]);
@@ -868,20 +852,18 @@ export default function ChatView(props: ChatViewProps) {
           threadId: parentSubagentThreadRef.threadId,
           title: parentSubagentThread?.title ?? "Parent thread",
         };
-  const { threadError, sessionDismissal } = resolveThreadErrorBanner(
+  const {
+    key: threadErrorBannerKey,
+    error: threadError,
+    visible: visibleThreadError,
+  } = resolveThreadErrorBanner({
+    threadKey: routeThreadKey,
     isServerThread,
     localServerError,
     localDraftError,
-    serverRuntime?.lastError ?? null,
-  );
-  const threadErrorBannerKey = getThreadErrorBannerKey(routeThreadKey, sessionDismissal);
-  const visibleThreadError = shouldShowThreadErrorBanner(
-    routeThreadKey,
-    threadError,
-    isThreadErrorBannerDismissedForSession(threadErrorBannerKey),
-  )
-    ? threadError
-    : null;
+    runtimeError: serverRuntime?.lastError ?? null,
+    runtimeSource: serverRuntime?.lastErrorSource ?? null,
+  });
   const [, setThreadErrorBannerDismissTick] = useState(0);
   const threadErrorIsServerRuntimeError =
     localServerError === null && visibleThreadError === serverRuntime?.lastError;
@@ -2298,6 +2280,11 @@ export default function ChatView(props: ChatViewProps) {
       ? (pendingServerThreadStartFromOriginByThreadId[activeThread?.id ?? ""] ??
         activeProjectSettings.settings.newWorktreesStartFromOrigin)
       : false;
+  const workspaceModesOffered = offersWorkspaceModes({
+    isScratchProject: activeProjectIsScratch,
+    isGitRepo,
+    tracksGitRepositories: false,
+  });
   const sendEnvMode = resolveSendEnvMode({
     requestedEnvMode: envMode,
     isGitRepo,
@@ -2584,7 +2571,6 @@ export default function ChatView(props: ChatViewProps) {
     !activeProject ||
     !isServerThread ||
     !manualCompactionProviderAvailable ||
-    isWorking ||
     isRevertingCheckpoint ||
     threadDetailLoading ||
     isPreparingWorktree ||
@@ -2593,7 +2579,8 @@ export default function ChatView(props: ChatViewProps) {
     pendingApprovals.length > 0 ||
     pendingUserInputs.length > 0 ||
     showPlanFollowUpPrompt;
-  const compactDisabled = compactThreadUnavailable;
+  // A typed /compact queues behind a running turn, so only the immediate compaction waits for idle.
+  const compactDisabled = compactThreadUnavailable || isWorking;
   const compactDisabledReason = compactDisabled
     ? !canOperateThread
       ? "This connection cannot change threads."
@@ -2761,6 +2748,12 @@ export default function ChatView(props: ChatViewProps) {
     composerFocus: document.activeElement?.getAttribute("data-testid") === "composer-editor",
     draftThreadRoute: routeKind === "draft",
     turnRunning: phase === "running",
+    composerEmpty: isComposerEmpty(
+      queuedRunEdit.isEditing,
+      pendingUserInputs.length,
+      composerHasNonPromptContent,
+      promptRef.current,
+    ),
     composerRequiresModifier: composerRequiresModifier(settings.sendShortcut, promptRef.current),
     isWeb: !isElectron,
     isDesktop: isElectron,
@@ -3638,7 +3631,7 @@ export default function ChatView(props: ChatViewProps) {
               data-chat-composer-overlay="true"
               className={
                 isDraftHeroState
-                  ? "pointer-events-none absolute inset-0 z-20 flex items-center"
+                  ? "pointer-events-none absolute inset-0 z-20 flex flex-col before:basis-[max(0px,calc(50%-5rem))] *:shrink-0 [@media(max-height:34rem)]:before:basis-[max(0px,calc(100%-12rem))]"
                   : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
               }
             >
@@ -3943,7 +3936,7 @@ export default function ChatView(props: ChatViewProps) {
                                 projectId={activeThread.projectId}
                                 worktreePath={activeThread.worktreePath}
                                 isServerThread={isServerThread}
-                                showGitControls={isGitRepo}
+                                showGitControls={workspaceModesOffered}
                                 {...(routeKind === "draft" && draftId ? { draftId } : {})}
                                 sshDestination={sshDestination}
                                 sshOptions={sshOptions}
@@ -4050,6 +4043,9 @@ export default function ChatView(props: ChatViewProps) {
                 gitCwd={isGlobalAgentActive ? null : gitCwd}
                 workspaceMutationId={workspaceMutationId}
                 isGitRepo={isGitRepo && !isGlobalAgentActive && !isCloudThread}
+                offersWorkspaceModes={
+                  workspaceModesOffered && !isGlobalAgentActive && !isCloudThread
+                }
                 envLocked={envLocked}
                 availableEnvironments={logicalProjectEnvironments}
                 environmentsWithoutProject={machinesWithoutProject}

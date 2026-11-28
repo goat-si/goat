@@ -904,7 +904,7 @@ it.effect("work triggers fence startup on a build that cannot enforce their gran
         assert.isUndefined(yield* checkOldBuild(177));
         assert.deepStrictEqual(
           yield* migrate,
-          migrationManifest.filter(([id]) => id > 177),
+          migrationManifest.filter(([id]) => id >= 178),
         );
         for (const through of [176, 177] as const) {
           assert.include(

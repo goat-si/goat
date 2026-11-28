@@ -13,7 +13,7 @@ const roster = ["developer", "tester", "reviewer"].map((handle) => ({
   modelSelection: { instanceId: ProviderInstanceId.make(handle), model: "model" },
 }));
 const fixture = Effect.gen(function* () {
-  yield* runMigrations({ toMigrationInclusive: 189 });
+  yield* runMigrations({ toMigrationInclusive: 195 });
   const store = yield* makeRoomStore;
   yield* store.change(project, { kind: "settings", enabled: true, limit: 1 }, roster);
   const post = (requestId: string, text: string) =>
@@ -183,7 +183,7 @@ it.effect(
   "the first inline provider mention joins its own account and receives its instructions",
   () =>
     Effect.gen(function* () {
-      yield* runMigrations({ toMigrationInclusive: 189 });
+      yield* runMigrations({ toMigrationInclusive: 195 });
       const store = yield* makeRoomStore;
       const providers = ["opencode", "codex", "codex-work"].map((handle) => ({
         handle: ProviderInstanceId.make(handle),
@@ -229,3 +229,32 @@ it.effect(
       );
     }).pipe(Effect.provide(db)),
 );
+
+it.effect("acknowledges a lost post response after a pause without waking a member again", () =>
+  Effect.gen(function* () {
+    const { store, post } = yield* fixture;
+    yield* post("original", "@tester check");
+    yield* store.change(project, { kind: "settings", enabled: false, limit: 1 }, roster);
+    yield* post("original", "@tester check");
+    assert.isTrue(yield* Effect.isFailure(post("original", "different text")));
+    assert.isTrue(yield* Effect.isFailure(post("new", "@tester check")));
+    const room = yield* store.read(project);
+    assert.lengthOf(room!.messages, 1);
+    assert.deepEqual(
+      room!.deliveries.map((d) => d.state),
+      ["stopped"],
+    );
+  }).pipe(Effect.provide(db)),
+);
+
+it("never publishes MiniMax reasoning as a public reply or a handoff", () => {
+  const parse = (text: string) => publicRoomReply(text, "writer", ["tester"]);
+  assert.isNull(
+    parse("ROOM_REPLY: private draft\nHANDOFF: @tester\n</mm:think>public text without a marker"),
+  );
+  assert.deepEqual(parse("<mm:think>private\nHANDOFF: @tester</mm:think>\nROOM_REPLY: Ready."), {
+    text: "Ready.",
+    targets: [],
+  });
+  assert.isNull(parse("ROOM_REPLY: <mm:think>unfinished\nHANDOFF: @tester"));
+});

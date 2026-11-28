@@ -74,8 +74,10 @@ export function ScheduledTaskContextSections({
   locked,
   onPickModel,
   onPickBranch,
+  baseBranch,
 }: {
   readonly draft: Draft;
+  readonly baseBranch: string | null;
   readonly setDraft: (draft: Draft) => void;
   readonly config: ServerConfig | null;
   readonly projects: ReadonlyArray<EnvironmentProject>;
@@ -136,9 +138,11 @@ export function ScheduledTaskContextSections({
             };
             // Only a server with thread modes moves a task off its thread with its project.
             setDraft(
-              config?.environment?.capabilities?.scheduledTaskThreadModes === true
-                ? withProject(next, project.id)
-                : { ...next, projectId: project.id },
+              withProject(
+                next,
+                project.id,
+                config?.environment?.capabilities?.scheduledTaskThreadModes === true,
+              ),
             );
           }}
         />
@@ -228,7 +232,7 @@ export function ScheduledTaskContextSections({
           <PickerRow
             label="Base branch"
             value={resolveNewTaskBranchLabel({
-              branchName: draft.baseRef,
+              branchName: baseBranch,
               startFromOrigin: draft.startFromOrigin,
               workspaceMode: "worktree",
             })}

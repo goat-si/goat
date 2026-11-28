@@ -458,6 +458,14 @@ it.effect("saves thread_mode by the same rule as migration 080 on create and eve
       assert.deepEqual(yield* mode, ["new_thread"]);
       yield* service.upsert({ ...input, threadId: ThreadId.make("bound") });
       assert.deepEqual(yield* mode, ["continue"]);
+      const cleared = yield* service.upsert({
+        ...input,
+        threadId: null,
+        unbindThread: true,
+        threadMode: "continue",
+      });
+      assert.equal(cleared.task.threadId, null);
+      assert.equal(cleared.task.threadMode, "continue");
       // A create without a mode still follows the thread it names.
       const unbound = yield* service.upsert({ ...input, id: undefined, threadId: null });
       assert.equal(unbound.task.threadMode, "new_thread");
@@ -622,6 +630,64 @@ it.effect("a run interrupted right after it reserves the task does not block the
 
       yield* service.runNow({ id: task.id });
       assert.equal(yield* Ref.get(launches), 1);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("an unbound task's launch carries its name as a chosen title", () =>
+  Effect.gen(function* () {
+    const launchInputs = yield* Ref.make<
+      ReadonlyArray<{ readonly title: string; readonly titleRenamed: boolean | undefined }>
+    >([]);
+    const launched = ThreadId.make("thread:named-task");
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: (input) =>
+              Ref.update(launchInputs, (all) => [
+                ...all,
+                { title: input.title, titleRenamed: input.titleRenamed },
+              ]).pipe(
+                Effect.as({
+                  threadId: launched,
+                  resumed: false,
+                  projection: { runs: [] },
+                } as never),
+              ),
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          NodeCrypto.layer,
+          Layer.succeed(Scheduler.Scheduler, { register: () => Effect.void }),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const id = ScheduledTaskId.make("task:named");
+      yield* service.upsert({
+        id,
+        title: "Nightly triage",
+        prompt: "Triage new issues",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId: ProjectId.make("project:test"),
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        threadMode: "new_thread",
+      } as const);
+      yield* service.runNow({ id });
+
+      assert.deepEqual(yield* Ref.get(launchInputs), [
+        { title: "Nightly triage", titleRenamed: true },
+      ]);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

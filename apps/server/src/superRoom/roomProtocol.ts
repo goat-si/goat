@@ -33,7 +33,12 @@ export function roomPrompt(
 }
 
 export function publicRoomReply(final: string, author: string, roster: readonly string[]) {
-  const text = final.trim();
+  // Some MiniMax clients include their reasoning boundary in the final message, even
+  // without the opening tag. Only the separately marked public answer may enter the room.
+  const endReasoning = "</mm:think>";
+  const boundary = final.lastIndexOf(endReasoning);
+  const text = (boundary < 0 ? final : final.slice(boundary + endReasoning.length)).trim();
+  if (text.includes("<mm:think>")) return null;
   if (!text.startsWith("ROOM_REPLY:")) return null;
   const lines = text.slice("ROOM_REPLY:".length).trim().split("\n");
   const last = lines.at(-1)?.trim() ?? "";

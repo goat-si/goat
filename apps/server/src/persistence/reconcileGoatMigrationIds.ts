@@ -175,6 +175,12 @@ export const GOAT_MIGRATION_NAMES: ReadonlySet<string> = new Set([
   "TurnMemoryReceipts",
   "ConversationMemoryPolicy",
   "ConversationMemoryExcludedMessages",
+  "ProviderTurnAttemptIndex",
+  "BackgroundRecoveryIndexes",
+  "TurnStartReadIndexes",
+  "ThreadItemCounts",
+  "WorktreePathKeyIndex",
+  "DeferredSlashCommandIndex",
   "ProjectSuperRooms",
   "SuperRoomMessageTimes",
 ]);
@@ -209,6 +215,29 @@ const findPenMemberInsertion = <E>(
     ? insertion
     : undefined;
 };
+
+// The local Super room preview shipped on a complete 187 database before dev added 188–193.
+// Match only that exact ledger prefix and tail. Other mixed histories still fail preflight.
+function superRoomPreviewInsertions<E>(
+  entries: ReadonlyArray<MigrationEntry<E>>,
+  history: ReadonlyArray<LedgerRow>,
+) {
+  const tail = history
+    .filter((row) => row.migration_id >= 188)
+    .toSorted((a, b) => a.migration_id - b.migration_id);
+  if (
+    tail[0]?.migration_id !== 188 ||
+    tail[0].name !== "ProjectSuperRooms" ||
+    tail.length > 2 ||
+    (tail.length === 2 &&
+      (tail[1]?.migration_id !== 189 || tail[1].name !== "SuperRoomMessageTimes")) ||
+    skippedV2Migrations(entries, history, 187) !== undefined
+  )
+    return undefined;
+  const firstRoom = entries.find(([, name]) => name === "ProjectSuperRooms");
+  if (!firstRoom || firstRoom[0] <= 188) return undefined;
+  return entries.filter(([id]) => id >= 188 && id < firstRoom[0]);
+}
 
 function legacyFirstBindId<E>(
   entries: ReadonlyArray<MigrationEntry<E>>,
@@ -396,10 +425,12 @@ export function memoryMigrationProblem<E>(
   const insertion = findPenMemberInsertion(entries, history);
   const firstBindId = legacyFirstBindId(entries, history);
   const legacyAttention = legacyBotAttentionId(entries, history);
+  const roomPreview = superRoomPreviewInsertions(entries, history);
   const memoryRows = history.filter((row) => row.name.startsWith("Memory"));
   const goatOffsets = new Set(
     history.flatMap((row) => {
-      if (row.migration_id === legacyAttention) return [];
+      if (row.migration_id === legacyAttention || (roomPreview && row.migration_id >= 188))
+        return [];
       const currentId = currentIds.get(canonicalMigrationName(row.name));
       const goatRow = GOAT_MIGRATION_NAMES.has(row.name) || row.name.startsWith("Memory");
       const recordedId =
@@ -535,7 +566,7 @@ export const plannedGoatLedger = <E>(
     firstBindId !== undefined
       ? entries.filter(([id]) => id >= LEGACY_FIRST_BIND_ID && id < firstBindId)
       : penMember === undefined
-        ? []
+        ? (superRoomPreviewInsertions(entries, history) ?? [])
         : [penMember];
   const moved = [
     ...history.filter((row) => !GOAT_MIGRATION_NAMES.has(row.name)),

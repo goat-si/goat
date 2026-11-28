@@ -1,3 +1,4 @@
+import { AwaitStatusFetch } from "./vcs/awaitStatusFetch.ts";
 import { DesktopTelemetryReceiver } from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
 import { timedShutdownPhase } from "@goat/shared/timedShutdownPhase";
 import {
@@ -313,7 +314,10 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
     workspaceRoots,
     (cwd) =>
       Effect.gen(function* () {
-        const status = yield* git.statusDetails(cwd);
+        // Startup checks once, so it waits for the fetch rather than reading the old references.
+        const status = yield* git
+          .statusDetails(cwd)
+          .pipe(Effect.provideService(AwaitStatusFetch, true));
         if (
           !status.isRepo ||
           !status.isDefaultBranch ||
@@ -399,7 +403,7 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
       );
     if (bootstrapped === undefined) return {} satisfies AutoBootstrapWelcomeTargets;
     const { project } = bootstrapped;
-    const shell = yield* threads.getShellSnapshot();
+    const shell = yield* threads.getShellSnapshot({ projectId: project.id, location: "active" });
     const existingThread = shell.threads.find(
       (thread) =>
         thread.projectId === project.id && thread.lineage.relationshipToParent !== "subagent",
