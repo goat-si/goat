@@ -1066,6 +1066,13 @@ impl Actor {
     /// loop. Resend is safe: nothing reached the engine.
     fn fail_before_send(&mut self, permit: RunPermit, reason: &str) {
         let batch = take_batch(&self.pending());
+        // Nothing left to run (the person cancelled the inputs while the engine was starting):
+        // no run is written, as in begin_run. A resend request would have nothing to hold.
+        if batch.is_empty() {
+            drop(permit);
+            self.phase = Phase::Idle;
+            return;
+        }
         let run_id = RunId::new(new_id("run"));
         self.append(vec![
             LogEvent::RunStarted(RunStarted {

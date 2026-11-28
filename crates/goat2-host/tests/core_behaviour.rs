@@ -5836,3 +5836,46 @@ async fn a_start_failure_still_waits_for_the_person_after_a_restart() {
         "nothing runs until the person decides"
     );
 }
+
+#[tokio::test]
+async fn a_start_that_fails_after_its_only_input_was_cancelled_writes_no_run() {
+    let t = setup(FakeScript {
+        start_ms: 400,
+        fail_start: Some("transport down".into()),
+        ..manual()
+    })
+    .await;
+    let id = start_user_thread(&t, "cancelled-start", Some("hi")).await;
+    let input_id = t.host.store().fold(&id).unwrap().queued_inputs[0]
+        .input_id
+        .clone();
+    // The person cancels the only input while the engine is still starting.
+    eventually("the engine is starting", || {
+        t.fake.max_concurrent_starts() >= 1
+    })
+    .await;
+    t.host
+        .command(ClientFrame::CancelQueued {
+            req_id: "r".into(),
+            client_request_id: "cancelled-start-cq".into(),
+            thread_id: id.clone(),
+            input_id,
+        })
+        .await
+        .unwrap();
+    // The start then fails: no run with nothing to hold, no resend request.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(count(&t, &id, "run.started"), 0);
+    assert!(resend_open(&t, &id).is_none());
+    // The thread is not blocked or fenced: the next input runs.
+    t.fake.set_script(manual());
+    send(
+        &t,
+        &id,
+        "cancelled-start-next",
+        "again",
+        InputMode::Followup,
+    )
+    .await;
+    eventually("running", || running(&t, &id)).await;
+}
