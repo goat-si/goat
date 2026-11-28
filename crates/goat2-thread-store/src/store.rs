@@ -211,8 +211,8 @@ impl CardFilter {
                 .parent_thread_id
                 .as_ref()
                 .is_none_or(|p| card.parent.as_ref().is_some_and(|x| &x.thread_id == p))
-            && self.status.is_none_or(|s| card.status == s)
-            && self.kind.is_none_or(|k| card.kind == k)
+            && self.status.as_ref().is_none_or(|s| &card.status == s)
+            && self.kind.as_ref().is_none_or(|k| &card.kind == k)
             && self
                 .bot_id
                 .as_ref()
@@ -596,7 +596,7 @@ impl Store {
             let outcome = if slot.fold.active_run_reached_engine {
                 RunOutcome::Interrupted
             } else {
-                RunOutcome::Unknown
+                RunOutcome::KnownUnknown
             };
             // v1 ProviderRuntimeRecoveryService.ts:370 expires requests the dead run was waiting on;
             // here they resolve as cancelled before the run is settled.
@@ -617,7 +617,7 @@ impl Store {
                 .collect();
             events.push(LogEvent::RunFinished(RunFinished {
                 run_id: run_id.clone(),
-                outcome,
+                outcome: outcome.clone(),
                 reason: Some("The host restarted before the run finished.".into()),
                 token_usage: None,
             }));
@@ -1417,6 +1417,12 @@ impl Store {
                 "thread.created event is {size} bytes"
             )));
         }
+        let created_event = LogEvent::ThreadCreated(created.clone());
+        if let Some(field) = crate::known::event(&created_event) {
+            return Err(StoreError::InvalidEvent(format!(
+                "unknown persisted enum in {field}"
+            )));
+        }
         // 1. creation intent
         lock(&self.shared).index.mark(id.as_str(), true, true)?;
         if stop_after == 1 {
@@ -1436,7 +1442,7 @@ impl Store {
         // 3. log with header + thread.created
         let epoch = Epoch::new(new_uuid());
         let at = now_rfc3339();
-        let first = LogLine::new(1, at.clone(), LogEvent::ThreadCreated(created.clone()));
+        let first = LogLine::new(1, at.clone(), created_event);
         let bytes = line::encode(&first)?;
         if stop_after == 3 {
             let mut header = serde_json::to_vec(&LogHeader::new(epoch.clone()))?;
@@ -1507,6 +1513,9 @@ impl Store {
         event: &mut LogEvent,
     ) -> Result<Option<String>> {
         let invalid = |msg: String| Err(StoreError::InvalidEvent(msg));
+        if let Some(field) = crate::known::event(event) {
+            return invalid(format!("unknown persisted enum in {field}"));
+        }
         match event {
             // The steer send boundary: only a queued input, only into the active run.
             LogEvent::InputSteering(e) => {
@@ -1652,7 +1661,7 @@ impl Store {
     fn append_locked(&self, slot: &mut Slot, events: Vec<LogEvent>) -> Result<Appended> {
         let mut card = slot.card.clone();
         let mut fold_state = slot.fold.clone();
-        let old_status = card.status;
+        let old_status = card.status.clone();
         let mut lines: Vec<LogLine> = Vec::new();
         let mut pending_blobs: Vec<(usize, String, String)> = Vec::new();
         let mut finished = false;

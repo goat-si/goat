@@ -307,7 +307,7 @@ pub fn subagent_update(tool: &ToolState) -> Option<SubagentUpdate> {
                 .unwrap_or_else(|| ANTIGRAVITY_SUBAGENT_BATCH_TITLE.to_owned()),
         ),
         model: swarm_add_model(tool),
-        status,
+        status: status.clone(),
         result: if status == TurnItemStatus::Failed {
             output
         } else {

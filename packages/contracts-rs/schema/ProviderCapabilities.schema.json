@@ -194,13 +194,19 @@
       "type": "object"
     },
     "NativeRefStrength": {
-      "description": "v1 `OrchestrationV2NativeRefStrength`.",
-      "enum": [
-        "strong",
-        "weak",
-        "none"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "strong",
+            "weak",
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "PlanningCapabilities": {
       "description": "v1 `OrchestrationV2PlanningCapabilities`.",

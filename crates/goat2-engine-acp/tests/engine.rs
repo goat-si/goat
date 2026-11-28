@@ -491,7 +491,7 @@ async fn interrupt_cancels_the_prompt() {
         EngineEvent::ItemCompleted { item, .. }
             if matches!(item.body, TurnItemBody::CommandExecution { .. }) =>
         {
-            Some(item.status)
+            Some(item.status.clone())
         }
         _ => None,
     });
@@ -950,7 +950,7 @@ async fn url_elicitation_waits_for_the_persons_answer_without_logging_the_link()
                     .answer_request(
                         &key,
                         RequestAnswer {
-                            outcome,
+                            outcome: outcome.clone(),
                             text: None,
                             answers: None,
                         },
@@ -1121,7 +1121,7 @@ async fn scripted_turn(
     )
     .unwrap();
     let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
-    let mut handle = start(flavor, spec(dir, mode)).await;
+    let mut handle = start(flavor, spec(dir, mode.clone())).await;
     let started = handle
         .session
         .start_turn(input("go"), &settings(mode))

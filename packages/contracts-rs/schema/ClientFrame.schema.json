@@ -107,44 +107,25 @@
       "type": "object"
     },
     "ChatAttachmentType": {
-      "description": "v1 `ChatAttachment` kinds Part 1 accepts.",
-      "enum": [
-        "image",
-        "file"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "image",
+            "file"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
     "FollowUpMode": {
-      "description": "How a message sent while a run is active is handled by default.",
-      "oneOf": [
-        {
-          "const": "steer",
-          "description": "Mix into the current run at the next tool/model boundary (human and worker threads).",
-          "type": "string"
-        },
-        {
-          "const": "followup",
-          "description": "Start a new run after the current one, one by one (bot threads).",
-          "type": "string"
-        },
-        {
-          "const": "collect",
-          "description": "Merge inputs that arrive within [crate::limits::COLLECT_WINDOW_MS] into the next run.",
-          "type": "string"
-        }
-      ]
-    },
-    "InputId": {
-      "description": "An input accepted into a thread's mailbox.",
-      "type": "string"
-    },
-    "InputMode": {
-      "description": "How an input is admitted while a run may be active.",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "steer",
@@ -154,11 +135,13 @@
           "type": "string"
         },
         {
-          "const": "interrupt",
-          "description": "Only from the explicit \"stop and send\" button.",
           "type": "string"
         }
       ]
+    },
+    "InputId": {
+      "description": "An input accepted into a thread's mailbox.",
+      "type": "string"
     },
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
@@ -368,49 +351,41 @@
       "type": "string"
     },
     "RequestOutcome": {
-      "description": "How a request ended. Approval outcomes are v1 `ProviderApprovalDecision` literals\n(`providerPolicy.ts`); `answered`, `decided`, `resend` and `dropped` are GOAT 2 kinds.",
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "accept",
             "acceptForSession",
             "acceptAlways",
             "decline",
-            "answered"
+            "cancel",
+            "answered",
+            "decided",
+            "resend",
+            "dropped"
           ],
           "type": "string"
         },
         {
-          "const": "cancel",
-          "description": "Approval cancelled, or a question/decision withdrawn.",
-          "type": "string"
-        },
-        {
-          "const": "decided",
-          "description": "`decision` request: the person picked `optionId`.",
-          "type": "string"
-        },
-        {
-          "const": "resend",
-          "description": "`resend` request: send the unknown run again.",
-          "type": "string"
-        },
-        {
-          "const": "dropped",
-          "description": "`resend` request: drop the unknown run.",
           "type": "string"
         }
       ]
     },
     "RuntimeMode": {
-      "description": "v1 `RuntimeMode` (`providerPolicy.ts`).",
-      "enum": [
-        "approval-required",
-        "auto-accept-edits",
-        "auto",
-        "full-access"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "StartMode": {
       "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
@@ -445,21 +420,16 @@
       "type": "string"
     },
     "ThreadKind": {
-      "description": "Who created the thread.",
-      "oneOf": [
+      "anyOf": [
         {
-          "const": "bot",
-          "description": "One per bot, forever.",
+          "enum": [
+            "bot",
+            "worker",
+            "user"
+          ],
           "type": "string"
         },
         {
-          "const": "worker",
-          "description": "Started by a parent thread through MCP `thread.start`.",
-          "type": "string"
-        },
-        {
-          "const": "user",
-          "description": "Started by a person.",
           "type": "string"
         }
       ]
@@ -1182,7 +1152,13 @@
           "type": "string"
         },
         "mode": {
-          "$ref": "#/$defs/InputMode"
+          "enum": [
+            "steer",
+            "followup",
+            "collect",
+            "interrupt"
+          ],
+          "type": "string"
         },
         "reqId": {
           "type": "string"

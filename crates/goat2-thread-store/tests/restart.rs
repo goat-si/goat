@@ -21,7 +21,7 @@ fn settle_with(evidence: Vec<LogEvent>) -> (RunOutcome, ThreadCard) {
     assert_eq!(report.settled.len(), 1);
     let (card, _) = replay(dir.path(), "t");
     assert!(same_card(&store.card(&t).unwrap().unwrap(), &card));
-    (report.settled[0].outcome, card)
+    (report.settled[0].outcome.clone(), card)
 }
 
 #[test]
@@ -42,7 +42,7 @@ fn settlement_is_interrupted_with_engine_evidence_and_unknown_without() {
         RunOutcome::Interrupted
     );
     let (outcome, card) = settle_with(vec![]);
-    assert_eq!(outcome, RunOutcome::Unknown);
+    assert_eq!(outcome, RunOutcome::KnownUnknown);
     assert_eq!(card.status, ThreadStatus::NeedsYou);
     assert_eq!(card.needs_you.unwrap().kind, RequestKind::Resend);
     let (outcome, _) = settle_with(vec![
@@ -51,7 +51,7 @@ fn settlement_is_interrupted_with_engine_evidence_and_unknown_without() {
     ]);
     assert_eq!(
         outcome,
-        RunOutcome::Unknown,
+        RunOutcome::KnownUnknown,
         "steer deliveries are not turn evidence"
     );
 }

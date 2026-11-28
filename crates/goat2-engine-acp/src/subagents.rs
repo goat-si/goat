@@ -198,7 +198,7 @@ impl SubagentTracker {
             // never reaches a later turn (round 7 part 3.1).
             if extraction
                 && let Some(subagent) = flavor.extract_subagent(&normalized)
-                && is_terminal(subagent.status)
+                && is_terminal(subagent.status.clone())
             {
                 self.apply(flavor, subagent, turn, out);
             }
@@ -240,16 +240,16 @@ impl SubagentTracker {
         turn: &mut Option<TurnRef<'_>>,
         out: &mut Vec<EngineEvent>,
     ) {
-        let terminal = is_terminal(update.status);
+        let terminal = is_terminal(update.status.clone());
         let index = match self
             .by_native_or_child(&update.native_task_id, update.child_session_id.as_deref())
         {
             Some(index) => {
                 let existing = &self.subagents[index];
-                if is_terminal(existing.status) && !terminal {
+                if is_terminal(existing.status.clone()) && !terminal {
                     return;
                 }
-                if terminal && existing.written == Some(update.status) {
+                if terminal && existing.written == Some(update.status.clone()) {
                     return;
                 }
                 // v1 updateCarryoverSubagentStatus (adapter.ts:4664-4666) refuses once the status
@@ -258,7 +258,9 @@ impl SubagentTracker {
                 let owner_active = turn
                     .as_ref()
                     .is_some_and(|t| t.turn_id == existing.owner_turn_id);
-                if is_terminal(existing.status) && existing.status != update.status && !owner_active
+                if is_terminal(existing.status.clone())
+                    && existing.status != update.status
+                    && !owner_active
                 {
                     return;
                 }
@@ -302,7 +304,7 @@ impl SubagentTracker {
         {
             subagent.model = Some(model.to_owned());
         }
-        subagent.status = update.status;
+        subagent.status = update.status.clone();
         // v1 :1999-2008: a finished child's reported result stands in for a reply it never streamed.
         if terminal
             && update.status != TurnItemStatus::Failed
@@ -340,8 +342,9 @@ impl SubagentTracker {
     /// `context.subagents` belongs to one turn and its carryover is replaced, round 7 part 3.5).
     /// Only called with no turn running.
     fn prune(&mut self) {
-        self.subagents
-            .retain(|s| !(is_terminal(s.status) && (s.written == Some(s.status) || s.quiet)));
+        self.subagents.retain(|s| {
+            !(is_terminal(s.status.clone()) && (s.written == Some(s.status.clone()) || s.quiet))
+        });
     }
 
     /// Bind a child session; replays what it sent before (v1 :1957-1991). Returns a stashed state.
@@ -359,12 +362,12 @@ impl SubagentTracker {
         out.push(EngineEvent::SubagentUpdate {
             turn_id: active.filter(|t| *t == subagent.owner_turn_id),
             subagent_id: subagent.native_task_id.clone(),
-            status: subagent.status,
+            status: subagent.status.clone(),
             title: subagent.title.clone(),
             progress: nonempty(&subagent.assistant_text),
         });
-        if is_terminal(subagent.status)
-            && subagent.written != Some(subagent.status)
+        if is_terminal(subagent.status.clone())
+            && subagent.written != Some(subagent.status.clone())
             && !subagent.quiet
         {
             let item = self.item(subagent);
@@ -373,7 +376,7 @@ impl SubagentTracker {
                 item: Box::new(item),
                 locator: None,
             });
-            self.subagents[index].written = Some(self.subagents[index].status);
+            self.subagents[index].written = Some(self.subagents[index].status.clone());
         }
     }
 
@@ -389,7 +392,7 @@ impl SubagentTracker {
         out.push(EngineEvent::SubagentUpdate {
             turn_id: active.filter(|t| *t == subagent.owner_turn_id),
             subagent_id: subagent.native_task_id.clone(),
-            status: subagent.status,
+            status: subagent.status.clone(),
             title: subagent.title.clone(),
             progress: Some(progress),
         });
@@ -415,7 +418,7 @@ impl SubagentTracker {
             }),
             parent_item_id: None,
             ordinal: subagent.ordinal,
-            status: subagent.status,
+            status: subagent.status.clone(),
             title: subagent.title.clone(),
             started_at: Some(rfc3339_ms(subagent.started_ms)),
             completed_at: Some(rfc3339_ms(now)),
@@ -563,7 +566,7 @@ impl SubagentTracker {
                 if turn.is_none()
                     && !index.is_some_and(|i| {
                         let subagent = &self.subagents[i];
-                        !is_terminal(subagent.status) && !subagent.quiet
+                        !is_terminal(subagent.status.clone()) && !subagent.quiet
                     })
                 {
                     return;
@@ -684,7 +687,7 @@ impl SubagentTracker {
             return;
         };
         let subagent = &self.subagents[index];
-        if !blocks_settlement(subagent.status) {
+        if !blocks_settlement(subagent.status.clone()) {
             return;
         }
         let update = SubagentUpdate {
@@ -725,7 +728,7 @@ impl SubagentTracker {
     pub fn blocks_turn(&self, turn_id: &str) -> bool {
         self.subagents
             .iter()
-            .any(|s| s.owner_turn_id == turn_id && blocks_settlement(s.status))
+            .any(|s| s.owner_turn_id == turn_id && blocks_settlement(s.status.clone()))
     }
 
     /// Before the turn's projector finishes: held tools that never became subagents are tools.
@@ -760,7 +763,7 @@ impl SubagentTracker {
         if kept_running {
             for index in 0..self.subagents.len() {
                 let subagent = &self.subagents[index];
-                if subagent.owner_turn_id != turn_id || is_terminal(subagent.status) {
+                if subagent.owner_turn_id != turn_id || is_terminal(subagent.status.clone()) {
                     continue;
                 }
                 let mut item = self.item(subagent);
@@ -791,7 +794,8 @@ impl SubagentTracker {
 
     fn interrupt_where(&mut self, matches: impl Fn(&Subagent) -> bool, out: &mut Vec<EngineEvent>) {
         for index in 0..self.subagents.len() {
-            if matches(&self.subagents[index]) && !is_terminal(self.subagents[index].status) {
+            if matches(&self.subagents[index]) && !is_terminal(self.subagents[index].status.clone())
+            {
                 self.subagents[index].status = TurnItemStatus::Interrupted;
                 self.publish(index, &None, out);
             }
@@ -1013,7 +1017,7 @@ mod tests {
         let written = subagent_items(&out);
         assert_eq!(written.len(), 1);
         assert_eq!(
-            (written[0].0.as_str(), written[0].1.status),
+            (written[0].0.as_str(), written[0].1.status.clone()),
             ("turn-2", TurnItemStatus::Interrupted)
         );
         out.clear();
@@ -1021,7 +1025,7 @@ mod tests {
         let written = subagent_items(&out);
         assert_eq!(written.len(), 1);
         assert_eq!(
-            (written[0].0.as_str(), written[0].1.status),
+            (written[0].0.as_str(), written[0].1.status.clone()),
             ("turn-3", TurnItemStatus::Interrupted)
         );
     }

@@ -9,6 +9,8 @@
 
 /// Format version written on every `goat.jsonl` line (`v`). Readers understand older versions;
 /// the log is never migrated.
+/// New values of persisted closed enums, including `RequestKind` and `RequestOutcome`, are
+/// additive under the no-downgrade rule: an older build must not read data written by a newer one.
 pub const LOG_FORMAT_VERSION: u32 = 1;
 
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON

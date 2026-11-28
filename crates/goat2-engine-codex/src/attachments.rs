@@ -64,6 +64,9 @@ pub fn codex_input(
         let kind = match attachment.kind {
             ChatAttachmentType::Image => "image",
             ChatAttachmentType::File => "file",
+            ChatAttachmentType::Unknown(ref kind) => {
+                return Err(format!("Unsupported attachment type: {kind}"));
+            }
         };
         let context = match resolve(attachment, false) {
             Some(found) => format!(

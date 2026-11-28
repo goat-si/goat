@@ -218,7 +218,12 @@ fn each_steer_outcome_settles_a_pending_steer() {
         (DeliveryOutcome::Accepted, vec!["q1"], vec!["s1"], vec![]),
         (DeliveryOutcome::Declined, vec!["s1", "q1"], vec![], vec![]),
         (DeliveryOutcome::Refused, vec!["q1"], vec![], vec![]),
-        (DeliveryOutcome::Unknown, vec!["q1"], vec![], vec!["s1"]),
+        (
+            DeliveryOutcome::KnownUnknown,
+            vec!["q1"],
+            vec![],
+            vec!["s1"],
+        ),
     ];
     for (outcome, queued, steered, on_hold) in cases {
         let dir = tempfile::tempdir().unwrap();
@@ -226,7 +231,10 @@ fn each_steer_outcome_settles_a_pending_steer() {
         let t = tid("t");
         store.append(&t, vec![steering("s1", "r1")]).unwrap();
         let out = store
-            .append(&t, vec![delivered("s1", "r1", DeliveredAs::Steer, outcome)])
+            .append(
+                &t,
+                vec![delivered("s1", "r1", DeliveredAs::Steer, outcome.clone())],
+            )
             .unwrap();
         assert!(out.fold.pending_steers.is_empty(), "{outcome:?}");
         assert_eq!(ids(&out.fold.queued_inputs), queued, "{outcome:?}");
@@ -328,9 +336,14 @@ fn steering_and_settling_are_validated() {
         DeliveryOutcome::Declined,
         DeliveryOutcome::Accepted,
         DeliveryOutcome::Refused,
-        DeliveryOutcome::Unknown,
+        DeliveryOutcome::KnownUnknown,
     ] {
-        refused(vec![delivered("s1", "r0", DeliveredAs::Steer, outcome)]);
+        refused(vec![delivered(
+            "s1",
+            "r0",
+            DeliveredAs::Steer,
+            outcome.clone(),
+        )]);
     }
     let fold = store.fold(&t).unwrap().unwrap();
     assert_eq!(ids(&fold.pending_steers), vec!["s1"]);

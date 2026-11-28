@@ -30,7 +30,12 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
             && fold.active_run_id.is_none()
             && matches!(
                 fold.last_run_outcome,
-                Some(RunOutcome::Interrupted | RunOutcome::Unknown | RunOutcome::Failed)
+                Some(
+                    RunOutcome::Interrupted
+                        | RunOutcome::KnownUnknown
+                        | RunOutcome::Unknown(_)
+                        | RunOutcome::Failed
+                )
             )
             && !recheck.contains(&card.id)
         {
@@ -64,7 +69,7 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
                     Some(RunOutcome::Completed) => ChildResultStatus::Completed,
                     Some(RunOutcome::Failed) => ChildResultStatus::Failed,
                     Some(RunOutcome::Interrupted) => ChildResultStatus::Interrupted,
-                    _ => ChildResultStatus::Unknown,
+                    _ => ChildResultStatus::KnownUnknown,
                 }
             };
             host.send(
@@ -155,7 +160,7 @@ async fn rewake_lost_wait_results(host: &Host, parent: &ThreadId) {
         let outcome = ChildOutcome {
             child_thread_id: reported.child_thread_id.clone(),
             child_run_id: reported.child_run_id.clone(),
-            status: reported.status,
+            status: reported.status.clone(),
             summary: reported.summary.clone(),
             cursor: reported.child_cursor.clone(),
         };

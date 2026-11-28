@@ -442,7 +442,7 @@ fn approval_prefix() -> (Transcript, Vec<Entry>, String, String) {
 }
 
 async fn start_approval(t: &Transcript, mode: RuntimeMode) -> (EngineHandle, String) {
-    let mut h = start(t, mode, None, |_| {}).await;
+    let mut h = start(t, mode.clone(), None, |_| {}).await;
     let turn = accepted(
         h.session
             .start_turn(input("goat-input-1", "Run exactly this shell command once: touch approved.txt  Then reply with exactly: DONE"), &settings(mode))
@@ -1038,7 +1038,7 @@ async fn a_late_session_answer_across_a_mode_round_trip_records_nothing() {
     ] {
         accepted(
             h.session
-                .start_turn(input(id, "again"), &settings(mode))
+                .start_turn(input(id, "again"), &settings(mode.clone()))
                 .await,
         );
         if mode == RuntimeMode::AutoAcceptEdits {

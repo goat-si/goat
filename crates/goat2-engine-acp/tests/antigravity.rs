@@ -605,7 +605,7 @@ async fn interaction_permission_is_a_question() {
 #[tokio::test]
 async fn goat_mcp_tools_are_approved_in_automatic_modes() {
     let mode = RuntimeMode::AutoAcceptEdits;
-    let mut run = start(&[("GOAT_ACP_ANTIGRAVITY_GOAT_MCP", "1")], mode).await;
+    let mut run = start(&[("GOAT_ACP_ANTIGRAVITY_GOAT_MCP", "1")], mode.clone()).await;
     let (events, outcome) = turn(&mut run, input("go"), mode, &low(), |event| {
         assert!(
             !matches!(event, EngineEvent::RequestOpened { .. }),
@@ -937,7 +937,9 @@ async fn invoke_subagent_reports_child_progress() {
                 title,
                 progress,
                 ..
-            } if subagent_id == "agent-1" => Some((*status, title.clone(), progress.clone())),
+            } if subagent_id == "agent-1" => {
+                Some((status.clone(), title.clone(), progress.clone()))
+            }
             _ => None,
         })
         .collect();

@@ -31,7 +31,7 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
             },
             mode: match e.mode {
                 InputMode::Steer => SendMode::Steer,
-                InputMode::Followup | InputMode::Collect => SendMode::Queue,
+                InputMode::Followup | InputMode::Collect | InputMode::Unknown(_) => SendMode::Queue,
                 InputMode::Interrupt => SendMode::Interrupt,
             },
             text: Some(e.text.clone()),
@@ -41,7 +41,7 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
                 && e.position.is_none()
                 && e.mode.is_none()
                 && e.cancelled.is_none())
-                || e.mode.is_some_and(|m| m != InputMode::Steer)
+                || e.mode.as_ref().is_some_and(|m| *m != InputMode::Steer)
                 || e.cancelled == Some(false)
             {
                 return Err(MappingError::Ambiguous(e.input_id.to_string()));
@@ -96,7 +96,7 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
                 RunOutcome::Completed => RunEnd::Done,
                 RunOutcome::Failed => RunEnd::Failed,
                 RunOutcome::Interrupted => RunEnd::Interrupted,
-                RunOutcome::Unknown => RunEnd::Unknown,
+                RunOutcome::KnownUnknown | RunOutcome::Unknown(_) => RunEnd::Unknown,
             },
             cause: e.reason.clone(),
         }),
@@ -107,7 +107,7 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
         LogEvent::ChildReported(e) => out.push(TraceEvent::ChildReported {
             thread,
             child: e.child_thread_id.to_string(),
-            status: serde_json::to_value(e.status)?
+            status: serde_json::to_value(&e.status)?
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),

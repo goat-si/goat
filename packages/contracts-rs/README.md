@@ -33,3 +33,6 @@ first writes these files; `cards.sqlite` is a cache and may change freely. Befor
 need no legacy readers. After it, persisted shapes change only additively (new optional fields, new event
 types that readers skip; Rust readers use `parse_log_line`) or bump `v` with a reader for the old version.
 `crates/goat2-contracts/tests/frozen_v1.rs` pins a sample log and card file, so a breaking change fails CI.
+
+New values of persisted closed enums, including `RequestKind` and `RequestOutcome`, are additive
+under the no-downgrade rule: an older build must not read data written by a newer build.

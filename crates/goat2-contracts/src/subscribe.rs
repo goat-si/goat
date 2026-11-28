@@ -284,6 +284,8 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         text: String,
+        #[serde(deserialize_with = "known_input_mode")]
+        #[schemars(schema_with = "known_input_mode_schema")]
         mode: InputMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -755,4 +757,20 @@ impl HostFrame {
             error: Some(error),
         }
     }
+}
+
+// Client commands must name a mode this build can execute; future persisted values remain readable.
+fn known_input_mode<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<InputMode, D::Error> {
+    let mode = InputMode::deserialize(deserializer)?;
+    if mode.is_known() {
+        Ok(mode)
+    } else {
+        Err(serde::de::Error::custom("unknown input mode"))
+    }
+}
+
+fn known_input_mode_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({"type": "string", "enum": ["steer", "followup", "collect", "interrupt"]})
 }

@@ -216,15 +216,15 @@ pub enum InputSource {
     System,
 }
 
-/// How an input is admitted while a run may be active.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum InputMode {
-    Steer,
-    Followup,
-    Collect,
+crate::open_enum! {
+    /// How an input is admitted while a run may be active.
+    pub enum InputMode {
+    Steer => "steer",
+    Followup => "followup",
+    Collect => "collect",
     /// Only from the explicit "stop and send" button.
-    Interrupt,
+    Interrupt => "interrupt",
+    }
 }
 
 /// `input.accepted`: an input entered the thread's mailbox.
@@ -266,28 +266,28 @@ pub struct InputChanged {
     pub position: Option<u32>,
 }
 
-/// How an input was handed to the engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveredAs {
+crate::open_enum! {
+    /// How an input was handed to the engine.
+    pub enum DeliveredAs {
     /// Into the running turn (Codex `turn/steer`).
-    Steer,
+    Steer => "steer",
     /// As a new turn (Codex `turn/start`).
-    Turn,
+    Turn => "turn",
+    }
 }
 
-/// What the engine answered for a delivery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryOutcome {
-    Accepted,
+crate::open_enum! {
+    /// What the engine answered for a delivery.
+    pub enum DeliveryOutcome {
+    Accepted => "accepted",
     /// A declined steer stays queued and is later delivered as a turn with the same inputId.
-    Declined,
+    Declined => "declined",
     /// No answer (transport failure, restart).
-    Unknown,
+    KnownUnknown => "unknown",
     /// Refused because GOAT never owned the native turn. Fails closed: the input leaves the queue
     /// and is never retried.
-    Refused,
+    Refused => "refused",
+    }
 }
 
 /// `input.delivered`: the engine answered a steer or a turn start carrying this input.
@@ -419,24 +419,24 @@ pub struct DecisionOption {
     pub consequence: String,
 }
 
-/// How a request ended. Approval outcomes are v1 `ProviderApprovalDecision` literals
-/// (`providerPolicy.ts`); `answered`, `decided`, `resend` and `dropped` are GOAT 2 kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum RequestOutcome {
-    Accept,
-    AcceptForSession,
-    AcceptAlways,
-    Decline,
+crate::open_enum! {
+    /// How a request ended. Approval outcomes are v1 `ProviderApprovalDecision` literals
+    /// (`providerPolicy.ts`); `answered`, `decided`, `resend` and `dropped` are GOAT 2 kinds.
+    pub enum RequestOutcome {
+    Accept => "accept",
+    AcceptForSession => "acceptForSession",
+    AcceptAlways => "acceptAlways",
+    Decline => "decline",
     /// Approval cancelled, or a question/decision withdrawn.
-    Cancel,
-    Answered,
+    Cancel => "cancel",
+    Answered => "answered",
     /// `decision` request: the person picked `optionId`.
-    Decided,
+    Decided => "decided",
     /// `resend` request: send the unknown run again.
-    Resend,
+    Resend => "resend",
     /// `resend` request: drop the unknown run.
-    Dropped,
+    Dropped => "dropped",
+    }
 }
 
 /// `request.resolved`: the person's answer.
@@ -459,16 +459,16 @@ pub struct RequestResolved {
     pub answers: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-/// How a run ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RunOutcome {
+crate::open_enum! {
+    /// How a run ended.
+    pub enum RunOutcome {
     /// v1 run status `completed`.
-    Completed,
-    Failed,
-    Interrupted,
+    Completed => "completed",
+    Failed => "failed",
+    Interrupted => "interrupted",
     /// Sent but not known to have reached the engine. Never re-sent automatically.
-    Unknown,
+    KnownUnknown => "unknown",
+    }
 }
 
 /// `run.finished`.
@@ -498,16 +498,16 @@ pub struct ChildStarted {
     pub by_item_id: ItemId,
 }
 
-/// Result status carried to the parent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ChildResultStatus {
-    Completed,
-    Failed,
-    Interrupted,
-    Unknown,
+crate::open_enum! {
+    /// Result status carried to the parent.
+    pub enum ChildResultStatus {
+    Completed => "completed",
+    Failed => "failed",
+    Interrupted => "interrupted",
+    KnownUnknown => "unknown",
     /// The host restarted while the child ran.
-    InterruptedByRestart,
+    InterruptedByRestart => "interrupted_by_restart",
+    }
 }
 
 /// `child.reported` (parent log): written before the parent's model is called.
@@ -523,12 +523,12 @@ pub struct ChildReported {
     pub child_cursor: ThreadCursor,
 }
 
-/// `user.notified` kind (MCP `send_to_user`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum NotifyKind {
-    Ack,
-    Result,
+crate::open_enum! {
+    /// `user.notified` kind (MCP `send_to_user`).
+    pub enum NotifyKind {
+    Ack => "ack",
+    Result => "result",
+    }
 }
 
 /// `user.notified`.
@@ -692,10 +692,10 @@ pub fn parse_log_line(text: &str) -> Result<ParsedLine, serde_json::Error> {
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum NotificationSource {
-    Session,
-    Fallback,
-    Fixed,
+crate::open_enum! {
+    pub enum NotificationSource {
+    Session => "session",
+    Fallback => "fallback",
+    Fixed => "fixed",
+    }
 }
