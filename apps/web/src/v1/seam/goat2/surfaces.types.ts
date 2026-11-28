@@ -2,12 +2,16 @@
 // to this file, so its typecheck never walks v1 internals (v1 needs its own compiler options); vite resolves it to
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
 // valid under both compiler setups.
-import type { ComponentType, HTMLAttributes } from "react";
+import type { ComponentType, HTMLAttributes, SVGProps } from "react";
 
 /** The [data-v1] boundary a lifted v1 surface renders inside (v1 CSS is scoped to it). */
 export declare const V1Boundary: ComponentType<HTMLAttributes<HTMLDivElement>>;
 /** ?v1fixture: CSS scoping and portal-root check (e2e/v1fixture.spec.ts). */
 export declare const V1Fixture: ComponentType;
+/** v1's GOAT mark (components/GoatWordmark.tsx): a currentColor svg, sized by width/height; needs no [data-v1] boundary. */
+export declare const GoatWordmark: ComponentType<SVGProps<SVGSVGElement>>;
+/** v1's project icon without a favicon (ProjectFavicon fallback: ProjectMonogram from the project name). */
+export declare const ProjectAvatar: ComponentType<{ name: string; className?: string }>;
 
 /** v1 method names the lifted provider screens call; GOAT 2's adapter (apps/web/src/providers/hostProviderPort.ts)
  * answers each with a provider frame (docs/part2/provider-wire.md) or refuses it. */
