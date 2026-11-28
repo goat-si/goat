@@ -33,6 +33,9 @@ export function toCommand(method: ProviderPortMethod, payload: unknown): Provide
       return {
         type: "set_provider_instance", instanceId, driver: str(p, "driver") ?? "", enabled: p.enabled !== false,
         ...(str(p, "acpAgentId") ? { acpAgentId: str(p, "acpAgentId")! } : {}), ...(str(p, "displayName") ? { displayName: str(p, "displayName")! } : {}),
+        // Driver settings and variables (values write-only; the host lists names only). Sent once, never stored here.
+        ...(p.config && typeof p.config === "object" ? { config: p.config as Record<string, string | null> } : {}),
+        ...(Array.isArray(p.environment) ? { environment: p.environment as Array<{ name: string; value: string | null; sensitive?: boolean }> } : {}),
       };
     case "providerInstall.start": return { type: "provider_install_start", instanceId };
     case "providerInstall.cancel": return { type: "provider_install_cancel", instanceId, operationId: str(p, "operationId") ?? "" };

@@ -75,7 +75,9 @@ export function useThreadModelChange(threadId: string | null, current?: Selectio
     notifyInflight();
     void next.finally(() => { if (inflight.get(threadId) === next) inflight.delete(threadId); notifyInflight(); setQueueDone((n) => n + 1); });
   };
-  return { change, error, selection: pending ?? current ?? null };
+  // True while this thread's model change waits for the host: the composers hold the message, the chip says so.
+  const applying = useModelChangePending(threadId);
+  return { change, error, selection: pending ?? current ?? null, applying };
 }
 
 const REASONING = "reasoningEffort";
@@ -118,8 +120,10 @@ function StatusDot({ ring }: { ring: string }) {
 
 type Layer = "effort" | "model";
 
-export function ModelChip({ selection, onChange, label, disabled, error, variant = "composer" }: {
+export function ModelChip({ selection, onChange, label, disabled, error, applying, variant = "composer" }: {
   selection: Selection;
+  /** A model change is waiting for the host: sending waits too, so the chip says why (review 17). */
+  applying?: boolean;
   onChange: ((selection: Selection) => void) | null;
   /** Whose model it is, for the triggers' accessible names ("Reviewer", "Thread"). */
   label: string;
@@ -181,6 +185,7 @@ export function ModelChip({ selection, onChange, label, disabled, error, variant
           )}
         </button>
       ) : null}
+      {applying ? <span role="status" style={{ ...text(12, FAINT), whiteSpace: "nowrap" }}>Applying model…</span> : null}
       {error ? <span role="alert" title={error} style={{ ...text(12, "#D83A3A"), maxWidth: 224, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{error}</span> : null}
       {layer && onChange ? (
         <div style={{ position: "absolute", zIndex: 30, ...place }}>
