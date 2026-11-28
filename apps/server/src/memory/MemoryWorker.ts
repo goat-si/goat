@@ -17,7 +17,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Environment from "../environment/ServerEnvironment.ts";
 import * as RuntimeIdentity from "../runtimeIdentity.ts";
-import { forkParked } from "../serverActivation.ts";
+import { forkParked, ServerActivation } from "../serverActivation.ts";
 import * as Settings from "../serverSettings.ts";
 import * as Generation from "../textGeneration/TextGeneration.ts";
 import * as Events from "../orchestration-v2/EventSink.ts";
@@ -970,6 +970,7 @@ const make = Effect.gen(function* () {
       Ref.set(started, false).pipe(Effect.andThen(Ref.set(queue, undefined))),
     );
     const watermark = yield* store.readThreadHookWatermark();
+    const activation = yield* ServerActivation;
     yield* forkParked(
       Effect.gen(function* () {
         yield* Stream.runForEach(yield* store.subscribeWake, () => wake).pipe(Effect.forkScoped);
@@ -979,7 +980,7 @@ const make = Effect.gen(function* () {
           Effect.ignore,
           Effect.forkScoped,
         );
-        yield* Effect.sleep("10 seconds");
+        if (activation !== undefined) yield* Effect.sleep("10 seconds");
         yield* wake;
         yield* wake.pipe(Effect.repeat(Schedule.spaced("5 seconds")), Effect.forkScoped);
       }),
