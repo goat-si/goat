@@ -90,11 +90,15 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   release() { [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ] && rm -rf "$L"; }   # only ever remove YOUR lock
   cd ~/Developer/goat2
   cleanup() { git merge --abort 2>/dev/null; git reset -q --hard origin/goat2; release; }
+  set -o pipefail                        # never pipe a gate into rg/tail without it
   trap cleanup ERR                       # any failure: drop the local merge BEFORE releasing the lock
-  git fetch -q origin goat2 && git reset -q --hard origin/goat2
+  git fetch -q origin goat2
+  git reset -q --hard origin/goat2
   git merge --no-ff goat2_<lane> -m "merge goat2_<lane>: <what>"
   pnpm install --frozen-lockfile         # engine helpers' Node deps (goat2-engine-sdk tests need them)
-  cargo fmt --check && cargo clippy --workspace -- -D warnings && cargo test --workspace
+  cargo fmt --check                      # one gate per line: in bash, a failing command that is not
+  cargo clippy --workspace -- -D warnings  # the last of an && chain does NOT fire the ERR trap
+  cargo test --workspace
   pnpm -r typecheck                      # the TS side must stay green too
   ! git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design'   # no conflict markers (diff3 too)
   git push origin goat2                  # plain push, NEVER force: a rejection means another lane (maybe on
