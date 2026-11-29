@@ -6,6 +6,17 @@ use std::io::Read;
 use goat2_host::config::Command;
 use goat2_host::server::{ALREADY_RUNNING_EXIT, StartError};
 
+/// Runs the calling thread at macOS QoS user-initiated, so the host stays responsive when the
+/// machine is loaded (PRD perf.md: measured host stalls of 0.45 s median at load 40+). Engine
+/// processes keep their own lower priority (nice 10 in the drivers).
+fn user_initiated_qos() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: sets the QoS class of the calling thread only; no memory is touched.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
+    }
+}
+
 fn main() {
     let (cfg, wait) = match Command::from_env_and_args(std::env::args().skip(1)) {
         Ok(Command::Run { cfg, wait }) => (cfg, wait),
@@ -42,18 +53,21 @@ fn main() {
     unsafe {
         libc::setpgid(0, 0);
     }
+    user_initiated_qos();
+    // Tracing is off by default (warnings and errors only); GOAT2_LOG turns more on.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         // host.log and the service log are files: colour only on a terminal.
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("GOAT2_LOG")
-                .unwrap_or_else(|_| "info".into()),
+                .unwrap_or_else(|_| "warn".into()),
         )
         .init();
     let exit_on_stdin_close = cfg.exit_on_stdin_close;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .on_thread_start(user_initiated_qos)
         .build()
         .expect("tokio runtime");
     runtime.block_on(async move {
