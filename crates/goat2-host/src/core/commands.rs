@@ -423,12 +423,6 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             workspace_strategy,
             ..
         } => {
-            if workspace_strategy.is_some() {
-                return Err(command_error(
-                    Reason::NotAvailable,
-                    "workspace strategy is not available",
-                ));
-            }
             let main = match &side_chat_of {
                 Some(id) => {
                     if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {
@@ -530,6 +524,27 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 },
             )
             .map_err(store_error)?;
+            // P5-W: the workspace is recorded before the first input, so the actor prepares it
+            // before its first run. The strategy is kept first: a card seen `preparing` without
+            // one was interrupted by a host stop.
+            if let Some(strategy) = workspace_strategy {
+                let workspace = crate::worktree::prepare::initial_workspace(
+                    std::path::Path::new(&card.engine.cwd),
+                    &strategy,
+                );
+                if workspace.preparation.is_some() {
+                    host.inner
+                        .workspace_strategies
+                        .lock()
+                        .unwrap()
+                        .insert(card.id.clone(), strategy);
+                }
+                host.append(
+                    &card.id,
+                    vec![crate::worktree::wiring::workspace_changed(workspace)],
+                )
+                .map_err(store_error)?;
+            }
             if let Some(parent) = &parent_ref {
                 host.append(
                     &parent.thread_id,
@@ -915,12 +930,17 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
+        Command::RetryThread { thread_id, .. } => {
+            ask(host, &thread_id, Msg::RetryPreparation)
+                .await
+                .map_err(refusal)?;
+            Ok(thread_value(&thread_id))
+        }
         Command::UpdateBot { .. }
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
         | Command::MarkRead { .. }
-        | Command::RetryThread { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::HandoffWorktree { .. }
         | Command::SettleThread { .. }

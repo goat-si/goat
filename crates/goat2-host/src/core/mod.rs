@@ -193,6 +193,9 @@ pub(crate) struct Inner {
     live: Mutex<HashMap<ThreadId, LiveThread>>,
     actors: Mutex<HashMap<ThreadId, mpsc::UnboundedSender<Msg>>>,
     pub runtime: Mutex<HashMap<ThreadId, Runtime>>,
+    /// The workspace strategy each thread was started with (P5-W), for its preparation task.
+    /// Memory only: a card left `preparing` without an entry was interrupted by a host stop.
+    pub workspace_strategies: Mutex<HashMap<ThreadId, goat2_contracts::WorkspaceStrategy>>,
     pub tokens: Mutex<HashMap<String, McpGrant>>,
     pub waiters: Mutex<HashMap<ThreadId, Vec<Waiter>>>,
     /// Children started with `mode: wait` by a run, kept until the run ends: Stop or interrupt
@@ -328,6 +331,7 @@ impl Host {
                 cards_tx,
                 live: Mutex::new(HashMap::new()),
                 actors: Mutex::new(HashMap::new()),
+                workspace_strategies: Mutex::new(HashMap::new()),
                 runtime: Mutex::new(HashMap::new()),
                 tokens: Mutex::new(HashMap::new()),
                 waiters: Mutex::new(HashMap::new()),
