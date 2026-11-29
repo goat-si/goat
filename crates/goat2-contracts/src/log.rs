@@ -503,8 +503,18 @@ pub struct RequestOpened {
     pub origin: Option<RequestOrigin>,
     /// When the request expires unanswered, RFC 3339 UTC (v1 `DecisionItem.expiresAt`); the host
     /// then resolves it `expired`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(
+        with = "Option<String>",
+        regex(
+            pattern = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+        )
+    )]
     pub expires_at: Option<String>,
     /// Kind `secret` only, and required there (the store refuses a mismatch): what to ask for.
     /// Never the value: the answer travels in `answer_secret_request` and is never written here.

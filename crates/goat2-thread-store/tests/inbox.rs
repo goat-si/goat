@@ -180,3 +180,28 @@ fn a_secret_request_must_carry_what_it_asks_for_and_only_it_may() {
     assert!(out.fold.open_requests.is_empty());
     assert_eq!(out.card.open_asks, 0);
 }
+
+#[test]
+fn an_expiry_that_is_not_a_timestamp_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    let (store, _) = open(dir.path());
+    store
+        .create_thread(Some(t.clone()), created("s", "/w"))
+        .unwrap();
+    let mut opened = match request("q1", None, RequestKind::Question) {
+        LogEvent::RequestOpened(o) => o,
+        _ => unreachable!(),
+    };
+    opened.expires_at = Some("tomorrow".into());
+    assert!(
+        store
+            .append(&t, vec![LogEvent::RequestOpened(opened.clone())])
+            .is_err()
+    );
+    opened.expires_at = Some("2026-11-30T09:00:00.000Z".into());
+    let out = store
+        .append(&t, vec![LogEvent::RequestOpened(opened)])
+        .unwrap();
+    assert_eq!(out.fold.open_requests.len(), 1);
+}

@@ -824,6 +824,7 @@
         },
         "expiresAt": {
           "description": "When the request expires unanswered, RFC 3339 UTC (v1 `DecisionItem.expiresAt`); the host\nthen resolves it `expired`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
           "type": [
             "string",
             "null"

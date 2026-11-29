@@ -866,6 +866,9 @@ impl Actor {
             options: None,
             recommended: None,
             item,
+            origin: None,
+            expires_at: None,
+            secret: None,
         };
         // The store refuses a request.opened over the line limit, and a refused write fences
         // the thread: a card that large is left out and the summary alone is filed.
@@ -2115,6 +2118,9 @@ impl Actor {
                     | RequestOutcome::Decline
             ),
             RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
+            // A secret is answered through answer_secret_request, and a usage limit is closed by
+            // the host when it clears (step 3h-2); resolve_request takes neither.
+            RequestKind::Secret | RequestKind::UsageLimit => false,
             RequestKind::Question => {
                 matches!(
                     r.outcome,

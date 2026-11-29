@@ -789,3 +789,83 @@ pub mod pin_order_key_opt {
         Ok(Some(key))
     }
 }
+
+/// An RFC 3339 UTC-or-offset timestamp as the host writes them: `YYYY-MM-DDTHH:MM:SS`, optional
+/// fraction, then `Z` or `+HH:MM` / `-HH:MM`, with field ranges checked. [RFC3339_PATTERN] is
+/// the schema's form (ranges are serde's alone).
+pub fn is_rfc3339(s: &str) -> bool {
+    let b = s.as_bytes();
+    let digits = |r: std::ops::Range<usize>| {
+        b.get(r.clone())
+            .is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+    };
+    let num = |r: std::ops::Range<usize>| s[r].parse::<u32>().unwrap_or(u32::MAX);
+    if b.len() < 20
+        || !digits(0..4)
+        || b[4] != b'-'
+        || !digits(5..7)
+        || b[7] != b'-'
+        || !digits(8..10)
+        || b[10] != b'T'
+        || !digits(11..13)
+        || b[13] != b':'
+        || !digits(14..16)
+        || b[16] != b':'
+        || !digits(17..19)
+    {
+        return false;
+    }
+    if !(1..=12).contains(&num(5..7))
+        || !(1..=31).contains(&num(8..10))
+        || num(11..13) > 23
+        || num(14..16) > 59
+        || num(17..19) > 60
+    {
+        return false;
+    }
+    let mut i = 19;
+    if b[i] == b'.' {
+        i += 1;
+        let start = i;
+        while i < b.len() && b[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start {
+            return false;
+        }
+    }
+    match &b[i..] {
+        [b'Z'] => true,
+        [sign, ..] if (*sign == b'+' || *sign == b'-') && b.len() == i + 6 => {
+            digits(i + 1..i + 3)
+                && b[i + 3] == b':'
+                && digits(i + 4..i + 6)
+                && num(i + 1..i + 3) <= 23
+                && num(i + 4..i + 6) <= 59
+        }
+        _ => false,
+    }
+}
+
+/// [is_rfc3339] for JSON Schema.
+pub const RFC3339_PATTERN: &str =
+    r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$";
+
+/// An optional [is_rfc3339] timestamp: absent or null reads as none; a present value is checked.
+pub mod rfc3339_opt {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+    pub fn serialize<S: Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(t) if super::is_rfc3339(t) => s.serialize_str(t),
+            Some(_) => Err(ser::Error::custom("not an RFC 3339 timestamp")),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        match Option::<String>::deserialize(d)? {
+            Some(t) if super::is_rfc3339(&t) => Ok(Some(t)),
+            Some(_) => Err(de::Error::custom("not an RFC 3339 timestamp")),
+            None => Ok(None),
+        }
+    }
+}
