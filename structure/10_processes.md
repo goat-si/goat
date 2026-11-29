@@ -79,3 +79,5 @@ pid, startedAt), and `/health` reports the same pid, instance, ownerId, startedA
 Electron main also runs the built-in browser manager (`apps/desktop/src/preview`: tab life, input, CDP control session) and one sandboxed guest renderer per open browser tab with the guest preload, on partition `persist:goat2-browser` (never the default session). Site permission prompts (camera/mic/location/clipboard) answer deny until the needs-you dock ask path exists; then they become dock asks.
 
 - Part 3 (P3-G): one `apps/forge-helper` Node process per machine, started by the host on first forge use and restarted on crash (own process group, nice +10); the host passes tokens per request from the secrets module, never in its environment.
+
+- Part 3 (P3-S): `goat2-screen-cell` starts lazily per thread (one active cell, exits after 10 min idle), at most four at once per machine (a fifth waits with a visible reason), own process group, nice +10, watchdog. One `aside mcp` and one ego-browser Node process per machine, started on first use. Electron main attaches to the host `/screen` WebSocket (no second host).
