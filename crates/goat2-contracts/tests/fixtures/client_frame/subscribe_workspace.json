@@ -1,0 +1,10 @@
+{
+  "cwd": "/Users/jun/Developer/goat2",
+  "directories": [
+    "",
+    "apps",
+    "apps/web"
+  ],
+  "subId": "example",
+  "type": "subscribe_workspace"
+}

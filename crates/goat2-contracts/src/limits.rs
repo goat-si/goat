@@ -73,6 +73,9 @@ pub const TERMINAL_ROWS_MAX: u16 = 500;
 /// `terminal_input.data`: non-empty and at most this many UTF-16 code units, as v1's
 /// `Schema.isMaxLength(65_536)` on a JavaScript string (`terminal.ts:230`).
 pub const TERMINAL_INPUT_MAX_UTF16: usize = 65_536;
+/// `subscribe_workspace.directories`: open folders one Files tab may watch at once (lane P3-F).
+/// Each costs one OS watch (inotify, FSEvents path, ReadDirectoryChangesW handle).
+pub const WORKSPACE_WATCH_DIRS_MAX: usize = 1024;
 /// UI connection ping interval.
 pub const PING_INTERVAL_SECS: u64 = 30;
 /// Agent commands run under `nice -n` this value.

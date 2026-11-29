@@ -50,6 +50,22 @@ type TerminalWatch = {
   receive: (frame: TerminalFrame) => void;
 };
 
+export type WorkspaceWatchFrame = Extract<HostFrame, { type: "workspace_watching" | "workspace_changed" | "error" }>;
+type WorkspaceWatch = {
+  cwd: string;
+  directories: string[];
+  subId: string | null;
+  receive: (frame: WorkspaceWatchFrame) => void;
+};
+/** contracts limits::WORKSPACE_WATCH_DIRS_MAX: folders one subscription may watch (the nearest the root are kept). */
+export const WORKSPACE_WATCH_DIRS_MAX = 1024;
+function capWatch(directories: readonly string[]): string[] {
+  const unique = [...new Set(directories)];
+  if (unique.length <= WORKSPACE_WATCH_DIRS_MAX) return unique.sort();
+  const depth = (path: string) => (path === "" ? 0 : path.split("/").length);
+  return unique.sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1)).slice(0, WORKSPACE_WATCH_DIRS_MAX).sort();
+}
+
 export class HostClient {
   private transport: Transport;
   private snapshot: HostSnapshot;
@@ -62,6 +78,9 @@ export class HostClient {
   private terminalWatches = new Set<TerminalWatch>();
   private terminalSubs = new Map<string, TerminalWatch>();
   private terminalInput = new Map<string, { tail: Promise<void>; pendingUnits: number; overflowed?: boolean }>();
+  /** Files tab folder watches (subscribe_workspace, lane P3-F): resubscribed with their latest set on reconnect. */
+  private workspaceWatches = new Set<WorkspaceWatch>();
+  private workspaceSubs = new Map<string, WorkspaceWatch>();
   private providerWatchers = new Set<(providers: ServerProviderEntry[]) => void>();
   private providersSubId: string | null = null;
   private providerRefusalWatchers = new Set<(message: string) => void>();
@@ -153,8 +172,11 @@ export class HostClient {
       if (this.projectWatchers.size > 0) this.subscribeProjects();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
+      for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
     } else if (s === "closed") {
       this.terminalSubs.clear();
+      this.workspaceSubs.clear();
+      for (const watch of this.workspaceWatches) watch.subId = null;
       this.terminalInput.clear();
       this.outbox.onDisconnect();
       for (const [reqId, resolve] of this.pending) {
@@ -165,6 +187,11 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    if (frame.type === "workspace_watching" || frame.type === "workspace_changed" || (frame.type === "error" && frame.subId !== undefined && this.workspaceSubs.has(frame.subId))) {
+      const watch = frame.subId === undefined ? undefined : this.workspaceSubs.get(frame.subId);
+      watch?.receive(frame);
+      return;
+    }
     if (frame.type === "error" && frame.code === "terminal_error" && frame.subId === undefined && frame.reqId === undefined) {
       const separator = frame.message.indexOf(":");
       if (separator <= 0) return;
@@ -375,6 +402,39 @@ export class HostClient {
 
   terminalOpen(input: Omit<CommandBody<"terminal_open">, "type">) {
     return this.command({ type: "terminal_open", ...input });
+  }
+
+  /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath). */
+  workspaceListEntries(cwd: string, directoryPath: string) {
+    return this.command({ type: "workspace_list_entries", cwd, directoryPath });
+  }
+
+  /** Watches exactly `directories` of `cwd` (subscribe_workspace): `receive` gets workspace_watching once the host
+   * watches new folders (read them again), workspace_changed when listings may differ, and refusals. `update` replaces
+   * the set; `close` drops every watch. After a reconnect the latest set is watched again. */
+  watchWorkspace(cwd: string, directories: readonly string[], receive: WorkspaceWatch["receive"]) {
+    const watch: WorkspaceWatch = { cwd, directories: capWatch(directories), receive, subId: null };
+    this.workspaceWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribeWorkspace(watch);
+    return {
+      update: (next: readonly string[]) => {
+        watch.directories = capWatch(next);
+        if (watch.subId !== null && this.snapshot.connection === "open") {
+          this.send({ type: "subscribe_workspace", subId: watch.subId, cwd: watch.cwd, directories: watch.directories });
+        }
+      },
+      close: () => {
+        if (!this.workspaceWatches.delete(watch) || watch.subId === null) return;
+        if (this.workspaceSubs.delete(watch.subId) && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
+      },
+    };
+  }
+
+  private subscribeWorkspace(watch: WorkspaceWatch) {
+    const subId = `workspace-${++this.subCounter}`;
+    watch.subId = subId;
+    this.workspaceSubs.set(subId, watch);
+    this.send({ type: "subscribe_workspace", subId, cwd: watch.cwd, directories: watch.directories });
   }
 
   terminalList(threadId: string) {

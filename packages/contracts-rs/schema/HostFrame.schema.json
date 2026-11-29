@@ -1236,6 +1236,17 @@
             }
           ]
         },
+        "workspaceListing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceListing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`workspace_list_entries`: the folder's children."
+        },
         "worktreeHandoff": {
           "anyOf": [
             {
@@ -7507,6 +7518,58 @@
       },
       "type": "object"
     },
+    "WorkspaceEntry": {
+      "description": "v1 `ProjectEntry`: a child of the listed folder. A symbolic link is listed with the kind of\nits target, and only when that target is inside the workspace and outside `.git`.",
+      "properties": {
+        "ignored": {
+          "description": "True when git ignores this path (tracked paths never are); absent otherwise.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/WorkspaceEntryKind"
+        },
+        "path": {
+          "description": "Relative to the workspace root, `/`-separated (`src/main.rs`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "WorkspaceEntryKind": {
+      "description": "v1 `ProjectEntryKind`.",
+      "enum": [
+        "file",
+        "directory"
+      ],
+      "type": "string"
+    },
+    "WorkspaceListing": {
+      "description": "v1 `ProjectListEntriesResult` for one folder.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceEntry"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "Always false for a folder listing (v1 lists a folder whole); kept for v1's shape.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entries",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "WorkspaceNote": {
       "description": "Bounded display note; the runtime limit counts UTF-16 units.",
       "maxLength": 2000,
@@ -8486,6 +8549,69 @@
         "subId",
         "terminalId",
         "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "`subscribe_workspace`: these folders are now watched (v1 `fileWatchResync` ready signal).\nA folder listed before this frame may have changed in between, so the client reads each\none again. `failed` names folders that could not be watched (gone, or not a folder).",
+      "properties": {
+        "directories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "failed": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_watching",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "directories"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Watched folders whose listing may have changed (an entry added, removed or renamed, or a\n`.gitignore` beside them edited), coalesced. `overflow`: the OS dropped events, so every\nwatched folder should be read again.",
+      "properties": {
+        "directories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "overflow": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "directories"
       ],
       "type": "object"
     }

@@ -12,6 +12,7 @@ import type { RunId } from "./RunId.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItem } from "./TurnItem.ts";
+import type { WorkspaceListing } from "./WorkspaceListing.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 
 /**
@@ -33,4 +34,8 @@ terminal?: TerminalSummary,
 /**
  * `terminal_list`: the thread's terminals.
  */
-terminals?: Array<TerminalSummary>, };
+terminals?: Array<TerminalSummary>,
+/**
+ * `workspace_list_entries`: the folder's children.
+ */
+workspaceListing?: WorkspaceListing, };

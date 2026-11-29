@@ -65,6 +65,7 @@ import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminal
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
+import { V1FilesSurface } from "../files/V1FilesSurface";
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -260,6 +261,14 @@ function PresentRightPanel(
       visible={open}
       surfaces={state.surfaces}
       onAsk={props.onAsk}
+    />
+  ) : activeSurface.kind === "files" && hasWorkspace ? (
+    // P3-F: the Files tab (tree at the right edge, file on the left). Every thread's Files tab has the id
+    // "files", so the thread scopes the tab's identity, and a new workspace mounts a fresh tree.
+    <V1FilesSurface
+      key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
+      cwd={props.cwd ?? ""}
+      surfaceId={`${scopedThreadKey(ref)}:${activeSurface.id}`}
     />
   ) : (
     <PlannedSurface surface={activeSurface} />

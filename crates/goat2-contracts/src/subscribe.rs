@@ -397,6 +397,24 @@ pub enum ClientFrame {
         cols: u16,
         rows: u16,
     },
+    /// List one folder of a workspace (lane P3-F; v1 `projects.listEntries` with `directoryPath`).
+    /// `cwd` is the workspace root (absolute, `~` allowed); `directoryPath` is relative to it, `""`
+    /// for the root. Answer: `command_result` with `workspaceListing`. Reading is idempotent.
+    WorkspaceListEntries {
+        req_id: String,
+        client_request_id: String,
+        cwd: String,
+        directory_path: String,
+    },
+    /// Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same
+    /// `subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most
+    /// [crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once
+    /// the new folders are watched, then `workspace_changed` when a folder's listing may differ.
+    SubscribeWorkspace {
+        sub_id: String,
+        cwd: String,
+        directories: Vec<String>,
+    },
     Pong {
         at: String,
     },
@@ -882,6 +900,9 @@ impl ClientFrame {
             | Self::TerminalClose {
                 client_request_id, ..
             }
+            | Self::WorkspaceListEntries {
+                client_request_id, ..
+            }
             | Self::RefreshProviders {
                 client_request_id, ..
             }
@@ -988,6 +1009,10 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub terminals: Option<Vec<crate::terminal::TerminalSummary>>,
+    /// `workspace_list_entries`: the folder's children.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_listing: Option<crate::workspace_files::WorkspaceListing>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -1225,6 +1250,26 @@ pub enum HostFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         signal: Option<i32>,
+    },
+    /// `subscribe_workspace`: these folders are now watched (v1 `fileWatchResync` ready signal).
+    /// A folder listed before this frame may have changed in between, so the client reads each
+    /// one again. `failed` names folders that could not be watched (gone, or not a folder).
+    WorkspaceWatching {
+        sub_id: String,
+        directories: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        failed: Option<Vec<String>>,
+    },
+    /// Watched folders whose listing may have changed (an entry added, removed or renamed, or a
+    /// `.gitignore` beside them edited), coalesced. `overflow`: the OS dropped events, so every
+    /// watched folder should be read again.
+    WorkspaceChanged {
+        sub_id: String,
+        directories: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        overflow: Option<bool>,
     },
 }
 
