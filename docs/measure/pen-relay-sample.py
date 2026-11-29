@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 V = 3
@@ -114,7 +115,15 @@ def peer_kind(pid):
     return "tailscale" if ip in TAILSCALE else ("lan" if ip.is_private else "other")
 
 
-def tunnel_of(link, procs, listener):
+def proc_started(procs, pid):
+    """Start of a process from ps lstart (local time, 1 s precision), as a Unix timestamp, or None."""
+    try:
+        return time.mktime(time.strptime(procs[pid][1], "%a %b %d %H:%M:%S %Y"))
+    except Exception:
+        return None
+
+
+def tunnel_of(link, procs, listener, read_start=None):
     """The live path of a Home-initiated link's tunnel, read from the running process (not from ssh_config, which may
     have changed since the tunnel started). The tunnel is the ssh -N process whose arguments hold this link's exact
     HostKeyAlias=<alias> and reverse forward 127.0.0.1:<tunnelPort>:127.0.0.1:<Home listener port> (opencodex
@@ -138,6 +147,11 @@ def tunnel_of(link, procs, listener):
     if len(found) != 1:  # none, or several (a candidate next to a tunnel): not decidable from here
         return None, "unknown"
     pid = found[0]
+    started = proc_started(procs, pid)
+    if read_start is not None and (started is None or started >= read_start - 1):
+        # the tunnel started during or after the status read (ps keeps whole seconds): the counters may belong to
+        # the tunnel it replaced, so this read gets no path; the next read confirms the new tunnel
+        return f"{pid}${procs[pid][1]}", "unknown"
     kids = [(exe, cmd) for kpid, (ppid, _, exe, cmd) in procs.items() if ppid == pid]
     def is_pen_pipe(exe, cmd):
         return Path(exe).name == "pen" and cmd.startswith(exe) and cmd[len(exe):].split()[:1] == ["pipe"]
@@ -160,6 +174,7 @@ def sample():
         rec = {"v": V, "at": now_iso()}
         ocx = tool("ocx")
         if ocx:
+            read_start = time.time()  # before the status read: a tunnel younger than this may not own these counters
             d, err = run_json([ocx, "link", "status", "--json"], 30)
             rec["ocxAt"] = now_iso()  # right after the read: deltas are taken between these
             if d is None or not isinstance(d.get("links"), list):
@@ -173,7 +188,7 @@ def sample():
                 links = []
                 for l in d["links"]:
                     t = l.get("traffic")
-                    marker, path = tunnel_of(l, procs, listener)
+                    marker, path = tunnel_of(l, procs, listener, read_start)
                     links.append({"id": link_label(l.get("id")), "direction": l.get("direction"), "state": l.get("state"),
                                   "path": path,
                                   # the tunnel process as an opaque token: its pid and start, hashed

@@ -964,4 +964,4 @@ Perf: v1 wrote the glide formula twice (web `apps/web/src/components/preview/cur
 | GOAT 2 path | Source path | How |
 |---|---|---|
 | docs/measure/pen-relay-sample.py | none lifted; reads v1 Pen `pen ls --json` `relays24h` (`apps/pen/internal/daemon/control.go:82-85,398-402`) and OpenCodex `ocx link status` `traffic` (`opencodex src/link/traffic.ts:14-37,56-67`) | new: operator script, stdlib Python, no code shared with v1 |
-| docs/measure/pen-relay.md | v1 `docs/internals/pen.md`, `docs/operations/pen.md` (cited by line) | new: method and numbers; v1 text cited, not copied |
+| docs/measure/pen-relay.md | v1 `docs/internals/pen.md`, `docs/operations/pen.md` (cited by line) | new: method and a synthetic example (measured numbers are in the private PRD); v1 text cited, not copied |

@@ -27,7 +27,8 @@ port alone is not unique, each Child picks its own). A
 `pen pipe` child is **Pen relay** (Pen v1 has no direct path, `docs/internals/pen.md:155-170`); any other child (a
 ProxyCommand or a ProxyJump ssh) is **other**; no child means ssh connected itself, and its established peer address
 (`lsof`) gives **Tailscale direct** (100.64.0.0/10), **LAN** (other private address) or **other**. Client-initiated links,
-links without a running tunnel and ambiguous cases are **unknown**; other and unknown share one column. The counters
+links without a running tunnel, a tunnel that started during or after the status read (its counters may belong
+to the tunnel it replaced) and ambiguous cases are **unknown**; other and unknown share one column. The counters
 span the whole interval between two reads, so the tunnel process (pid and start, stored only as a hash) marks the
 connection: an interval whose tunnel differs from the last accepted one is unknown (`route-changed`), and once a tunnel
 shows another path it stays unknown (`path-unconfirmed`) until the tunnel changes.

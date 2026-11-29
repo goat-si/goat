@@ -43,7 +43,8 @@ lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ow
 ### R-0 relay measure (light)
 - Branch `goat2_relay_measure`, worktree `~/Developer/goat2_relay_measure`, machine **juns-macbook-pro**.
 - Scope: record today's GOAT v1 Pen relay bytes per kind for several days (`ocx link status ?traffic=1`, Pen
-  `traffic.report`), write the method and numbers to `docs/measure/pen-relay.md`. No build.
+  `traffic.report`), write the method to `docs/measure/pen-relay.md` and the numbers to the private PRD page
+  https://goat2.lidgeai.com/prd/part4/relay-measure (owner 2026-11-29). No build.
 - PRD: https://goat2.lidgeai.com/prd/mesh-design (`prd-src/mesh-design.md` 채널과 요금).
 - Done: a dated table the owner can price stage C free limits from.
 
