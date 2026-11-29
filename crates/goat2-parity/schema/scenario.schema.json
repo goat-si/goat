@@ -1453,6 +1453,13 @@
         },
         "status": {
           "$ref": "#/definitions/SupportStatus"
+        },
+        "unsupportedSteps": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Steps this target cannot express, by step id, each with the reason. Only the v1 thread driver reads it (scenarios without streams), and only worker and bot starts may be listed. The runner skips them, so its expectation holds nothing they would cause, and the run result line names them.",
+          "type": "object"
         }
       },
       "required": [

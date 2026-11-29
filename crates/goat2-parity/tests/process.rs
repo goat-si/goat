@@ -109,3 +109,34 @@ fn cli_validate_and_missing_runner_and_diff() {
         .unwrap();
     assert_eq!(diff.status.code(), Some(1));
 }
+#[test]
+fn run_line_names_the_steps_the_target_skipped() {
+    let bin = env!("CARGO_BIN_EXE_goat2-parity");
+    let t = Temp::new();
+    // Reports the scenario it was given, with a failed outcome: the line is printed either way.
+    let runner = t.runner(
+        r#"while [ "$1" != "--scenario" ]; do shift; done; name=$(basename "$2"); shift 2
+printf '{"v":1,"target":"v1","scenario":"%s","outcome":{"outcome":"error","reason":"fake"},"events":[],"streams":{},"incomplete":false}' "$name" > "$2""#,
+    );
+    let line = |only: &str| {
+        let run = std::process::Command::new(bin)
+            .args(["run", "--target", "v1", "--v1-root", "/tmp", "--runner"])
+            .arg(&runner.program)
+            .args(["--only", only])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+        stdout
+            .lines()
+            .find(|l| l.starts_with(&format!("{only}: ")))
+            .unwrap_or_else(|| panic!("no result line in {stdout}"))
+            .to_owned()
+    };
+    let skipping = line("side_chat_create_guards");
+    assert!(
+        skipping.ends_with(" (v1 skips: start_bot_side, start_worker_side)"),
+        "{skipping}"
+    );
+    let full = line("simple_turn");
+    assert!(!full.contains("skips"), "{full}");
+}

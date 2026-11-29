@@ -113,6 +113,9 @@
       "@goat/client-runtime/state/project-grouping": [
         "./src/v1/packages/client-runtime/src/state/projectGrouping.ts"
       ],
+      "@goat/client-runtime/state/projects": [
+        "./src/v1/seam/packages/client-runtime/src/state/projects.ts"
+      ],
       "@goat/client-runtime/state/provider-instance-display": [
         "./src/v1/packages/client-runtime/src/state/providerInstanceDisplay.ts"
       ],
@@ -415,6 +418,9 @@
       ],
       "@goat/shared/projectScripts": [
         "./src/v1/packages/shared/src/projectScripts.ts"
+      ],
+      "@goat/shared/projectSettings": [
+        "./src/v1/packages/shared/src/projectSettings.ts"
       ],
       "@goat/shared/proposedPlanText": [
         "./src/v1/packages/shared/src/proposedPlanText.ts"

@@ -326,6 +326,16 @@ pub struct TargetSupport {
     pub expect: Option<Expect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    /// Steps this target cannot express, by step id, each with the reason. Only the v1 thread
+    /// driver reads it (scenarios without streams), and only worker and bot starts may be listed.
+    /// The runner skips them, so its expectation holds nothing they would cause, and the run
+    /// result line names them.
+    #[serde(
+        default,
+        rename = "unsupportedSteps",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub unsupported_steps: BTreeMap<String, String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -565,6 +575,44 @@ impl LoadedScenario {
                     .is_none_or(|s| s.trim().is_empty())
             {
                 return Err(format!("{name} override needs decision"));
+            }
+            if !target.unsupported_steps.is_empty() && name != "v1" {
+                return Err(format!(
+                    "{name}: unsupportedSteps is read only by the v1 runner"
+                ));
+            }
+            // Only the v1 thread driver reads unsupportedSteps; the replay and MCP drivers
+            // (scenarios with streams) would run every step anyway.
+            if !target.unsupported_steps.is_empty() && !scenario.streams.is_empty() {
+                return Err(format!(
+                    "{name}: unsupportedSteps needs a scenario without streams (only the thread driver reads it)"
+                ));
+            }
+            for (step, reason) in &target.unsupported_steps {
+                if !ids.contains(step) {
+                    return Err(format!("{name}: unknown unsupported step {step}"));
+                }
+                if reason.trim().is_empty() {
+                    return Err(format!("{name}: unsupported step {step} needs a reason"));
+                }
+                // v1 has no command for a worker or bot start; every other step is one v1 can
+                // drive (or refuse), so skipping it would hide v1's behaviour.
+                let skippable = scenario.steps.iter().any(|s| {
+                    matches!(s, Step::Start { id, kind: ThreadKind::Worker | ThreadKind::Bot, .. } if id == step)
+                });
+                if !skippable {
+                    return Err(format!(
+                        "{name}: unsupported step {step} is not a worker or bot start"
+                    ));
+                }
+                let expect = target.expect.as_ref().unwrap_or(&scenario.expect);
+                if expect.threads.values().flatten().any(|e| {
+                    matches!(&e.event, crate::trace::TraceEvent::CommandRefused { command, .. } if command == step)
+                }) {
+                    return Err(format!(
+                        "{name}: expectation names unsupported step {step}"
+                    ));
+                }
             }
         }
         validate_expectations(&scenario, &inputs, &all_calls, &ids)?;

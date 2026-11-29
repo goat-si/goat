@@ -11,11 +11,10 @@ export function v1PortalRoot(): HTMLElement {
     root.setAttribute("data-v1", "");
     root.setAttribute("data-v1-portal", "");
     // Viewport-sized like v1's <body> portal target (popups size and position against it) but transparent to the
-    // pointer; seam/v1-entry.css gives its descendants pointer-events back.
-    // A fixed element is its own stacking context, so the popups' own z-50 (v1 dialog, menu, popover) only counts inside
-    // it: the root takes v1's z-50 itself, so a popup paints above the page's z-10 layers (the composer) as it does in
-    // v1, where the popups sit in <body> (P3-T project scripts: the script editor dialog over the thread composer).
-    root.style.cssText = "position:fixed;inset:0;overflow:visible;pointer-events:none;z-index:50";
+    // pointer; seam/v1-entry.css gives its descendants pointer-events back. A fixed element is its own stacking context,
+    // so the popups' z-index (positioner z-50 .. z-130) only counts inside it: the root itself sits above the app
+    // (lane F: v1's composer stack is z-10, GOAT 2 dialogs z-50), as v1's portals on <body> do.
+    root.style.cssText = "position:fixed;inset:0;overflow:visible;pointer-events:none;z-index:1000";
     document.body.appendChild(root);
   }
   return root;

@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadProjectScripts, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer } from "@v1/surfaces";
+import { NewThreadHero, ProjectAvatar, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadProjectScripts, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -165,6 +165,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   }, []);
   const providers = useProviderEntries();
   const hostProjects = useHostProjects();
+  // v1's project lists (the new thread's project picker) read the host's projects.
+  usePublishHostProjects(hostProjects.projects, hostProjects.unavailable);
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
   // P3-B: a Browser tab's Ask puts its page into the open thread's composer (published by ThreadColumn); no composer, no Ask.
@@ -327,6 +329,15 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   // Gap G9: once the thread has started, its provider is locked (v1 deriveLockedProvider); a new thread picks freely.
   const providerLock = useProviderLock(card);
   const [newSelection, setNewSelection] = useState<Selection>(DEFAULT_SELECTION);
+  // The new thread's project (v1 draft hero): its folder is start_thread's cwd, and choosing it applies its default model
+  // as v1 applies project defaults to a fresh draft.
+  const newTarget = useNewThreadTarget();
+  useEffect(() => {
+    const m = newTarget.modelSelection;
+    if (m) setNewSelection({ instanceId: m.instanceId, model: m.model, ...(m.options ? { options: m.options.map((o) => ({ id: o.id, value: o.value })) } : {}) });
+    // Keyed by value (project + default), so a re-sent projects frame keeps a model the person picked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newTarget.modelKey]);
   // Runtime mode (v1 ComposerFooterModeControls): a new thread starts in Full access (owner 2026-11-29, goat2 2bcd4d9);
   // an open thread shows its own mode, and a change applies from its next turn (change_thread runtimeMode).
   const [newRuntimeMode, setNewRuntimeMode] = useState<RuntimeModeKnown>("full-access");
@@ -385,7 +396,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
       if (await followUp(card, text)) setDraft((d) => (d.trim() === text ? "" : d));
       return;
     }
-    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: newRuntimeMode, text });
+    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}) });
     // The person may have opened another thread while this one was being created.
     if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
   };
@@ -507,7 +518,15 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
             ))}</div> : null} />
           </div>
         </V1Boundary>
-      ) : <div style={{ flex: 1, minHeight: 0 }} />}
+      ) : card ? (
+        // An open thread whose view is not made yet (first frame): its timeline follows, never the new-thread hero.
+        <div style={{ flex: 1, minHeight: 0 }} />
+      ) : (
+        // A new thread: v1's draft hero above the composer, the pair centred in the pane (v1 draft view; pb-4 under it).
+        <div data-new-thread="" style={{ display: "flex", flex: 1, flexDirection: "column", justifyContent: "flex-end", minHeight: 0, paddingBottom: 16 }}>
+          <NewThreadHero />
+        </div>
+      )}
       <>
         {notice && <div role="alert" data-side-chat-notice="" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <span {...(btn("Dismiss", notice.dismiss) as object)} style={{ textDecoration: "underline" }}>Dismiss</span>
@@ -523,6 +542,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
           picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           send={dock.primary ?? sendButton} />
+        {!card && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}
       </>
     </div>
   );

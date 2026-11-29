@@ -275,4 +275,11 @@ pub trait McpHost: Send + Sync + 'static {
     async fn report_result(&self, caller: &Caller, args: ReportResultArgs) -> SurfaceResult;
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult;
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;
+    /// `thread.organize` (lane C `ThreadOrganizeInput`; P5-T). Its registry entry and dispatch
+    /// arm come with P5-M.
+    async fn thread_organize(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ThreadOrganizeInput,
+    ) -> SurfaceResult;
 }

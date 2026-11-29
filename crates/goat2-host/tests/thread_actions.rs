@@ -1589,3 +1589,280 @@ fn a_settle_finds_its_run_past_a_page_of_unknown_lines_and_a_failed_read_is_not_
     assert_eq!(failed, "internal");
     assert_eq!(settled, Some(SettledOverride::Settled));
 }
+
+fn active_run(t: &T, id: &ThreadId) -> goat2_contracts::RunId {
+    t.host
+        .store()
+        .read_after(id, 0)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .find_map(|l| match l.event {
+            LogEvent::RunStarted(r) => Some(r.run_id),
+            _ => None,
+        })
+        .unwrap()
+}
+
+fn caller(t: &T, id: &ThreadId) -> goat2_host::api::Caller {
+    goat2_host::api::Caller {
+        thread_id: id.clone(),
+        run_id: active_run(t, id),
+        kind: ThreadKind::User,
+    }
+}
+
+fn organize_input(v: serde_json::Value) -> goat2_contracts::ThreadOrganizeInput {
+    serde_json::from_value(v).unwrap()
+}
+
+async fn mcp_organize(
+    t: &T,
+    who: &goat2_host::api::Caller,
+    v: serde_json::Value,
+) -> serde_json::Value {
+    use goat2_host::api::McpHost;
+    serde_json::to_value(t.host.thread_organize(who, organize_input(v)).await).unwrap()
+}
+
+#[tokio::test]
+async fn an_agent_settling_its_own_thread_mid_turn_settles_when_the_turn_completes() {
+    // v1 ThreadManagementService.ts:1661-1673 and ThreadSettlementAfterRun.ts.
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "self-settle", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id);
+    let out = mcp_organize(&t, &me, serde_json::json!({"action": "settle"})).await;
+    assert_eq!(out["value"]["settlesWhenTurnEnds"], true, "{out}");
+    // Armed twice (the agent asks again): it still settles that run once.
+    let again = mcp_organize(&t, &me, serde_json::json!({"action": "settle"})).await;
+    assert_eq!(again["value"]["settlesWhenTurnEnds"], true, "{again}");
+    assert_eq!(
+        card(&t, &id).settled_override,
+        None,
+        "not before the turn ends"
+    );
+    t.fake.finish_turn(&id, "done");
+    eventually("settled after the turn", || {
+        card(&t, &id).settled_override == Some(SettledOverride::Settled)
+    })
+    .await;
+    // As a settle does, the engine session stops.
+    eventually("engine stopped", || shut_down(&t, &id)).await;
+    let settles = changes(&t, &id)
+        .iter()
+        .filter(|c| c.settled_override.is_some())
+        .count();
+    assert_eq!(settles, 1, "one settle");
+}
+
+#[tokio::test]
+async fn an_end_of_turn_settle_leaves_the_thread_active_after_a_failure_or_a_steer() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    // A failed turn: no settle (v1 settles only a completed run).
+    let failed = start_thread(&t, "fails", Some("go")).await;
+    eventually("running", || running(&t, &failed)).await;
+    let me = caller(&t, &failed);
+    let out = mcp_organize(&t, &me, serde_json::json!({"action": "settle"})).await;
+    assert_eq!(out["value"]["settlesWhenTurnEnds"], true, "{out}");
+    assert!(t.fake.crash(&failed, "boom"));
+    eventually("failed run ended", || !running(&t, &failed)).await;
+    eventually("idle", || card(&t, &failed).status != ThreadStatus::Running).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(card(&t, &failed).settled_override, None);
+    // A person's message steered into the turn after the request, a steer sent before it that
+    // the engine reads after it (v1 :124-133 judges by when the engine completed the steer), or a
+    // message queued as the next turn (v1 :49-56): no settle in any case. The engine reports
+    // each steer read, as Claude, Pi and OpenCode do (engine-api SteerUpdated).
+    for (key, mode, steer_first) in [
+        ("steered", goat2_contracts::InputMode::Steer, false),
+        ("steered-earlier", goat2_contracts::InputMode::Steer, true),
+        ("queued", goat2_contracts::InputMode::Followup, false),
+    ] {
+        let id = start_thread(&t, key, Some("go")).await;
+        eventually("running", || running(&t, &id)).await;
+        let me = caller(&t, &id);
+        let send = || {
+            t.host.command(ClientFrame::SendInput {
+                req_id: format!("r-{key}-more"),
+                client_request_id: format!("{key}-more"),
+                thread_id: id.clone(),
+                text: "more".into(),
+                mode: mode.clone(),
+                attachments: None,
+                workspace_strategy: None,
+            })
+        };
+        let steer_call = |from: usize| {
+            t.fake.calls()[from..].iter().find_map(|c| match c {
+                goat2_host::engine::fake::FakeCall::Steer {
+                    thread_id,
+                    turn_id,
+                    input_ids,
+                    ..
+                } if *thread_id == id => Some((turn_id.clone(), input_ids.clone())),
+                _ => None,
+            })
+        };
+        let before = t.fake.calls().len();
+        if steer_first {
+            send().await.unwrap();
+            eventually("steered", || steer_call(before).is_some()).await;
+        }
+        let out = mcp_organize(&t, &me, serde_json::json!({"action": "settle"})).await;
+        assert_eq!(out["value"]["settlesWhenTurnEnds"], true, "{out}");
+        if !steer_first {
+            send().await.unwrap();
+        }
+        if mode == goat2_contracts::InputMode::Steer {
+            eventually("steered", || steer_call(before).is_some()).await;
+            let (turn_id, input_ids) = steer_call(before).unwrap();
+            t.fake.emit(
+                &id,
+                EngineEvent::SteerUpdated {
+                    turn_id,
+                    input_ids: input_ids.into_iter().map(Into::into).collect(),
+                    status: goat2_host::engine::SteerStatus::Completed,
+                },
+            );
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while card(&t, &id).status != ThreadStatus::Idle || running(&t, &id) {
+            assert!(Instant::now() < deadline, "{key}: turns did not finish");
+            if running(&t, &id) {
+                t.fake.finish_turn(&id, "done");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(card(&t, &id).settled_override, None, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn an_end_of_turn_settle_waits_for_an_engine_continuation_and_not_after_it_fails() {
+    // v1 ThreadSettlementAfterRun.ts:57-73: automatic follow-ups run first; one that does not
+    // complete leaves the thread active.
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    for (key, completes) in [("cont-ok", true), ("cont-fails", false)] {
+        let id = start_thread(&t, key, Some("go")).await;
+        eventually("running", || running(&t, &id)).await;
+        let me = caller(&t, &id);
+        let out = mcp_organize(&t, &me, serde_json::json!({"action": "settle"})).await;
+        assert_eq!(out["value"]["settlesWhenTurnEnds"], true, "{out}");
+        t.fake.emit(
+            &id,
+            EngineEvent::ContinuationRequested {
+                key: format!("{key}-c"),
+                text: "background work finished".into(),
+            },
+        );
+        eventually("continuation queued", || {
+            t.host
+                .store()
+                .fold(&id)
+                .unwrap()
+                .queued_inputs
+                .iter()
+                .any(|q| q.text == "background work finished")
+        })
+        .await;
+        let first = active_run(&t, &id);
+        assert!(t.fake.finish_turn(&id, "done"));
+        eventually("continuation running", || {
+            running(&t, &id) && active_run(&t, &id) != first
+        })
+        .await;
+        assert_eq!(
+            card(&t, &id).settled_override,
+            None,
+            "{key}: waits for the follow-up"
+        );
+        if completes {
+            assert!(t.fake.finish_turn(&id, "done"));
+            eventually("settled after the follow-up", || {
+                card(&t, &id).settled_override == Some(SettledOverride::Settled)
+            })
+            .await;
+        } else {
+            assert!(t.fake.crash(&id, "boom"));
+            eventually("follow-up ended", || !running(&t, &id)).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(card(&t, &id).settled_override, None, "{key}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_s_own_organize_racing_its_run_end_never_hangs() {
+    // Review finding: the call held the caller's fence while asking the caller's own actor,
+    // which takes that fence to end the run. The turn ends just before each call here.
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    for i in 0..20 {
+        let action = if i % 2 == 0 { "settle" } else { "unsnooze" };
+        let id = start_thread(&t, &format!("race-{i}"), Some("go")).await;
+        eventually("running", || running(&t, &id)).await;
+        let me = caller(&t, &id);
+        assert!(t.fake.finish_turn(&id, "done"));
+        // Let the turn's end reach the actor while the call takes the fence (0-3 ms).
+        tokio::time::sleep(Duration::from_micros((i % 4) * 1_000)).await;
+        let out = tokio::time::timeout(
+            Duration::from_secs(3),
+            mcp_organize(&t, &me, serde_json::json!({"action": action})),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{action} {i} hung"));
+        // Either an answer, or the fence's refusal when the run had already ended: never a hang.
+        if out.get("value").is_none() {
+            assert_eq!(
+                out["error"]["reason"], "no_active_run",
+                "{action} {i}: {out}"
+            );
+            continue;
+        }
+        if action == "settle" {
+            // Asked as the run ended: it still applies to that completed run.
+            assert_eq!(out["value"]["settlesWhenTurnEnds"], true, "{out}");
+            eventually("settled", || {
+                card(&t, &id).settled_override == Some(SettledOverride::Settled)
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn thread_organize_pins_its_own_thread_and_refuses_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "organizer", Some("go")).await;
+    let other = start_thread(&t, "other", None).await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id);
+    let out = mcp_organize(&t, &me, serde_json::json!({"action": "pin"})).await;
+    let pinned = card(&t, &id);
+    assert!(pinned.pinned_at.is_some(), "{out}");
+    assert_eq!(out["value"]["sequence"], pinned.applied_seq);
+    let out = mcp_organize(
+        &t,
+        &me,
+        serde_json::json!({"action": "snooze", "snoozedUntil": format_ms(now_ms() + 3_600_000)}),
+    )
+    .await;
+    assert!(out["value"]["sequence"].is_u64(), "{out}");
+    assert!(card(&t, &id).snoozed_until.is_some());
+    let out = mcp_organize(
+        &t,
+        &me,
+        serde_json::json!({"action": "archive", "threadId": other}),
+    )
+    .await;
+    assert_eq!(out["error"]["reason"], "not_your_child", "{out}");
+    assert!(card(&t, &other).archived_at.is_none());
+    let out = mcp_organize(&t, &me, serde_json::json!({"action": "mark_unread"})).await;
+    assert_eq!(out["error"]["reason"], "not_available", "{out}");
+}
