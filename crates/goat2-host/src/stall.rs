@@ -19,9 +19,11 @@ use crate::util::now_rfc3339;
 pub const STALL_THRESHOLD: Duration = Duration::from_millis(100);
 const TICK: Duration = Duration::from_millis(50);
 const KEEP: usize = 1024;
-/// `stalls.ndjson` is rotated past this size, keeping one older file (`stalls.ndjson.1`), so
-/// with the Codex diagnostics log the host's own logs stay under 100 MB.
-pub const LOG_MAX_BYTES: u64 = 48 * 1024 * 1024;
+/// `stalls.ndjson` is rotated past this size, keeping one older file (`stalls.ndjson.1`):
+/// 16 MiB, plus 2 MiB of Codex diagnostics, is all the host writes to `<dataDir>/logs`
+/// itself. The rest of the 100 MB logs budget is the desktop app's `desktop.log` and the
+/// host's captured stdout/stderr `host.log`, which the app caps (owner perf audit).
+pub const LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct StallRecorder {
