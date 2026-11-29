@@ -107,7 +107,10 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       const line = frame.line;
       return none(withThread(state, frame.threadId, (v) => {
-        const next: ThreadView = { ...v, lines: mergeLines(v.lines, [line]) };
+        // In order (the live stream and a replay): append; only an out-of-order line pays for the merge and sort.
+        const last = v.lines[v.lines.length - 1];
+        const lines = !last || line.seq > last.seq ? [...v.lines, line] : mergeLines(v.lines, [line]);
+        const next: ThreadView = { ...v, lines };
         if (line.type === "checkpoint") {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
           if (v.lines.length === 0) next.hasOlder = line.seq > 1;
