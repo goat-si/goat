@@ -74,8 +74,12 @@ function harness(opts: { mode?: string; threadAlerts?: ThreadAlerts; botAlerts?:
     snapshot = { ...snapshot, connection: state, state: { ...snapshot.state, cardsCaughtUp: state === "open" } };
     for (const l of listeners) l();
   };
+  const resetting = (on: boolean) => {
+    snapshot = { ...snapshot, state: { ...snapshot.state, cardsCaughtUp: !on } };
+    for (const l of listeners) l();
+  };
   const focus = () => { page.focused = true; for (const l of focusListeners) l(); };
-  return { push, connection, focus, page, prefs, shown, sounds, opened, spoken, get reveals() { return reveals; }, stop };
+  return { push, connection, resetting, focus, page, prefs, shown, sounds, opened, spoken, get reveals() { return reveals; }, stop };
 }
 
 describe("thread notifications (P5-N)", () => {
@@ -113,6 +117,25 @@ describe("thread notifications (P5-N)", () => {
     // A usage limit showing as the newest request is no new ask; the open ask still counts.
     h.push(card("a", { ...ask("usage_limit", "Limit reached"), openAsks: 1 }));
     expect(h.shown).toHaveLength(2);
+  });
+
+  it("an approval replaced by one with the same text notifies across a reconnect and a cards reset (final review P1)", () => {
+    const h = harness();
+    const approval = (openedAt: string) => card("a", { ...ask("approval", "Run pnpm test?"), needsYouAt: openedAt });
+    h.push(card("a"));
+    h.push(approval(at(1)));
+    h.connection("closed");
+    h.push(approval(at(2)));
+    h.connection("open");
+    expect(h.shown.map((n) => n.title)).toEqual(["Approval needed", "Approval needed"]);
+    // A cards reset: the host resends every card before cards_caught_up; the gate waits for it.
+    h.resetting(true);
+    h.push(approval(at(3)));
+    h.resetting(false);
+    expect(h.shown).toHaveLength(3);
+    // The same ask seen again (a later card change) does not repeat.
+    h.push({ ...approval(at(3)), title: "Renamed" });
+    expect(h.shown).toHaveLength(3);
   });
 
   it("a usage limit never masks a real open ask (review r1 P1)", () => {

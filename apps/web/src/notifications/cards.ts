@@ -2,7 +2,8 @@
 // thread shell (apps/web/src/components/ThreadNotificationCoordinator.tsx:506-587 @ 916b5ccc1b2); GOAT 2 has the card
 // only, so the observation the lifted v1 gate reads (ThreadNotificationCoordinator.logic.ts) is built here:
 // - attention: an open ask (card.openAsks + openResends, cardNeedsYouCount) keyed by an ask generation that grows when the
-//   count grows, or when the newest open request (card.needsYou, kind + summary) changes while the count does not drop
+//   count grows, or when the newest open request (card.needsYou kind + summary, plus needsYouAt while one ask is open)
+//   changes while the count stays
 //   (one ask replaced by another, also across a reconnect), so each newly opened ask notifies once and an ask closing
 //   never does (v1 keys by request id, :548-554 and logic.ts:186-196; the card carries counts and its newest request, not
 //   ids). A failed run or a usage limit keys by its finish time (v1 runId:status).
@@ -65,7 +66,10 @@ export function observeCard(
   const asks = status === "approval" || status === "input" ? cardNeedsYouCount(card) : 0;
   const kind = card.needsYou?.kind;
   // The newest open ask; a usage limit shown as the newest request is no ask, so the last ask seen stands.
-  const newest = asks === 0 ? null : kind && kind !== "usage_limit" ? kind + ":" + card.needsYou!.summary : (before?.newest ?? null);
+  // With one ask open, needsYouAt (the oldest open ask's time) is that ask's opening time, so two asks with the same text
+  // still differ (final review P1); with more open it names an older one and is left out.
+  const opened = asks === 1 ? (card.needsYouAt ?? "") : "";
+  const newest = asks === 0 ? null : kind && kind !== "usage_limit" ? kind + ":" + opened + ":" + card.needsYou!.summary : (before?.newest ?? null);
   const priorAsks = before?.asks ?? 0;
   const grew = Math.max(0, asks - priorAsks);
   const replaced = grew === 0 && asks === priorAsks && asks > 0 && newest !== null && newest !== (before?.newest ?? null);
