@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
@@ -61,7 +59,7 @@ func RunForward(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(context.Background(), sessionStopSignals()...)
 	defer cancel()
 	return runForward(ctx, ln, st, p, m, port, stdout, stderr, nil)
 }

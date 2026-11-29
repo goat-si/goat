@@ -15,7 +15,10 @@ func TestMain(m *testing.M) {
 		if len(os.Args) > 1 && os.Args[1] == "up" {
 			os.Exit(RunUp(os.Args[2:], os.Stdout, os.Stderr))
 		}
-		fmt.Fprintln(os.Stderr, "GOAT2_PEN_TEST_MAIN: only up is wired", os.Args[1:])
+		if len(os.Args) > 1 && os.Args[1] == "pipe" {
+			os.Exit(RunPipe(os.Args[2:], os.Stdout, os.Stderr))
+		}
+		fmt.Fprintln(os.Stderr, "GOAT2_PEN_TEST_MAIN: only up and pipe are wired", os.Args[1:])
 		os.Exit(2)
 	}
 	home, err := os.MkdirTemp(tmpRoot(), "penhome")

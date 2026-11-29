@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
@@ -19,6 +21,19 @@ import (
 
 // Stdin is what pipe reads (a variable so tests can feed it).
 var Stdin io.Reader = os.Stdin
+
+// sessionStopSignals are the signals that end a pipe or forward the way Ctrl-C does, so it still sends its last
+// traffic report. SIGHUP is one of them: OpenSSH ends a ProxyCommand that is still running with SIGHUP
+// (openssh-portable sshconnect.c:304-312 @ V_10_5_P1), and a closing terminal ends a forward with it. A process
+// started with SIGHUP ignored (nohup) keeps ignoring it: Notify would replace the inherited ignore. (Windows never
+// delivers SIGHUP; listing it is harmless.)
+func sessionStopSignals() []os.Signal {
+	sigs := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		sigs = append(sigs, syscall.SIGHUP)
+	}
+	return sigs
+}
 
 // Version is set by main.
 var Version = "dev"

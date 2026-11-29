@@ -77,6 +77,10 @@ Refresh the private page with `python3 docs/measure/pen-relay-sample.py summariz
   the 2 min report interval (`traffic.go:21`) count nothing and longer ones lose their last stretch of under 2 min;
   the receiving daemon meters the sessions it accepts on its own (`apps/pen/internal/daemon/traffic.go:99-107`). Long-lived tunnels (Remote Link, GOAT) report every 2 min and lose little. Pen 2 must fix
   this (`docs/lanes/PART4.md` R-A).
+  **Fixed in Pen 2** (R-A, 2026-11-30): `goat2-pen pipe` and `goat2-pen forward` stop on SIGHUP like SIGTERM
+  (`pen/internal/cli/common.go` `sessionStopSignals`; a process started under nohup keeps ignoring it), so the final report goes out;
+  `pen/internal/cli/pipe_hangup_unix_test.go` runs a pipe as a child, hangs it up mid-session (and under nohup, then SIGTERM) and checks both nodes' counts.
+  The numbers above were measured on v1 Pen and keep the gap.
 - Pen counters live in daemon memory (`docs/internals/pen.md:181-186`); `trafficSince` is the later of the daemon's
   start and 24 h before the read.
 - Days with a short sampled span are partial; compare whole days only.

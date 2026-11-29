@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 
 	"github.com/goat-si/goat/apps/pen/internal/daemon"
 	"github.com/goat-si/goat/apps/pen/internal/ident"
@@ -158,7 +157,7 @@ func RunPipe(args []string, stdout, stderr io.Writer) int {
 		}
 		return openErr(err, m, port, confirmed)
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(context.Background(), sessionStopSignals()...)
 	defer cancel()
 	self := p.id.NodeID()
 	revoked, stopWatch, err := watchRevoked(st, p, m)
