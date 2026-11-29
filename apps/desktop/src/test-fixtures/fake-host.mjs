@@ -15,7 +15,12 @@
 //                     token, instance, owner from GOAT2_HOST_OWNER, version from FAKE_HOST_VERSION)
 //                     before the start line, answer /health with {pid, instance, generation}, and
 //                     remove host.json on SIGTERM
-import { spawn } from "node:child_process";
+//   FAKE_HOST_LEGACY=1      write host.json as a goat2-host from before R-L (no instance, owner,
+//                           version) with pgid and the leader identity from ps
+//                           (FAKE_HOST_NO_IDENTITY=1 leaves the identity out)
+//   FAKE_HOST_NO_TOKEN=1    host.json without a token
+//   mode health-other-instance   /health names another instance than host.json
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
@@ -62,23 +67,27 @@ const server = createServer((req, res) => {
   const status = age < healthDelay || age >= healthUntil ? 503 : healthStatus;
   if (status === 200 && hostJson) {
     res.writeHead(200, { "content-type": "application/json" });
-    return void res.end(JSON.stringify({ ok: true, pid: process.pid, instance, generation }));
+    const answered = modes.has("health-other-instance") ? "someone-else" : instance;
+    return void res.end(JSON.stringify({ ok: true, pid: process.pid, instance: answered, generation }));
   }
   res.writeHead(status).end();
 });
 server.listen(port, "127.0.0.1", () => {
   console.log("booting");
   if (hostJson) {
-    const record = {
-      pid: process.pid,
-      pgid: process.pid,
-      port,
-      generation,
-      token: `fake-token-${process.pid}`,
-      instance,
-      owner: process.env.GOAT2_HOST_OWNER ?? "app",
-      version: process.env.FAKE_HOST_VERSION ?? "0.0.0",
-    };
+    const legacy = process.env.FAKE_HOST_LEGACY === "1";
+    const record = { pid: process.pid, pgid: process.pid, port, generation };
+    if (process.env.FAKE_HOST_NO_TOKEN !== "1") record.token = `fake-token-${process.pid}`;
+    if (legacy) {
+      if (process.env.FAKE_HOST_NO_IDENTITY !== "1")
+        record.identity = execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
+    } else {
+      Object.assign(record, {
+        instance,
+        owner: process.env.GOAT2_HOST_OWNER ?? "app",
+        version: process.env.FAKE_HOST_VERSION ?? "0.0.0",
+      });
+    }
     writeFileSync(hostJson, JSON.stringify(record), { mode: 0o600 });
   }
   const announce = () => console.log(JSON.stringify({ wsUrl: `ws://127.0.0.1:${port}/ws`, mcpUrl: null, port, generation }));

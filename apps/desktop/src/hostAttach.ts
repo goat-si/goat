@@ -8,6 +8,7 @@
 // reports the runtime record's own server start" is used, here the `instance` and pid in /health.
 // Not repeated from v1: the Windows skip of that lookup (appServer.ts:71-75). Liveness is
 // process.kill(pid, 0) plus an HTTP probe, both available on every platform.
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -16,13 +17,18 @@ export type HostOwner = "app" | "service";
 /** <dataDir>/host.json as goat2-host writes it (crates/goat2-host/src/server.rs HostJson). */
 export interface HostRecord {
   readonly pid: number;
-  readonly pgid: number;
+  /** The host's own process group; null when none was recorded (Windows writes 0). */
+  readonly pgid: number | null;
   readonly port: number;
   readonly generation: number;
   readonly token: string | null;
   readonly instance: string;
   readonly owner: HostOwner;
   readonly version: string;
+  /** `ps -o lstart= -o comm=` of the host's group leader when it started (unix). */
+  readonly identity: string | null;
+  /** Written by a goat2-host from before instance/owner/version (cannot prove which server answers). */
+  readonly legacy: boolean;
 }
 
 export function parseHostRecord(text: string): HostRecord | null {
@@ -38,17 +44,22 @@ export function parseHostRecord(text: string): HostRecord | null {
   const port = int(value.port);
   const generation = int(value.generation);
   if (pid === null || pid <= 0 || port === null || port < 1 || port > 65_535 || generation === null) return null;
-  // A record without an instance is from a host that cannot prove which server answers.
-  if (typeof value.instance !== "string" || value.instance === "") return null;
+  // A record without an instance is from an older goat2-host: it cannot prove which server
+  // answers, so it is never attached (probeHost reports it as "legacy").
+  const legacy = typeof value.instance !== "string" || value.instance === "";
+  const pgid = int(value.pgid);
   return {
     pid,
-    pgid: int(value.pgid) ?? pid,
+    pgid: pgid !== null && pgid > 1 ? pgid : null,
     port,
     generation,
     token: typeof value.token === "string" && value.token !== "" ? value.token : null,
-    instance: value.instance,
-    owner: value.owner === "service" ? "service" : "app",
+    instance: legacy ? "" : (value.instance as string),
+    // Older hosts were only ever started by the app.
+    owner: !legacy && value.owner === "service" ? "service" : "app",
     version: typeof value.version === "string" ? value.version : "",
+    identity: typeof value.identity === "string" && value.identity !== "" ? value.identity : null,
+    legacy,
   };
 }
 
@@ -80,6 +91,7 @@ export function processAlive(pid: number): boolean {
  * it: talking to it would mean the wrong threads or a 401 for our token.
  */
 export async function answersAs(record: HostRecord, timeoutMs = 2_000): Promise<boolean> {
+  if (record.legacy) return false;
   try {
     const response = await fetch(`http://127.0.0.1:${record.port}/health`, {
       redirect: "manual",
@@ -103,6 +115,8 @@ export type HostProbe =
   | { readonly kind: "dead"; readonly record: HostRecord }
   /** The process lives but its port does not answer as it (starting, hung, or the pid was reused). */
   | { readonly kind: "silent"; readonly record: HostRecord }
+  /** An older goat2-host's record whose process is alive: never attached, replaced only if proven. */
+  | { readonly kind: "legacy"; readonly record: HostRecord }
   /** Alive and answering as itself: attach. */
   | { readonly kind: "live"; readonly record: HostRecord };
 
@@ -113,5 +127,27 @@ export async function probeHost(
   const record = readHostRecord(dataDir);
   if (record === null) return { kind: "none" };
   if (!(options.isAlive ?? processAlive)(record.pid)) return { kind: "dead", record };
+  if (record.legacy) return { kind: "legacy", record };
   return (await answersAs(record, options.timeoutMs)) ? { kind: "live", record } : { kind: "silent", record };
+}
+
+/** The group leader's identity as goat2-host records it (server.rs process_identity); unix only. */
+export function groupIdentity(pgid: number): string | null {
+  if (process.platform === "win32") return null;
+  try {
+    const out = execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(pgid)], { encoding: "utf8", timeout: 5_000 });
+    return out.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether this record's process may be ended by the app: it must still be the recorded host. A
+ * current record must still answer /health as itself; an older one must have a recorded group whose
+ * leader still has the recorded identity (start time + executable), so a reused pid is never hit.
+ */
+export async function provenHost(record: HostRecord): Promise<boolean> {
+  if (!record.legacy) return answersAs(record);
+  return record.pgid !== null && record.identity !== null && groupIdentity(record.pgid) === record.identity;
 }

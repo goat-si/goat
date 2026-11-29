@@ -35,7 +35,15 @@ import {
   restartDelayMs,
   type RecoveryRecord,
 } from "./backend/DesktopBackendRecoveryPolicy.ts";
-import { answersAs, probeHost, readHostRecord, type HostOwner, type HostRecord } from "./hostAttach.ts";
+import {
+  answersAs,
+  probeHost,
+  processAlive,
+  provenHost,
+  readHostRecord,
+  type HostOwner,
+  type HostRecord,
+} from "./hostAttach.ts";
 
 /** goat2-host's exit code when another host already serves the data dir (server.rs ALREADY_RUNNING_EXIT). */
 export const ALREADY_RUNNING_EXIT = 75;
@@ -196,6 +204,10 @@ export class HostSupervisor {
   #attachTimer: ReturnType<typeof setTimeout> | null = null;
   #blockedTimer: ReturnType<typeof setTimeout> | null = null;
   #blockedTries = 0;
+  /** pid named by host.json when our host last exited 75; never spawn against it again. */
+  #blockedHolder: number | null = null;
+  /** /health identity of the host process being started (dataDir only). */
+  #healthIdentity: { readonly pid: unknown; readonly instance: unknown } | null = null;
   /** Wakes every stuck-group wait (restart and crash recovery can each hold one). */
   readonly #stuckWakers = new Set<() => void>();
 
@@ -254,14 +266,25 @@ export class HostSupervisor {
           if (mismatch && probe.record.owner === "app") {
             // An app-owned host of another build: this app replaces it (PRD /lifecycle).
             this.#log(`host ${probe.record.pid} runs ${probe.record.version || "an unknown version"}, this app ships ${expected}; replacing it`);
-            await (this.#opts.killGroup ?? killGroup)(probe.record.pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
-            if (lookup !== this.#lookup || this.#stopping) return;
-            this.#looking = false;
-            this.#spawn();
+            await this.#replace(probe.record, lookup);
             return;
           }
           this.#looking = false;
           this.#attach(probe.record, mismatch);
+          return;
+        }
+        if (probe.kind === "legacy" && (await provenHost(probe.record))) {
+          // A goat2-host from before this build (always app-started): replace it.
+          if (lookup !== this.#lookup || this.#stopping) return;
+          this.#log(`an older goat2-host (pid ${probe.record.pid}) serves this data dir; replacing it`);
+          await this.#replace(probe.record, lookup);
+          return;
+        }
+        if (lookup !== this.#lookup || this.#stopping) return;
+        if ((probe.kind === "silent" || probe.kind === "legacy") && probe.record.pid === this.#blockedHolder) {
+          // Our last host found this very process holding the data dir: wait for it, do not respawn.
+          this.#looking = false;
+          this.#waitBlocked(`pid ${probe.record.pid} still holds this data dir without answering as its host.json`);
           return;
         }
         if (probe.kind === "silent") {
@@ -275,9 +298,71 @@ export class HostSupervisor {
     })();
   }
 
+  /** Blocked: look again later (1, 2, 4 ... 10 s), never spawning against an unchanged holder. */
+  #waitBlocked(why: string): void {
+    const delay = Math.min((this.#opts.blockedRetryMs ?? 1_000) * 2 ** this.#blockedTries, 10_000);
+    this.#blockedTries += 1;
+    this.#log(`${why}; looking again in ${delay} ms`);
+    this.#set({ phase: "blocked", pid: null, mode: null, token: null, announce: null });
+    this.#clearBlocked();
+    this.#blockedTimer = setTimeout(() => {
+      this.#blockedTimer = null;
+      if (!this.#stopping && this.#child === null && !this.#recoveryActive) this.#attachOrSpawn();
+    }, delay);
+  }
+
+  /**
+   * Ends a recorded host this app may replace, then looks again before starting anything. The
+   * target is revalidated first (provenHost); one that does not end stays "stuck" and nothing new
+   * starts beside it.
+   */
+  async #replace(record: HostRecord, lookup: number): Promise<void> {
+    if (!(await provenHost(record))) {
+      if (lookup !== this.#lookup || this.#stopping) return;
+      this.#looking = false;
+      this.#waitBlocked(`pid ${record.pid} is no longer the recorded host; not ending it`);
+      return;
+    }
+    if (lookup !== this.#lookup || this.#stopping) return;
+    const ended = await this.#endRecordedHost(record);
+    if (lookup !== this.#lookup || this.#stopping) return;
+    this.#looking = false;
+    if (!ended) {
+      this.#log(`host pid=${record.pid} did not exit; holding the next host until it is gone`);
+      this.#set({ phase: "stuck", stuckGroup: record.pgid ?? record.pid });
+      this.#blockedTimer = setTimeout(() => {
+        this.#blockedTimer = null;
+        if (!this.#stopping && this.#child === null && !this.#recoveryActive) this.#attachOrSpawn();
+      }, this.#opts.stuckRetryMs ?? 5_000);
+      return;
+    }
+    this.#set({ stuckGroup: null });
+    this.#attachOrSpawn();
+  }
+
+  /** SIGTERM, then SIGKILL after the grace: the host's group on unix, its pid where there is none. */
+  async #endRecordedHost(record: HostRecord): Promise<boolean> {
+    const grace = this.#opts.stopGraceMs ?? 5_000;
+    if (record.pgid !== null && process.platform !== "win32") {
+      return (this.#opts.killGroup ?? killGroup)(record.pgid, grace, this.#opts.killWaitMs);
+    }
+    const signal = (name: NodeJS.Signals) => {
+      try {
+        process.kill(record.pid, name);
+      } catch {
+        // Already gone.
+      }
+    };
+    signal("SIGTERM");
+    if (await waitUntil(() => !processAlive(record.pid), grace)) return true;
+    signal("SIGKILL");
+    return waitUntil(() => !processAlive(record.pid), this.#opts.killWaitMs ?? 2_000);
+  }
+
   #attach(record: HostRecord, updateNeeded: boolean): void {
     this.#log(`attached to running host pid=${record.pid} port=${record.port} owner=${record.owner}${updateNeeded ? ` version=${record.version} (update needed)` : ""}`);
     this.#blockedTries = 0;
+    this.#blockedHolder = null;
     this.#set({
       phase: "ready",
       pid: record.pid,
@@ -443,6 +528,7 @@ export class HostSupervisor {
     const generation = ++this.#generation;
     this.#healthy = false;
     this.#reachedReady = false;
+    this.#healthIdentity = null;
     this.#set({ phase: "starting", pid: null, announce: null, mode: "owned", token: null, owner: null, updateNeeded: false });
     let child: ChildProcess;
     try {
@@ -511,7 +597,17 @@ export class HostSupervisor {
     while (generation === this.#generation && this.#child !== null && this.#state.phase === "starting") {
       try {
         const response = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(2_000) });
-        await response.body?.cancel();
+        if (response.status === 200 && this.#opts.dataDir !== undefined) {
+          // Which process answered: must be the one whose host.json gives the token.
+          try {
+            const body = (await response.json()) as Record<string, unknown>;
+            this.#healthIdentity = { pid: body.pid, instance: body.instance };
+          } catch {
+            this.#healthIdentity = null;
+          }
+        } else {
+          await response.body?.cancel();
+        }
         if (response.status === 200 && generation === this.#generation) {
           this.#healthy = true;
           this.#maybeReady(generation);
@@ -530,10 +626,24 @@ export class HostSupervisor {
     if (generation !== this.#generation || this.#state.phase !== "starting") return;
     if (!this.#healthy || this.#state.announce === null) return;
     if (this.#opts.dataDir !== undefined && this.#state.token === null) {
-      // The token of this server start, from the host.json this very process wrote.
+      // The token of this server start, from the host.json this very process wrote, and the
+      // /health that answered is that same process (pid, instance, port, generation).
       const record = readHostRecord(this.#opts.dataDir);
       const child = this.#child;
-      if (record === null || child === null || record.pid !== child.pid || String(record.generation) !== String(this.#state.announce.generation)) {
+      const announce = this.#state.announce;
+      const health = this.#healthIdentity;
+      if (
+        record === null ||
+        record.legacy ||
+        record.token === null ||
+        child === null ||
+        record.pid !== child.pid ||
+        String(record.generation) !== String(announce.generation) ||
+        (announce.port !== null && record.port !== announce.port) ||
+        health === null ||
+        health.pid !== record.pid ||
+        health.instance !== record.instance
+      ) {
         this.#healthy = false;
         return;
       }
@@ -541,6 +651,7 @@ export class HostSupervisor {
     }
     this.#reachedReady = true;
     this.#blockedTries = 0;
+    this.#blockedHolder = null;
     this.#log("host ready");
     this.#set({ phase: "ready" });
   }
@@ -555,16 +666,11 @@ export class HostSupervisor {
       return;
     }
     if (reason === `code=${ALREADY_RUNNING_EXIT}` && this.#opts.dataDir !== undefined) {
-      // Another host took the data dir between our look-up and this start: attach to it.
-      // Not a crash; the wait grows 1, 2, 4 ... 10 s while that host is not answering yet.
-      const delay = Math.min((this.#opts.blockedRetryMs ?? 1_000) * 2 ** this.#blockedTries, 10_000);
-      this.#blockedTries += 1;
-      this.#log(`another host serves this data dir; looking again in ${delay} ms`);
-      this.#set({ phase: "blocked", lastExit: reason, pid: null, mode: null, token: null });
-      this.#blockedTimer = setTimeout(() => {
-        this.#blockedTimer = null;
-        if (!this.#stopping && this.#child === null && !this.#recoveryActive) this.#attachOrSpawn();
-      }, delay);
+      // Another host holds the data dir: attach to it once it answers. Not a crash. The holder
+      // host.json names now is remembered, so an unchanged holder is waited for, not respawned at.
+      this.#blockedHolder = readHostRecord(this.#opts.dataDir)?.pid ?? null;
+      this.#set({ lastExit: reason });
+      this.#waitBlocked("another host serves this data dir");
       return;
     }
     if (reason === "code=0" && !wasUp) {

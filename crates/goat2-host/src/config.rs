@@ -45,12 +45,29 @@ pub enum HostOwner {
 /// What the command line asks for.
 #[derive(Debug, Clone)]
 pub enum Command {
-    /// Run the server (bare `goat2-host` or `goat2-host serve`).
-    Run(HostConfig),
+    /// Run the server (bare `goat2-host` or `goat2-host serve`). `wait` (`serve --wait`, what
+    /// service units run): while another host serves the data dir, wait for it to leave instead
+    /// of exiting 75.
+    Run { cfg: HostConfig, wait: bool },
     /// Print `{"version": ...}`.
     Version,
     /// Print whether a live server answers for the data dir (exit 0) or not (exit 1).
     Status { data_dir: PathBuf },
+    /// `service install|status|uninstall|restart [--data-dir D] [--port P] [--no-start]`.
+    Service {
+        action: ServiceAction,
+        data_dir: PathBuf,
+        port: u16,
+        start: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceAction {
+    Install,
+    Status,
+    Uninstall,
+    Restart,
 }
 
 #[derive(Debug, Clone)]
@@ -81,7 +98,7 @@ impl Command {
     pub fn from_env_and_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args: Vec<String> = args.into_iter().collect();
         let verb = match args.first().map(String::as_str) {
-            Some(v @ ("serve" | "status" | "version")) => {
+            Some(v @ ("serve" | "status" | "version" | "service")) => {
                 let v = v.to_owned();
                 args.remove(0);
                 Some(v)
@@ -94,18 +111,47 @@ impl Command {
             Some("status") => Ok(Self::Status {
                 data_dir: HostConfig::from_env_and_args(args)?.data_dir,
             }),
+            Some("service") => {
+                let start = !take_flag(&mut args, "--no-start");
+                let action = match args.first().map(String::as_str) {
+                    Some("install") => ServiceAction::Install,
+                    Some("status") => ServiceAction::Status,
+                    Some("uninstall") => ServiceAction::Uninstall,
+                    Some("restart") => ServiceAction::Restart,
+                    _ => return Err("service needs install, status, uninstall or restart".into()),
+                };
+                args.remove(0);
+                let cfg = HostConfig::from_env_and_args(args)?;
+                Ok(Self::Service {
+                    action,
+                    data_dir: cfg.data_dir,
+                    port: cfg.port,
+                    start,
+                })
+            }
             Some("serve") => {
+                let wait = take_flag(&mut args, "--wait");
                 let mut cfg = HostConfig::from_env_and_args(args)?;
                 // A service has no parent holding its stdin (launchd and systemd give /dev/null).
                 cfg.exit_on_stdin_close = false;
                 if std::env::var_os("GOAT2_HOST_OWNER").is_none() {
                     cfg.owner = HostOwner::Service;
                 }
-                Ok(Self::Run(cfg))
+                Ok(Self::Run { cfg, wait })
             }
-            _ => Ok(Self::Run(HostConfig::from_env_and_args(args)?)),
+            _ => Ok(Self::Run {
+                cfg: HostConfig::from_env_and_args(args)?,
+                wait: false,
+            }),
         }
     }
+}
+
+/// Removes every `name` from `args`; true when there was one.
+fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
+    let before = args.len();
+    args.retain(|a| a != name);
+    args.len() != before
 }
 
 impl HostConfig {
@@ -207,19 +253,23 @@ mod tests {
     fn serve_is_a_service_that_ignores_stdin_and_the_bare_command_is_app_owned() {
         use super::{Command, HostOwner};
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let Command::Run(serve) =
-            Command::from_env_and_args(args(&["serve", "--port", "0"])).unwrap()
+        let Command::Run { cfg: serve, wait } =
+            Command::from_env_and_args(args(&["serve", "--wait", "--port", "0"])).unwrap()
         else {
             panic!("serve runs the server");
         };
+        assert!(wait);
         if std::env::var_os("GOAT2_HOST_OWNER").is_none() {
             assert_eq!(serve.owner, HostOwner::Service);
         }
         assert!(!serve.exit_on_stdin_close);
-        let Command::Run(app) = Command::from_env_and_args(args(&["--port", "0"])).unwrap() else {
+        let Command::Run { cfg: app, wait } =
+            Command::from_env_and_args(args(&["--port", "0"])).unwrap()
+        else {
             panic!("bare runs the server");
         };
         assert!(app.exit_on_stdin_close);
+        assert!(!wait);
         assert!(matches!(
             Command::from_env_and_args(args(&["version"])).unwrap(),
             Command::Version
@@ -229,5 +279,21 @@ mod tests {
             Command::Status { .. }
         ));
         assert!(Command::from_env_and_args(args(&["version", "--port", "1"])).is_err());
+        assert!(matches!(
+            Command::from_env_and_args(args(&[
+                "service",
+                "install",
+                "--no-start",
+                "--data-dir",
+                "/tmp/x"
+            ]))
+            .unwrap(),
+            Command::Service {
+                action: super::ServiceAction::Install,
+                start: false,
+                ..
+            }
+        ));
+        assert!(Command::from_env_and_args(args(&["service"])).is_err());
     }
 }

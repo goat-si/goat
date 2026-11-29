@@ -72,24 +72,25 @@ pub struct GroupRecord {
 /// a live engine group from `host.json`.
 pub struct HostJsonSnapshots {
     path: PathBuf,
-    state: Mutex<(HostJson, u64)>,
+    /// (current record, newest snapshot written, closed by shutdown)
+    state: Mutex<(HostJson, u64, bool)>,
 }
 
 impl HostJsonSnapshots {
     pub fn new(path: PathBuf, base: HostJson) -> Self {
         Self {
             path,
-            state: Mutex::new((base, 0)),
+            state: Mutex::new((base, 0, false)),
         }
     }
 
     /// Write snapshot `seq` unless a newer one is already written. Returns whether it wrote. A
     /// failed write changes nothing, so a later snapshot (or this one's older sibling, which is
-    /// still newer than the file) is written in its place.
+    /// still newer than the file) is written in its place. Nothing is written after [Self::close].
     pub fn write(&self, seq: u64, groups: Vec<GroupRecord>) -> bool {
         let mut guard = self.state.lock().expect("host.json");
-        let (json, written) = &mut *guard;
-        if seq <= *written {
+        let (json, written, closed) = &mut *guard;
+        if *closed || seq <= *written {
             return false;
         }
         let next = HostJson {
@@ -106,6 +107,18 @@ impl HostJsonSnapshots {
                 tracing::warn!(%err, seq, "host.json engine groups not written");
                 false
             }
+        }
+    }
+
+    /// Shutdown: stop publishing and remove our record, under the same lock as [Self::write], so a
+    /// snapshot thread that finishes late cannot bring `host.json` back. A record another host
+    /// wrote (other instance) is left alone.
+    pub fn close(&self) {
+        let mut guard = self.state.lock().expect("host.json");
+        let (json, _, closed) = &mut *guard;
+        *closed = true;
+        if read_host_json(&self.path).is_some_and(|h| h.instance == json.instance) {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -171,7 +184,7 @@ pub fn version() -> String {
     }
 }
 
-/// Sockets that keep the host's port to itself; dropped with the server.
+/// Sockets that keep the host's loopback port to itself; dropped with the server.
 pub struct PortGuard {
     _sockets: Vec<tokio::net::TcpSocket>,
 }
@@ -188,6 +201,7 @@ fn guard_socket(addr: SocketAddr) -> std::io::Result<tokio::net::TcpSocket> {
     Ok(socket)
 }
 
+#[cfg(unix)]
 fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, PortGuard)> {
     let any4 = guard_socket(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
     let port = any4.local_addr()?.port();
@@ -204,14 +218,55 @@ fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, Po
     Ok((listener, PortGuard { _sockets: sockets }))
 }
 
-/// Listen on 127.0.0.1:`port` (0 = a free port) so that no other server shares the port.
+/// Windows: Winsock lets a later SO_REUSEADDR socket take an address over and lets wildcard and
+/// specific binds coexist by default. A wildcard probe (no options) fails when another server
+/// holds 0.0.0.0 at the port; the listener then binds 127.0.0.1 with SO_EXCLUSIVEADDRUSE, so no
+/// other socket can bind it or a wildcard covering it while it is open.
+#[cfg(windows)]
+fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, PortGuard)> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{SO_EXCLUSIVEADDRUSE, SOL_SOCKET, setsockopt};
+    let probe = guard_socket(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
+    let port = probe.local_addr()?.port();
+    drop(probe);
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    let on: i32 = 1;
+    // SAFETY: a valid socket handle, an i32 option value and its size.
+    let rc = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as usize,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&on as *const i32).cast(),
+            std::mem::size_of::<i32>() as i32,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    Ok((
+        socket.listen(1024)?,
+        PortGuard {
+            _sockets: Vec::new(),
+        },
+    ))
+}
+
+/// Listen on 127.0.0.1:`port` (0 = a free port) so that loopback clients of this port reach only
+/// this host.
 ///
 /// GOAT v1's "two servers on one port" (PRD /lifecycle, seen 2026-11-18): the app listened on
 /// *:3773, and a stray headless server binding 127.0.0.1:3773 with SO_REUSEADDR (Node and tokio
 /// set it) was let in beside it on macOS; loopback clients then talked to the stray server and got
-/// 401. Here the host first binds (never listens on) 0.0.0.0, [::] and [::1] at the port, then
-/// listens on 127.0.0.1. Binding the guards fails when any server already listens on the port, and
-/// while they are held no other process can bind it on any of those addresses.
+/// 401. On unix the host first binds (never listens on) 0.0.0.0, [::] and [::1] at the port, then
+/// listens on 127.0.0.1: binding the guards fails when a server already listens on the port's
+/// wildcard or loopback addresses, and the 127.0.0.1 listener (no SO_REUSEPORT) cannot be shared.
+/// On macOS the guards also keep later wildcard binds off the port. Not covered, and not needed by
+/// GOAT: a server on another address of this machine (a LAN address, or [::1] on Linux) at the
+/// same port cannot receive connections to 127.0.0.1, which is the only address GOAT clients use
+/// (`host.json` port, `ws://127.0.0.1`, `http://127.0.0.1/mcp`), and clients check `/health`'s
+/// instance besides.
 pub fn bind_exclusive(port: u16) -> Result<(tokio::net::TcpListener, PortGuard), String> {
     // A free port picked for 0.0.0.0 may be taken on [::]; pick again a few times.
     let attempts = if port == 0 { 8 } else { 1 };
@@ -239,6 +294,7 @@ pub struct Running {
     server: tokio::task::JoinHandle<()>,
     ticker: tokio::task::JoinHandle<()>,
     port_guard: PortGuard,
+    snapshots: Arc<HostJsonSnapshots>,
 }
 
 impl Running {
@@ -251,11 +307,8 @@ impl Running {
         // when shutdown returns.
         let _ = self.server.await;
         drop(self.port_guard);
-        // Only our own record: never remove one a later host wrote.
-        let path = self.data_dir.join("host.json");
-        if read_host_json(&path).is_some_and(|h| h.instance == self.instance) {
-            let _ = std::fs::remove_file(path);
-        }
+        // Still holding the store lock (self.host lives until the end of this function).
+        self.snapshots.close();
     }
 }
 
@@ -267,20 +320,36 @@ pub fn read_host_json(path: &Path) -> Option<HostJson> {
 fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    // A temp file left by anyone (any mode) is replaced: the token is written only into a file
+    // this call created, private to this user.
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     #[cfg(unix)]
     {
         use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let mut f = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
+        // The umask can only narrow the mode; set it exactly before any byte is written.
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         f.write_all(&body)?;
     }
     #[cfg(not(unix))]
-    std::fs::write(&tmp, &body)?;
+    {
+        // Windows: the data dir sits in the user's profile, whose ACL already limits it to the
+        // user; create_new so a planted file is never reused.
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(&body)?;
+    }
     std::fs::rename(tmp, path)
 }
 
@@ -495,6 +564,7 @@ pub async fn start_with_engine(
         server,
         ticker,
         port_guard,
+        snapshots,
     })
 }
 
@@ -902,5 +972,76 @@ mod tests {
         assert_eq!(st["reason"], "another server answers on the port");
         other.shutdown().await;
         running.shutdown().await;
+    }
+
+    /// A local non-loopback address (no packet is sent), if this machine has one.
+    fn lan_ip() -> Option<std::net::IpAddr> {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect("192.0.2.1:9").ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+    }
+
+    // Review r1 finding 1: on macOS a server can still bind a LAN address at the host's port. It
+    // never receives loopback connections: 127.0.0.1:PORT keeps reaching this host.
+    #[tokio::test]
+    async fn a_server_on_a_lan_address_at_the_port_never_gets_loopback_clients() {
+        let Some(ip) = lan_ip() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let port = running.ready.port;
+        let other = reuse_listen(SocketAddr::new(ip, port));
+        for _ in 0..5 {
+            let health: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{port}/health"))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(health["instance"], running.instance.as_str());
+        }
+        drop(other);
+        running.shutdown().await;
+    }
+
+    // Review r1 finding 2: a planted host.json.tmp with mode 0644 must not carry the token out.
+    #[cfg(unix)]
+    #[test]
+    fn host_json_is_private_even_over_a_planted_temp_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.json");
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, b"planted").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        write_host_json(&path, &record).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(
+            read_host_json(&path).unwrap().token.as_deref(),
+            Some("secret")
+        );
+    }
+
+    // Review r1 finding 5: an engine-group snapshot finishing after shutdown must not recreate
+    // host.json.
+    #[test]
+    fn no_snapshot_is_written_after_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.json");
+        let base = HostJson {
+            instance: "me".into(),
+            ..HostJson::default()
+        };
+        let snapshots = HostJsonSnapshots::new(path.clone(), base);
+        assert!(snapshots.write(1, Vec::new()));
+        snapshots.close();
+        assert!(!path.exists());
+        assert!(!snapshots.write(2, Vec::new()), "late snapshot dropped");
+        assert!(!path.exists());
     }
 }

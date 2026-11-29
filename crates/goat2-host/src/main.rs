@@ -3,12 +3,12 @@
 
 use std::io::Read;
 
-use goat2_host::config::Command;
+use goat2_host::config::{Command, ServiceAction};
 use goat2_host::server::{ALREADY_RUNNING_EXIT, StartError};
 
 fn main() {
-    let cfg = match Command::from_env_and_args(std::env::args().skip(1)) {
-        Ok(Command::Run(cfg)) => cfg,
+    let (cfg, wait) = match Command::from_env_and_args(std::env::args().skip(1)) {
+        Ok(Command::Run { cfg, wait }) => (cfg, wait),
         Ok(Command::Version) => {
             println!(
                 "{}",
@@ -20,6 +20,36 @@ fn main() {
             let status = goat2_host::server::status(&data_dir);
             println!("{status}");
             std::process::exit(if status["running"] == true { 0 } else { 1 });
+        }
+        Ok(Command::Service {
+            action,
+            data_dir,
+            port,
+            start,
+        }) => {
+            use goat2_host::service;
+            let result = match action {
+                ServiceAction::Status => Ok(service::status(&data_dir)),
+                ServiceAction::Uninstall => service::uninstall(&data_dir),
+                ServiceAction::Restart => service::restart(&data_dir),
+                ServiceAction::Install => service::this_exe().and_then(|exe| {
+                    let spec = service::Spec {
+                        exe,
+                        data_dir: data_dir.clone(),
+                        port,
+                        path_env: std::env::var("PATH").unwrap_or_default(),
+                    };
+                    service::install(&spec, start)
+                }),
+            };
+            match result {
+                Ok(report) => println!("{}", serde_json::to_string_pretty(&report).unwrap()),
+                Err(err) => {
+                    eprintln!("goat2-host service: {err}");
+                    std::process::exit(1);
+                }
+            }
+            return;
         }
         Err(err) => {
             eprintln!("goat2-host: {err}");
@@ -34,6 +64,8 @@ fn main() {
     }
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        // host.log and the service log are files: colour only on a terminal.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("GOAT2_LOG")
                 .unwrap_or_else(|_| "info".into()),
@@ -45,16 +77,27 @@ fn main() {
         .build()
         .expect("tokio runtime");
     runtime.block_on(async move {
-        let running = match goat2_host::server::start(cfg).await {
-            Ok(running) => running,
-            Err(err @ StartError::AlreadyRunning { .. }) => {
-                // One server per machine: the caller attaches to the running one.
-                eprintln!("goat2-host: {err}");
-                std::process::exit(ALREADY_RUNNING_EXIT);
-            }
-            Err(err) => {
-                eprintln!("goat2-host: {err}");
-                std::process::exit(1);
+        let mut waiting = false;
+        let running = loop {
+            match goat2_host::server::start(cfg.clone()).await {
+                Ok(running) => break running,
+                Err(err @ StartError::AlreadyRunning { .. }) if wait => {
+                    // A service waits for the app-owned host to leave (no restart loop).
+                    if !waiting {
+                        eprintln!("goat2-host: {err}; waiting for it to stop");
+                        waiting = true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                Err(err @ StartError::AlreadyRunning { .. }) => {
+                    // One server per machine: the caller attaches to the running one.
+                    eprintln!("goat2-host: {err}");
+                    std::process::exit(ALREADY_RUNNING_EXIT);
+                }
+                Err(err) => {
+                    eprintln!("goat2-host: {err}");
+                    std::process::exit(1);
+                }
             }
         };
         println!(

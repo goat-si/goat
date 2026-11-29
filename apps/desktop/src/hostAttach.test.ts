@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHostRecord, probeHost, readHostRecord } from "./hostAttach.ts";
-import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
+import { HostSupervisor, killGroup, type HostState } from "./hostSupervisor.ts";
 
 const FAKE_HOST = fileURLToPath(new URL("./test-fixtures/fake-host.mjs", import.meta.url));
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -88,8 +88,11 @@ async function supervised(dataDir: string, extra: Partial<ConstructorParameters<
   return { supervisor, states, spawned };
 }
 
-test("host.json without an instance cannot prove which server answers and is not attached", () => {
-  assert.equal(parseHostRecord(JSON.stringify({ pid: 10, port: 3873, generation: 1 })), null);
+test("host.json without an instance is a legacy record; pgid 0 (Windows) is no group", () => {
+  const legacy = parseHostRecord(JSON.stringify({ pid: 10, pgid: 10, port: 3873, generation: 1, identity: "x" }))!;
+  assert.equal(legacy.legacy, true);
+  assert.equal(legacy.owner, "app");
+  assert.equal(parseHostRecord(JSON.stringify({ pid: 10, pgid: 0, port: 1, generation: 1, instance: "i" }))!.pgid, null);
   assert.equal(parseHostRecord("not json"), null);
   assert.deepEqual(parseHostRecord(JSON.stringify({ pid: 10, pgid: 10, port: 3873, generation: 2, token: "t", instance: "i", owner: "service", version: "0.0.0" })), {
     pid: 10,
@@ -100,6 +103,8 @@ test("host.json without an instance cannot prove which server answers and is not
     instance: "i",
     owner: "service",
     version: "0.0.0",
+    identity: null,
+    legacy: false,
   });
 });
 
@@ -209,4 +214,68 @@ test("version: a service host of another version is attached and marked; an app-
   await until(() => !alive(old.pid!));
   assert.equal(readHostRecord(appDir)!.version, "0.0.0+new");
   assert.equal(replaced.spawned(), 1);
+});
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Review r1 finding 3: a replacement never starts while the old host is still alive.
+test("replacing a host that does not exit holds the new host until it is gone", async () => {
+  const dir = tempDir();
+  const old = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app" });
+  let calls = 0;
+  const { supervisor, spawned } = await supervised(
+    dir,
+    {
+      expectedVersion: "0.0.0+new",
+      stuckRetryMs: 50,
+      killGroup: (pgid, grace, wait) => (++calls === 1 ? Promise.resolve(false) : killGroup(pgid, grace, wait)),
+    },
+    { FAKE_HOST_VERSION: "0.0.0+new" },
+  );
+  supervisor.start();
+  await until(() => supervisor.state.phase === "stuck");
+  assert.equal(spawned(), 0, "nothing starts beside a host that did not exit");
+  assert.equal(alive(old.pid!), true);
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(alive(old.pid!), false);
+  assert.equal(spawned(), 1);
+});
+
+// Review r1 finding 4: a live host from before this build (record without instance).
+test("an older host whose recorded identity still matches is replaced", async () => {
+  const dir = tempDir();
+  const old = await outsideHost(dir, { FAKE_HOST_LEGACY: "1" });
+  const { supervisor, spawned } = await supervised(dir);
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  assert.equal(alive(old.pid!), false);
+  assert.equal(spawned(), 1);
+});
+
+test("an older host that cannot be proven is waited for, not respawned against in a loop", async () => {
+  const dir = tempDir();
+  const old = await outsideHost(dir, { FAKE_HOST_LEGACY: "1", FAKE_HOST_NO_IDENTITY: "1" });
+  const { supervisor, spawned } = await supervised(dir, {}, { FAKE_HOST_MODE: "already-running" });
+  supervisor.start();
+  await until(() => supervisor.state.phase === "blocked");
+  await pause(600); // twelve blocked retries at 50 ms if it still respawned
+  assert.equal(spawned(), 1, "one attempt, then it waits for the holder");
+  assert.equal(alive(old.pid!), true, "an unproven process is never signalled");
+  assert.equal(supervisor.state.phase, "blocked");
+  process.kill(old.pid!, "SIGKILL");
+  await until(() => spawned() >= 2); // holder gone: it tries again
+});
+
+// Review r1 finding 6: readiness of an owned host needs its token and the same /health identity.
+test("an owned host is not ready when /health names another instance or host.json has no token", async () => {
+  for (const env of [{ FAKE_HOST_MODE: "health-other-instance" }, { FAKE_HOST_NO_TOKEN: "1" }]) {
+    const dir = tempDir();
+    const { supervisor } = await supervised(dir, {}, env);
+    supervisor.start();
+    await until(() => supervisor.state.announce !== null);
+    await pause(300);
+    assert.equal(supervisor.state.phase, "starting", JSON.stringify(env));
+    assert.equal(supervisor.state.token, null);
+    await supervisor.stop();
+  }
 });
