@@ -34,6 +34,7 @@ import {
 } from "@goat/contracts";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -198,6 +199,7 @@ const layerServices = ShellSnapshotLoads.layer.pipe(
   Layer.provideMerge(
     Layer.mock(ThreadHistoryArchive.ThreadHistoryArchive)({
       needsRestoreForResume: () => Effect.succeed(false),
+      restore: () => Effect.succeed(false),
     }),
   ),
   Layer.provideMerge(
@@ -269,7 +271,7 @@ function difference(
 }
 type StreamItem = OrchestrationV2ThreadStreamItem | OrchestrationV2ShellStreamItem;
 const collectUntil = Effect.fn("transfer.collectUntil")(function* <T extends StreamItem>(
-  queue: Queue.Queue<T>,
+  queue: Queue.Queue<T, Error>,
   done: (item: T) => boolean,
 ) {
   const items: T[] = [];
@@ -304,15 +306,18 @@ const subscribe = Effect.fn("transfer.subscribe")(function* (
   client: MeasuredWsClient,
   subscription: Subscription,
 ) {
-  const queue = yield* Queue.unbounded<StreamItem>();
+  const queue = yield* Queue.unbounded<StreamItem, Error>();
   yield* subscriptionStream(client, subscription).pipe(
     Stream.runForEach((item) => Queue.offer(queue, item)),
+    Effect.onError((cause) =>
+      Queue.fail(queue, new Error("Subscription failed", { cause: Cause.squash(cause) })),
+    ),
     Scope.provide(client.scope),
     Effect.forkIn(client.scope),
   );
   return queue;
 });
-const synchronized = (queue: Queue.Queue<StreamItem>) =>
+const synchronized = (queue: Queue.Queue<StreamItem, Error>) =>
   collectUntil(queue, (item) => item.kind === "synchronized").pipe(
     Effect.map((items) =>
       items.some((item) => item.kind === "snapshot") ? ("snapshot" as const) : ("replay" as const),

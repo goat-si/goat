@@ -96,7 +96,13 @@ const management = Layer.unwrap(
           .getThreadHistoryPage(id, cursor, throughEntryId, conversationOnly, workMode)
           .pipe(Effect.orDie),
       streamStoredEventsFrom: (input) =>
-        input?.threadId === BODIES ? Stream.fromIterable(bodiesLiveTail()) : Stream.empty,
+        Stream.unwrap(
+          (input?.onReady ?? Effect.void).pipe(
+            Effect.as(
+              input?.threadId === BODIES ? Stream.fromIterable(bodiesLiveTail()) : Stream.empty,
+            ),
+          ),
+        ),
     });
   }),
 );
