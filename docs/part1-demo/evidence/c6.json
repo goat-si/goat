@@ -4,7 +4,7 @@
     "cards.sqlite"
   ],
   "storeOpen": {
-    "at": "2026-11-28T22:33:04.104Z",
+    "at": "2026-11-29T00:47:56.648Z",
     "kind": "store_open",
     "ms": 0,
     "threads": 3,
@@ -23,53 +23,47 @@
     "unsupported": [],
     "unindexed": [],
     "timings": {
-      "lockMs": 0.134958,
-      "indexOpenMs": 10.898791999999998,
+      "lockMs": 0.0285,
+      "indexOpenMs": 1.403875,
       "loadMs": 0.0,
-      "rebuildMs": 14.159042,
-      "recoverMs": 0.011875,
-      "settleMs": 0.007542,
-      "totalMs": 25.4045
+      "rebuildMs": 8.864959,
+      "recoverMs": 0.008083,
+      "settleMs": 0.002833,
+      "totalMs": 10.419208
     }
   },
   "cardsBefore": {
-    "thr_59e867dd1464f82df7537ab165ecc240": {
-      "id": "thr_59e867dd1464f82df7537ab165ecc240",
-      "kind": "worker",
-      "title": "Respond with the following text: fixture simple ok",
+    "thr_55702794299648788487fa6a4d341f94": {
+      "id": "thr_55702794299648788487fa6a4d341f94",
+      "kind": "bot",
+      "title": "GOAT",
       "projectId": null,
       "botId": "goat",
-      "parent": {
-        "threadId": "thr_80d6dc76fdbd4c679dd055e3561f5342",
-        "byItemId": "mcp:run_f16d961a64d94238a401cb508e120995:thread.start:part1-demo-worker"
-      },
+      "parent": null,
       "engine": {
         "providerInstanceId": "codex",
         "modelSelection": {
           "instanceId": "codex",
-          "model": "gpt-6-luna"
+          "model": "gpt-6-astra"
         },
         "runtimeMode": "full-access",
-        "cwd": "/var/folders/07/pv7qpvg55cq8nn8k_8lnqklc0000gn/T/goat-threads-JkjnTG/05c6d40674385e08/goat2-part1-demo-46971/c4/workspace"
+        "cwd": "<work>/c4/home"
       },
-      "engineRef": {
-        "driver": "codex",
-        "id": "d0a00014-f0c0-7481-a417-5e8871805cbc"
-      },
+      "engineRef": null,
       "status": "idle",
       "needsYou": null,
-      "latestAnswerExcerpt": "fixture simple ok",
+      "latestAnswerExcerpt": "",
       "children": {
         "running": 0,
         "total": 0
       },
-      "followUpMode": "steer",
+      "followUpMode": "followup",
       "archivedAt": null,
-      "updatedAt": "2026-11-28T22:32:59.195217Z",
-      "appliedSeq": 8
+      "updatedAt": "2026-11-29T00:47:52.315553Z",
+      "appliedSeq": 1
     },
-    "thr_80d6dc76fdbd4c679dd055e3561f5342": {
-      "id": "thr_80d6dc76fdbd4c679dd055e3561f5342",
+    "thr_997823a01bdf48afba10e0223635601b": {
+      "id": "thr_997823a01bdf48afba10e0223635601b",
       "kind": "bot",
       "title": "part1 demo c4-parent",
       "projectId": null,
@@ -82,7 +76,7 @@
           "model": "gpt-6-luna"
         },
         "runtimeMode": "full-access",
-        "cwd": "/var/folders/07/pv7qpvg55cq8nn8k_8lnqklc0000gn/T/goat-threads-JkjnTG/05c6d40674385e08/goat2-part1-demo-46971/c4/workspace"
+        "cwd": "<work>/c4/workspace"
       },
       "engineRef": {
         "driver": "codex",
@@ -97,77 +91,77 @@
       },
       "followUpMode": "followup",
       "archivedAt": null,
-      "updatedAt": "2026-11-28T22:32:59.744315Z",
+      "updatedAt": "2026-11-29T00:47:52.922644Z",
       "appliedSeq": 17
     },
-    "thr_bc13ab358bfa4ffab0bd9fe1e8d9cfeb": {
-      "id": "thr_bc13ab358bfa4ffab0bd9fe1e8d9cfeb",
-      "kind": "bot",
-      "title": "GOAT",
+    "thr_ffb356192a0ef0d8178ebce6f9a0e8b9": {
+      "id": "thr_ffb356192a0ef0d8178ebce6f9a0e8b9",
+      "kind": "worker",
+      "title": "Respond with the following text: fixture simple ok",
       "projectId": null,
       "botId": "goat",
-      "parent": null,
+      "parent": {
+        "threadId": "thr_997823a01bdf48afba10e0223635601b",
+        "byItemId": "mcp:run_68ef8bd005a943869348bd4b2c9df5db:thread.start:part1-demo-worker"
+      },
       "engine": {
         "providerInstanceId": "codex",
         "modelSelection": {
           "instanceId": "codex",
-          "model": "gpt-6-astra"
+          "model": "gpt-6-luna"
         },
         "runtimeMode": "full-access",
-        "cwd": "/var/folders/07/pv7qpvg55cq8nn8k_8lnqklc0000gn/T/goat-threads-JkjnTG/05c6d40674385e08/goat2-part1-demo-46971/c4/home"
+        "cwd": "<work>/c4/workspace"
       },
-      "engineRef": null,
+      "engineRef": {
+        "driver": "codex",
+        "id": "d0a00014-f0c0-7481-a417-5e8871805cbc"
+      },
       "status": "idle",
       "needsYou": null,
-      "latestAnswerExcerpt": "",
+      "latestAnswerExcerpt": "part1 demo worker result 7f3a: fixture simple ok",
       "children": {
         "running": 0,
         "total": 0
       },
-      "followUpMode": "followup",
+      "followUpMode": "steer",
       "archivedAt": null,
-      "updatedAt": "2026-11-28T22:32:58.911638Z",
-      "appliedSeq": 1
+      "updatedAt": "2026-11-29T00:47:52.394266Z",
+      "appliedSeq": 8
     }
   },
   "cardsAfter": {
-    "thr_59e867dd1464f82df7537ab165ecc240": {
-      "id": "thr_59e867dd1464f82df7537ab165ecc240",
-      "kind": "worker",
-      "title": "Respond with the following text: fixture simple ok",
+    "thr_55702794299648788487fa6a4d341f94": {
+      "id": "thr_55702794299648788487fa6a4d341f94",
+      "kind": "bot",
+      "title": "GOAT",
       "projectId": null,
       "botId": "goat",
-      "parent": {
-        "threadId": "thr_80d6dc76fdbd4c679dd055e3561f5342",
-        "byItemId": "mcp:run_f16d961a64d94238a401cb508e120995:thread.start:part1-demo-worker"
-      },
+      "parent": null,
       "engine": {
         "providerInstanceId": "codex",
         "modelSelection": {
           "instanceId": "codex",
-          "model": "gpt-6-luna"
+          "model": "gpt-6-astra"
         },
         "runtimeMode": "full-access",
-        "cwd": "/var/folders/07/pv7qpvg55cq8nn8k_8lnqklc0000gn/T/goat-threads-JkjnTG/05c6d40674385e08/goat2-part1-demo-46971/c4/workspace"
+        "cwd": "<work>/c4/home"
       },
-      "engineRef": {
-        "driver": "codex",
-        "id": "d0a00014-f0c0-7481-a417-5e8871805cbc"
-      },
+      "engineRef": null,
       "status": "idle",
       "needsYou": null,
-      "latestAnswerExcerpt": "fixture simple ok",
+      "latestAnswerExcerpt": "",
       "children": {
         "running": 0,
         "total": 0
       },
-      "followUpMode": "steer",
+      "followUpMode": "followup",
       "archivedAt": null,
-      "updatedAt": "2026-11-28T22:32:59.195217Z",
-      "appliedSeq": 8
+      "updatedAt": "2026-11-29T00:47:52.315553Z",
+      "appliedSeq": 1
     },
-    "thr_80d6dc76fdbd4c679dd055e3561f5342": {
-      "id": "thr_80d6dc76fdbd4c679dd055e3561f5342",
+    "thr_997823a01bdf48afba10e0223635601b": {
+      "id": "thr_997823a01bdf48afba10e0223635601b",
       "kind": "bot",
       "title": "part1 demo c4-parent",
       "projectId": null,
@@ -180,7 +174,7 @@
           "model": "gpt-6-luna"
         },
         "runtimeMode": "full-access",
-        "cwd": "/var/folders/07/pv7qpvg55cq8nn8k_8lnqklc0000gn/T/goat-threads-JkjnTG/05c6d40674385e08/goat2-part1-demo-46971/c4/workspace"
+        "cwd": "<work>/c4/workspace"
       },
       "engineRef": {
         "driver": "codex",
@@ -195,37 +189,43 @@
       },
       "followUpMode": "followup",
       "archivedAt": null,
-      "updatedAt": "2026-11-28T22:32:59.744315Z",
+      "updatedAt": "2026-11-29T00:47:52.922644Z",
       "appliedSeq": 17
     },
-    "thr_bc13ab358bfa4ffab0bd9fe1e8d9cfeb": {
-      "id": "thr_bc13ab358bfa4ffab0bd9fe1e8d9cfeb",
-      "kind": "bot",
-      "title": "GOAT",
+    "thr_ffb356192a0ef0d8178ebce6f9a0e8b9": {
+      "id": "thr_ffb356192a0ef0d8178ebce6f9a0e8b9",
+      "kind": "worker",
+      "title": "Respond with the following text: fixture simple ok",
       "projectId": null,
       "botId": "goat",
-      "parent": null,
+      "parent": {
+        "threadId": "thr_997823a01bdf48afba10e0223635601b",
+        "byItemId": "mcp:run_68ef8bd005a943869348bd4b2c9df5db:thread.start:part1-demo-worker"
+      },
       "engine": {
         "providerInstanceId": "codex",
         "modelSelection": {
           "instanceId": "codex",
-          "model": "gpt-6-astra"
+          "model": "gpt-6-luna"
         },
         "runtimeMode": "full-access",
-        "cwd": "/var/folders/07/pv7qpvg55cq8nn8k_8lnqklc0000gn/T/goat-threads-JkjnTG/05c6d40674385e08/goat2-part1-demo-46971/c4/home"
+        "cwd": "<work>/c4/workspace"
       },
-      "engineRef": null,
+      "engineRef": {
+        "driver": "codex",
+        "id": "d0a00014-f0c0-7481-a417-5e8871805cbc"
+      },
       "status": "idle",
       "needsYou": null,
-      "latestAnswerExcerpt": "",
+      "latestAnswerExcerpt": "part1 demo worker result 7f3a: fixture simple ok",
       "children": {
         "running": 0,
         "total": 0
       },
-      "followUpMode": "followup",
+      "followUpMode": "steer",
       "archivedAt": null,
-      "updatedAt": "2026-11-28T22:32:58.911638Z",
-      "appliedSeq": 1
+      "updatedAt": "2026-11-29T00:47:52.394266Z",
+      "appliedSeq": 8
     }
   },
   "differing": []

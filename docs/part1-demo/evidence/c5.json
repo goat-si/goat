@@ -1,8 +1,8 @@
 {
-  "parentThread": "thr_30767a94eea84b2aae071b3f51498715",
-  "workerThread": "thr_1cda79d906067218928a9a8c652c0dc1",
+  "parentThread": "thr_3c1ef55be5ae4f22a89901ec8db87c42",
+  "workerThread": "thr_d41d897701b828ea923fb91c6a92dc7f",
   "storeOpenAfterRestart": {
-    "at": "2026-11-28T22:33:01.748Z",
+    "at": "2026-11-29T00:47:54.421Z",
     "kind": "store_open",
     "ms": 0,
     "threads": 3,
@@ -10,11 +10,13 @@
       "kind": "loaded"
     },
     "logsOpened": 1,
-    "refolded": [],
+    "refolded": [
+      "thr_d41d897701b828ea923fb91c6a92dc7f"
+    ],
     "settled": [
       {
-        "threadId": "thr_1cda79d906067218928a9a8c652c0dc1",
-        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "threadId": "thr_d41d897701b828ea923fb91c6a92dc7f",
+        "runId": "run_46d0bf8f4c95419298c306b630cbd7d0",
         "outcome": "interrupted"
       }
     ],
@@ -25,30 +27,35 @@
     "unsupported": [],
     "unindexed": [],
     "timings": {
-      "lockMs": 0.056332999999999994,
-      "indexOpenMs": 2.4558750000000003,
-      "loadMs": 0.31254200000000004,
+      "lockMs": 0.032666999999999995,
+      "indexOpenMs": 1.404458,
+      "loadMs": 0.265166,
       "rebuildMs": 0.0,
-      "recoverMs": 0.569416,
-      "settleMs": 14.337833,
-      "totalMs": 17.980208
+      "recoverMs": 0.387292,
+      "settleMs": 5.424625,
+      "totalMs": 7.656042
     }
   },
   "childReported": {
     "v": 1,
     "seq": 10,
-    "at": "2026-11-28T22:33:01.799673Z",
+    "at": "2026-11-29T00:47:54.428308Z",
     "type": "child.reported",
-    "childThreadId": "thr_1cda79d906067218928a9a8c652c0dc1",
+    "childThreadId": "thr_d41d897701b828ea923fb91c6a92dc7f",
     "childRunId": null,
     "status": "interrupted_by_restart",
-    "summary": "fixture simple ok",
+    "summary": "part1 demo worker result 7f3a: fixture simple ok",
     "childCursor": {
-      "epoch": "8d8b75ee-562f-4ca7-bd2d-03ebdfb794b0",
+      "epoch": "6cbcd536-85a8-41e2-97d2-b052eea96e0e",
       "seq": 8
     }
   },
-  "wakeInputText": "[child thread thr_1cda79d906067218928a9a8c652c0dc1 \"Respond with the following text: fixture simple ok\" finished: interrupted_by_restart]\nfixture simple ok",
+  "wakeInputText": "[child thread thr_d41d897701b828ea923fb91c6a92dc7f \"Respond with the following text: fixture simple ok\" finished: interrupted_by_restart]\npart1 demo worker result 7f3a: fixture simple ok",
+  "engineReceivedWake": [
+    "[child thread thr_d41d897701b828ea923fb91c6a92dc7f \"Respond with the following text: fixture simple ok\" finished: interrupted_by_restart]\npart1 demo worker result 7f3a: fixture simple ok"
+  ],
+  "wakeDelivered": true,
+  "noResendWatchMs": 1500,
   "workerRunsStarted": 1,
   "workerEngineRequestsBeforeKill": 5,
   "workerEngineRequestsAfter": 5,
@@ -62,7 +69,7 @@
       {
         "seq": 2,
         "type": "input.accepted",
-        "inputId": "in_6a4082b6a9fb4d6ca643bf35bcdb3502",
+        "inputId": "in_0ad002e61380463aa4d2d55a2b6d624d",
         "mode": "followup",
         "from": {
           "kind": "user"
@@ -72,33 +79,33 @@
       {
         "seq": 3,
         "type": "run.started",
-        "runId": "run_7fd7a08dd224446988fccd697dc5454a",
+        "runId": "run_bb158d4cf59d423285364a28c7861157",
         "inputIds": [
-          "in_6a4082b6a9fb4d6ca643bf35bcdb3502"
+          "in_0ad002e61380463aa4d2d55a2b6d624d"
         ]
       },
       {
         "seq": 4,
         "type": "run.accepted",
-        "runId": "run_7fd7a08dd224446988fccd697dc5454a"
+        "runId": "run_bb158d4cf59d423285364a28c7861157"
       },
       {
         "seq": 5,
         "type": "input.delivered",
-        "inputId": "in_6a4082b6a9fb4d6ca643bf35bcdb3502",
-        "runId": "run_7fd7a08dd224446988fccd697dc5454a",
+        "inputId": "in_0ad002e61380463aa4d2d55a2b6d624d",
+        "runId": "run_bb158d4cf59d423285364a28c7861157",
         "outcome": "accepted",
         "as": "turn"
       },
       {
         "seq": 6,
         "type": "child.started",
-        "childThreadId": "thr_1cda79d906067218928a9a8c652c0dc1"
+        "childThreadId": "thr_d41d897701b828ea923fb91c6a92dc7f"
       },
       {
         "seq": 7,
         "type": "item.completed",
-        "runId": "run_7fd7a08dd224446988fccd697dc5454a",
+        "runId": "run_bb158d4cf59d423285364a28c7861157",
         "item": {
           "type": "assistant_message",
           "text": "fixture simple ok"
@@ -107,7 +114,7 @@
       {
         "seq": 8,
         "type": "run.finished",
-        "runId": "run_7fd7a08dd224446988fccd697dc5454a",
+        "runId": "run_bb158d4cf59d423285364a28c7861157",
         "outcome": "completed"
       },
       {
@@ -118,44 +125,44 @@
         "seq": 10,
         "type": "child.reported",
         "status": "interrupted_by_restart",
-        "childThreadId": "thr_1cda79d906067218928a9a8c652c0dc1"
+        "childThreadId": "thr_d41d897701b828ea923fb91c6a92dc7f"
       },
       {
         "seq": 11,
         "type": "input.accepted",
-        "inputId": "in_4613e648b0c94f6080c05ac9676b3752",
+        "inputId": "in_b337f50eaeeb4d7d95c8e169bc1ddd23",
         "mode": "followup",
         "from": {
           "kind": "child",
-          "threadId": "thr_1cda79d906067218928a9a8c652c0dc1"
+          "threadId": "thr_d41d897701b828ea923fb91c6a92dc7f"
         },
-        "text": "[child thread thr_1cda79d906067218928a9a8c652c0dc1 \"Respond with the following text: fixture simple ok\" finished: interrupted_by_restart]\nfixture simple ok"
+        "text": "[child thread thr_d41d897701b828ea923fb91c6a92dc7f \"Respond with the following text: fixture simple ok\" finished: interrupted_by_restart]\npart1 demo worker resu"
       },
       {
         "seq": 12,
         "type": "run.started",
-        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f",
+        "runId": "run_a5db890804e442e5abe28eed5180951c",
         "inputIds": [
-          "in_4613e648b0c94f6080c05ac9676b3752"
+          "in_b337f50eaeeb4d7d95c8e169bc1ddd23"
         ]
       },
       {
         "seq": 13,
         "type": "run.accepted",
-        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f"
+        "runId": "run_a5db890804e442e5abe28eed5180951c"
       },
       {
         "seq": 14,
         "type": "input.delivered",
-        "inputId": "in_4613e648b0c94f6080c05ac9676b3752",
-        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f",
+        "inputId": "in_b337f50eaeeb4d7d95c8e169bc1ddd23",
+        "runId": "run_a5db890804e442e5abe28eed5180951c",
         "outcome": "accepted",
         "as": "turn"
       },
       {
         "seq": 15,
         "type": "item.completed",
-        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f",
+        "runId": "run_a5db890804e442e5abe28eed5180951c",
         "item": {
           "type": "assistant_message",
           "text": "provider thread resume fixture first turn complete\nprovider thread resume fixture second turn complete"
@@ -164,7 +171,7 @@
       {
         "seq": 16,
         "type": "run.finished",
-        "runId": "run_41b8501ebe924dd4a032ec3d8dd6246f",
+        "runId": "run_a5db890804e442e5abe28eed5180951c",
         "outcome": "completed"
       },
       {
@@ -180,7 +187,7 @@
       {
         "seq": 2,
         "type": "input.accepted",
-        "inputId": "in_ffb8801372fd44b084be9a3cf2cc9fae",
+        "inputId": "in_798a3165a25145418ccbc8c3a6607876",
         "mode": "steer",
         "from": {
           "kind": "system"
@@ -190,37 +197,37 @@
       {
         "seq": 3,
         "type": "run.started",
-        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "runId": "run_46d0bf8f4c95419298c306b630cbd7d0",
         "inputIds": [
-          "in_ffb8801372fd44b084be9a3cf2cc9fae"
+          "in_798a3165a25145418ccbc8c3a6607876"
         ]
       },
       {
         "seq": 4,
         "type": "run.accepted",
-        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7"
+        "runId": "run_46d0bf8f4c95419298c306b630cbd7d0"
       },
       {
         "seq": 5,
         "type": "input.delivered",
-        "inputId": "in_ffb8801372fd44b084be9a3cf2cc9fae",
-        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "inputId": "in_798a3165a25145418ccbc8c3a6607876",
+        "runId": "run_46d0bf8f4c95419298c306b630cbd7d0",
         "outcome": "accepted",
         "as": "turn"
       },
       {
         "seq": 6,
         "type": "item.completed",
-        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "runId": "run_46d0bf8f4c95419298c306b630cbd7d0",
         "item": {
           "type": "assistant_message",
-          "text": "fixture simple ok"
+          "text": "part1 demo worker result 7f3a: fixture simple ok"
         }
       },
       {
         "seq": 7,
         "type": "run.finished",
-        "runId": "run_655a1c63e67b47f695dc4bdd463eefc7",
+        "runId": "run_46d0bf8f4c95419298c306b630cbd7d0",
         "outcome": "interrupted",
         "reason": "The host restarted before the run finished."
       },

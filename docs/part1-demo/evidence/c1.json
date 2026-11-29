@@ -1,280 +1,592 @@
 {
   "threads10": {
+    "shutdown": "clean",
     "created": 10,
     "refused": 0,
-    "createMs": 184.231,
+    "createMs": 60.942,
     "restarts": [
       {
         "start": {
-          "readyMs": 62.554,
-          "firstCardsFrameMs": 67.512,
-          "cardsCaughtUpMs": 69.947,
+          "readyMs": 16.624,
+          "logs": 11,
+          "logsRead": 11,
+          "logsReadSample": [
+            "thr_00a5dc2baa2441b9ae2ba6101b2c94a9",
+            "thr_0bfc9987ea5c499e8d456f1ff7be75ca",
+            "thr_20562dcecb8642b3af11b8e400e81d1f",
+            "thr_517d02606af64d2188df1f6c35da9b43",
+            "thr_5f91d136b43b4561bee65dc66bc509b1"
+          ],
+          "firstCardsFrameMs": 17.636,
+          "cardsCaughtUpMs": 18.119,
           "cards": 11,
           "createdThreadCards": 10
         },
         "storeOpen": {
           "threads": 11,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.078541,
-            "indexOpenMs": 1.254125,
-            "loadMs": 1.294083,
+            "lockMs": 0.032708,
+            "indexOpenMs": 0.559542,
+            "loadMs": 0.358917,
             "rebuildMs": 0.0,
-            "recoverMs": 0.003042,
-            "settleMs": 0.011125,
-            "totalMs": 3.049708
+            "recoverMs": 0.001458,
+            "settleMs": 0.005708,
+            "totalMs": 1.3615000000000002
           }
         }
       },
       {
         "start": {
-          "readyMs": 68.665,
-          "firstCardsFrameMs": 71.81,
-          "cardsCaughtUpMs": 72.576,
+          "readyMs": 15.103,
+          "logs": 11,
+          "logsRead": 11,
+          "logsReadSample": [
+            "thr_00a5dc2baa2441b9ae2ba6101b2c94a9",
+            "thr_0bfc9987ea5c499e8d456f1ff7be75ca",
+            "thr_20562dcecb8642b3af11b8e400e81d1f",
+            "thr_517d02606af64d2188df1f6c35da9b43",
+            "thr_5f91d136b43b4561bee65dc66bc509b1"
+          ],
+          "firstCardsFrameMs": 15.993,
+          "cardsCaughtUpMs": 16.313,
           "cards": 11,
           "createdThreadCards": 10
         },
         "storeOpen": {
           "threads": 11,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.055375,
-            "indexOpenMs": 1.154459,
-            "loadMs": 0.695,
+            "lockMs": 0.026375,
+            "indexOpenMs": 0.5483750000000001,
+            "loadMs": 0.320917,
             "rebuildMs": 0.0,
-            "recoverMs": 0.002792,
-            "settleMs": 0.011167,
-            "totalMs": 2.413583
+            "recoverMs": 0.00175,
+            "settleMs": 0.005541,
+            "totalMs": 1.331875
           }
         }
       },
       {
         "start": {
-          "readyMs": 55.503,
-          "firstCardsFrameMs": 57.4,
-          "cardsCaughtUpMs": 58.155,
+          "readyMs": 16.711,
+          "logs": 11,
+          "logsRead": 11,
+          "logsReadSample": [
+            "thr_00a5dc2baa2441b9ae2ba6101b2c94a9",
+            "thr_0bfc9987ea5c499e8d456f1ff7be75ca",
+            "thr_20562dcecb8642b3af11b8e400e81d1f",
+            "thr_517d02606af64d2188df1f6c35da9b43",
+            "thr_5f91d136b43b4561bee65dc66bc509b1"
+          ],
+          "firstCardsFrameMs": 17.821,
+          "cardsCaughtUpMs": 18.146,
           "cards": 11,
           "createdThreadCards": 10
         },
         "storeOpen": {
           "threads": 11,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.099791,
-            "indexOpenMs": 1.111667,
-            "loadMs": 0.558625,
+            "lockMs": 0.022208,
+            "indexOpenMs": 0.605208,
+            "loadMs": 0.336375,
             "rebuildMs": 0.0,
-            "recoverMs": 0.002583,
-            "settleMs": 0.008624999999999999,
-            "totalMs": 2.826709
+            "recoverMs": 0.001875,
+            "settleMs": 0.00675,
+            "totalMs": 1.2118330000000002
           }
         }
       },
       {
         "start": {
-          "readyMs": 80.577,
-          "firstCardsFrameMs": 86.372,
-          "cardsCaughtUpMs": 87.363,
+          "readyMs": 16.779,
+          "logs": 11,
+          "logsRead": 11,
+          "logsReadSample": [
+            "thr_00a5dc2baa2441b9ae2ba6101b2c94a9",
+            "thr_0bfc9987ea5c499e8d456f1ff7be75ca",
+            "thr_20562dcecb8642b3af11b8e400e81d1f",
+            "thr_517d02606af64d2188df1f6c35da9b43",
+            "thr_5f91d136b43b4561bee65dc66bc509b1"
+          ],
+          "firstCardsFrameMs": 17.996,
+          "cardsCaughtUpMs": 18.334,
           "cards": 11,
           "createdThreadCards": 10
         },
         "storeOpen": {
           "threads": 11,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.0505,
-            "indexOpenMs": 1.202542,
-            "loadMs": 0.731834,
+            "lockMs": 0.024583,
+            "indexOpenMs": 0.5715,
+            "loadMs": 0.326208,
             "rebuildMs": 0.0,
-            "recoverMs": 0.0029170000000000003,
-            "settleMs": 0.011375,
-            "totalMs": 2.43325
+            "recoverMs": 0.001458,
+            "settleMs": 0.0055,
+            "totalMs": 1.162708
           }
         }
       },
       {
         "start": {
-          "readyMs": 50.839,
-          "firstCardsFrameMs": 52.517,
-          "cardsCaughtUpMs": 54.253,
+          "readyMs": 15.933,
+          "logs": 11,
+          "logsRead": 11,
+          "logsReadSample": [
+            "thr_00a5dc2baa2441b9ae2ba6101b2c94a9",
+            "thr_0bfc9987ea5c499e8d456f1ff7be75ca",
+            "thr_20562dcecb8642b3af11b8e400e81d1f",
+            "thr_517d02606af64d2188df1f6c35da9b43",
+            "thr_5f91d136b43b4561bee65dc66bc509b1"
+          ],
+          "firstCardsFrameMs": 16.994,
+          "cardsCaughtUpMs": 17.323,
           "cards": 11,
           "createdThreadCards": 10
         },
         "storeOpen": {
           "threads": 11,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.06483299999999999,
-            "indexOpenMs": 1.260917,
-            "loadMs": 2.7032499999999997,
+            "lockMs": 0.023417,
+            "indexOpenMs": 0.54075,
+            "loadMs": 0.323583,
             "rebuildMs": 0.0,
-            "recoverMs": 0.003292,
-            "settleMs": 0.026583,
-            "totalMs": 5.185833
+            "recoverMs": 0.001625,
+            "settleMs": 0.0049169999999999995,
+            "totalMs": 1.285583
           }
         }
       }
     ],
-    "medianReadyMs": 62.554,
-    "medianFirstCardsFrameMs": 67.512,
-    "medianCardsCaughtUpMs": 69.947,
-    "medianStoreOpenTotalMs": 2.826709,
+    "medianReadyMs": 16.624,
+    "medianFirstCardsFrameMs": 17.636,
+    "medianCardsCaughtUpMs": 18.119,
+    "medianStoreOpenTotalMs": 1.285583,
     "everyCardRead": true,
-    "noLogOpenedAtStartup": true
+    "storeOpenOpenedNoLog": true,
+    "mostLogsReadAtOneStart": 11
   },
   "threads1000": {
+    "shutdown": "clean",
     "created": 1000,
     "refused": 0,
-    "createMs": 17694.076,
+    "createMs": 5901.865,
     "restarts": [
       {
         "start": {
-          "readyMs": 367.14,
-          "firstCardsFrameMs": 396.837,
-          "cardsCaughtUpMs": 460.71,
+          "readyMs": 37.415,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960",
+            "thr_13372a9dc21249f18af9c62d965e93c5"
+          ],
+          "firstCardsFrameMs": 50.091,
+          "cardsCaughtUpMs": 78.703,
           "cards": 1001,
           "createdThreadCards": 1000
         },
         "storeOpen": {
           "threads": 1001,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.106375,
-            "indexOpenMs": 1.907,
-            "loadMs": 70.176542,
+            "lockMs": 0.037958,
+            "indexOpenMs": 0.667875,
+            "loadMs": 15.935333,
             "rebuildMs": 0.0,
-            "recoverMs": 0.003375,
-            "settleMs": 0.31325,
-            "totalMs": 75.49837500000001
+            "recoverMs": 0.002083,
+            "settleMs": 0.223959,
+            "totalMs": 17.614459
           }
         }
       },
       {
         "start": {
-          "readyMs": 299.251,
-          "firstCardsFrameMs": 327.755,
-          "cardsCaughtUpMs": 396.238,
+          "readyMs": 36.269,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960",
+            "thr_13372a9dc21249f18af9c62d965e93c5"
+          ],
+          "firstCardsFrameMs": 48.751,
+          "cardsCaughtUpMs": 79.066,
           "cards": 1001,
           "createdThreadCards": 1000
         },
         "storeOpen": {
           "threads": 1001,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.162708,
-            "indexOpenMs": 1.416542,
-            "loadMs": 34.339208000000006,
+            "lockMs": 0.026084,
+            "indexOpenMs": 0.6072080000000001,
+            "loadMs": 15.3875,
             "rebuildMs": 0.0,
-            "recoverMs": 0.003084,
-            "settleMs": 0.326625,
-            "totalMs": 39.676375
+            "recoverMs": 0.001916,
+            "settleMs": 0.177042,
+            "totalMs": 16.875708
           }
         }
       },
       {
         "start": {
-          "readyMs": 358.356,
-          "firstCardsFrameMs": 401.344,
-          "cardsCaughtUpMs": 475.756,
+          "readyMs": 35.979,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960",
+            "thr_13372a9dc21249f18af9c62d965e93c5"
+          ],
+          "firstCardsFrameMs": 48.631,
+          "cardsCaughtUpMs": 77.726,
           "cards": 1001,
           "createdThreadCards": 1000
         },
         "storeOpen": {
           "threads": 1001,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.07975,
-            "indexOpenMs": 1.3565,
-            "loadMs": 33.933833,
+            "lockMs": 0.035334,
+            "indexOpenMs": 0.604792,
+            "loadMs": 16.372583,
             "rebuildMs": 0.0,
-            "recoverMs": 0.003125,
-            "settleMs": 0.3935,
-            "totalMs": 37.453792
+            "recoverMs": 0.002208,
+            "settleMs": 0.206542,
+            "totalMs": 18.082833
           }
         }
       },
       {
         "start": {
-          "readyMs": 325.33,
-          "firstCardsFrameMs": 357.12,
-          "cardsCaughtUpMs": 434.72,
+          "readyMs": 40.131,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960",
+            "thr_13372a9dc21249f18af9c62d965e93c5"
+          ],
+          "firstCardsFrameMs": 53.803,
+          "cardsCaughtUpMs": 84.495,
           "cards": 1001,
           "createdThreadCards": 1000
         },
         "storeOpen": {
           "threads": 1001,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.068,
-            "indexOpenMs": 1.130875,
-            "loadMs": 36.575458999999995,
+            "lockMs": 0.03025,
+            "indexOpenMs": 0.701333,
+            "loadMs": 17.236207999999998,
             "rebuildMs": 0.0,
-            "recoverMs": 0.003083,
-            "settleMs": 0.437417,
-            "totalMs": 39.917208
+            "recoverMs": 0.0022500000000000003,
+            "settleMs": 0.250958,
+            "totalMs": 19.254833
           }
         }
       },
       {
         "start": {
-          "readyMs": 322.576,
-          "firstCardsFrameMs": 350.094,
-          "cardsCaughtUpMs": 440.281,
+          "readyMs": 34.499,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960",
+            "thr_13372a9dc21249f18af9c62d965e93c5"
+          ],
+          "firstCardsFrameMs": 46.755,
+          "cardsCaughtUpMs": 75.491,
           "cards": 1001,
           "createdThreadCards": 1000
         },
         "storeOpen": {
           "threads": 1001,
           "logsOpened": 0,
+          "settled": 0,
           "index": {
             "kind": "loaded"
           },
           "timings": {
-            "lockMs": 0.07483300000000001,
-            "indexOpenMs": 1.241209,
-            "loadMs": 44.548333,
+            "lockMs": 0.023959,
+            "indexOpenMs": 0.568167,
+            "loadMs": 15.657375000000002,
             "rebuildMs": 0.0,
-            "recoverMs": 0.0035,
-            "settleMs": 0.495084,
-            "totalMs": 48.33925
+            "recoverMs": 0.001958,
+            "settleMs": 0.175,
+            "totalMs": 17.386
           }
         }
       }
     ],
-    "medianReadyMs": 325.33,
-    "medianFirstCardsFrameMs": 357.12,
-    "medianCardsCaughtUpMs": 440.281,
-    "medianStoreOpenTotalMs": 39.917208,
+    "medianReadyMs": 36.269,
+    "medianFirstCardsFrameMs": 48.751,
+    "medianCardsCaughtUpMs": 78.703,
+    "medianStoreOpenTotalMs": 17.614459,
     "everyCardRead": true,
-    "noLogOpenedAtStartup": true
+    "storeOpenOpenedNoLog": true,
+    "mostLogsReadAtOneStart": 50
   },
-  "rule": "pass: every restart's store opens 0 goat.jsonl files (store_open logsOpened) and shows every created thread's card, and the median time from spawning the host to its first cards frame with 1,000 threads stays within the PRD's 500 ms startup budget (part1/plan.md:126)",
-  "note": "After the store opens, goat2-host's start reads the whole goat.jsonl of up to 50 most recently updated threads (and any non-idle one) to rebuild send de-duplication (crates/goat2-host/src/core/commands.rs:800-827); its own 'startup' stall note records that step's time. The store itself reads cards only."
+  "threads1000OpenRuns5": {
+    "shutdown": "SIGKILL with 5 runs open",
+    "openRunThreads": [
+      "thr_11e3726cc4a0432fa153eaeb30c9a758",
+      "thr_d9dedf1c6dcb41c698b77b4f8c5105f8",
+      "thr_8b739c32e8e245078a4453150199d76a",
+      "thr_453a9ff8a1664cfe84b58a854e1a4443",
+      "thr_7a6697b77b3149f2969e9be0def4d1f6"
+    ],
+    "restarts": [
+      {
+        "start": {
+          "readyMs": 96.755,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_11e3726cc4a0432fa153eaeb30c9a758",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960"
+          ],
+          "firstCardsFrameMs": 109.208,
+          "cardsCaughtUpMs": 139.58,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 5,
+          "settled": 5,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.041,
+            "indexOpenMs": 2.396792,
+            "loadMs": 20.218209,
+            "rebuildMs": 0.0,
+            "recoverMs": 2.174208,
+            "settleMs": 33.054583,
+            "totalMs": 58.503333999999995
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 96.3,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_11e3726cc4a0432fa153eaeb30c9a758",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960"
+          ],
+          "firstCardsFrameMs": 108.648,
+          "cardsCaughtUpMs": 137.45,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 5,
+          "settled": 5,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.046667,
+            "indexOpenMs": 2.3188340000000003,
+            "loadMs": 19.825833,
+            "rebuildMs": 0.0,
+            "recoverMs": 2.279792,
+            "settleMs": 29.19425,
+            "totalMs": 54.296667
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 91.201,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_11e3726cc4a0432fa153eaeb30c9a758",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960"
+          ],
+          "firstCardsFrameMs": 103.821,
+          "cardsCaughtUpMs": 133.261,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 5,
+          "settled": 5,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.053,
+            "indexOpenMs": 2.489458,
+            "loadMs": 19.791917,
+            "rebuildMs": 0.0,
+            "recoverMs": 2.089542,
+            "settleMs": 28.614375000000003,
+            "totalMs": 53.627333
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 106.745,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_11e3726cc4a0432fa153eaeb30c9a758",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960"
+          ],
+          "firstCardsFrameMs": 119.333,
+          "cardsCaughtUpMs": 149.545,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 5,
+          "settled": 5,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.048333,
+            "indexOpenMs": 4.0625,
+            "loadMs": 20.279334,
+            "rebuildMs": 0.0,
+            "recoverMs": 2.298708,
+            "settleMs": 36.780167000000006,
+            "totalMs": 64.103875
+          }
+        }
+      },
+      {
+        "start": {
+          "readyMs": 89.611,
+          "logs": 1001,
+          "logsRead": 50,
+          "logsReadSample": [
+            "thr_0233e23b6adb41ef854a960d1b310d5c",
+            "thr_104e12cbaa0d4b319f73028aa13a8152",
+            "thr_11e3726cc4a0432fa153eaeb30c9a758",
+            "thr_12a1f7cb06de4d6e9145f6a1faee4a07",
+            "thr_12c633f655f14d2fba595c32c8b99960"
+          ],
+          "firstCardsFrameMs": 101.854,
+          "cardsCaughtUpMs": 131.167,
+          "cards": 1001,
+          "createdThreadCards": 1000
+        },
+        "storeOpen": {
+          "threads": 1001,
+          "logsOpened": 5,
+          "settled": 5,
+          "index": {
+            "kind": "loaded"
+          },
+          "timings": {
+            "lockMs": 0.044125,
+            "indexOpenMs": 2.421542,
+            "loadMs": 19.809625,
+            "rebuildMs": 0.0,
+            "recoverMs": 4.2929580000000005,
+            "settleMs": 23.984958,
+            "totalMs": 51.1545
+          }
+        }
+      }
+    ],
+    "mostLogsReadAtOneStart": 50,
+    "medianFirstCardsFrameMs": 108.648,
+    "everyStartSettledTheOpenRuns": true,
+    "withinReadLimit": true
+  },
+  "machine": {
+    "before": {
+      "os": "macos",
+      "arch": "aarch64",
+      "cpus": 18,
+      "model": "Mac17,7",
+      "loadAverage": "{ 8.51 11.68 17.55 }"
+    },
+    "after": {
+      "os": "macos",
+      "arch": "aarch64",
+      "cpus": 18,
+      "model": "Mac17,7",
+      "loadAverage": "{ 8.04 11.42 17.35 }"
+    },
+    "note": "absolute times are reported, not gated"
+  },
+  "rule": "pass (owner-approved): after a clean shutdown, every restart shows every created thread's card and no start with 1,000 threads reads more than 50 goat.jsonl files (file access times; the host's fixed bound for rebuilding send de-duplication, crates/goat2-host/src/core/commands.rs rebuild_dedupe); after a SIGKILL with 5 of the 1,000 threads mid-run, every start settles those 5 runs and reads at most 50 + 5 logs (reads grow only with threads that need settling); and the median time from spawning the host to its first cards frame with 1,000 threads is within 100 ms of the one with 10 threads",
+  "note": "store_open logsOpened counts only the store's own open; the access times also count what goat2-host's start reads to settle runs and child results (crates/goat2-host/src/core/settle.rs) and to rebuild send de-duplication (commands.rs rebuild_dedupe)."
 }

@@ -1,72 +1,72 @@
 {
   "cap": 2,
   "snapshotWhenTwoRunOneWaits": {
-    "thr_01c24bcb5a714282b4488e9685b0bd0e": "running",
-    "thr_59da3927cd6e4341ab0450a77bf689a5": "queued",
-    "thr_72194ef62e9844d7b732d9dbfcb0b868": "running"
+    "thr_3e580823209a4a40885db31a616412ba": "running",
+    "thr_4fdd75ae3481414a8168b372e132188e": "queued",
+    "thr_c79a9bc25420404dbecfc75d5470f16d": "running"
   },
   "heldAfter500ms": true,
   "maxRunningAtOnce": 2,
   "allCompleted": true,
   "statusTrail": [
     {
-      "ms": 99.756,
-      "thread": "thr_72194ef62e9844d7b732d9dbfcb0b868",
+      "ms": 27.586,
+      "thread": "thr_3e580823209a4a40885db31a616412ba",
       "status": "idle"
     },
     {
-      "ms": 106.001,
-      "thread": "thr_72194ef62e9844d7b732d9dbfcb0b868",
+      "ms": 32.656,
+      "thread": "thr_3e580823209a4a40885db31a616412ba",
       "status": "queued"
     },
     {
-      "ms": 121.462,
-      "thread": "thr_01c24bcb5a714282b4488e9685b0bd0e",
+      "ms": 38.751,
+      "thread": "thr_c79a9bc25420404dbecfc75d5470f16d",
       "status": "idle"
     },
     {
-      "ms": 128.55,
-      "thread": "thr_01c24bcb5a714282b4488e9685b0bd0e",
+      "ms": 43.27,
+      "thread": "thr_c79a9bc25420404dbecfc75d5470f16d",
       "status": "queued"
     },
     {
-      "ms": 145.69,
-      "thread": "thr_59da3927cd6e4341ab0450a77bf689a5",
+      "ms": 56.375,
+      "thread": "thr_3e580823209a4a40885db31a616412ba",
+      "status": "running"
+    },
+    {
+      "ms": 56.414,
+      "thread": "thr_4fdd75ae3481414a8168b372e132188e",
       "status": "idle"
     },
     {
-      "ms": 151.919,
-      "thread": "thr_59da3927cd6e4341ab0450a77bf689a5",
+      "ms": 65.176,
+      "thread": "thr_4fdd75ae3481414a8168b372e132188e",
       "status": "queued"
     },
     {
-      "ms": 466.343,
-      "thread": "thr_01c24bcb5a714282b4488e9685b0bd0e",
+      "ms": 71.785,
+      "thread": "thr_c79a9bc25420404dbecfc75d5470f16d",
       "status": "running"
     },
     {
-      "ms": 468.433,
-      "thread": "thr_72194ef62e9844d7b732d9dbfcb0b868",
-      "status": "running"
-    },
-    {
-      "ms": 1027.475,
-      "thread": "thr_72194ef62e9844d7b732d9dbfcb0b868",
+      "ms": 606.839,
+      "thread": "thr_3e580823209a4a40885db31a616412ba",
       "status": "idle"
     },
     {
-      "ms": 1037.991,
-      "thread": "thr_01c24bcb5a714282b4488e9685b0bd0e",
+      "ms": 614.648,
+      "thread": "thr_c79a9bc25420404dbecfc75d5470f16d",
       "status": "idle"
     },
     {
-      "ms": 1072.394,
-      "thread": "thr_59da3927cd6e4341ab0450a77bf689a5",
+      "ms": 625.471,
+      "thread": "thr_4fdd75ae3481414a8168b372e132188e",
       "status": "running"
     },
     {
-      "ms": 1106.43,
-      "thread": "thr_59da3927cd6e4341ab0450a77bf689a5",
+      "ms": 640.099,
+      "thread": "thr_4fdd75ae3481414a8168b372e132188e",
       "status": "idle"
     }
   ],
@@ -80,6 +80,7 @@
       "mismatches": [],
       "synthesized": [],
       "mcpCalls": [],
+      "hostTexts": [],
       "file": "report-0.json"
     },
     {
@@ -90,6 +91,7 @@
       "mismatches": [],
       "synthesized": [],
       "mcpCalls": [],
+      "hostTexts": [],
       "file": "report-1.json"
     },
     {
@@ -100,6 +102,7 @@
       "mismatches": [],
       "synthesized": [],
       "mcpCalls": [],
+      "hostTexts": [],
       "file": "report-2.json"
     }
   ]
