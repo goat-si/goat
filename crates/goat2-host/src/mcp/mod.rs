@@ -596,7 +596,7 @@ impl Service {
                         let (store, k, r) = (store.clone(), key.clone(), result.clone());
                         let written = tokio::task::spawn_blocking(move || match settle {
                             Settle::Release => store.release(&k),
-                            Settle::Complete => store.complete(&k, &r),
+                            Settle::Complete => store.complete(&k, &r, now_ms()),
                             Settle::Unknown => store.unknown(&k),
                         })
                         .await;
