@@ -699,9 +699,18 @@ impl McpHost for Host {
                 Err(e) => return *e,
             }
         };
-        let _fenced = match self.fence(caller).await {
+        let fenced = match self.fence(caller).await {
             Ok(guard) => guard,
             Err(e) => return *e,
+        };
+        // The caller's own actor takes this fence to end its run: waiting on that actor while
+        // holding it would deadlock with a run that is ending. Its own thread's actions are
+        // ordered by that actor instead (an end-of-turn settle checks the run there).
+        let _fenced = if own {
+            drop(fenced);
+            None
+        } else {
+            Some(fenced)
         };
         let refused = |r: super::actor::Refusal| {
             let e = crate::api::command_error(r.code, r.message);
@@ -718,12 +727,14 @@ impl McpHost for Host {
                 .await
                 {
                     Ok(true) => return SurfaceResult::ok(json!({ "settlesWhenTurnEnds": true })),
-                    // The caller's run ended in between: settle now, refused as stale if the
-                    // thread ran again since.
-                    Ok(false) => OrganizeOp::Settle {
-                        settled_at: None,
-                        expected_latest_run_id: Some(caller.run_id.clone()),
-                    },
+                    // The actor knows nothing of the calling run (a later run already ended).
+                    Ok(false) => {
+                        return err(
+                            ErrorCode::FailedPrecondition,
+                            "run_not_active",
+                            "the calling run is no longer the thread's latest run",
+                        );
+                    }
                     Err(r) => return refused(r),
                 }
             }

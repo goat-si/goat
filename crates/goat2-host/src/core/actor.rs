@@ -263,6 +263,9 @@ struct Actor {
     /// An end-of-turn settle the thread's own agent asked for (`thread.organize` settle during
     /// its turn; v1 ThreadSettlementAfterRun.ts). Kept in memory only, as v1 kept its fiber.
     settle_after: Option<SettleAfter>,
+    /// The last run that ended here, its outcome and the steers it took: an end-of-turn settle
+    /// asked just as that run ended still applies to it (v1 waits on the run, ended or not).
+    last_run_end: Option<(RunId, RunOutcome, usize)>,
     /// Session request keys already answered or closed in this session (each at most once).
     settled_session_keys: std::collections::HashSet<String>,
     /// Continuation inputs of this session (`ContinuationRequested`): input -> engine key.
@@ -315,6 +318,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         session_requests: Vec::new(),
         settled_session_keys: std::collections::HashSet::new(),
         settle_after: None,
+        last_run_end: None,
         continuations: Vec::new(),
         tx: tx.clone(),
     };
@@ -548,19 +552,47 @@ impl Actor {
                 self.maybe_start();
             }
             Msg::ArmSettleAfter { run_id, reply } => {
-                let armed = match &self.phase {
-                    Phase::Running(run) if run.run_id == run_id => {
-                        // A repeat re-arms the same run (v1: it settles that run once however
-                        // often it is armed); steers count from the newest request.
-                        self.settle_after = Some(SettleAfter {
-                            run_id,
-                            steers: run.steered.len(),
-                            run_done: false,
-                            deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
-                        });
-                        true
+                // The run is going (or published and still starting: no steer yet). A repeat
+                // re-arms the same run (v1: it settles that run once however often it is
+                // armed); steers count from the newest request.
+                let steers = match &self.phase {
+                    Phase::Running(run) if run.run_id == run_id => Some(run.steered.len()),
+                    _ if self
+                        .host
+                        .runtime_of(&self.id)
+                        .and_then(|rt| rt.active_run)
+                        .as_ref()
+                        == Some(&run_id) =>
+                    {
+                        Some(0)
                     }
-                    _ => false,
+                    _ => None,
+                };
+                let ended = self
+                    .last_run_end
+                    .clone()
+                    .filter(|(ended, ..)| *ended == run_id);
+                let armed = if let Some(steers) = steers {
+                    self.settle_after = Some(SettleAfter {
+                        run_id,
+                        steers,
+                        run_done: false,
+                        deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
+                    });
+                    true
+                } else if let Some((ended, outcome, steered)) = ended {
+                    // The run ended just before this reached the actor: decide as at its end.
+                    self.settle_after = Some(SettleAfter {
+                        run_id: ended.clone(),
+                        steers: steered,
+                        run_done: false,
+                        deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
+                    });
+                    self.settle_after_run_ended(&ended, &outcome, steered);
+                    self.try_settle_after().await;
+                    true
+                } else {
+                    false
                 };
                 let _ = reply.send(Ok(armed));
             }
@@ -2450,6 +2482,7 @@ impl Actor {
             RunOutcome::Interrupted => ChildResultStatus::Interrupted,
             RunOutcome::KnownUnknown | RunOutcome::Unknown(_) => ChildResultStatus::KnownUnknown,
         };
+        self.last_run_end = Some((run_id.clone(), outcome.clone(), steered));
         self.settle_after_run_ended(&run_id, &outcome, steered);
         self.after_run(Some(run_id), status).await;
         self.arm_idle();
@@ -2502,14 +2535,16 @@ impl Actor {
         if !pending.is_empty() && !self.held {
             return;
         }
-        self.settle_after = None;
+        let armed = self.settle_after.take();
         let op = crate::thread_actions::OrganizeOp::Settle {
             settled_at: None,
             expected_latest_run_id: None,
         };
         if let Err(refusal) = self.organize(op).await {
-            // v1 drops a refused settle-after-run (:86-92).
-            tracing::debug!(thread = %self.id, reason = %refusal.message, "end-of-turn settle skipped");
+            // v1 keeps waiting after a refused settle (:86-92 answer false, so the stream waits
+            // for the next run update): it is tried again at the next run end.
+            tracing::debug!(thread = %self.id, reason = %refusal.message, "end-of-turn settle refused; kept");
+            self.settle_after = armed;
         }
     }
 
