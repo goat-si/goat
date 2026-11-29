@@ -16,13 +16,16 @@ import * as Orchestrator from "../../Orchestrator.ts";
 import * as ThreadMessageIntake from "../../ThreadMessageIntake.ts";
 import { stampClientCommand } from "../../ThreadPersonIngress.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
-import { traceFromV1Threads } from "./traceFromV1Threads.ts";
+import { traceFromV1Threads, v1RefusalCode } from "./traceFromV1Threads.ts";
 
 // Engine-less thread scenarios: start (optionally as a side chat), archive and unarchive, dispatched
-// the way v1's web client reaches the server: the RPC dispatchCommand handler stamps the command
-// (ws.ts:1689-1716, ThreadPersonIngress.ts stampClientCommand) and hands it to
-// ThreadMessageIntake.dispatchCommand, which sends these commands to ThreadManagementService.dispatch
-// and on to OrchestratorV2. No provider turn runs, so the Codex replay registry gets an empty
+// through the inner part of v1's RPC dispatchCommand handler (ws.ts:1689-1716): the command is
+// stamped (ThreadPersonIngress.ts stampClientCommand, here with no session) and handed to
+// ThreadMessageIntake.dispatchCommand (here with no channel owner), which sends these commands to
+// ThreadManagementService.dispatch and on to OrchestratorV2. The driver skips the rest of that
+// handler: the RPC schema decode of the command (the driver builds plain command objects), and
+// enqueuePublicOrchestrationCommand (ws.ts:453-460: the public memory grant ceiling check and the
+// startup command queue). No provider turn runs, so the Codex replay registry gets an empty
 // transcript and any engine call fails the run.
 //
 // A side chat start follows the v1 side chat tab (apps/web/src/components/sideChat/SideChatSurface.tsx:76-114):
@@ -33,7 +36,8 @@ import { traceFromV1Threads } from "./traceFromV1Threads.ts";
 // chat or of a missing thread (sideChat.logic.ts:45-49); those starts send the same command
 // straight to the server, which is the behaviour under test. A missing main thread has no settings
 // to copy, so its start copies the scenario's first started thread.
-// targets.v1.unsupportedSteps lists steps v1 cannot express; they are skipped, any other step this
+// targets.v1.unsupportedSteps lists steps v1 cannot express; only worker and bot starts may be listed
+// (validation enforces it, and this driver fails on any other listed step). Any other step this
 // driver does not know fails the run.
 const projectId = ProjectId.make("project:parity-threads");
 const codexInstanceId = ProviderInstanceId.make("codex");
@@ -74,13 +78,20 @@ it.live("runs the parity thread scenario", () => Effect.scoped(Effect.gen(functi
       if (Exit.isSuccess(exit)) return true;
       const error: any = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
       if (error === undefined) return yield* Effect.failCause(exit.cause);
-      const code = String(error._tag ?? "unknown_error");
-      diagnostics.push({ step: step.id, tag: code, message: String(error.cause ?? error.message ?? "") });
+      const tag = String(error._tag ?? "unknown_error");
+      const message = String(error.cause ?? error.message ?? "");
+      const code = v1RefusalCode(tag, message);
+      diagnostics.push({ step: step.id, tag, message });
       refusals.push({ watermark: yield* watermark, event: { kind: "command.refused", thread: step.thread, command: step.id, code } });
       return false;
     });
     for (const step of scenario.steps) {
-      if (skipped[step.id] !== undefined) continue;
+      if (skipped[step.id] !== undefined) {
+        if (step.do !== "start" || (step.kind !== "worker" && step.kind !== "bot")) {
+          throw new Error("thread runner: only a worker or bot start may be unsupported on v1 (step " + step.id + ")");
+        }
+        continue;
+      }
       const threadId = threadIdOf(step.thread);
       if (step.do === "start") {
         if (step.kind !== "user") throw new Error("thread runner: v1 has no " + step.kind + " start (step " + step.id + ")");

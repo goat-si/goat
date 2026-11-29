@@ -4,16 +4,25 @@
 // (Orchestrator.ts:2448-2453) and thread.archived / thread.unarchived with the updated thread
 // (Orchestrator.ts:3538-3541, :3584-3592). Refused commands are placed after every stored event at
 // or below the watermark read when the dispatch returned.
+//
+// A start, archive or unarchive writes only these three events on v1, so any other stored event
+// (thread.deleted, a settings or metadata update, ...) is a change the trace cannot express and
+// makes it incomplete, as does an archive event that does not archive or an unarchive that does
+// not unarchive.
+const MAPPED = new Set(["thread.created", "thread.archived", "thread.unarchived"]);
 
-// Events whose payload is the whole app thread (contracts orchestrationV2.ts:2712-2744).
-const THREAD_PAYLOAD = new Set([
-  "thread.created", "thread.archived", "thread.unarchived", "thread.deleted", "thread.settled", "thread.unsettled",
-  "thread.snoozed", "thread.unsnoozed", "thread.pinned", "thread.auto-settle-set", "thread.unpinned",
-  "thread.pin-reordered", "thread.active-reordered", "thread.visited", "thread.marked-unread",
-  "thread.pull-request-synced", "thread.metadata-updated", "thread.runtime-mode-updated",
-  "thread.interaction-mode-updated", "thread.model-selection-updated", "thread.provider-switched",
-  "thread.guest-share-updated",
-]);
+/**
+ * A refused v1 command's code. v1 has no stable reason codes: OrchestratorDispatchError carries
+ * a message. The two refusals these scenarios observe get their own codes (Orchestrator.ts:2690-2708
+ * @ 916b5ccc1b2); any other refusal keeps the error tag.
+ */
+export function v1RefusalCode(tag: string, message: string): string {
+  if (tag === "OrchestratorDispatchError") {
+    if (/^Thread \S+ is already archived\.$/.test(message)) return "already_archived";
+    if (/^Thread \S+ is not archived\.$/.test(message)) return "not_archived";
+  }
+  return tag;
+}
 
 /** One archive time as a comparable key: DateTime.Utc (decoded) or an ISO string (JSON). */
 export function archiveKey(value: unknown): string | null {
@@ -53,7 +62,7 @@ export function traceFromV1Threads(input: {
   };
   for (const { event, sequence } of sorted) {
     const p = event.payload;
-    if (!THREAD_PAYLOAD.has(event.type)) {
+    if (!MAPPED.has(event.type)) {
       incomplete ??= "v1 event " + event.type + " is not mapped by the thread runner";
       continue;
     }
@@ -78,7 +87,10 @@ export function traceFromV1Threads(input: {
     const before = archivedAt.get(thread)!;
     const after = archiveKey(p.archivedAt);
     archivedAt.set(thread, after);
-    if (before === after) continue;
+    if (before === after || (event.type === "thread.archived") !== (after !== null)) {
+      incomplete ??= event.type + " on " + thread + " moved archivedAt from " + before + " to " + after;
+      continue;
+    }
     semantic.push({ sequence, event: after === null
       ? { kind: "thread.archived", thread, archived: false }
       : { kind: "thread.archived", thread, archived: true, stamp: stamp(after) } });

@@ -2,7 +2,7 @@
 // (run-v1.sh --unit copies this directory).
 import { describe, expect, it } from "vite-plus/test";
 
-import { archiveKey, traceFromV1Threads } from "./traceFromV1Threads.ts";
+import { archiveKey, traceFromV1Threads, v1RefusalCode } from "./traceFromV1Threads.ts";
 
 const M = "thread:m";
 const S = "thread:s";
@@ -27,7 +27,6 @@ describe("thread events", () => {
       ev("thread.created", S, thread(S, { sideChatOf: "thread:gone", worktreePath: "/elsewhere" })),
       ev("thread.archived", S, thread(S, { archivedAt: t1 })),
       ev("thread.archived", M, thread(M, { archivedAt: t1 })),
-      ev("thread.metadata-updated", M, thread(M, { archivedAt: t1 })),
       ev("thread.unarchived", M, thread(M)),
       ev("thread.archived", M, thread(M, { archivedAt: t2 })),
     ], [{ watermark: 3, event: { kind: "command.refused", thread: "main", command: "x", code: "OrchestratorDispatchError" } }]);
@@ -48,6 +47,31 @@ describe("thread events", () => {
     expect(trace([ev("thread.created", M, thread(M)), ev("run.created", M, { id: "r" })]).outcome.outcome).toBe("incomplete");
     sequence = 0;
     expect(trace([ev("thread.created", M, thread(M, { lineage: { parentThreadId: S } }))]).incomplete).toBe(true);
+  });
+
+  it("is incomplete on any thread event other than created, archived and unarchived", () => {
+    for (const type of ["thread.metadata-updated", "thread.deleted", "thread.runtime-mode-updated", "thread.model-selection-updated", "thread.provider-switched"]) {
+      sequence = 0;
+      const t = trace([ev("thread.created", M, thread(M)), ev(type, M, thread(M))]);
+      expect(t.outcome).toEqual({ outcome: "incomplete", reason: "v1 event " + type + " is not mapped by the thread runner" });
+    }
+  });
+
+  it("is incomplete on an archive event that does not archive, or an unarchive that does not unarchive", () => {
+    const at = "2026-11-29T00:00:00.001Z";
+    sequence = 0;
+    expect(trace([ev("thread.created", M, thread(M)), ev("thread.archived", M, thread(M))]).incomplete).toBe(true);
+    sequence = 0;
+    expect(trace([ev("thread.created", M, thread(M)), ev("thread.unarchived", M, thread(M, { archivedAt: at }))]).incomplete).toBe(true);
+    sequence = 0;
+    expect(trace([ev("thread.created", M, thread(M)), ev("thread.archived", M, thread(M, { archivedAt: at })), ev("thread.archived", M, thread(M, { archivedAt: at }))]).incomplete).toBe(true);
+  });
+
+  it("codes the two archive refusals and keeps the tag for any other", () => {
+    expect(v1RefusalCode("OrchestratorDispatchError", "Thread thread:parity:main is already archived.")).toBe("already_archived");
+    expect(v1RefusalCode("OrchestratorDispatchError", "Thread thread:parity:side1 is not archived.")).toBe("not_archived");
+    expect(v1RefusalCode("OrchestratorDispatchError", "Thread thread:parity:main is no longer empty.")).toBe("OrchestratorDispatchError");
+    expect(v1RefusalCode("SomeOtherError", "Thread thread:parity:main is not archived.")).toBe("SomeOtherError");
   });
 
   it("reads both archive time forms as the same millisecond", () => {

@@ -175,7 +175,7 @@
               "kind": "command.refused",
               "thread": "main",
               "command": "archive_main_repeat",
-              "code": "OrchestratorDispatchError"
+              "code": "already_archived"
             }
           ],
           "side1": [
@@ -195,7 +195,7 @@
               "kind": "command.refused",
               "thread": "side1",
               "command": "reopen_side1",
-              "code": "OrchestratorDispatchError"
+              "code": "not_archived"
             }
           ],
           "side2": [
@@ -234,7 +234,7 @@
           ]
         ]
       },
-      "decision": "Observed on v1 916b5ccc through the v1 thread runner (v1-runner/ParityThreadScenarios.integration.test.ts, the server's client command path ThreadMessageIntake.dispatchCommand): archive touches only its target (Orchestrator.ts:3538-3541). side2 archived on its own keeps its stamp; archiving main never archives side1, so unarchiving main releases nothing else and reopening side1 is refused (\"Thread ... is not archived.\", Orchestrator.ts:2702-2708); archiving the archived main again is refused (\"Thread ... is already archived.\", Orchestrator.ts:2690-2696). v1 refusals carry no stable reason code, so command.refused names the error tag OrchestratorDispatchError. GOAT 2 cascades archive and unarchive to side chats and treats a repeat archive as a success that writes nothing (goat2 decision)."
+      "decision": "Observed on v1 916b5ccc through the v1 thread runner (v1-runner/ParityThreadScenarios.integration.test.ts, the server's client command path ThreadMessageIntake.dispatchCommand): archive touches only its target (Orchestrator.ts:3538-3541). side2 archived on its own keeps its stamp; archiving main never archives side1, so unarchiving main releases nothing else and reopening side1 is refused (\"Thread ... is not archived.\", Orchestrator.ts:2702-2708); archiving the archived main again is refused (\"Thread ... is already archived.\", Orchestrator.ts:2690-2696). v1 refusals carry no stable reason code (both are OrchestratorDispatchError with a message); the v1 runner codes these two messages already_archived and not_archived (v1-runner/traceFromV1Threads.ts v1RefusalCode). GOAT 2 cascades archive and unarchive to side chats and treats a repeat archive as a success that writes nothing (goat2 decision)."
     },
     "goat2": {
       "status": "supported",

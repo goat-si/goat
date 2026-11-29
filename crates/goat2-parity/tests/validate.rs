@@ -8,7 +8,12 @@ static ID: AtomicUsize = AtomicUsize::new(0);
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios/simple_turn");
+        Self::of("simple_turn")
+    }
+    fn of(name: &str) -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join(name);
         let out = std::env::temp_dir().join(format!(
             "goat2-validate-{}-{}",
             std::process::id(),
@@ -32,6 +37,12 @@ impl Fixture {
     }
     fn fails(&self) {
         assert!(LoadedScenario::load(&self.0).is_err());
+    }
+    fn fails_with(&self, message: &str) {
+        let Err(error) = LoadedScenario::load(&self.0) else {
+            panic!("validation passed, expected: {message}");
+        };
+        assert!(error.contains(message), "{error}");
     }
 }
 impl Drop for Fixture {
@@ -329,54 +340,55 @@ fn input_creating_mcp_calls_declare_their_input_alias() {
 }
 
 #[test]
-fn unsupported_steps_name_real_steps_with_a_reason_on_v1_only() {
-    let step = |v: &serde_json::Value| v["steps"][0]["id"].as_str().unwrap().to_owned();
+fn unsupported_steps_are_worker_or_bot_starts_of_thread_scenarios_on_v1_only() {
+    // side_chat_create_guards lists its worker and bot side chat starts for v1.
+    let f = Fixture::of("side_chat_create_guards");
+    LoadedScenario::load(&f.0).unwrap();
+    // The reviewer's case: a user start v1 can drive, listed and with its expected event removed.
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| {
+        v["targets"]["v1"]["unsupportedSteps"]["start_side_of_missing"] = "hidden".into();
+        v["targets"]["v1"]["expect"]["threads"]
+            .as_object_mut()
+            .unwrap()
+            .remove("side_of_missing");
+    });
+    f.fails_with("unsupported step start_side_of_missing is not a worker or bot start");
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| v["targets"]["v1"]["unsupportedSteps"]["archive_main"] = "hidden".into());
+    f.fails_with("unsupported step archive_main is not a worker or bot start");
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| v["targets"]["v1"]["unsupportedSteps"]["nope"] = "x".into());
+    f.fails_with("unknown unsupported step nope");
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| v["targets"]["v1"]["unsupportedSteps"]["start_bot_side"] = " ".into());
+    f.fails_with("unsupported step start_bot_side needs a reason");
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| {
+        v["targets"]["goat2"]["unsupportedSteps"] = serde_json::json!({"start_bot_side": "x"})
+    });
+    f.fails_with("goat2: unsupportedSteps is read only by the v1 runner");
+    // The replay and MCP drivers never read it, so a scenario with streams may not carry it.
     let f = Fixture::new();
     f.edit(|v| {
-        let s = step(v);
+        let s = v["steps"][0]["id"].as_str().unwrap().to_owned();
         v["targets"]["v1"]["unsupportedSteps"] = serde_json::json!({ s: "no v1 command" });
     });
-    LoadedScenario::load(&f.0).unwrap();
-    let f = Fixture::new();
-    f.edit(|v| v["targets"]["v1"]["unsupportedSteps"] = serde_json::json!({"nope": "x"}));
-    f.fails();
-    let f = Fixture::new();
-    f.edit(|v| {
-        let s = step(v);
-        v["targets"]["v1"]["unsupportedSteps"] = serde_json::json!({ s: " " });
-    });
-    f.fails();
-    let f = Fixture::new();
-    f.edit(|v| {
-        let s = step(v);
-        v["targets"]["goat2"] =
-            serde_json::json!({"status": "pending", "reason": "r", "unsupportedSteps": { s: "x" }});
-    });
-    f.fails();
+    f.fails_with("unsupportedSteps needs a scenario without streams");
     // An expectation may not hold a refusal of a step its runner skips.
     let refusal = |v: &mut serde_json::Value| {
-        let s = step(v);
-        let thread = v["expect"]["threads"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .next()
-            .unwrap()
-            .clone();
-        v["expect"]["exhaustive"]
-            .as_array_mut()
-            .unwrap()
-            .push("command.refused".into());
-        v["expect"]["threads"][&thread].as_array_mut().unwrap().push(
-            serde_json::json!({"id": "refused", "kind": "command.refused", "thread": thread, "command": s, "code": "c"}),
-        );
+        v["targets"]["v1"]["expect"]["threads"]["worker_side"] = serde_json::json!([
+            {"id": "refused", "kind": "command.refused", "thread": "worker_side", "command": "start_worker_side", "code": "c"}
+        ]);
     };
-    let f = Fixture::new();
+    let f = Fixture::of("side_chat_create_guards");
     f.edit(refusal);
-    LoadedScenario::load(&f.0).unwrap();
+    f.fails_with("v1: expectation names unsupported step start_worker_side");
     f.edit(|v| {
-        let s = step(v);
-        v["targets"]["v1"]["unsupportedSteps"] = serde_json::json!({ s: "no v1 command" });
+        v["targets"]["v1"]["unsupportedSteps"]
+            .as_object_mut()
+            .unwrap()
+            .remove("start_worker_side");
     });
-    f.fails();
+    LoadedScenario::load(&f.0).unwrap();
 }

@@ -38,9 +38,15 @@ The v1 runner sends a scenario without streams to its thread driver
 (`v1-runner/ParityThreadScenarios.integration.test.ts`): `start` becomes v1's `thread.create` (a side chat as v1's
 side chat tab sends it, copying the main thread's model selection, runtime mode, branch and worktree path; a side
 chat of an absent thread copies the first started thread) and `archive` becomes `thread.archive`/`thread.unarchive`, all
-through v1's client command path. A refused v1 command is `command.refused` with v1's error tag as `code` (v1 has no
-stable reason codes). `targets.v1.unsupportedSteps` maps a step id to the reason v1 cannot express it; the v1 runner skips
-those steps and the v1 expectation may not hold a refusal of one. No other target reads it.
+through the server side of v1's client command path (stamped and passed to `ThreadMessageIntake.dispatchCommand`; the
+RPC schema decode and the startup queue are not driven). v1 writes only `thread.created`, `thread.archived` and
+`thread.unarchived` for these steps; any other stored v1 event makes the trace incomplete. A refused v1 command is
+`command.refused`: v1 has no stable reason codes, so "Thread ... is already archived." is `already_archived`, "Thread ...
+is not archived." is `not_archived` and any other refusal keeps v1's error tag as `code`.
+`targets.v1.unsupportedSteps` maps a step id to the reason v1 cannot express it. Only worker and bot starts may be listed,
+only in a scenario without streams (the replay and MCP drivers never read it), and the v1 expectation may not hold a
+refusal of one; the v1 runner skips those steps and `run` ends the scenario's line with `(v1 skips: <steps>)`. No other
+target reads it.
 
 Each scenario's provenance cites its pinned v1 transcript and the fixture input
 or integration test it mirrors. Stored transcript hashes are checked, and the
