@@ -1348,18 +1348,7 @@ impl Actor {
                     let reached = fold.active_run_id.as_ref() == Some(&run_id)
                         && fold.active_run_reached_engine;
                     let mut events = if reached {
-                        fold.active_run_input_ids
-                            .iter()
-                            .filter(|id| fold.queued_inputs.iter().any(|q| &q.input_id == *id))
-                            .map(|id| {
-                                LogEvent::InputDelivered(InputDelivered {
-                                    input_id: id.clone(),
-                                    run_id: run_id.clone(),
-                                    delivered_as: DeliveredAs::Turn,
-                                    outcome: DeliveryOutcome::KnownUnknown,
-                                })
-                            })
-                            .collect()
+                        actor.unknown_deliveries(&run_id)
                     } else {
                         vec![start_failed_hold(&run_id)]
                     };
@@ -1958,6 +1947,27 @@ impl Actor {
         events
     }
 
+    /// input.delivered {turn, unknown} for the active run's inputs that are still queued: the
+    /// store holds each behind resend:<runId> (maybe delivered, never re-sent by itself).
+    fn unknown_deliveries(&self, run_id: &RunId) -> Vec<LogEvent> {
+        let fold = self.host.inner.store.fold(&self.id).unwrap_or_default();
+        if fold.active_run_id.as_ref() != Some(run_id) {
+            return Vec::new();
+        }
+        fold.active_run_input_ids
+            .iter()
+            .filter(|id| fold.queued_inputs.iter().any(|q| &q.input_id == *id))
+            .map(|id| {
+                LogEvent::InputDelivered(InputDelivered {
+                    input_id: id.clone(),
+                    run_id: run_id.clone(),
+                    delivered_as: DeliveredAs::Turn,
+                    outcome: DeliveryOutcome::KnownUnknown,
+                })
+            })
+            .collect()
+    }
+
     /// Ends a run whose turn never started (the engine declined or refused the start) the way
     /// [Actor::finish_run] ends a running one. The run was published for MCP before the start
     /// was answered, so an agent may have acted for it: a write in progress commits first under
@@ -1996,6 +2006,13 @@ impl Actor {
             return;
         };
         let mut events = Vec::new();
+        // A start whose answer was lost (its turn was never accepted): the inputs still queued
+        // are held as maybe delivered. Without this, an agent's request in the start window
+        // (which counts as reaching the engine) would let run.finished take them off the queue
+        // with nothing held.
+        if outcome == RunOutcome::KnownUnknown && run.turn_id.is_empty() {
+            events.extend(self.unknown_deliveries(&run.run_id));
+        }
         for (_, request_id) in &run.engine_requests {
             if self.is_open(request_id) {
                 events.push(LogEvent::RequestResolved(RequestResolved {
