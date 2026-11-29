@@ -42,9 +42,11 @@ async fn until(
 
 /// Lane D, Part 1 demo criterion 2 (owner: "a queued thread must always read as waiting"): more
 /// threads start at once than runs may run; on the cards stream, merged per thread by cardSeq as
-/// the app does, the one waiting for a slot reads queued while the others run. Cards are
-/// published outside the store lock, so they can arrive out of cardSeq order across threads;
-/// repeated rounds catch a subscription that drops one.
+/// the app does, the one waiting for a slot reads queued while the others run, and the cap
+/// really holds it back (exactly four engine turns). Cards published out of cardSeq order across
+/// threads (16dccb5) are guarded by the ws unit tests
+/// a_card_published_after_another_threads_newer_card_still_goes_out and
+/// cards_seen_judges_each_thread_by_its_own_last_card; this test does not catch that bug.
 #[tokio::test]
 async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
     // SAFETY: the only test in this binary; set before the server reads it.
@@ -117,7 +119,13 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
                     .map(|id: &String| cards.get(id).cloned())
                     .collect::<Vec<_>>()
             );
-            let frame = next_json(&mut ws).await;
+            // The frame wait ends at the round deadline, so a state that never shows fails with
+            // the cards above instead of a bare frame timeout.
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let frame = match tokio::time::timeout(left, next_json(&mut ws)).await {
+                Ok(frame) => frame,
+                Err(_) => continue,
+            };
             if frame["type"] == "command_result" {
                 assert_eq!(frame["ok"], true, "{frame}");
                 ids.push(frame["value"]["threadId"].as_str().unwrap().to_owned());
@@ -138,6 +146,37 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
                 break;
             }
         }
+        // The queued thread is really held back by the cap: four engine turns, none for it, and
+        // still so a moment later (turns are held, so nothing finishes meanwhile).
+        let queued = ids
+            .iter()
+            .find(|id| cards.get(*id).is_some_and(|(_, st)| st == "queued"))
+            .unwrap()
+            .clone();
+        let active = || {
+            ids.iter()
+                .filter(|id| {
+                    fake.active_turn(&goat2_contracts::ThreadId::new((*id).clone()))
+                        .is_some()
+                })
+                .count()
+        };
+        // Exits as soon as four turns are seen; the long limit only matters on a loaded machine.
+        let settle = tokio::time::Instant::now() + Duration::from_secs(10);
+        while active() < THREADS - 1 && tokio::time::Instant::now() < settle {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            active(),
+            THREADS - 1,
+            "round {round}: the cap holds one back"
+        );
+        assert!(
+            fake.active_turn(&goat2_contracts::ThreadId::new(queued.clone()))
+                .is_none(),
+            "round {round}: the queued thread has no engine turn"
+        );
         // Finish every turn before the next round: the four running first, then the one that
         // waited, once it got its slot (finish_turn is a no-op for a thread with no active turn).
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -154,10 +193,12 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
             }
             // Poll briefly: the waiting thread's turn may be accepted with no card frame after
             // this round's finish_turn calls, so the next pass must not wait for a frame.
-            if let Ok(Some(Ok(Message::Text(text)))) =
-                tokio::time::timeout(Duration::from_millis(100), ws.next()).await
-            {
-                merge(&mut cards, &serde_json::from_str(&text).unwrap());
+            match tokio::time::timeout(Duration::from_millis(100), ws.next()).await {
+                Ok(Some(Ok(Message::Text(text)))) => {
+                    merge(&mut cards, &serde_json::from_str(&text).unwrap())
+                }
+                Ok(Some(Ok(_))) | Err(_) => {}
+                Ok(None) | Ok(Some(Err(_))) => panic!("round {round}: the connection closed"),
             }
         }
     }
