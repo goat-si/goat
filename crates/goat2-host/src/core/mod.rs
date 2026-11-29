@@ -1197,6 +1197,7 @@ impl Host {
         }
         self.inner.sched.set_level(snapshot.level);
         self.inner.pressure_now.send_replace(snapshot);
+        self.inner.sched.touch();
     }
 
     /// This machine's pressure as last read (v1 HostPressure / HostDiskPressure).
@@ -1214,7 +1215,7 @@ impl Host {
         self.inner.sched.admission()
     }
 
-    /// Wakes when admission changes.
+    /// Wakes when admission changes or a pressure reading arrives.
     pub fn watch_admission(&self) -> tokio::sync::watch::Receiver<u64> {
         self.inner.sched.watch()
     }
