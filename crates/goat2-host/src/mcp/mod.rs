@@ -416,6 +416,10 @@ async fn dispatch(
             }
             host.request_ask(caller, a).await
         }
+        "html.render" => {
+            host.html_render(caller, decode!(args, e, api::HtmlRenderArgs))
+                .await
+        }
         "surface.describe" => describe(&args),
         _ => SurfaceResult::err(
             ErrorCode::InvalidRequest,
@@ -472,10 +476,21 @@ impl Service {
             "request.ask" => {
                 serde_json::from_value::<api::RequestAskArgs>(args.clone()).map(|_| ())
             }
+            "html.render" => {
+                serde_json::from_value::<api::HtmlRenderArgs>(args.clone()).map(|_| ())
+            }
             _ => Ok(()),
         };
         if let Err(err) = valid {
             return invalid(e, err.to_string());
+        }
+        // v1's Schema length and integer checks, before any key is reserved.
+        if path == "html.render"
+            && let Err(message) = serde_json::from_value::<api::HtmlRenderArgs>(args.clone())
+                .map_err(|err| err.to_string())
+                .and_then(|a| a.check())
+        {
+            return invalid(e, message);
         }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,

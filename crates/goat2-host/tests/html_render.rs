@@ -1,0 +1,574 @@
+//! P3-R html.render: the MCP path that publishes a page into the calling thread, kept through the
+//! asset service (crates/goat2-host/src/html_render, v1 apps/server/src/htmlRender/HtmlRender.ts and
+//! apps/server/src/mcp/toolkits/html/handlers.ts @916b5ccc1b2).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{ClientFrame, ModelSelection, RuntimeMode, ThreadId, ThreadKind};
+use goat2_host::api::{Caller, HtmlRenderArgs, McpHost, WsHost};
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use goat2_host::html_render::BOOTSTRAP;
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+use serde_json::{Value, json};
+
+struct Fixture {
+    host: Host,
+    fake: FakeEngine,
+    dir: tempfile::TempDir,
+    /// Files the agent points at, outside the host's data folder.
+    files: tempfile::TempDir,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = LaneAStore::open(dir.path()).unwrap();
+        let fake = FakeEngine::new(FakeScript {
+            auto_finish: false,
+            ..FakeScript::default()
+        });
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "token".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(fake.clone()),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        Self {
+            host,
+            fake,
+            dir,
+            files: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// A user thread with a running turn, as an agent calling GOAT's MCP sees it.
+    async fn thread(&self, key: &str, runtime_mode: Option<RuntimeMode>) -> ThreadId {
+        self.host
+            .command(ClientFrame::StartThread {
+                machine: None,
+                req_id: format!("r-{key}"),
+                client_request_id: key.into(),
+                kind: ThreadKind::User,
+                title: Some(key.into()),
+                bot_id: None,
+                parent: None,
+                side_chat_of: None,
+                model_selection: Some(ModelSelection {
+                    instance_id: "codex".into(),
+                    model: "test-model".into(),
+                    options: None,
+                }),
+                runtime_mode,
+                cwd: Some("/tmp".into()),
+                text: Some("go".into()),
+                mode: None,
+                workspace_strategy: None,
+            })
+            .await
+            .unwrap()
+            .thread_id
+            .unwrap()
+    }
+
+    fn token(&self, id: &ThreadId) -> String {
+        self.fake
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|c| match c {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if &thread_id == id => Some(mcp_token),
+                _ => None,
+            })
+            .expect("engine started")
+    }
+
+    async fn caller(&self, id: &ThreadId) -> Caller {
+        let start = Instant::now();
+        loop {
+            if self
+                .fake
+                .calls()
+                .iter()
+                .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == id))
+            {
+                let grant = self.host.grant(&self.token(id)).expect("token valid");
+                match self.host.caller(&grant).await {
+                    Ok(caller) => return caller,
+                    Err(err) if start.elapsed() > Duration::from_secs(10) => {
+                        panic!("no active run: {err:?}")
+                    }
+                    Err(_) => {}
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "engine never started"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn render(&self, caller: &Caller, args: Value) -> Value {
+        let args: HtmlRenderArgs = serde_json::from_value(args).unwrap();
+        serde_json::to_value(self.host.html_render(caller, args).await).unwrap()
+    }
+
+    fn page(&self, thread: &ThreadId, result: &Value) -> String {
+        let id = result["value"]["htmlRender"]["attachmentId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("not published: {result}"));
+        let (bytes, mime) = self
+            .host
+            .assets()
+            .unwrap()
+            .read_thread_blob(thread, id)
+            .unwrap();
+        assert_eq!(mime, "text/html");
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) -> String {
+        let path = self.files.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_string()
+    }
+}
+
+fn refusal(result: &Value) -> (&str, &str, &str) {
+    assert_eq!(result["status"], "error", "{result}");
+    (
+        result["error"]["code"].as_str().unwrap(),
+        result["error"]["reason"].as_str().unwrap(),
+        result["error"]["message"].as_str().unwrap(),
+    )
+}
+
+const META: &str =
+    r#"<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">"#;
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
+
+#[tokio::test]
+async fn inline_html_is_kept_with_the_bootstrap_after_head_and_answers_a_reference() {
+    let f = Fixture::new().await;
+    let thread = f.thread("inline", None).await;
+    let me = f.caller(&thread).await;
+    let html =
+        "<!doctype html><html><head><title>Build</title></head><body><p>ok</p></body></html>";
+    let out = f
+        .render(
+            &me,
+            json!({"html": html, "title": "  Build times \n", "height": 5}),
+        )
+        .await;
+    assert_eq!(out["status"], "ok", "{out}");
+    let reference = &out["value"]["htmlRender"];
+    let id = reference["attachmentId"].as_str().unwrap();
+    assert!(id.starts_with("html-") && id.len() == 21, "{id}");
+    assert_eq!(reference["title"], "Build times");
+    assert_eq!(reference["height"], 80, "clamped up to 80");
+    assert_eq!(
+        reference.as_object().unwrap().len(),
+        3,
+        "no measured heights"
+    );
+    assert_eq!(
+        out["value"]["message"],
+        "Shown to the reader above your reply. Don't mention or describe the page; reply with only what it doesn't already say."
+    );
+    assert_eq!(
+        f.page(&thread, &out),
+        format!(
+            "<!doctype html><html><head>{META}{BOOTSTRAP}<title>Build</title></head><body><p>ok</p></body></html>"
+        )
+    );
+    // The kept page is what the app's frame is served: a URL the asset route answers.
+    let url = f
+        .host
+        .assets()
+        .unwrap()
+        .mint(goat2_host::assets::AssetSource::ThreadBlob {
+            thread_id: thread.clone(),
+            attachment_id: id.into(),
+        })
+        .unwrap();
+    assert!(
+        url.relative_url.ends_with(&format!("/{id}.html")),
+        "{url:?}"
+    );
+
+    // A title of spaces becomes "HTML"; a tall height is capped at 2000.
+    let out = f
+        .render(
+            &me,
+            json!({"html": "<p>x</p>", "title": "   ", "height": 99999}),
+        )
+        .await;
+    assert_eq!(out["value"]["htmlRender"]["title"], "HTML", "{out}");
+    assert_eq!(out["value"]["htmlRender"]["height"], 2000);
+    assert!(f.page(&thread, &out).starts_with(&format!(
+        "<!doctype html><head>{META}{BOOTSTRAP}</head><p>x</p>"
+    )));
+}
+
+#[tokio::test]
+async fn viewport_heights_and_a_wrong_source_count_are_refused() {
+    let f = Fixture::new().await;
+    let thread = f.thread("refusals", None).await;
+    let me = f.caller(&thread).await;
+    let out = f
+        .render(
+            &me,
+            json!({"html": "<style>main{min-height:100dvh}</style><main></main>", "title": "t", "height": 400}),
+        )
+        .await;
+    assert_eq!(
+        refusal(&out),
+        (
+            "invalid_request",
+            "invalid_request",
+            "The page uses a viewport height unit (100dvh). The frame grows to fit the page, so a size that follows the viewport makes it grow again and again. Let content set the height, or use fixed pixel heights."
+        )
+    );
+    let page = f.write("both.html", b"<!doctype html><p>x</p>");
+    for args in [
+        json!({"title": "t", "height": 400}),
+        json!({"html": "<p>x</p>", "path": page, "title": "t", "height": 400}),
+    ] {
+        assert_eq!(
+            refusal(&f.render(&me, args).await),
+            (
+                "invalid_request",
+                "invalid_request",
+                "Pass exactly one of html or path."
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_path_is_read_only_when_it_is_a_plain_local_html_document() {
+    let f = Fixture::new().await;
+    let thread = f.thread("paths", None).await;
+    let me = f.caller(&thread).await;
+    let good = f.write(
+        "page.HTML",
+        b"\n  <!DOCTYPE html><html><body>from disk</body></html>",
+    );
+    let out = f
+        .render(&me, json!({"path": good, "title": "Disk", "height": 300}))
+        .await;
+    assert_eq!(out["status"], "ok", "{out}");
+    assert!(f.page(&thread, &out).contains("<body>from disk</body>"));
+
+    let secret = f.write("secret.txt", b"<html>TOKEN=1</html>");
+    let link = f.files.path().join("link.html");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    let hard = f.files.path().join("hard.html");
+    std::fs::hard_link(f.write("twice.html", b"<html><p>x</p></html>"), &hard).unwrap();
+    let not_a_page = f.write("env.html", b"SECRET=1\n<html>");
+    let internal = f.dir.path().join("inside.html");
+    std::fs::write(&internal, b"<!doctype html><p>x</p>").unwrap();
+    for path in [
+        "page.html".to_string(),
+        secret.clone(),
+        f.write("page.txt", b"<!doctype html>"),
+        link.to_str().unwrap().into(),
+        hard.to_str().unwrap().into(),
+        not_a_page,
+        internal.to_str().unwrap().into(),
+        f.files.path().join("missing.html").to_str().unwrap().into(),
+        "//server/share/page.html".into(),
+    ] {
+        let out = f
+            .render(&me, json!({"path": path, "title": "t", "height": 300}))
+            .await;
+        assert_eq!(
+            refusal(&out),
+            (
+                "invalid_request",
+                "invalid_request",
+                format!("{path} is not a readable HTML document. Pass an absolute path to a regular .html file that starts with <!doctype html> or <html>, or pass html instead.").as_str()
+            ),
+            "{path}"
+        );
+    }
+
+    // Only a full-access thread may pass a path.
+    let supervised = f
+        .thread("supervised", Some(RuntimeMode::ApprovalRequired))
+        .await;
+    let them = f.caller(&supervised).await;
+    assert_eq!(
+        refusal(
+            &f.render(&them, json!({"path": good, "title": "t", "height": 300}))
+                .await
+        ),
+        (
+            "permission_denied",
+            "capability_denied",
+            "Pass html instead of path: only full-access threads may pass a path."
+        )
+    );
+    let inline = f
+        .render(
+            &them,
+            json!({"html": "<p>x</p>", "title": "t", "height": 300}),
+        )
+        .await;
+    assert_eq!(inline["status"], "ok", "{inline}");
+}
+
+#[tokio::test]
+async fn local_images_are_inlined_and_missing_ones_refused() {
+    let f = Fixture::new().await;
+    let thread = f.thread("images", None).await;
+    let me = f.caller(&thread).await;
+    let png = f.write("shot.png", PNG);
+    let html = format!(
+        r#"<html><head></head><body><img src="{png}"><div style="background:url({png})"></div><!-- <img src="/nowhere.png"> --></body></html>"#
+    );
+    let out = f
+        .render(&me, json!({"html": html, "title": "t", "height": 300}))
+        .await;
+    assert_eq!(out["status"], "ok", "{out}");
+    let page = f.page(&thread, &out);
+    let data = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAA=";
+    assert!(page.contains(&format!(r#"<img src="{data}">"#)), "{page}");
+    assert!(page.contains(&format!("url({data})")), "{page}");
+    assert!(!page.contains(&png), "no local path left");
+
+    // A missing file and a file that is not an image (renamed secret) are refused by path.
+    let renamed = f.write("key.png", b"-----BEGIN PRIVATE KEY-----");
+    let missing = f.files.path().join("gone.png");
+    let missing = missing.to_str().unwrap();
+    let html = format!(r#"<img src="{missing}"><img src='{renamed}'>"#);
+    let out = f
+        .render(&me, json!({"html": html, "title": "t", "height": 300}))
+        .await;
+    assert_eq!(
+        refusal(&out),
+        (
+            "invalid_request",
+            "invalid_request",
+            format!("These local images could not be read: {missing}, {renamed}. Use absolute paths to existing image files, or remove them.").as_str()
+        )
+    );
+}
+
+async fn goat_call(url: &str, token: &str, args: Value) -> Value {
+    let res = reqwest::Client::new()
+        .post(url)
+        .bearer_auth(token)
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"goat_call","arguments":{"path":"html.render","args":args}}}))
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success());
+    let body: Value = res.json().await.unwrap();
+    body["result"]["structuredContent"].clone()
+}
+
+#[tokio::test]
+async fn a_retry_with_the_same_client_request_id_returns_the_first_page() {
+    let f = Fixture::new().await;
+    let thread = f.thread("keyed", None).await;
+    let _ = f.caller(&thread).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let mcp: Arc<dyn McpHost> = Arc::new(f.host.clone());
+    tokio::spawn(axum::serve(listener, goat2_host::mcp::router(mcp)).into_future());
+    let token = f.token(&thread);
+
+    let args =
+        json!({"html": "<p>once</p>", "title": "Once", "height": 200, "clientRequestId": "page-1"});
+    let first = goat_call(&url, &token, args.clone()).await;
+    assert_eq!(first["status"], "ok", "{first}");
+    let again = goat_call(&url, &token, args).await;
+    assert_eq!(again, first, "the same page, not a second one");
+    let other = goat_call(
+        &url,
+        &token,
+        json!({"html": "<p>once</p>", "title": "Once", "height": 200, "clientRequestId": "page-2"}),
+    )
+    .await;
+    assert_ne!(
+        other["value"]["htmlRender"]["attachmentId"],
+        first["value"]["htmlRender"]["attachmentId"]
+    );
+
+    // v1's Schema checks answer invalid_params before anything runs.
+    for (args, why) in [
+        (
+            json!({"html": "<p>x</p>", "title": "t", "height": 1.5}),
+            "height",
+        ),
+        (json!({"html": "", "title": "t", "height": 100}), "html"),
+        (
+            json!({"html": "<p>x</p>", "title": "", "height": 100}),
+            "title",
+        ),
+        (
+            json!({"html": "<p>x</p>", "title": "x".repeat(201), "height": 100}),
+            "title",
+        ),
+        (json!({"html": "<p>x</p>", "height": 100}), "title"),
+        (
+            json!({"html": "<p>x</p>", "title": "t", "height": 100, "width": 3}),
+            "width",
+        ),
+        (
+            json!({"path": format!("/{}.html", "a".repeat(5000)), "title": "t", "height": 100}),
+            "path",
+        ),
+    ] {
+        let out = goat_call(&url, &token, args).await;
+        assert_eq!(out["error"]["reason"], "invalid_params", "{why}: {out}");
+        assert!(
+            out["error"]["message"].as_str().unwrap().contains(why),
+            "{out}"
+        );
+    }
+}
+
+const MIB: u64 = 1024 * 1024;
+
+/// A sparse file of this size starting with head (stat sees the size, nothing large is written).
+fn sparse(path: &std::path::Path, head: &[u8], size: u64) -> String {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path).unwrap();
+    file.write_all(head).unwrap();
+    file.set_len(size).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+fn mkfifo(path: &std::path::Path) -> String {
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    path.to_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn size_limits_fifos_and_the_data_folder_are_refused_without_blocking() {
+    let f = Fixture::new().await;
+    let thread = f.thread("limits", None).await;
+    let me = f.caller(&thread).await;
+    let dir = f.files.path();
+    let bounded = |v| tokio::time::timeout(Duration::from_secs(20), v);
+
+    let big = sparse(&dir.join("big.html"), b"<!doctype html>", 26 * MIB);
+    let out = f
+        .render(&me, json!({"path": big, "title": "t", "height": 300}))
+        .await;
+    let expected = format!("{big} is 26.0 MiB; a page must be at most 25.0 MiB.");
+    assert_eq!(refusal(&out).2, expected);
+
+    let huge = sparse(&dir.join("huge.png"), PNG, 11 * MIB);
+    let out = f
+        .render(
+            &me,
+            json!({"html": format!(r#"<img src="{huge}">"#), "title": "t", "height": 300}),
+        )
+        .await;
+    let expected = format!("{huge} is 11.0 MiB; each local image must be at most 10.0 MiB.");
+    assert_eq!(refusal(&out).2, expected);
+
+    // Three images under the per-image cap that cannot fit one page together.
+    let html: String = (0..3)
+        .map(|i| {
+            let p = sparse(&dir.join(format!("part{i}.png")), PNG, 9 * MIB);
+            format!(r#"<img src="{p}">"#)
+        })
+        .collect();
+    let out = f
+        .render(&me, json!({"html": html, "title": "t", "height": 300}))
+        .await;
+    let message = refusal(&out).2;
+    assert!(
+        message.starts_with("With its images inlined the page is 36.0 MiB")
+            && message.ends_with("; the limit is 25.0 MiB. Use smaller images."),
+        "{message}"
+    );
+
+    // A FIFO named .html is never opened, so the call cannot block on it.
+    let fifo_page = mkfifo(&dir.join("pipe.html"));
+    let out = bounded(f.render(&me, json!({"path": fifo_page, "title": "t", "height": 300})))
+        .await
+        .expect("a FIFO page must not block");
+    assert!(
+        refusal(&out)
+            .2
+            .starts_with(&format!("{fifo_page} is not a readable HTML document."))
+    );
+
+    // A FIFO image and an image inside the host's data folder are not read.
+    let fifo_image = mkfifo(&dir.join("pipe.png"));
+    let inside = f.dir.path().join("inside.png");
+    std::fs::write(&inside, PNG).unwrap();
+    let inside = inside.to_str().unwrap().to_string();
+    let html = format!(r#"<img src="{fifo_image}"><img src="{inside}">"#);
+    let out = bounded(f.render(&me, json!({"html": html, "title": "t", "height": 300})))
+        .await
+        .expect("a FIFO image must not block");
+    assert_eq!(
+        refusal(&out).2,
+        format!(
+            "These local images could not be read: {fifo_image}, {inside}. Use absolute paths to existing image files, or remove them."
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_page_with_many_references_to_one_image_is_inlined_quickly() {
+    let f = Fixture::new().await;
+    let thread = f.thread("many", None).await;
+    let me = f.caller(&thread).await;
+    let png = f.write("s.png", PNG);
+    let html = format!(r#"<img src="{png}">"#).repeat(20_000);
+    let started = Instant::now();
+    let out = f
+        .render(&me, json!({"html": html, "title": "t", "height": 300}))
+        .await;
+    let took = started.elapsed();
+    assert_eq!(out["status"], "ok", "{out}");
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+    let page = f.page(&thread, &out);
+    assert_eq!(page.matches("data:image/png;base64,").count(), 20_000);
+}
+
+#[tokio::test]
+async fn a_call_from_a_run_that_has_ended_keeps_nothing() {
+    let f = Fixture::new().await;
+    let thread = f.thread("ended", None).await;
+    let me = f.caller(&thread).await;
+    f.fake.finish_turn(&thread, "done");
+    let start = Instant::now();
+    let grant = f.host.grant(&f.token(&thread)).unwrap();
+    while f.host.caller(&grant).await.is_ok() {
+        assert!(start.elapsed() < Duration::from_secs(10), "run never ended");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Prepared outside the run lock, then refused at the commit: the run is no longer active.
+    let out = f
+        .render(
+            &me,
+            json!({"html": "<p>late</p>", "title": "t", "height": 300}),
+        )
+        .await;
+    assert_eq!(refusal(&out).1, "no_active_run");
+}

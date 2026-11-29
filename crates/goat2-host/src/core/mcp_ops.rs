@@ -17,9 +17,9 @@ use super::actor::{InputAck, Msg, NewInput};
 use super::commands::{NewThread, ask, create_thread};
 use super::{ChildOutcome, Host};
 use crate::api::{
-    AskKind, Caller, ErrorCode, Handoff, McpGrant, McpHost, ReportResultArgs, RequestAskArgs,
-    SurfaceError, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSendArgs, ThreadStartArgs,
-    ThreadStopArgs, ThreadWaitArgs, UserSendArgs,
+    AskKind, Caller, ErrorCode, Handoff, HtmlRenderArgs, McpGrant, McpHost, ReportResultArgs,
+    RequestAskArgs, SurfaceError, SurfaceResult, ThreadListArgs, ThreadReadArgs, ThreadSendArgs,
+    ThreadStartArgs, ThreadStopArgs, ThreadWaitArgs, UserSendArgs,
 };
 use crate::util::new_id;
 
@@ -829,6 +829,74 @@ impl McpHost for Host {
         match self.organize(&id, op).await {
             Ok(card) => sequence(&card),
             Err(r) => refused(r),
+        }
+    }
+
+    /// v1 apps/server/src/mcp/toolkits/html/handlers.ts:26-50, 80-95 @916b5ccc1b2: the caller's
+    /// own thread only; exactly one of html and path; a path only from a full-access thread
+    /// (the host reads the file for the caller, so a supervised thread passes the HTML its
+    /// provider already let it read).
+    async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult {
+        let source = match (args.html, args.path) {
+            (Some(html), None) => crate::html_render::Source::Html(html),
+            (None, Some(path)) => {
+                let full_access = self
+                    .inner
+                    .store
+                    .card(&caller.thread_id)
+                    .is_some_and(|card| {
+                        card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess
+                    });
+                if !full_access {
+                    return err(
+                        ErrorCode::PermissionDenied,
+                        "capability_denied",
+                        "Pass html instead of path: only full-access threads may pass a path.",
+                    );
+                }
+                crate::html_render::Source::Path(path)
+            }
+            _ => {
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "invalid_request",
+                    "Pass exactly one of html or path.",
+                );
+            }
+        };
+        // Read and prepare outside the run lock: a slow or hung read must never hold up the
+        // run's end (finish_run, Stop). Only the commit below holds it.
+        let data_dir = self.inner.opts.data_dir.clone();
+        let page = match tokio::task::spawn_blocking(move || {
+            crate::html_render::render(source, Some(&data_dir))
+        })
+        .await
+        {
+            Ok(Ok(page)) => page,
+            Ok(Err(e)) => return e.into_result(),
+            Err(e) => return internal(e),
+        };
+        // Commit only while the calling run is still active; the guard moves into the blocking
+        // write, so a call dropped mid-write still holds the lock until the write ends and a call
+        // dropped before it never writes.
+        let fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        let assets = self.inner.assets.clone();
+        let thread = caller.thread_id.clone();
+        let published = tokio::task::spawn_blocking(move || {
+            let _fenced = fenced;
+            crate::html_render::keep(&assets, &thread, &page, &args.title, args.height)
+        })
+        .await;
+        match published {
+            Ok(Ok(reference)) => SurfaceResult::ok(json!({
+                "htmlRender": reference,
+                "message": crate::html_render::MESSAGE,
+            })),
+            Ok(Err(e)) => e.into_result(),
+            Err(e) => internal(e),
         }
     }
 

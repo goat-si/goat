@@ -106,6 +106,12 @@ impl McpHost for Fake {
     async fn request_ask(&self, _: &api::Caller, _: api::RequestAskArgs) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
+    async fn html_render(&self, _: &api::Caller, a: api::HtmlRenderArgs) -> SurfaceResult {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        SurfaceResult::ok(
+            json!({"htmlRender":{"attachmentId":format!("html-{n}"),"title":a.title}}),
+        )
+    }
     async fn thread_organize(
         &self,
         _: &api::Caller,
@@ -303,6 +309,8 @@ fn registry_rules_and_examples() {
                 }
                 "user.send" => serde_json::from_value::<api::UserSendArgs>(a).map(|_| ()),
                 "request.ask" => serde_json::from_value::<api::RequestAskArgs>(a).map(|_| ()),
+                "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
+                    .map(|a| assert_eq!(a.check(), Ok(()))),
                 _ => Ok(()),
             };
             assert!(decoded.is_ok(), "{}: {decoded:?}", e["path"]);
@@ -336,6 +344,7 @@ fn registry_schema_fields_match_structs() {
             "thread.report_result" => fields::<api::ReportResultArgs>(e),
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
+            "html.render" => fields::<api::HtmlRenderArgs>(e),
             _ => (),
         }
     }

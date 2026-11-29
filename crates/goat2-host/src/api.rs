@@ -373,6 +373,52 @@ pub struct RequestAskArgs {
     pub client_request_id: Option<String>,
 }
 
+/// `html.render` / `html_render` (v1 apps/server/src/mcp/toolkits/html/tools.ts:66-99 @916b5ccc1b2):
+/// exactly one of `html` and `path` (checked by the host, as v1's handler does).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HtmlRenderArgs {
+    /// An absolute .html file, at most 4096 UTF-16 units; only a full-access thread may pass one.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Inline HTML, 1 to 512000 UTF-16 units.
+    #[serde(default)]
+    pub html: Option<String>,
+    /// 1 to 200 UTF-16 units; trimmed when kept ("HTML" when only spaces).
+    pub title: String,
+    /// An integer; clamped to 80-2000 when kept.
+    pub height: f64,
+    #[serde(default)]
+    pub client_request_id: Option<String>,
+}
+
+impl HtmlRenderArgs {
+    /// v1's Schema checks (tools.ts:18-20, 72-82): lengths in UTF-16 units, height an integer.
+    pub fn check(&self) -> Result<(), String> {
+        let units = |s: &str| s.encode_utf16().count();
+        if let Some(html) = &self.html
+            && !(1..=crate::html_render::MAX_HTML_LENGTH).contains(&units(html))
+        {
+            return Err("html must be 1 to 512000 characters".into());
+        }
+        if let Some(path) = &self.path
+            && units(path) > crate::html_render::MAX_PATH_LENGTH
+        {
+            return Err("path must be at most 4096 characters".into());
+        }
+        if !(1..=crate::html_render::MAX_TITLE_LENGTH).contains(&units(&self.title)) {
+            return Err("title must be 1 to 200 characters".into());
+        }
+        if !self.height.is_finite()
+            || self.height.fract() != 0.0
+            || self.height.abs() > 9_007_199_254_740_991.0
+        {
+            return Err("height must be an integer".into());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AskKind {
@@ -424,6 +470,8 @@ pub trait McpHost: Send + Sync + 'static {
     async fn report_result(&self, caller: &Caller, args: ReportResultArgs) -> SurfaceResult;
     async fn user_send(&self, caller: &Caller, args: UserSendArgs) -> SurfaceResult;
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult;
+    /// `html.render` (P3-R): publish a page into the caller's own thread.
+    async fn html_render(&self, caller: &Caller, args: HtmlRenderArgs) -> SurfaceResult;
     /// `thread.organize` (lane C `ThreadOrganizeInput`; P5-T). Its registry entry and dispatch
     /// arm come with P5-M.
     async fn thread_organize(
