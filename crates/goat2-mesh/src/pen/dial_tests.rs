@@ -98,7 +98,10 @@ async fn every_wrong_start_is_refused_and_leaves_no_child() {
     ];
     for (body, want) in cases {
         let _ = std::fs::remove_file(f.dir.join("pid")); // no pid of an earlier case
-        let pen = f.pen(&format!("echo $$ > '{}/pid'; {body}", f.dir.display()));
+        let pen = f.pen(&format!(
+            "echo $$ > '{0}/pid.tmp' && mv '{0}/pid.tmp' '{0}/pid'; {body}",
+            f.dir.display()
+        ));
         let start = std::time::Instant::now();
         let e = open_with(
             &f.node(),
@@ -115,7 +118,8 @@ async fn every_wrong_start_is_refused_and_leaves_no_child() {
         // The deadline case may kill the stand-in before its first command on a loaded machine (Dev gate,
         // mac-studio): then there is no pid file. That case still proves the child is reaped: open_with
         // answers Deadline only after kill() waited for its exit (it answers Cleanup otherwise). Every other
-        // case fails only after the pid is written, so its file must hold a pid.
+        // case fails only after the pid is written, so its file must hold a pid. The stand-ins publish the pid
+        // by rename, so a file is never seen empty (review of 71dfeb2d21a, cc-02 P2 1).
         let pid = match std::fs::read_to_string(f.dir.join("pid")) {
             Ok(text) => pid_in(&text),
             Err(err)
@@ -177,7 +181,9 @@ fn pid_in(text: &str) -> String {
     pid.to_owned()
 }
 
-/// Gone means no such process, or one that exited and waits to be reaped.
+/// Gone means no such process, or one that exited and waits to be reaped. `ps -p` exits 1 with no output
+/// for a pid it can't find; any other failure of ps fails the test rather than counting as gone (review of
+/// 71dfeb2d21a, cc-02 P2 3).
 fn gone(pid: &str) -> bool {
     let pid = pid_in(pid);
     let out = std::process::Command::new("ps")
@@ -185,7 +191,14 @@ fn gone(pid: &str) -> bool {
         .output()
         .unwrap();
     let stat = String::from_utf8_lossy(&out.stdout);
-    !out.status.success() || stat.trim().starts_with('Z')
+    match out.status.code() {
+        Some(0) => stat.trim().starts_with('Z'),
+        Some(1) if stat.trim().is_empty() => true,
+        other => panic!(
+            "ps failed for {pid}: {other:?} {}",
+            String::from_utf8_lossy(&out.stderr)
+        ),
+    }
 }
 
 /// The file's contents once it exists (bounded: 10 s).
@@ -215,7 +228,7 @@ async fn eventually_gone(pid: &str) -> bool {
 async fn a_caller_that_gives_up_before_the_ready_line_leaves_no_pipe_running() {
     let f = Fixture::new();
     let pen = f.pen(&format!(
-        "echo $$ > '{}/pid'; exec sleep 30",
+        "echo $$ > '{0}/pid.tmp' && mv '{0}/pid.tmp' '{0}/pid'; exec sleep 30",
         f.dir.display()
     ));
     let (node, dial_pen) = (f.node(), pen.clone());
@@ -256,7 +269,7 @@ async fn a_pipe_that_exits_while_a_descendant_holds_its_pipes_is_an_exit_at_once
 async fn a_pipe_that_ignores_sigterm_is_still_stopped() {
     let f = Fixture::new();
     let pen = f.pen(&format!(
-        "echo $$ > '{}/pid'; trap '' TERM; echo 'not the ready line' >&2; sleep 30",
+        "echo $$ > '{0}/pid.tmp' && mv '{0}/pid.tmp' '{0}/pid'; trap '' TERM; echo 'not the ready line' >&2; exec sleep 30",
         f.dir.display()
     ));
     // the wrong line comes after the pid is written, so the kill always meets a running, TERM-deaf shell
@@ -279,7 +292,7 @@ async fn stdout_written_just_before_the_ready_line_fails_but_a_closed_stdout_doe
         .unwrap();
     assert!(matches!(e, OpenError::Stdout), "{e:?}");
     let closed = f.pen(&format!(
-        r#"echo $$ > '{}/pid'; exec 1>&-; printf 'pen-ready v1 %s %s\n' "$3" "$5" >&2; exec sleep 30"#,
+        r#"echo $$ > '{0}/pid.tmp' && mv '{0}/pid.tmp' '{0}/pid'; exec 1>&-; printf 'pen-ready v1 %s %s\n' "$3" "$5" >&2; exec sleep 30"#,
         f.dir.display()
     ));
     let mut s = open_service(&f.node(), &closed, &target(), "goat2")
