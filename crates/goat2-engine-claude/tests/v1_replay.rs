@@ -437,9 +437,17 @@ async fn subagents_report_progress_and_results() {
 async fn steer_on_a_cli_without_lifecycle_is_declined() {
     let run = Run::new("v1/message_steering.ndjson");
     let prompts = prompts(&run);
-    let handle = run
-        .start("claude-sonnet-4-6", RuntimeMode::FullAccess, None)
-        .await;
+    // The recording waits for the steer before it sends any further frame, so the driver learns
+    // nothing about lifecycle support and declines when its steer deadline passes: this test needs
+    // that deadline to expire, so it sets a short one (the harness default is a 60 s milestone wait).
+    let mut factory = run.factory();
+    factory.options.steer_ack_timeout = std::time::Duration::from_secs(2);
+    let handle = goat2_engine_api::EngineFactory::start(
+        &factory,
+        run.spec("claude-sonnet-4-6", RuntimeMode::FullAccess, None),
+    )
+    .await
+    .expect("start");
     let turn = start_turn(&handle, &prompts[0], RuntimeMode::FullAccess).await;
     let steer = handle.session.steer(&turn, input(&prompts[1])).await;
     assert!(matches!(steer, SteerResult::Declined { .. }), "{steer:?}");
