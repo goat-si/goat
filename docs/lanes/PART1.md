@@ -151,6 +151,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   # Any code change on origin -> cleanup and rerun everything. (owner 2026-11-29)
   trap - ERR; release
   ```
+- **Both OSes before merging (owner rule 2026-11-29 ~21:30 KST):** a lane on Linux (lidge) runs its changed crates'
+  tests on a Mac too (`ssh mac-studio`, scratch worktree of its branch under GOAT's managed worktrees), and a lane on a
+  Mac that touches OS-facing code (file watching, sockets, processes, paths) runs them on lidge. P3-F's file watcher
+  passed on Linux and turned goat2 red on every Mac (FSEvents), blocking all Mac gates and the Dev build.
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
   cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2`,
   `~/Developer/goat2-design`, `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own
