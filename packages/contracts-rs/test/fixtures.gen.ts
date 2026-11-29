@@ -350,6 +350,17 @@ export const client_frame__change_thread = {
   "type": "change_thread"
 } satisfies ClientFrame;
 
+export const client_frame__change_thread_workspace = {
+  "clientRequestId": "c",
+  "expectedBranch": null,
+  "reqId": "r",
+  "threadId": "t",
+  "type": "change_thread_workspace",
+  "workspaceStrategy": {
+    "type": "root"
+  }
+} satisfies ClientFrame;
+
 export const client_frame__create_bot = {
   "clientRequestId": "example",
   "face": {
@@ -390,6 +401,15 @@ export const client_frame__handoff_take_over = {
   "requestId": "handoff:1",
   "threadId": "thread-1",
   "type": "handoff_take_over"
+} satisfies ClientFrame;
+
+export const client_frame__handoff_worktree = {
+  "baseRef": "main",
+  "branch": "feature",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "handoff_worktree"
 } satisfies ClientFrame;
 
 export const client_frame__list_bot_notes = {
@@ -586,6 +606,13 @@ export const client_frame__resync_item = {
   "itemId": "example",
   "subId": "example",
   "type": "resync_item"
+} satisfies ClientFrame;
+
+export const client_frame__retry_thread = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "retry_thread"
 } satisfies ClientFrame;
 
 export const client_frame__search_acp_registry = {
@@ -2450,6 +2477,32 @@ export const log_event__item_web_search = {
   "type": "item.completed"
 } satisfies LogEvent;
 
+export const log_event__item_workspace_preparation = {
+  "engineLocator": null,
+  "item": {
+    "canRetry": true,
+    "completedAt": null,
+    "error": "Setup failed",
+    "id": "example",
+    "log": null,
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "reason": "setup_script",
+    "runId": null,
+    "startedAt": null,
+    "status": "failed",
+    "threadId": "example",
+    "title": null,
+    "type": "workspace_preparation",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "type": "item.completed"
+} satisfies LogEvent;
+
 export const log_event__request_opened = {
   "itemId": null,
   "kind": "decision",
@@ -3576,6 +3629,35 @@ export const log_line__item_web_search = {
     "threadId": "example",
     "title": null,
     "type": "web_search",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__item_workspace_preparation = {
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "canRetry": true,
+    "completedAt": null,
+    "error": "Setup failed",
+    "id": "example",
+    "log": null,
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "reason": "setup_script",
+    "runId": null,
+    "startedAt": null,
+    "status": "failed",
+    "threadId": "example",
+    "title": null,
+    "type": "workspace_preparation",
     "updatedAt": "2026-11-28T10:00:00Z"
   },
   "runId": "example",
@@ -6428,6 +6510,27 @@ export const turn_item__item_web_search = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies TurnItem;
 
+export const turn_item__item_workspace_preparation = {
+  "canRetry": true,
+  "completedAt": null,
+  "error": "Setup failed",
+  "id": "example",
+  "log": null,
+  "nativeItemRef": null,
+  "ordinal": 1,
+  "parentItemId": null,
+  "providerThreadId": null,
+  "providerTurnId": null,
+  "reason": "setup_script",
+  "runId": null,
+  "startedAt": null,
+  "status": "failed",
+  "threadId": "example",
+  "title": null,
+  "type": "workspace_preparation",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies TurnItem;
+
 export const turn_item_body__item_approval_request = {
   "requestId": "example",
   "requestKind": "command",
@@ -6607,6 +6710,14 @@ export const turn_item_body__item_user_message = {
 
 export const turn_item_body__item_web_search = {
   "type": "web_search"
+} satisfies TurnItemBody;
+
+export const turn_item_body__item_workspace_preparation = {
+  "canRetry": true,
+  "error": "Setup failed",
+  "log": null,
+  "reason": "setup_script",
+  "type": "workspace_preparation"
 } satisfies TurnItemBody;
 
 export const worktree_mcp_bound_thread__canonical = {

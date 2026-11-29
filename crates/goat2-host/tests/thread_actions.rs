@@ -270,6 +270,7 @@ async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
             text: text.map(str::to_owned),
             mode: None,
             side_chat_of: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()
@@ -758,6 +759,7 @@ async fn send_text(t: &T, id: &ThreadId, key: &str) {
             text: "more".into(),
             mode: goat2_contracts::InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();

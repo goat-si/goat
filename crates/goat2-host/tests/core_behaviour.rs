@@ -201,6 +201,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
             cwd: Some("/tmp".into()),
             text: text.map(str::to_owned),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -222,6 +223,7 @@ async fn send(
             text: text.into(),
             mode,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()
@@ -729,6 +731,7 @@ async fn commands_are_deduped_by_client_request_id() {
             text: "different".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap_err();
@@ -1153,6 +1156,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
             text: "x".into(),
             mode: InputMode::Steer,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap_err();
@@ -3087,6 +3091,7 @@ async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()
@@ -3406,6 +3411,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -3495,6 +3501,7 @@ async fn a_linked_provider_home_is_never_used() {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -4326,6 +4333,7 @@ fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
         text: key.into(),
         mode,
         attachments: None,
+        workspace_strategy: None,
     }
 }
 
@@ -4494,6 +4502,7 @@ async fn a_failed_log_write_fences_the_thread() {
             text: "more".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -4532,6 +4541,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
             text: "hello again".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await;
     eventually("stale sign-in closed", || {
@@ -6038,6 +6048,7 @@ fn start_frame(
         cwd: Some("/tmp".into()),
         text: None,
         mode: None,
+        workspace_strategy: None,
     }
 }
 

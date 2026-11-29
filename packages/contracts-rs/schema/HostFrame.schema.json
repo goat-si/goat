@@ -1235,6 +1235,17 @@
               "type": "null"
             }
           ]
+        },
+        "worktreeHandoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreeMcpHandoffResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of handoff_worktree."
         }
       },
       "type": "object"
@@ -2051,6 +2062,11 @@
         "runId"
       ],
       "type": "object"
+    },
+    "GitRefName": {
+      "minLength": 1,
+      "pattern": "[^\\u0009-\\u000d\\u0020]",
+      "type": "string"
     },
     "GoatBotAlerts": {
       "anyOf": [
@@ -3163,6 +3179,24 @@
         "planDeltasHaveItemIds"
       ],
       "type": "object"
+    },
+    "PreparationFailureReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "fetch",
+            "add",
+            "setup_script",
+            "disk_space",
+            "branch_conflict",
+            "invalid_input"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "Project": {
       "description": "v1 Project (project.ts:158-175). Fields v1 marks `optional(NullOr(..))` read absent or null and are\nwritten absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).\nTimestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).",
@@ -6276,6 +6310,10 @@
         "mode": {
           "$ref": "#/$defs/ThreadEnvMode"
         },
+        "note": {
+          "$ref": "#/$defs/WorkspaceNote",
+          "description": "Optional display context for an explicit worktree path (GOAT 2)."
+        },
         "preparation": {
           "anyOf": [
             {
@@ -6286,8 +6324,14 @@
             }
           ]
         },
+        "repository": {
+          "type": "string"
+        },
         "root": {
           "type": "string"
+        },
+        "sameRepository": {
+          "type": "boolean"
         },
         "worktreePath": {
           "type": [
@@ -6448,8 +6492,7 @@
       "type": "object"
     },
     "TurnItem": {
-      "description": "A finished item, as `item.completed` stores it and the chat renderer draws it.",
-      "oneOf": [
+      "anyOf": [
         {
           "properties": {
             "attachments": {
@@ -7118,8 +7161,52 @@
             "prompt"
           ],
           "type": "object"
+        },
+        {
+          "description": "A redacted rendered preparation log, bounded in UTF-16 units like v1.",
+          "properties": {
+            "canRetry": {
+              "description": "False only for invalid input; a retry does not send a new message.",
+              "type": "boolean"
+            },
+            "error": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "log": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "description": "Rust also enforces at most 40 lines of 300 UTF-16 units each; JSON Schema counts Unicode code points.",
+                  "maxLength": 6000,
+                  "type": "string"
+                }
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/PreparationFailureReason"
+            },
+            "type": {
+              "const": "workspace_preparation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "error",
+            "canRetry",
+            "log"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TurnItemBodyUnknown",
+          "description": "An item from a newer host, preserved as the same JSON value within GOAT 2's wire\nnumber rules (safe integers and f64 decimals); key order may change.\nRetained for replay, never admitted on append."
         }
       ],
+      "description": "A finished item, as `item.completed` stores it and the chat renderer draws it.",
       "properties": {
         "completedAt": {
           "type": [
@@ -7206,6 +7293,42 @@
         "ordinal",
         "status",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "TurnItemBodyUnknown": {
+      "additionalProperties": true,
+      "description": "Unrecognised item tag and its uninterpreted JSON fields.",
+      "properties": {
+        "type": {
+          "not": {
+            "enum": [
+              "user_message",
+              "assistant_message",
+              "reasoning",
+              "proposed_plan",
+              "todo_list",
+              "user_input_request",
+              "approval_request",
+              "file_change",
+              "command_execution",
+              "web_search",
+              "file_search",
+              "checkpoint",
+              "thread_created",
+              "dynamic_tool",
+              "compaction",
+              "system_notice",
+              "error",
+              "subagent",
+              "workspace_preparation"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
       ],
       "type": "object"
     },
@@ -7382,6 +7505,306 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "WorkspaceNote": {
+      "description": "Bounded display note; the runtime limit counts UTF-16 units.",
+      "maxLength": 2000,
+      "type": "string"
+    },
+    "WorktreeContinuationDelivery": {
+      "anyOf": [
+        {
+          "enum": [
+            "started",
+            "queued",
+            "steered",
+            "restarted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorktreeMcpContinuationStatus": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorktreeMcpContinuationStatusKnown"
+        },
+        {
+          "$ref": "#/$defs/WorktreeMcpContinuationStatusUnknown"
+        }
+      ]
+    },
+    "WorktreeMcpContinuationStatusKnown": {
+      "oneOf": [
+        {
+          "properties": {
+            "delivery": {
+              "$ref": "#/$defs/WorktreeContinuationDelivery"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "scheduled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "delivery"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delivery": {
+              "$ref": "#/$defs/WorktreeContinuationDelivery"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "skipped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delivery": {
+              "$ref": "#/$defs/WorktreeContinuationDelivery"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "detail"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeMcpContinuationStatusUnknown": {
+      "additionalProperties": true,
+      "properties": {
+        "status": {
+          "not": {
+            "enum": [
+              "scheduled",
+              "skipped",
+              "failed"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "WorktreeMcpHandoffResult": {
+      "properties": {
+        "baseRef": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "branch": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "continuation": {
+          "$ref": "#/$defs/WorktreeMcpContinuationStatus"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceNote"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outsideManagedRoot": {
+          "type": "boolean"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "sameRepository": {
+          "type": "boolean"
+        },
+        "setupScript": {
+          "$ref": "#/$defs/WorktreeMcpSetupScriptStatus"
+        },
+        "startedFromOrigin": {
+          "type": "boolean"
+        },
+        "worktreePath": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "worktreePath",
+        "branch",
+        "baseRef",
+        "startedFromOrigin",
+        "setupScript",
+        "continuation",
+        "note"
+      ],
+      "type": "object"
+    },
+    "WorktreeMcpSetupScriptStatus": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorktreeMcpSetupScriptStatusKnown"
+        },
+        {
+          "$ref": "#/$defs/WorktreeMcpSetupScriptStatusUnknown"
+        }
+      ]
+    },
+    "WorktreeMcpSetupScriptStatusKnown": {
+      "oneOf": [
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "started",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "scriptName",
+            "terminalId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "no-script",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "skipped",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "scriptName": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            },
+            "terminalId": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "detail"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeMcpSetupScriptStatusUnknown": {
+      "additionalProperties": true,
+      "properties": {
+        "status": {
+          "not": {
+            "enum": [
+              "started",
+              "no-script",
+              "skipped",
+              "failed"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
       "type": "object"
     },
     "WorktreePreparation": {

@@ -16,6 +16,22 @@ const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
 };
 
 describe("client + fake host", () => {
+  it("refuses unavailable workspace commands without changing the world", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const before = JSON.stringify(fake.world);
+    const requests = [
+      { type: "start_thread", kind: "user", workspaceStrategy: { type: "root" } },
+      { type: "send_input", threadId: "t-main", text: "x", mode: "followup", workspaceStrategy: { type: "root" } },
+      { type: "retry_thread", threadId: "t-main" },
+      { type: "change_thread_workspace", threadId: "t-main", workspaceStrategy: { type: "root" } },
+      { type: "handoff_worktree", threadId: "t-main", branch: "feature" },
+    ] satisfies CommandBody[];
+    for (const request of requests) {
+      expect(await client.command(request)).toMatchObject({ ok: false, error: { code: "unavailable", reason: "not_available" } });
+    }
+    expect(JSON.stringify(fake.world)).toBe(before);
+  });
   it("ignores cursor and future frames and continues processing", async () => {
     const { client, fake } = setup();
     await tick(5);
@@ -23,8 +39,11 @@ describe("client + fake host", () => {
     const before = client.getSnapshot().state;
     emit({ type: "agent_cursor", subId: "s", threadId: "t", snapshot: { identity: { environmentId: "e", runId: "r", turnId: "u", targetId: "tab", generation: 1, sequence: 1 }, phase: "hidden" } });
     emit({ type: "future_frame" });
+    await tick();
     expect(client.getSnapshot().state).toBe(before);
     emit({ type: "ping", at: "now" });
+    await tick();
+    expect(fake.received).toContainEqual({ type: "pong", at: "now" });
     expect(client.getSnapshot().connection).toBe("open");
   });
   it("subscribes to cards and bots, then replays a thread", async () => {

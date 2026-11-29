@@ -551,6 +551,10 @@
         "mode": {
           "$ref": "#/$defs/ThreadEnvMode"
         },
+        "note": {
+          "$ref": "#/$defs/WorkspaceNote",
+          "description": "Optional display context for an explicit worktree path (GOAT 2)."
+        },
         "preparation": {
           "anyOf": [
             {
@@ -561,8 +565,14 @@
             }
           ]
         },
+        "repository": {
+          "type": "string"
+        },
         "root": {
           "type": "string"
+        },
+        "sameRepository": {
+          "type": "boolean"
         },
         "worktreePath": {
           "type": [
@@ -615,6 +625,11 @@
         "currency"
       ],
       "type": "object"
+    },
+    "WorkspaceNote": {
+      "description": "Bounded display note; the runtime limit counts UTF-16 units.",
+      "maxLength": 2000,
+      "type": "string"
     },
     "WorktreePreparation": {
       "anyOf": [

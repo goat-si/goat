@@ -205,6 +205,31 @@ pub struct ThreadWorkspace {
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<WorktreePreparation>")]
     pub preparation: Option<WorktreePreparation>,
+    /// Optional display context for an explicit worktree path (GOAT 2).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::WorkspaceNote")]
+    pub note: Option<crate::WorkspaceNote>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String")]
+    pub repository: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub same_repository: Option<bool>,
 }
 
 /// Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).
