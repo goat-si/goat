@@ -134,6 +134,9 @@ async fn run(
     // The workspace itself was opened through a symbolic link: nothing watched sees the link being
     // pointed elsewhere, so the set is resolved again every LOST_RETRY.
     let mut root_via_link = false;
+    // Requested folder name -> the name the watch stores it under (`link/` is `link`), as the last
+    // resolve that found it said; every comparison with watched or changed folders goes through it.
+    let mut aliases: HashMap<String, String> = HashMap::new();
     let mut retry = tokio::time::interval(super::watch::LOST_RETRY);
     retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -141,10 +144,13 @@ async fn run(
             _ = retry.tick(), if !pending.is_empty() || root_via_link => {
                 let (Some((cwd, wanted)), Some(owned)) = (current.clone(), sub.take()) else { continue };
                 let svc = service.clone();
+                let known = aliases.clone();
+                let was_pending = pending.clone();
                 let joined = tokio::task::spawn_blocking(move || {
-                    reresolve(&svc, owned, &cwd, &wanted)
+                    reresolve(&svc, owned, &cwd, &wanted, known, &was_pending)
                 }).await;
-                let Ok((owned, added, still, via_link)) = joined else { break };
+                let Ok((owned, added, still, via_link, known)) = joined else { break };
+                aliases = known;
                 watching_any = !owned.is_empty();
                 sub = Some(owned);
                 let failures_changed = still != pending;
@@ -164,23 +170,49 @@ async fn run(
                 let Some(mut update) = update else { break };
                 // Only the newest set matters.
                 while let Ok(newer) = updates.try_recv() { update = newer; }
+                // Names already asked for in this workspace: a name new to the set is reported as watched
+                // even when its folder's watch already ran under another spelling, so the client reads it.
+                let asked_before: Vec<String> = match &current {
+                    Some((cwd, wanted)) if *cwd == update.0 => wanted.clone(),
+                    _ => Vec::new(),
+                };
+                // Names not watched before this set (pending): reported as watched once they resolve,
+                // like new ones, so the caller rereads them.
+                let was_pending = pending.clone();
                 current = Some(update.clone());
-                root_via_link = through_link(&update.0, &update.1).unwrap_or(false);
                 let Some(mut owned) = sub.take() else { break };
                 let svc = service.clone();
                 let joined = tokio::task::spawn_blocking(move || {
-                    let (wanted, mut failed) = svc.resolve_watch(&update.0, &update.1);
-                    let (added, refused) = owned.set(wanted);
-                    failed.extend(refused);
+                    // A link seen by either read keeps the retry tick: the resolve may have seen the
+                    // old target and the check below the gap of a link being replaced.
+                    let resolved = svc.resolve_watch_noting_links(&update.0, &update.1);
+                    let names = resolved.names;
+                    let mut failed = resolved.failed;
+                    let (added, refused) = owned.set(resolved.folders);
+                    failed.extend(refused.iter().flat_map(|s| requested_names(&names, &update.1, s)));
+                    let mut added = added.iter().flat_map(|s| requested_names(&names, &update.1, s)).collect::<Vec<_>>();
+                    added.extend(names.keys().filter(|rel| (!asked_before.contains(rel) || was_pending.contains(rel)) && !refused.iter().any(|s| names.get(*rel) == Some(s))).cloned());
+                    added.sort();
+                    added.dedup();
                     failed.sort();
-                    (owned, added, failed)
+                    failed.dedup();
+                    // A name is either watched or failed in one frame, never both.
+                    added.retain(|rel| !failed.contains(rel));
+                    // Filesystem calls stay off the async workers (a slow mount must not hold one).
+                    let via_link = resolved.linked || through_link(&update.0, &update.1).unwrap_or(false);
+                    (owned, added, failed, via_link, names)
                 }).await;
-                let Ok((owned, added, failed)) = joined else { break };
+                let Ok((owned, added, failed, via_link, names)) = joined else { break };
+                aliases = names;
+                root_via_link = via_link;
                 watching_any = !owned.is_empty();
                 pending = current.as_ref().map(|(_, wanted)| {
                     let have = owned.folders();
-                    wanted.iter().filter(|rel| !have.contains_key(*rel)).cloned().collect()
+                    // A name that failed to resolve stays pending even if another spelling of it then
+                    // installed the watch: the retry tick resolves it and clears the warning it was sent.
+                    wanted.iter().filter(|rel| failed.contains(*rel) || !have.contains_key(stored_name(&aliases, rel))).cloned().collect()
                 }).unwrap_or_default();
+                pending.sort();
                 sub = Some(owned);
                 send(&tx, HostFrame::WorkspaceWatching {
                     sub_id: sub_id.clone(),
@@ -205,8 +237,11 @@ async fn run(
                 // retry tick look for it, so the tab never shows a stale listing without a warning.
                 if !missing.is_empty() {
                     let before = pending.clone();
-                    pending.extend(missing.iter().filter(|rel| !before.contains(*rel)).cloned());
+                    let wanted: &[String] = current.as_ref().map_or(&[], |(_, wanted)| wanted.as_slice());
+                    let missing: Vec<String> = missing.iter().flat_map(|s| requested_names(&aliases, wanted, s)).collect();
+                    pending.extend(missing.into_iter().filter(|rel| !before.contains(rel)));
                     pending.sort();
+                    pending.dedup();
                     if pending != before {
                         send(&tx, HostFrame::WorkspaceWatching { sub_id: sub_id.clone(), directories: Vec::new(), failed: Some(pending.clone()) });
                     }
@@ -215,21 +250,33 @@ async fn run(
                     }
                 }
                 let below_a_change = current.as_ref().is_some_and(|(_, wanted)| {
-                    wanted.iter().any(|rel| overflow || dirs.iter().any(|d| rel != d && (d.is_empty() || rel.starts_with(&format!("{d}/")))))
+                    wanted.iter().map(|rel| stored_name(&aliases, rel)).any(|rel| overflow || dirs.iter().any(|d| rel != d && (d.is_empty() || rel.starts_with(&format!("{d}/")))))
                         // A folder reported missing is named again: watched once more, so clear it.
-                        || dirs.iter().any(|d| pending.contains(d))
+                        || pending.iter().any(|p| dirs.contains(stored_name(&aliases, p)))
                 });
                 send(&tx, HostFrame::WorkspaceChanged {
                     sub_id: sub_id.clone(),
-                    directories: if overflow { Vec::new() } else { dirs.iter().cloned().collect() },
+                    directories: if overflow {
+                        Vec::new()
+                    } else {
+                        // Named as the client asked for them (`link/` stays `link/`).
+                        let wanted: &[String] = current.as_ref().map_or(&[], |(_, wanted)| wanted.as_slice());
+                        let mut named: Vec<String> = dirs.iter().flat_map(|d| requested_names(&aliases, wanted, d)).collect();
+                        named.sort();
+                        named.dedup();
+                        named
+                    },
                     overflow: overflow.then_some(true),
                 });
                 if below_a_change && let (Some((cwd, wanted)), Some(owned)) = (current.clone(), sub.take()) {
                     let svc = service.clone();
+                    let known = aliases.clone();
+                    let was_pending = pending.clone();
                     let joined = tokio::task::spawn_blocking(move || {
-                        reresolve(&svc, owned, &cwd, &wanted)
+                        reresolve(&svc, owned, &cwd, &wanted, known, &was_pending)
                     }).await;
-                    let Ok((owned, added, still, via_link)) = joined else { break };
+                    let Ok((owned, added, still, via_link, known)) = joined else { break };
+                    aliases = known;
                     let failures_changed = still != pending;
                     pending = still;
                     root_via_link = via_link.unwrap_or(root_via_link);
@@ -248,15 +295,110 @@ async fn run(
 /// (its real path differs from its plain one), including links inside folders the tree has not opened,
 /// whose retargeting no watch can see; `None` while the workspace cannot be resolved (the caller then
 /// keeps what it knew, so a link removed for a moment is still followed).
+/// A wanted folder that does not resolve right now counts as linked: it may be a link caught between
+/// its removal and its re-creation (`ln -sf` unlinks first), and answering "no link" then would stop
+/// the retry tick for good while the folder is still watched at its old target.
 fn through_link(cwd: &str, wanted: &[String]) -> Option<bool> {
     let root = super::paths::normalize_root(cwd).ok()?;
     if std::fs::canonicalize(&root).ok()? != root {
         return Some(true);
     }
     Some(wanted.iter().filter(|rel| !rel.is_empty()).any(|rel| {
-        super::paths::resolve_within_root(&root, rel)
-            .is_some_and(|(plain, _)| std::fs::canonicalize(&plain).is_ok_and(|real| real != plain))
+        super::paths::resolve_within_root(&root, rel).is_some_and(|(plain, _)| {
+            !std::fs::canonicalize(&plain).is_ok_and(|real| real == plain)
+        })
     }))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    /// Final review on 85722d4: the retry tick resolved "link" (still at its old target), then a link
+    /// in an unopened folder on its path was replaced; caught in between, the link check said "no link"
+    /// and the tick stopped, leaving the folder watched at the old target with no warning.
+    #[test]
+    fn a_wanted_folder_missing_for_a_moment_keeps_the_retry_tick() {
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(root.join("plain")).unwrap();
+        let cwd = root.to_str().unwrap();
+        let wanted = |rels: &[&str]| rels.iter().map(|r| (*r).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            super::through_link(cwd, &wanted(&["", "plain"])),
+            Some(false)
+        );
+        assert_eq!(super::through_link(cwd, &wanted(&["", "link"])), Some(true));
+        std::os::unix::fs::symlink(root.join("plain"), root.join("link")).unwrap();
+        assert_eq!(super::through_link(cwd, &wanted(&["", "link"])), Some(true));
+    }
+
+    /// Reviews on 020b81a and 4535504: the resolve that chose the folders tells by itself whether one
+    /// came through a link (the workspace's own path included), so a link removed right after it still
+    /// counts; no second filesystem read can lose that.
+    #[test]
+    fn the_resolve_itself_notes_links_even_once_they_are_gone() {
+        let work = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(base.join("ws/plain")).unwrap();
+        std::os::unix::fs::symlink(base.join("ws/plain"), base.join("ws/link")).unwrap();
+        std::os::unix::fs::symlink(base.join("ws"), base.join("rootlink")).unwrap();
+        let svc = super::FilesService::new(crate::files::watch::NotifyBackend::factory());
+        let rels = |r: &[&str]| r.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let ws = base.join("ws");
+        let ws = ws.to_str().unwrap();
+        assert!(
+            !svc.resolve_watch_noting_links(ws, &rels(&["", "plain"]))
+                .linked
+        );
+        assert!(
+            svc.resolve_watch_noting_links(ws, &rels(&["", "link"]))
+                .linked
+        );
+        let via_root = base.join("rootlink");
+        let resolved = svc.resolve_watch_noting_links(via_root.to_str().unwrap(), &rels(&[""]));
+        assert!(resolved.linked);
+        assert_eq!(resolved.folders[""], base.join("ws"));
+        // Reviews on 1125d60 and 01a614c: each requested name maps to the name the watch stores, as the
+        // resolver itself accepts it (a trailing slash, a detour out of the workspace and back).
+        let detour = "../ws/link".to_owned();
+        let resolved = svc.resolve_watch_noting_links(ws, &rels(&["link/", &detour, ".", "a/.."]));
+        assert_eq!(resolved.names["link/"], "link");
+        assert_eq!(resolved.names[&detour], "link");
+        assert_eq!(
+            resolved.failed,
+            rels(&[".", "a/.."]),
+            "refused as a listing refuses them"
+        );
+    }
+}
+
+/// What [reresolve] returns: the subscription, the folders newly watched, the folders still not
+/// watched, whether a link was seen (`None`: cannot tell), and the updated name aliases.
+type Reresolved = (
+    super::WatchSub,
+    Vec<String>,
+    Vec<String>,
+    Option<bool>,
+    HashMap<String, String>,
+);
+
+/// The name the watch stores a requested folder under, as the last resolve that found it said.
+fn stored_name<'a>(aliases: &'a HashMap<String, String>, requested: &'a str) -> &'a str {
+    aliases.get(requested).map_or(requested, String::as_str)
+}
+
+/// Every requested name of a stored folder name (the names the client knows: `link/` and
+/// `../ws/link` may share one watch); none for a folder the current set no longer asks for (an event
+/// queued before the set changed), so the client never hears of a folder it did not ask for.
+fn requested_names(
+    aliases: &HashMap<String, String>,
+    wanted: &[String],
+    stored: &str,
+) -> Vec<String> {
+    wanted
+        .iter()
+        .filter(|rel| stored_name(aliases, rel) == stored)
+        .cloned()
+        .collect()
 }
 
 /// Resolves `wanted` again after a change or on the retry tick. Folders that resolve take their (maybe
@@ -268,20 +410,47 @@ fn reresolve(
     mut owned: super::WatchSub,
     cwd: &str,
     wanted: &[String],
-) -> (super::WatchSub, Vec<String>, Vec<String>, Option<bool>) {
-    let (resolved, gone) = service.resolve_watch(cwd, wanted);
+    mut aliases: HashMap<String, String>,
+    was_pending: &[String],
+) -> Reresolved {
+    let resolved = service.resolve_watch_noting_links(cwd, wanted);
     let mut next = owned.folders();
-    for rel in &gone {
-        next.remove(rel);
+    for rel in &resolved.failed {
+        next.remove(stored_name(&aliases, rel));
     }
-    next.extend(resolved);
+    aliases.extend(resolved.names);
+    next.extend(resolved.folders);
     let (added, _) = owned.set(next);
+    let mut added: Vec<String> = added
+        .iter()
+        .flat_map(|s| requested_names(&aliases, wanted, s))
+        .collect();
     let have = owned.folders();
     let mut still: Vec<String> = wanted
         .iter()
-        .filter(|rel| !have.contains_key(*rel))
+        .filter(|rel| {
+            resolved.failed.contains(*rel) || !have.contains_key(stored_name(&aliases, rel))
+        })
         .cloned()
         .collect();
     still.sort();
-    (owned, added, still, through_link(cwd, wanted))
+    // A name that was not watched and now is gets reported as watched (so the caller reads it), even
+    // when its folder's watch was already running under another spelling.
+    added.extend(
+        was_pending
+            .iter()
+            .filter(|rel| wanted.contains(*rel) && !still.contains(*rel))
+            .cloned(),
+    );
+    added.sort();
+    added.dedup();
+    // A name is either watched or still failing in one frame, never both.
+    added.retain(|rel| !still.contains(rel));
+    // A link seen by either read keeps the retry tick (see the update branch in `run`).
+    let via_link = if resolved.linked {
+        Some(true)
+    } else {
+        through_link(cwd, wanted)
+    };
+    (owned, added, still, via_link, aliases)
 }

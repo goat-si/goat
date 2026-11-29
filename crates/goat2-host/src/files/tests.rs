@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
 use std::time::Duration;
 
 use goat2_contracts::{WorkspaceEntry, WorkspaceEntryKind};
@@ -46,6 +47,7 @@ fn service() -> Arc<FilesService> {
 
 /// Changes arriving within `quiet` of each other, for at most `limit` (a gone folder repeats its
 /// Missing notice every LOST_RETRY, so a plain drain would never end).
+#[cfg(target_os = "linux")]
 async fn drain(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Change>,
     quiet: Duration,
@@ -63,6 +65,7 @@ async fn drain(
 }
 
 /// The next change that is not a Missing notice.
+#[cfg(target_os = "linux")]
 async fn next_listing(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Change>) -> Change {
     let end = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -361,6 +364,57 @@ fn wanted(pairs: &[(&str, &str)]) -> HashMap<String, PathBuf> {
         .iter()
         .map(|(r, d)| ((*r).to_owned(), PathBuf::from(d)))
         .collect()
+}
+
+/// A recording backend that, like notify's FSEvents one, loses events whenever its set changes.
+#[derive(Default, Clone)]
+struct LossyRecorder(Recorder);
+
+impl WatchBackend for LossyRecorder {
+    fn watch(&mut self, dir: &Path) -> std::io::Result<()> {
+        self.0.watch(dir)
+    }
+    fn unwatch(&mut self, dir: &Path) -> std::io::Result<()> {
+        self.0.unwatch(dir)
+    }
+    fn loses_events_on_change(&self) -> bool {
+        true
+    }
+}
+
+/// Owner (R-E, macOS): a backend restart after a watch-set change is not event loss to report as
+/// Overflow; every subscriber is told to reread exactly its open folders, on every OS.
+#[test]
+fn a_lossy_restart_rereads_exactly_the_open_folders_of_each_tab() {
+    let rec = LossyRecorder::default();
+    let made = rec.clone();
+    let hub = WatchHub::new(Box::new(move |sink| {
+        *(made.0).1.lock().unwrap() = Some(sink);
+        Ok(Box::new(made.clone()) as Box<dyn WatchBackend>)
+    }));
+    let (mut a, mut a_rx) = hub.subscribe();
+    let (mut b, mut b_rx) = hub.subscribe();
+    let (_, failed) = a.set(wanted(&[("", "/r"), ("src", "/r/src"), ("x", "/r/refuse")]));
+    assert_eq!(failed, vec!["x".to_owned()]);
+    assert_eq!(
+        a_rx.try_recv().unwrap(),
+        Change::Dirs(vec!["".into(), "src".into()]),
+        "a folder that could not be watched is not reread"
+    );
+    b.set(wanted(&[("lib", "/r/lib")]));
+    assert_eq!(
+        a_rx.try_recv().unwrap(),
+        Change::Dirs(vec!["".into(), "src".into()])
+    );
+    assert_eq!(b_rx.try_recv().unwrap(), Change::Dirs(vec!["lib".into()]));
+    // Unchanged set: no restart, nothing to reread.
+    a.set(wanted(&[("", "/r"), ("src", "/r/src")]));
+    assert!(a_rx.try_recv().is_err() && b_rx.try_recv().is_err());
+    // A real loss the backend reports is still Overflow.
+    let sink = (rec.0).1.lock().unwrap().clone().unwrap();
+    sink(RawEvent::Overflow);
+    assert_eq!(a_rx.try_recv().unwrap(), Change::Overflow);
+    assert_eq!(b_rx.try_recv().unwrap(), Change::Overflow);
 }
 
 #[test]
@@ -767,9 +821,47 @@ fn parity_with_bracket_classes_and_an_unclosed_bracket() {
     let dir = repo_with(&[
         (
             ".gitignore",
-            "[{].log\nbroken[\n[!a]x.txt\n[]]y.txt\n[[:digit:]}].dat\n",
+            "[{].log\nbroken[\n[!a]x.txt\n[]]y.txt\n[[:digit:]}].dat\nx/***/a.tmp\nq***r.tmp\n",
         ),
+        // Review on 10be4bc: a negated leading "**/" keeps its recursion.
+        ("keep/.gitignore", "*.tmp\n!**/keep.tmp\n"),
+        ("keep/keep.tmp", "x"),
+        ("keep/a/b/keep.tmp", "x"),
+        ("keep/a/b/other.tmp", "x"),
+        // Review on 85722d4: git trims the trailing space first, so "**" is a whole segment.
+        ("sp/.gitignore", "x/** \n!x/y/\n"),
+        ("sp/x/y/z.txt", "x"),
+        ("sp/x/w.txt", "x"),
+        ("sp/x/y/q/r.txt", "x"),
+        ("esc/.gitignore", "e\\ \n"),
+        ("esc/e ", "x"),
+        ("esc/e", "x"),
+        // Review on 020b81a: "\/" is a plain "/" to git, so "**" before it is still a whole segment.
+        ("es2/.gitignore", "x/**\\/a.tmp\nfoo\\/\n"),
+        ("es2/x/a.tmp", "x"),
+        ("es2/x/y/a.tmp", "x"),
+        ("es2/x/y/z/a.tmp", "x"),
+        ("es2/foo/f.txt", "x"),
+        ("es3/.gitignore", "**\\/b.tmp\n!**\\/keep\\/c.tmp\n*.c\n"),
+        ("es3/b.tmp", "x"),
+        ("es3/q/b.tmp", "x"),
+        ("es3/q/r/b.tmp", "x"),
+        ("es3/q/keep/c.tmp", "x"),
+        ("es3/q/keep/d.c", "x"),
+        // Review on 4535504: a leading "\/" is no anchor to git; such a pattern matches nothing.
+        ("es4/.gitignore", "\\/foo\n!\\/bar\n*.b\n"),
+        ("es4/foo", "x"),
+        ("es4/bar.b", "x"),
+        // Review on 1125d60: an escaped backslash before the folder mark names a folder "foo\".
+        ("es5/.gitignore", "foo\\\\/\nbar\\\\\n"),
+        ("es5/foo\\/f.txt", "x"),
+        ("es5/fooX/f.txt", "x"),
+        ("es5/foo/f.txt", "x"),
+        ("es5/bar\\", "x"),
         ("{.log", "x"),
+        ("x/a.tmp", "x"),
+        ("x/y/z/a.tmp", "x"),
+        ("qzr.tmp", "x"),
         ("\\.log", "x"),
         ("\\.dat", "x"),
         ("1.dat", "x"),

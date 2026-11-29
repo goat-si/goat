@@ -54,7 +54,7 @@ gates() {
   [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
   pnpm install --frozen-lockfile >/dev/null &&
   cargo fmt --check &&
-  cargo clippy --workspace -- -D warnings &&
+  cargo clippy --workspace --all-targets -- -D warnings &&
   cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} &&
   pnpm -r typecheck &&
   pen_gate &&
