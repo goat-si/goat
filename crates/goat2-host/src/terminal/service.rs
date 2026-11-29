@@ -178,6 +178,11 @@ impl AttachHandle {
     pub fn restart_seen(&self) -> bool {
         self.0.restart_seen.load(Ordering::Acquire)
     }
+
+    /// [`Self::restart_seen`], cleared: each `restarted` from the core is acted on once.
+    pub fn take_restart_seen(&self) -> bool {
+        self.0.restart_seen.swap(false, Ordering::AcqRel)
+    }
 }
 
 struct AttachedState {

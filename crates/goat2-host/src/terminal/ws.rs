@@ -253,7 +253,6 @@ pub(crate) fn handle(
             let handle = tokio::spawn(stream(
                 service,
                 conn.frames.clone(),
-                tx.clone(),
                 sub_id.clone(),
                 terminal_id,
                 after,
@@ -415,6 +414,18 @@ impl Out {
         }
     }
 
+    /// An error for this subscription, in order with its output.
+    async fn error(&self, message: impl std::fmt::Display) {
+        let _ = self
+            .send(HostFrame::Error {
+                sub_id: Some(self.sub_id.clone()),
+                req_id: None,
+                code: "terminal_error".into(),
+                message: format!("{}: {message}", self.terminal_id),
+            })
+            .await;
+    }
+
     async fn output(&self, epoch: u64, read: &HistoryRead, reset: bool) -> bool {
         self.send(HostFrame::TerminalOutput {
             sub_id: self.sub_id.clone(),
@@ -463,54 +474,57 @@ enum AfterLoss {
 async fn wait_for_new_shell(
     service: &TerminalService,
     out: &Out,
-    errors: &Tx,
     attach: &AttachHandle,
     events: &mut broadcast::Receiver<TerminalEvent>,
     cols: u16,
     rows: u16,
 ) -> AfterLoss {
     loop {
-        let restarted = attach.restart_seen()
-            || matches!(
-                tokio::time::timeout(RESTART_WAIT, events.recv()).await,
-                Ok(Ok(TerminalEvent::Restarted))
-            );
+        // A `restarted` is used once; every later look at the core waits a full RESTART_WAIT (or the
+        // next `restarted`), so a core that restarts and loses the shell again is not hammered.
+        if !attach.take_restart_seen() {
+            let _ = tokio::time::timeout(RESTART_WAIT, async {
+                loop {
+                    match events.recv().await {
+                        Ok(TerminalEvent::Restarted) | Err(broadcast::error::RecvError::Closed) => {
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await;
+            attach.take_restart_seen();
+        }
         match service.record(&out.terminal_id).await {
             Ok(info) if !info.live => return AfterLoss::Finished(info),
             Ok(_) => {}
             Err(e) => {
-                error(errors, Some(out.sub_id.clone()), &out.terminal_id, e);
+                out.error(e).await;
                 return AfterLoss::Stop;
             }
         }
-        if restarted || attach.restart_seen() {
-            match service
-                .subscribe(&out.terminal_id, None, REPLAY_CHUNK, cols, rows)
-                .await
-            {
-                Ok(sub) if sub.attach.epoch() != attach.epoch() => return AfterLoss::Follow(sub),
-                Ok(_) => {}
-                Err(e) => {
-                    error(errors, Some(out.sub_id.clone()), &out.terminal_id, e);
-                    return AfterLoss::Stop;
-                }
-            }
-        } else if let Ok(sub) = service
+        match service
             .subscribe(&out.terminal_id, None, REPLAY_CHUNK, cols, rows)
             .await
-            && sub.attach.epoch() != attach.epoch()
         {
-            // The `restarted` event was missed, but the core lets us attach: follow it.
-            return AfterLoss::Follow(sub);
+            Ok(sub) if sub.attach.epoch() != attach.epoch() => return AfterLoss::Follow(sub),
+            Ok(_) => {}
+            Err(e) => {
+                out.error(e).await;
+                return AfterLoss::Stop;
+            }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+fn final_reason(info: &TerminalInfo) -> Value {
+    json!({"reason": info.reason.as_deref().unwrap_or("exited"), "exit_code": info.exit_code, "signal": info.signal})
+}
+
 async fn stream(
     service: Arc<TerminalService>,
     frames: mpsc::Sender<Value>,
-    errors: Tx,
     sub_id: String,
     terminal_id: String,
     after: Option<TerminalCursor>,
@@ -525,6 +539,8 @@ async fn stream(
     let mut pending: Option<Subscription> = None;
     let mut after = after;
     let mut disconnects = 0u32;
+    // The attach whose end was already reported: never report it again.
+    let mut reported: Option<u64> = None;
     loop {
         let sub = match pending.take() {
             Some(sub) => sub,
@@ -533,10 +549,33 @@ async fn stream(
                 .await
             {
                 Ok(sub) => sub,
-                Err(e) => return error(&errors, Some(out.sub_id.clone()), &out.terminal_id, e),
+                Err(e) => return out.error(e).await,
             },
         };
         let attach = sub.attach.clone();
+        if reported == Some(attach.epoch()) {
+            // Reattaching gave back the attach already reported (the core says the terminal is not
+            // live, or it cannot attach yet): ask the core what became of it.
+            match service.record(&out.terminal_id).await {
+                Ok(info) if !info.live => {
+                    let _ = out
+                        .send(exit_frame(
+                            &out.sub_id,
+                            &out.terminal_id,
+                            &final_reason(&info),
+                        ))
+                        .await;
+                    return;
+                }
+                Ok(_) if disconnects < 3 => {
+                    disconnects += 1;
+                    tokio::time::sleep(Duration::from_millis(250 * u64::from(disconnects))).await;
+                    continue;
+                }
+                Ok(_) => return out.error("could not attach again to the terminal").await,
+                Err(e) => return out.error(e).await,
+            }
+        }
         // A cursor from before (another attach) makes this a reset for the client.
         let reset = sub.read.reset || after.is_some_and(|c| c.epoch != attach.epoch());
         let first = sub.read.read;
@@ -577,28 +616,29 @@ async fn stream(
         {
             return;
         }
+        reported = Some(attach.epoch());
         after = Some(TerminalCursor {
             epoch: attach.epoch(),
             position: pos,
         });
         match reason["reason"].as_str() {
             Some("signaled") => {
-                match wait_for_new_shell(&service, &out, &errors, &attach, &mut events, cols, rows)
-                    .await
-                {
+                match wait_for_new_shell(&service, &out, &attach, &mut events, cols, rows).await {
                     AfterLoss::Follow(sub) => pending = Some(sub),
                     AfterLoss::Finished(info) => {
-                        let final_reason = json!({"reason": info.reason.as_deref().unwrap_or("exited"),
-                            "exit_code": info.exit_code, "signal": info.signal});
                         let _ = out
-                            .send(exit_frame(&out.sub_id, &out.terminal_id, &final_reason))
+                            .send(exit_frame(
+                                &out.sub_id,
+                                &out.terminal_id,
+                                &final_reason(&info),
+                            ))
                             .await;
                         return;
                     }
                     AfterLoss::Stop => return,
                 }
             }
-            Some("core_disconnected") if disconnects < 3 => {
+            Some("core_disconnected") => {
                 disconnects += 1;
                 tokio::time::sleep(Duration::from_millis(250 * u64::from(disconnects))).await;
             }
@@ -628,11 +668,9 @@ mod tests {
             .await
             .unwrap();
         let (frames, mut slow) = mpsc::channel::<Value>(2);
-        let (errors, _e) = mpsc::unbounded_channel();
         tokio::spawn(stream(
             service.clone(),
             frames,
-            errors,
             "s".into(),
             info.address.clone(),
             None,
@@ -685,5 +723,57 @@ mod tests {
             delivered < 512 << 10,
             "the slow client got {delivered} bytes, not all 2 MiB"
         );
+    }
+
+    #[tokio::test]
+    async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
+        let core = FakeCore::start(vec![]).await;
+        let service = Arc::new(TerminalService::new(TerminalConfig {
+            data_dir: "/Users/test/.goat2-dev".into(),
+            socket: core.socket.clone(),
+            hc_program: None,
+            history_lines: 1_000,
+            history_bytes: 1 << 20,
+        }));
+        let info = service
+            .open("thr_1", "/work", vec![], 80, 24)
+            .await
+            .unwrap();
+        let (frames, mut rx) = mpsc::channel::<Value>(64);
+        tokio::spawn(stream(
+            service.clone(),
+            frames,
+            "s".into(),
+            info.address.clone(),
+            None,
+            80,
+            24,
+        ));
+        loop {
+            let f = rx.recv().await.unwrap();
+            if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
+                break;
+            }
+        }
+        core.refuse_attach(true);
+        core.close_streams(&info.address, json!({"reason": "signaled", "signal": 9}));
+        loop {
+            if rx.recv().await.unwrap()["type"] == "terminal_exited" {
+                break;
+            }
+        }
+        // The core says restarted, but the shell is lost again before anyone attaches.
+        core.event("restarted", &info.address);
+        tokio::time::sleep(Duration::from_millis(1_000)).await;
+        let refused = core
+            .log()
+            .iter()
+            .filter(|l| l.starts_with("attach refused"))
+            .count();
+        assert!(
+            refused <= 6,
+            "{refused} refused attaches in 1 s (RESTART_WAIT is 300 ms in tests)"
+        );
+        assert!(rx.try_recv().is_err(), "nothing more is sent while waiting");
     }
 }
