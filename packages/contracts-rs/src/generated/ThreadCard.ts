@@ -36,6 +36,16 @@ latestAnswerExcerpt: string, children: ChildCounts, followUpMode: FollowUpMode,
  */
 archivedAt: string | null,
 /**
+ * v1 `pinnedAt` (orchestrationV2.ts:474): when the thread was pinned (`thread.changed
+ * {pinnedAt}`), RFC 3339 UTC; omitted when not pinned. Host state, not UI state (owner).
+ */
+pinnedAt?: string,
+/**
+ * v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section
+ * (drag order); omitted when unset. Cleared on unpin.
+ */
+pinOrderKey?: string,
+/**
  * RFC 3339 UTC timestamp.
  */
 updatedAt: string,
