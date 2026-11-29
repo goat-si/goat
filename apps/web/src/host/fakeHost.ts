@@ -21,6 +21,9 @@ export interface FakeThread {
   lines: LogLine[];
   /** What the engine would read back for an item whose log line omits its output (get_turn_item, P3-R 2b). */
   details?: Record<string, TurnItem>;
+  /** Running tool items sent after the replay, as goat2-host resends them (item_started), each with its live output so
+   * far and a later chunk (text_append command_output, P3-R live output scene). */
+  running?: { item: TurnItem; output: string; later?: string }[];
 }
 export interface FakeWorld {
   epoch: string;
@@ -196,6 +199,13 @@ export class FakeHost implements Transport {
         for (const l of t.lines) if (l.seq > after) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l });
         const last = t.lines.at(-1)?.seq ?? 0;
         this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: this.world.epoch, seq: last } });
+        for (const r of t.running ?? []) {
+          const subId = frame.subId;
+          this.emit({ type: "item_started", subId, threadId: frame.threadId, item: r.item });
+          if (r.output) this.emit({ type: "text_append", subId, threadId: frame.threadId, itemId: r.item.id, offset: 0, text: r.output, streamKind: "command_output" });
+          const later = r.later;
+          if (later) setTimeout(() => this.emit({ type: "text_append", subId, threadId: frame.threadId, itemId: r.item.id, offset: r.output.length, text: later, streamKind: "command_output" }), 1500);
+        }
         return;
       }
       case "unsubscribe":

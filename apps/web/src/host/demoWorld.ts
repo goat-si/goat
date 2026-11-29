@@ -237,6 +237,21 @@ export function withRefusedProjects(w: FakeWorld): FakeWorld {
  * (outputOmitted, as the host logs tool output) and the demo host answers get_turn_item with the output the engine would
  * read back, so v1's expanded inspector reading through get_turn_item is checked end to end (e2e/inspector.spec.ts). */
 export const OMITTED_OUTPUT_LINES = Array.from({ length: 60 }, (_, i) => i === 59 ? "FAIL sidebar.test.ts > keyed rows > keeps rows mounted" : "  ok " + (i + 1) + " sidebar case");
+/** Verification scene "v1-live-output" (P3-R): the billing thread's second run is still running "bun test sidebar.test.ts";
+ * the host sends it as a running item (item_started) with its live output so far and one more chunk later, so v1's
+ * CommandOutputPanel streaming a running row's output is checked end to end (e2e/liveoutput.spec.ts). */
+export const LIVE_OUTPUT_FIRST = "bun test v1.2\n  ok 1 sidebar keeps rows mounted\n";
+export const LIVE_OUTPUT_LATER = "  ok 2 sidebar switches threads quickly\n";
+export function withLiveCommand(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b2-1");
+  const l = t.lines[i]!;
+  if (l.type !== "item.completed") return w;
+  t.lines.splice(i, 1);
+  t.running = [{ item: { ...l.item, status: "running" }, output: LIVE_OUTPUT_FIRST, later: LIVE_OUTPUT_LATER }];
+  return w;
+}
+
 export function withOmittedOutput(w: FakeWorld): FakeWorld {
   const t = w.threads["t-billing"]!;
   const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-4");
