@@ -1348,6 +1348,29 @@ test("New worktree takes its base from the host's refs (list_refs, lane R-REF): 
   expect((await received(page, "start_thread"))[0]).toMatchObject({ workspaceStrategy: { type: "worktree", baseRef: "feature/billing", startFromOrigin: true } });
 });
 
+test("a refused message's row stays on one line in a narrow chat column: Resend and Delete never wrap (P3-T S13 report)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const reason = "This session is open in the terminal. Close it or send from there.";
+  await page.evaluate((message) => {
+    const fake = (window as unknown as { __goat2Fake: { send: (f: { type: string; reqId?: string }) => void; emit: (f: unknown) => void } }).__goat2Fake;
+    const send = fake.send.bind(fake);
+    fake.send = (f) => {
+      if (f.type === "send_input") fake.emit({ type: "command_result", reqId: f.reqId, ok: false, error: { code: "failed_precondition", reason: "not_allowed", message, retryable: false } });
+      else send(f);
+    };
+  }, reason);
+  await page.setViewportSize({ width: 760, height: 800 });
+  await page.getByLabel("Message", { exact: true }).fill("Reply with the full list of files you changed in this run, one per line");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  const row = page.locator('[data-outbox="failed"]');
+  await expect(row).toBeVisible();
+  for (const name of ["Resend", "Delete"]) {
+    const box = (await row.getByRole("button", { name, exact: true }).boundingBox())!;
+    expect(box.height).toBeLessThan(20);
+  }
+  expect((await row.boundingBox())!.height).toBeLessThan(20);
+});
+
 test("an answer's single newlines render as line breaks, in the thread view and the bot chat (owner 2026-11-30, GOAT 2 delta to v1's Insight-only breaks)", async ({ page }) => {
   await open(page, "1NEM-1");
   const lines = Array.from({ length: 12 }, (_, i) => String(i + 1)).join("\n");

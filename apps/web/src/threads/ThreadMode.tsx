@@ -554,12 +554,17 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
             onRetryWorkspacePreparation={retryPreparation}
             // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
             footer={outbox.length > 0 ? <div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
-              <div key={o.clientRequestId} data-outbox={o.status} className="flex justify-end gap-2 text-muted-foreground text-xs">
-                <span className="max-w-60 truncate">{lineComments.summary(o.text)}</span>
-                <span>{o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects"}</span>
+              // One line at any width (P3-T, right panel open): the message and the status give way (truncated, full text on
+              // hover); Resend and Delete never wrap.
+              <div key={o.clientRequestId} data-outbox={o.status} className="flex min-w-0 justify-end gap-2 text-muted-foreground text-xs">
+                <span className="min-w-8 max-w-60 shrink truncate" title={o.text}>{lineComments.summary(o.text)}</span>
+                {(() => {
+                  const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects";
+                  return <span className="min-w-0 truncate" title={status}>{status}</span>;
+                })()}
                 {(o.status === "unconfirmed" || o.status === "failed") && <>
-                  <button type="button" className="underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
-                  <button type="button" className="underline" onClick={() => client.discard(o.clientRequestId)}>Delete</button>
+                  <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
+                  <button type="button" className="shrink-0 whitespace-nowrap underline" onClick={() => client.discard(o.clientRequestId)}>Delete</button>
                 </>}
               </div>
             ))}</div> : null} />
