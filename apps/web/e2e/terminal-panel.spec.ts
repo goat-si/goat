@@ -99,12 +99,12 @@ test("header toggle opens the drawer; a split pane moves to a right-panel tab an
   const typed = (await frames(page)).filter((frame) => frame.type === "terminal_input");
   expect(typed.at(-1)?.terminalId).toBe(moved);
 
-  // 4. Move it back: the tab closes with its last terminal; the drawer takes it as a new active group (v1 newTerminal),
-  // lists both terminals in its sidebar and draws the moved one again from its buffer.
+  // 4. Move it back: the tab closes with its last terminal; the drawer takes it back into the split it came from (S13
+  // follow-up 4: not a group of its own), lists both terminals in its sidebar and draws the moved one again from its buffer.
   await clearPaints(page);
   await page.getByRole("button", { name: "Move terminal to drawer" }).click();
   await expect(inputsOf(page, "right-panel")).toHaveCount(0);
-  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  await expect(inputsOf(page, "drawer")).toHaveCount(2);
   await expect(drawer.getByRole("button", { name: /^Close Demo Terminal/ })).toHaveCount(2);
   await expect.poll(() => painted(page, "drawer", "after-move-typed")).toBe(true);
   // (The tab may repaint once as it loses focus to the click, before it unmounts; output after the move is drawn once.)
@@ -128,7 +128,8 @@ test("header toggle opens the drawer; a split pane moves to a right-panel tab an
   expect(errors).toEqual([]);
 });
 
-/** The host's running terminals for the thread (a closed one stays listed as not live, as the real host's core does). */
+/** The host's running terminals for the thread (one that ended on its own stays listed as not live, as in the real
+ * host's core; one a person closed is removed). */
 const listed = (page: Page) => page.evaluate(() =>
   (window as TerminalTestWindow).__goat2Fake!.terminals.list("t-copy").filter(({ live }) => live).map(({ terminalId }) => terminalId));
 
@@ -151,6 +152,29 @@ async function moveSecondTerminalToPanel(page: Page): Promise<{ moved: string; l
 }
 
 // v1 useRightPanelSurfaceClose: closing a terminal tab asks, then closes the tab's host terminals.
+// S13 follow-up 3: the tab's action row (the lifted drawer's floating group) does not cover the first output line.
+test("a terminal tab draws its output below its action row", async ({ page }) => {
+  await openThread(page);
+  await page.locator("[data-terminal-drawer-toggle]").click();
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  await page.getByRole("button", { name: "Move terminal to right panel" }).click();
+  await expect(inputsOf(page, "right-panel")).toHaveCount(1);
+  await expect.poll(() => painted(page, "right-panel", "GOAT demo terminal")).toBe(true);
+  const panel = page.locator('[data-terminal-owner="right-panel"]:visible');
+  const actions = await panel.getByRole("button", { name: /^Split Terminal Horizontally/ }).locator("..").boundingBox();
+  const canvas = await panel.locator("canvas").first().boundingBox();
+  expect(actions).not.toBeNull();
+  expect(canvas).not.toBeNull();
+  expect(canvas!.y).toBeGreaterThanOrEqual(actions!.y + actions!.height);
+  // The drawer keeps v1's floating group over its viewport.
+  await panel.getByRole("button", { name: "Move terminal to drawer" }).click();
+  const drawer = page.locator('[data-terminal-owner="drawer"]:visible');
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  const drawerCanvas = await drawer.locator("canvas").first().boundingBox();
+  const drawerBox = await drawer.boundingBox();
+  expect(drawerCanvas!.y).toBeLessThan(drawerBox!.y + 8);
+});
+
 test("closing a terminal tab asks first; cancel keeps it, confirm closes its host terminal", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -212,9 +236,10 @@ test("a terminal tab whose terminal the host no longer lists closes", async ({ p
 });
 
 
-// Review r2 finding 1: the host lists every terminal of the thread, finished ones too (live: false). A relist must not bring
-// back a terminal the person closed, adopt one finished elsewhere, or keep a watch on a finished one no place draws; a
-// finished one still in the saved layout stays in it and its pane draws it, as in v1 (whose exit rule then closes it).
+// Review r2 finding 1: the host lists every terminal of the thread that ended on its own too (live: false); one a person
+// closed is removed (S13 follow-up 1). A relist must not bring back a terminal the person closed, adopt one finished
+// elsewhere, or keep a watch on a finished one no place draws; a finished one still in the saved layout stays in it and
+// its pane draws it, as in v1 (whose exit rule then closes it).
 test("a closed terminal does not come back on a relist; a shell that ended while away is drawn from the layout", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -236,7 +261,7 @@ test("a closed terminal does not come back on a relist; a shell that ended while
   await page.keyboard.type("before-it-ended");
   await page.keyboard.press("Enter");
   await expect.poll(() => painted(page, "drawer", "before-it-ended")).toBe(true);
-  // The host keeps the closed terminal's record, not live.
+  // The host removes the closed terminal's record.
   await drawer.getByRole("button", { name: /^Close Demo Terminal/ }).nth(2).click();
   await expect.poll(() => listed(page)).toEqual([live, ended]);
   await expect(inputsOf(page, "drawer")).toHaveCount(2);
