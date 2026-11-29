@@ -163,6 +163,7 @@ struct Shared {
     auth_respond_answer: Option<(Option<String>, goat2_contracts::ProviderAuthPhase)>,
     install: Option<goat2_contracts::ProviderInstallState>,
     install_updates: Option<mpsc::UnboundedSender<goat2_contracts::ProviderInstallState>>,
+    turn_texts: HashMap<ThreadId, Vec<String>>,
 }
 
 /// The fake engine factory. Clone it to keep a control handle.
@@ -393,6 +394,17 @@ impl FakeEngine {
         &self,
     ) -> Option<mpsc::UnboundedSender<goat2_contracts::ProviderInstallState>> {
         self.shared.lock().expect("fake").install_updates.clone()
+    }
+
+    /// The text of every turn the engine accepted for a thread (inputs joined by newlines).
+    pub fn turn_texts(&self, thread_id: &ThreadId) -> Vec<String> {
+        self.shared
+            .lock()
+            .expect("fake")
+            .turn_texts
+            .get(thread_id)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The turn currently running in a thread's fake process.
@@ -786,6 +798,16 @@ impl EngineSession for FakeSession {
                         },
                     });
                 }
+                let text = inputs
+                    .iter()
+                    .map(|i| i.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                shared
+                    .turn_texts
+                    .entry(self.thread_id.clone())
+                    .or_default()
+                    .push(text);
             }
             (result, shared.script.clone(), started)
         };

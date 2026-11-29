@@ -493,6 +493,163 @@ async fn bot_notes_list_and_write_with_a_revision_check() {
     assert_eq!(missing.reason, "bot_not_found");
 }
 
+/// The bot answers the person through goat_send_to_user (its result line).
+async fn reply(t: &T, id: &ThreadId, text: &str) {
+    let me = caller(t, id).await;
+    let sent = t
+        .host
+        .user_send(
+            &me,
+            goat2_host::api::UserSendArgs {
+                kind: goat2_contracts::NotifyKind::Result,
+                text: text.into(),
+            },
+        )
+        .await;
+    assert!(sent.is_ok(), "{sent:?}");
+}
+
+fn starts(t: &T, id: &ThreadId) -> Vec<Option<String>> {
+    t.fake
+        .calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            FakeCall::Start {
+                thread_id, resume, ..
+            } if &thread_id == id => Some(resume),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_first_turn_of_a_bot_session_carries_the_brief() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "hi-1", "hello").await;
+    eventually("running", || running(&t, &id)).await;
+    let brief = t.fake.turn_texts(&id).remove(0);
+    assert!(brief.starts_with("## Identity\n"), "{brief}");
+    assert!(brief.contains("## Standing instructions\nYou are GOAT Bot's working session"));
+    assert!(brief.contains("goat_send_to_user"));
+    assert!(brief.ends_with("## Current message\nhello"), "{brief}");
+    t.fake.finish_turn(&id, "Hi! What can I do for you?");
+    eventually("idle", || !running(&t, &id)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    say(&t, &id, "hi-2", "and now?").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    assert_eq!(
+        t.fake.turn_texts(&id)[1],
+        "and now?",
+        "the live session takes later messages as they are"
+    );
+    assert_eq!(starts(&t, &id).len(), 1);
+}
+
+#[tokio::test]
+async fn notes_are_in_the_brief_and_a_changed_note_rotates_the_session() {
+    let t = setup().await;
+    let (b, id) = bot(&t);
+    let path = notes::notes_path(t.dir.path(), b.bot_id.as_str());
+    notes::append(&path, "The person's name is Jun", "2026-11-28", None, None).unwrap();
+    say(&t, &id, "n-1", "who am I?").await;
+    eventually("running", || running(&t, &id)).await;
+    assert!(
+        t.fake.turn_texts(&id)[0].contains("## Standing notes\nA note line ending in (replaces")
+    );
+    assert!(t.fake.turn_texts(&id)[0].contains("- 2026-11-28: The person's name is Jun"));
+    reply(&t, &id, "You are Jun.").await;
+    t.fake.finish_turn(&id, "You are Jun.");
+    eventually("idle", || !running(&t, &id)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Same notes: the live session takes the next message as is.
+    say(&t, &id, "n-2", "thanks").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    assert_eq!(t.fake.turn_texts(&id)[1], "thanks");
+    assert_eq!(starts(&t, &id).len(), 1);
+    reply(&t, &id, "Any time.").await;
+    t.fake.finish_turn(&id, "Any time.");
+    eventually("idle", || !running(&t, &id)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    // A new note: the next message starts a fresh, briefed session.
+    notes::append(&path, "Jun prefers short answers", "2026-11-28", None, None).unwrap();
+    say(&t, &id, "n-3", "hello again").await;
+    eventually("third turn", || t.fake.turn_texts(&id).len() == 3).await;
+    let s = starts(&t, &id);
+    assert_eq!(s.len(), 2, "{s:?}");
+    assert_eq!(s[1], None, "rotation starts without resume");
+    let third = &t.fake.turn_texts(&id)[2];
+    assert!(third.contains("Jun prefers short answers"));
+    assert!(third.contains("## Recent conversation\nPerson: who am I?\nGOAT Bot: You are Jun.\nPerson: thanks\nGOAT Bot: Any time."), "{third}");
+}
+
+#[tokio::test]
+async fn a_changed_profile_rotates_the_session_with_the_new_identity() {
+    let t = setup().await;
+    let (b, id) = bot(&t);
+    say(&t, &id, "ub-hi", "hi").await;
+    eventually("running", || running(&t, &id)).await;
+    t.fake.finish_turn(&id, "Hello.");
+    eventually("idle", || !running(&t, &id)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    command(
+        &t,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-2",
+            "botId": b.bot_id, "name": "Juno", "instructions": "Answer in Korean.",
+        }),
+    )
+    .await
+    .unwrap();
+    say(&t, &id, "ub-again", "again").await;
+    eventually("second turn", || t.fake.turn_texts(&id).len() == 2).await;
+    let brief = &t.fake.turn_texts(&id)[1];
+    assert!(
+        brief.starts_with("## Identity\nThe person named you \"Juno\""),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("Your standing bot instructions (a JSON string): \"Answer in Korean.\"")
+    );
+    let s = starts(&t, &id);
+    assert_eq!(s.len(), 2, "a changed profile starts a fresh session");
+    assert_eq!(s[1], None);
+}
+
+#[tokio::test]
+async fn a_worker_the_bot_starts_gets_the_v1_worker_brief() {
+    let t = setup().await;
+    let (_, id) = bot(&t);
+    say(&t, &id, "w-1", "fix the tests in this repo").await;
+    eventually("running", || running(&t, &id)).await;
+    let me = caller(&t, &id).await;
+    let started = t
+        .host
+        .thread_start(
+            &me,
+            goat2_host::api::ThreadStartArgs {
+                task: "Fix the failing tests in /tmp/repo".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value } = started else {
+        panic!("{started:?}")
+    };
+    let worker = ThreadId::new(value["started"]["childThreadId"].as_str().unwrap());
+    eventually("worker running", || running(&t, &worker)).await;
+    let card = t.host.store().card(&worker).unwrap();
+    assert_eq!(card.parent.as_ref().unwrap().thread_id, id);
+    let brief = t.fake.turn_texts(&worker).remove(0);
+    assert!(
+        brief.contains(
+            "Fix the failing tests in /tmp/repo\n\n---\nThis work came in through GOAT from GOAT"
+        ),
+        "{brief}"
+    );
+    assert!(brief.contains("goat_thread_report_result"));
+}
+
 #[tokio::test]
 async fn a_correction_without_a_request_key_still_replaces_the_note() {
     let t = setup().await;
