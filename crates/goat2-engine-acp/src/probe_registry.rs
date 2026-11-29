@@ -480,6 +480,9 @@ pub struct RegistryProbe {
     pub commands: AvailableCommands,
     /// Per-model options read by model discovery (v1 learned model options, `discovered`).
     pub learned_model_options: BTreeMap<String, Vec<ProviderOptionDescriptor>>,
+    /// Shown on the entry when the agent reports modes and none runs without asking
+    /// ([crate::registry::modes::full_access_note]).
+    pub full_access_note: Option<String>,
 }
 
 /// Everything a registry status check found; [ProviderProbeResult] is what the contract carries.
@@ -686,6 +689,10 @@ async fn read_probe_session(
         .cloned()
         .unwrap_or(Value::Null);
     let commands = normalize_registry_commands(&session.available_commands().unwrap_or_default());
+    let (mode_choices, current_mode) =
+        crate::registry::modes::mode_choices(setup.modes.as_ref(), &setup.config_options);
+    let full_access_note =
+        crate::registry::modes::full_access_note(&mode_choices, current_mode.as_deref());
     // Runs in the probe session before it is deleted, outside the setup deadline.
     let learned_model_options = if discover.is_empty() {
         BTreeMap::new()
@@ -706,6 +713,7 @@ async fn read_probe_session(
         live,
         commands,
         learned_model_options,
+        full_access_note,
     }
 }
 
@@ -848,7 +856,9 @@ pub fn checked_registry_snapshot(
         auth,
         match error {
             Some(error) => Some(authentication_message.unwrap_or_else(|| error.message.clone())),
-            None => readiness.message,
+            None => readiness
+                .message
+                .or_else(|| probe.and_then(|p| p.full_access_note.clone())),
         },
         probe,
         binary_path,
