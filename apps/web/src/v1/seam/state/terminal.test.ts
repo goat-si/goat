@@ -115,3 +115,16 @@ it("keeps the last output and displays the host error if core recovery fails", (
     expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(1);
   });
 });
+
+it("a refused write or resize is shown but leaves a live terminal live so typing still works", () => {
+  withTerminal(({ emit, status, error, subId, terminalId }) => {
+    emit({ type: "terminal_output", subId, terminalId, cursor: { epoch: 1, position: 2 }, data: "$ " });
+    expect(status()).toBe("running");
+    emit({ type: "error", code: "terminal_error", message: `${terminalId}: terminal core rpc failed: busy` });
+    expect(status()).toBe("running");
+    expect(error()).toBe(`${terminalId}: terminal core rpc failed: busy`);
+    // A subscription's own error still ends it.
+    emit({ type: "error", subId, code: "terminal_error", message: `${terminalId}: could not attach again` });
+    expect(status()).toBe("error");
+  });
+});
