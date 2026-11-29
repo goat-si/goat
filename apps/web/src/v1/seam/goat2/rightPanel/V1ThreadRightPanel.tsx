@@ -11,8 +11,9 @@
 //   each lane (P3-B browser, P3-T terminal, P3-F files, P3-D diff, P3-G pull requests) replaces its shell. The side chat
 //   tab draws P3-T's V1SideChatSurface, passed in by the thread view (sideChat).
 // - Availability follows v1's rules in GOAT 2 terms: a workspace folder stands in for v1's active project, the
-//   browser/device need nothing more; pull request surfaces stay off until GOAT 2 threads carry pull requests (P3-G),
-//   with v1's own reasons (rightPanelSurfaceAvailability.ts).
+//   browser/device need nothing more. The two pull request surfaces are not offered until GOAT 2 threads carry pull
+//   requests (P3-G adds them back): v1's disabled reasons ("This thread's branch has no pull request yet") would state
+//   something GOAT 2 does not know (review finding on 34b31a17), so they use v1's offeredSurfaces filter instead.
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { nextTerminalId } from "@goat/shared/terminalLabels";
@@ -20,6 +21,7 @@ import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { useMemo, type ReactNode } from "react";
 import { RightPanelTabs } from "../../../components/RightPanelTabs";
 import { RightPanelSheet } from "../../../components/RightPanelSheet";
+import type { RightPanelLauncherSurface } from "../../../components/rightPanelSurfaceAvailability";
 import { PanelLayoutControls } from "../../../components/chat/PanelLayoutControls";
 import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
@@ -43,6 +45,8 @@ export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
 }
 
 const NO_PENDING: ReadonlySet<string> = new Set();
+/** Every v1 launcher surface except the pull request pair (see the header). */
+const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff", "device"]);
 const NO_SESSIONS = {} as const;
 const NO_TERMINAL_LABELS: ReadonlyMap<string, string> = new Map();
 
@@ -208,6 +212,7 @@ function PresentRightPanel(
       pullRequestAvailable={false}
       pullRequestsAvailable={false}
       deviceAvailable
+      offeredSurfaces={OFFERED_SURFACES}
     >
       {content}
     </RightPanelTabs>

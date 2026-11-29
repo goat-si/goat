@@ -104,3 +104,12 @@ it("becomes a sheet below 980px (v1 rightPanelLayout.ts) and closes from the she
     await page.viewport(1280, 800);
   }
 });
+
+it("offers v1's launcher surfaces except the pull request pair until GOAT 2 threads carry pull requests", async () => {
+  useRightPanelStore.getState().toggleVisibility(ref);
+  const row = await mount(1100);
+  const launcher = () => row.querySelector<HTMLElement>('[aria-label="Open a surface"]');
+  await expect.poll(launcher).not.toBeNull();
+  const labels = [...launcher()!.querySelectorAll("span.truncate")].map((label) => label.textContent);
+  expect(labels).toEqual(["Browser", "Terminal", "Files", "Diff", "Device"]);
+});
