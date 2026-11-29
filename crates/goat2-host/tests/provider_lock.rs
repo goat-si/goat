@@ -2,7 +2,7 @@
 //! model on another provider instance is refused instead of running on the old driver.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadId, ThreadKind};
 use goat2_host::api::WsHost;
@@ -12,6 +12,11 @@ use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
 
 async fn setup() -> (Host, tempfile::TempDir) {
+    let (host, _fake, dir) = setup_with_fake().await;
+    (host, dir)
+}
+
+async fn setup_with_fake() -> (Host, FakeEngine, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let opts = HostOptions {
@@ -21,10 +26,10 @@ async fn setup() -> (Host, tempfile::TempDir) {
     let (store, _) = LaneAStore::open(&path).unwrap();
     let stall = StallRecorder::open(&path).unwrap();
     let fake = FakeEngine::new(FakeScript::default());
-    let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
+    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
     host.set_mcp_url("http://127.0.0.1:1/mcp".into());
     host.start(&[]).await.unwrap();
-    (host, dir)
+    (host, fake, dir)
 }
 
 fn selection(instance: &str, model: &str) -> ModelSelection {
@@ -106,4 +111,74 @@ async fn a_model_or_effort_change_on_the_same_provider_still_applies() {
         .unwrap();
     let card = host.store().card(&id).unwrap();
     assert_eq!(card.engine.model_selection, next);
+}
+
+#[tokio::test]
+async fn an_empty_thread_moves_to_another_instance_and_starts_there() {
+    let (host, fake, _dir) = setup_with_fake().await;
+    host.command(ClientFrame::SetProviderInstance {
+        req_id: "r".into(),
+        client_request_id: "codex-2".into(),
+        instance_id: "codex-2".into(),
+        driver: "codex".into(),
+        acp_agent_id: None,
+        enabled: true,
+        display_name: Some("Account 2".into()),
+        config: Default::default(),
+        environment: Vec::new(),
+    })
+    .await
+    .unwrap();
+    // No input yet: the thread can still move.
+    let id = host
+        .command(ClientFrame::StartThread {
+            req_id: "r".into(),
+            client_request_id: "empty".into(),
+            kind: ThreadKind::User,
+            title: Some("empty".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(selection("codex", "gpt-6.1-terra")),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: None,
+            mode: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    host.command(change(&id, "move", selection("codex-2", "gpt-6.1-terra")))
+        .await
+        .expect("an unstarted thread moves");
+    let card = host.store().card(&id).unwrap();
+    assert_eq!(card.engine.provider_instance_id.to_string(), "codex-2");
+    // Its first run starts on the new instance.
+    host.command(ClientFrame::SendInput {
+        req_id: "r".into(),
+        client_request_id: "first".into(),
+        thread_id: id.clone(),
+        text: "go".into(),
+        mode: goat2_contracts::InputMode::Followup,
+        attachments: None,
+    })
+    .await
+    .unwrap();
+    let start = Instant::now();
+    while fake.start_targets().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(5), "no engine start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let target = fake.start_targets().last().cloned().flatten().unwrap();
+    assert_eq!(target.instance_id.to_string(), "codex-2");
+    // Started now: moving back is refused.
+    let refused = host
+        .command(change(&id, "back", selection("codex", "gpt-6.1-terra")))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.message,
+        "This thread runs on Codex (codex-2). Start a new thread to use codex."
+    );
 }

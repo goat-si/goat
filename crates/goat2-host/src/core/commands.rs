@@ -649,14 +649,16 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             follow_up_mode,
             ..
         } => {
-            if let Some(selection) = &model_selection {
-                keeps_its_provider(host, &thread_id, selection)?;
-            }
+            let provider_instance_id = match &model_selection {
+                Some(selection) => provider_change(host, &thread_id, selection)?,
+                None => None,
+            };
             change(
                 host,
                 &thread_id,
                 ThreadChanged {
                     model_selection,
+                    provider_instance_id,
                     runtime_mode,
                     follow_up_mode,
                     ..Default::default()
@@ -1034,24 +1036,25 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     Ok(thread_value(thread_id))
 }
 
-/// A thread keeps the provider instance it was created with (gap G9, owner decision following
-/// v1 deriveLockedProvider, ChatView.logic.ts:910 @916b5ccc1b2): its engine starts through
-/// card.engine.providerInstanceId, which no log event changes, so a model on another instance
-/// would run on the old driver under the new model's name. Same-instance model and effort
-/// changes stay allowed.
+/// Gap G9 (owner decision following v1 deriveLockedProvider, ChatView.logic.ts:910
+/// @916b5ccc1b2): a model on another provider instance moves the thread to that instance only
+/// before the thread's first input (the store refuses it later too); a started thread keeps its
+/// provider and the change is refused, since its engine starts through
+/// card.engine.providerInstanceId and would run the new model's name on the old driver.
+/// Same-instance model and effort changes stay allowed. Ok(Some(instance)) = write the move.
 #[allow(clippy::result_large_err)]
-fn keeps_its_provider(
+fn provider_change(
     host: &Host,
     thread_id: &ThreadId,
     selection: &goat2_contracts::ModelSelection,
-) -> Result<(), goat2_contracts::CommandError> {
+) -> Result<Option<goat2_contracts::ProviderInstanceId>, goat2_contracts::CommandError> {
     let Some(card) = host.inner.store.card(thread_id) else {
         return Err(command_error(Reason::ThreadNotFound, "thread not found"));
     };
     let current = card.engine.provider_instance_id.to_string();
     let wanted = selection.instance_id.to_string();
     if wanted == current {
-        return Ok(());
+        return Ok(None);
     }
     let driver = |instance: &str| {
         host.inner
@@ -1060,14 +1063,35 @@ fn keeps_its_provider(
             .unwrap_or_else(|| instance.to_owned())
     };
     let (from, to) = (driver(&current), driver(&wanted));
+    // The store's own condition (lane C, goat2_contracts_g9): no input and no run yet, and no
+    // engine session recorded.
+    let fold = host.inner.store.fold(thread_id);
+    let started = card.engine_ref.is_some()
+        || fold
+            .as_ref()
+            .is_none_or(|f| f.counters.inputs > 0 || f.counters.runs > 0);
+    if !started {
+        if host.inner.providers.driver_of(&wanted).is_none() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                format!("No provider instance {wanted}."),
+            ));
+        }
+        return Ok(Some(selection.instance_id.clone()));
+    }
+    let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
+        ("bot", "Create a new bot")
+    } else {
+        ("thread", "Start a new thread")
+    };
     let message = if from == to {
         format!(
-            "This thread runs on {} ({current}). Start a new thread to use {wanted}.",
+            "This {thing} runs on {} ({current}). {replacement} to use {wanted}.",
             driver_display_name(&from)
         )
     } else {
         format!(
-            "This thread runs on {}. Start a new thread to use {}.",
+            "This {thing} runs on {}. {replacement} to use {}.",
             driver_display_name(&from),
             driver_display_name(&to)
         )
