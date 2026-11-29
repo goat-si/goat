@@ -202,6 +202,9 @@ pub(crate) async fn open_with_gate(
         tokio::time::sleep(deadline).await;
     };
     let ready = tokio::select! {
+        // a ready line that is already there wins over an expiry at the same moment, as with timeout() before
+        // (review of 5b7d4057037, P2 2)
+        biased;
         r = read_ready(child, &mut stdout, &mut stderr, &want) => Ok(r),
         () = expiry => Err(()),
     };
