@@ -15,6 +15,7 @@ import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readSync,
@@ -43,10 +44,52 @@ function writeAll(fd: number, data: Uint8Array): void {
   while (written < data.byteLength) written += writeSync(fd, data, written, data.byteLength - written);
 }
 
+/** Names this writer gives its trim temp files: <log>.trim-<pid>-<12 hex>. */
+const TRIM_SUFFIX = /^\.trim-\d+-[0-9a-f]{12}$/;
+
+/**
+ * Removes this writer's leftover trim temp files for one log (a trim whose write and cleanup both
+ * failed leaves one). Only regular files with our exact name pattern are touched, never followed
+ * through a symlink. True when none is left (review logcap3-1).
+ */
+function sweepTrimLeftovers(path: string): boolean {
+  const directory = dirname(path);
+  const name = basename(path);
+  let entries: string[];
+  try {
+    entries = readdirSync(directory);
+  } catch {
+    return true;
+  }
+  let clear = true;
+  for (const entry of entries) {
+    if (!entry.startsWith(name) || !TRIM_SUFFIX.test(entry.slice(name.length))) continue;
+    const leftover = join(directory, entry);
+    try {
+      if (!lstatSync(leftover).isFile()) continue;
+      rmSync(leftover, { force: true });
+    } catch {
+      // Still there.
+    }
+    if (existsSafely(leftover)) clear = false;
+  }
+  return clear;
+}
+
+const existsSafely = (path: string): boolean => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /**
  * Keeps only the newest maxBytes of a regular file larger than that. False when it is still over.
  * The temp file is recorded as ours the moment it is created, so a write that fails part way (ENOSPC,
- * EIO) still removes it (review logcap2-1).
+ * EIO) still removes it (review logcap2-1); while an earlier leftover of ours cannot be removed, no
+ * new temp file is made, so leftovers stay at most one per log (review logcap3-1).
  */
 export function trimToNewest(
   path: string,
@@ -57,6 +100,7 @@ export function trimToNewest(
   try {
     const stat = statSync(path);
     if (!stat.isFile() || stat.size <= maxBytes) return true;
+    if (!sweepTrimLeftovers(path)) return false;
     const tail = Buffer.alloc(maxBytes);
     const fd = openSync(path, "r");
     let read = 0;
@@ -86,7 +130,7 @@ export function trimToNewest(
       try {
         rmSync(temporary, { force: true });
       } catch {
-        // Left for the next start; it is not a managed log name.
+        // Left; sweepTrimLeftovers removes it at the next start or trim, and no new one is made first.
       }
     }
     return fileSize(path) <= maxBytes;
@@ -124,6 +168,8 @@ export class RotatingLogFile extends Writable {
       // Writes fail quietly below if the folder cannot exist.
     }
     this.#pruneOverflowBackups();
+    sweepTrimLeftovers(path);
+    for (let index = 1; index <= this.#maxFiles; index += 1) sweepTrimLeftovers(this.#suffixed(index));
     enforceCap(path, maxBytes);
     for (let index = 1; index <= this.#maxFiles; index += 1) enforceCap(this.#suffixed(index), maxBytes);
     this.#size = fileSize(path);
