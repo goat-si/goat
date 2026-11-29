@@ -26,7 +26,7 @@ import { dottedPattern, maskSecrets, type Cookies } from "./pageSecrets.ts";
 
 export const OBSERVATION_VERSION = 1 as const;
 
-export type OmitReason = "sensitive" | "cross_origin" | "closed_shadow" | "unresolved" | "cap";
+export type OmitReason = "sensitive" | "cross_origin" | "closed_shadow" | "unresolved" | "cap" | "strict";
 
 export interface Rect {
   readonly x: number;
@@ -155,7 +155,8 @@ export function buildObservationMasking(input: {
   };
 }
 
-export type Slot = { readonly get: () => string; readonly set: (value: string) => void; readonly max: number };
+/** One string the agent will read. readOnly: already delivered (the session's tail), checked but never changed. */
+export type Slot = { readonly get: () => string; readonly set: (value: string) => void; readonly max: number; readonly readOnly?: boolean };
 
 const STATES: ReadonlySet<string> = new Set(ELEMENT_STATES);
 // v1 strips data: payloads to their media type (S/ServerBrowserPage.ts:325-364 @916b5ccc1b2).
@@ -167,6 +168,7 @@ export function finalizeObservation(
   draft: ObservationDraft,
   masking: ObservationMasking,
   limits: ObservationLimits = DEFAULT_OBSERVATION_LIMITS,
+  options: { readonly strict?: boolean } = {},
 ): Observation {
   const byReason: Partial<Record<OmitReason, number>> = {};
   const count = (reason: OmitReason) => (byReason[reason] = (byReason[reason] ?? 0) + 1);
@@ -203,6 +205,15 @@ export function finalizeObservation(
       count("sensitive");
       base.omitted = "sensitive";
       if (element.field) base.field = { kind: element.field.kind, filled: element.field.filled, ...(element.field.required !== undefined ? { required: element.field.required } : {}) };
+      elements.push(base);
+      continue;
+    }
+    // Strict mode (owner decision 2026-11-30, after a history reset until the tab navigates): fields and editable
+    // elements carry no text and no state text; only kind and filled.
+    if (options.strict && (element.field !== undefined || element.role === "textbox" || element.role === "searchbox" || element.role === "combobox")) {
+      count("strict");
+      base.omitted = "strict";
+      if (element.field) base.field = { kind: element.field.kind, filled: element.field.filled };
       elements.push(base);
       continue;
     }
@@ -349,7 +360,7 @@ export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string)
         offset = to + separator.length;
         // Overlap with [start, endJoined); an empty window (pure insertion) touches the slot holding start.
         const overlaps = endJoined > start ? from < endJoined && to > start : from <= start && start <= to;
-        if (overlaps && value !== replacement) {
+        if (overlaps && value !== replacement && !(slots[index] as Slot).readOnly) {
           (slots[index] as Slot).set(replacement);
           changed = true;
         }
@@ -357,7 +368,7 @@ export function maskAcrossSlots(slots: ReadonlyArray<Slot>, mask: (text: string)
     }
     if (!changed) return;
   }
-  for (const slot of slots) slot.set(replacement);
+  for (const slot of slots) if (!slot.readOnly) slot.set(replacement);
 }
 
 // logs(): what the page printed, failed or could not load, for the agent (v1 logs, C/previewAutomation.ts:504-574 and
@@ -457,4 +468,36 @@ export function finalizeLogs(
     dropped: input.dropped,
     omitted,
   };
+}
+
+type Writable = Record<string, unknown>;
+const slotOf = (holder: Writable, key: string, max: number): Slot => ({
+  get: () => holder[key] as string,
+  set: (value) => (holder[key] = value),
+  max,
+});
+
+/** The finished observation's strings in output order, for the delivery session (DeliverySession.ts) to check. */
+export function observationSlots(observation: Observation): Slot[] {
+  const root = observation as unknown as Writable;
+  const slots: Slot[] = [slotOf(root, "title", Infinity), slotOf(root, "url", Infinity)];
+  if (observation.dialog) slots.push(slotOf(observation.dialog as unknown as Writable, "message", Infinity));
+  for (const frame of observation.frames) if (frame.url !== undefined) slots.push(slotOf(frame as unknown as Writable, "url", Infinity));
+  for (const element of observation.elements) {
+    for (const key of ["name", "text", "href"] as const)
+      if (element[key] !== undefined) slots.push(slotOf(element as unknown as Writable, key, Infinity));
+    const selected = element.field?.selected;
+    if (selected) selected.forEach((_, index) => slots.push(slotOf(selected as unknown as Writable, String(index), Infinity)));
+  }
+  return slots;
+}
+
+/** The finished logs' strings in output order. */
+export function logsSlots(logs: Logs): Slot[] {
+  const slots: Slot[] = [];
+  for (const entry of logs.entries) {
+    slots.push(slotOf(entry as unknown as Writable, "text", Infinity));
+    if (entry.network) slots.push(slotOf(entry.network as unknown as Writable, "url", Infinity));
+  }
+  return slots;
 }

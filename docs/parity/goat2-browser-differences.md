@@ -128,3 +128,18 @@ Caps follow v1's screen observe (4096 elements, name 1024, text 4096, URL 8192) 
 v1 performance hazards not carried over: the full aria walk plus full `body.innerText` on every call, the secret scan
 run twice per snapshot, and masking unbounded page text (GOAT 2 trims each text slot to its cap plus 4096 characters
 before masking and stops reading past the total budget).
+
+### Delivery session and accepted residuals (owner decision 2026-11-30, option A)
+
+Every `observe()` / `logs()` result passes P3-B's delivery session (DeliverySession.ts) before it leaves the port. The
+session is keyed by thread, shared by the thread's tabs and kept in desktop memory only. It masks with the union of the
+thread's tab secrets, checks each delivery joined to the last 4096 characters already sent, and refuses a delivery
+whose whole tokens of 3 or more characters would, together with earlier ones, cover a protected value (or one of its
+encoded or numeric forms). Hitting a cap answers `redaction_history_lost` for that thread. Accepted risk, recorded
+by the owner:
+
+- **Desktop restart.** The session starts empty (no secrets at rest); the first read carries `historyReset`. A
+  fragment sent before the restart plus one sent after could rebuild an old value. Tabs restored at start are
+  observed strict until they navigate or reload: fields and editable elements carry only their kind and filled state.
+- **Fragments under 3 characters** and **values a page re-encodes itself** are not recognised.
+- **Geometry numbers** are page-controlled.

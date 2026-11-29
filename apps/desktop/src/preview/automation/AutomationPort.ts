@@ -39,6 +39,7 @@
 // reports them as state events (reset taken_over / returned) and refuses agent calls with user_in_control while the
 // person has control. An agent asks for a person with requestHandoff (a needs-you dock ask, structure/70).
 import type { DesktopPreviewNavStatus } from "../previewContracts.ts";
+import type { Delivery } from "./DeliverySession.ts";
 import type { Logs, Observation, ObservationLimits } from "./Observation.ts";
 
 export const AUTOMATION_PORT_VERSION = 1 as const;
@@ -86,6 +87,7 @@ export type AutomationRefusalReason =
   | "origin_mismatch"
   | "field_mismatch"
   | "redaction_refused"
+  | "redaction_history_lost"
   | "request_id_required"
   | "request_id_reused"
   | "not_in_control"
@@ -190,9 +192,16 @@ export interface AutomationPort {
    * closed-shadow content omitted with reasons, all text masked as one stream. A read: no requestId. Limits may
    * only lower the defaults.
    */
-  observe(ref: AgentTabRef, options?: { readonly limits?: Partial<ObservationLimits> }): Promise<Observation | AutomationRefusal>;
-  /** Console, exception and failed-request entries after since (Observation.ts logs rules). A read. */
-  logs(ref: AgentTabRef, since: number): Promise<Logs | AutomationRefusal>;
+  observe(
+    ref: AgentTabRef,
+    options?: { readonly limits?: Partial<ObservationLimits> },
+  ): Promise<(Observation & { readonly delivery: Delivery }) | AutomationRefusal>;
+  /**
+   * Console, exception and failed-request entries after since (Observation.ts logs rules). A read. Both reads pass
+   * the recipient's delivery session (DeliverySession.ts) before return; redaction_refused / redaction_history_lost
+   * mean nothing was delivered.
+   */
+  logs(ref: AgentTabRef, since: number): Promise<(Logs & { readonly delivery: Delivery }) | AutomationRefusal>;
   /**
    * Redacted pixels: masks, verifies coverage (unverified frames, secure focus, canvas / image / CSS / split text
    * count as unverifiable), captures to memory, verifies again and only then writes the artifact; a refusal
