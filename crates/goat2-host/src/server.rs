@@ -56,6 +56,78 @@ pub struct HostJson {
     /// a group only if its leader still has exactly this identity.
     #[serde(default)]
     pub engine_groups: Vec<GroupRecord>,
+    /// The desktop app install that started this host (`GOAT2_APP_OWNER_ID`); app-owned only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<String>,
+    /// When this server start took the store lock (Unix ms).
+    #[serde(default)]
+    pub started_at_ms: u64,
+    /// The data dir this host serves (absolute).
+    #[serde(default)]
+    pub data_dir: String,
+}
+
+/// `<dataDir>/server-owner.log`: one JSON line per host start, appended once that host holds the
+/// store lock, so the last line names the current lock holder. Lifted from GOAT v1's owner
+/// generation log (`server-owner.lock`, apps/server/src/serverOwnerLockFile.ts: every lock
+/// acquisition records its owner) and owner tags (serverOwnerLock.ts `serverOwnerTag`). The app
+/// reads it to prove that the running host is one it started (see structure/10_processes.md).
+pub const OWNER_LOG: &str = "server-owner.log";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OwnerGeneration {
+    pub generation: u64,
+    /// `app:<ownerId>`, `app` (no owner id) or `service`.
+    pub owner: String,
+    pub instance: String,
+    pub pid: u32,
+    pub started_at_ms: u64,
+}
+
+/// The owner tag recorded in the owner log (v1 `serverOwnerTag`).
+pub fn owner_tag(owner: HostOwner, owner_id: Option<&str>) -> String {
+    match (owner, owner_id) {
+        (HostOwner::App, Some(id)) => format!("app:{id}"),
+        (HostOwner::App, None) => "app".to_owned(),
+        (HostOwner::Service, _) => "service".to_owned(),
+    }
+}
+
+/// Appends this start's line; only called while holding the store lock. Keeps the newest 200
+/// lines once the file passes 64 KiB.
+fn append_owner_generation(data_dir: &Path, entry: &OwnerGeneration) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = data_dir.join(OWNER_LOG);
+    let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+    if std::fs::metadata(&path)
+        .map(|m| m.len() > 64 * 1024)
+        .unwrap_or(false)
+    {
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let lines: Vec<&str> = old.lines().collect();
+        let kept = lines[lines.len().saturating_sub(200)..].join("\n");
+        let tmp = data_dir.join(format!("{OWNER_LOG}.tmp"));
+        std::fs::write(&tmp, format!("{kept}\n"))?;
+        std::fs::rename(&tmp, &path)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    file.write_all(format!("{line}\n").as_bytes())?;
+    file.sync_data()
+}
+
+/// The newest readable line of the owner log.
+pub fn last_owner_generation(data_dir: &Path) -> Option<OwnerGeneration> {
+    let text = std::fs::read_to_string(data_dir.join(OWNER_LOG)).ok()?;
+    text.lines()
+        .rev()
+        .find_map(|line| serde_json::from_str(line).ok())
 }
 
 /// A process group and the identity of its leader when it was recorded.
@@ -650,6 +722,24 @@ pub async fn start_with_engine(
     host.set_mcp_url(mcp_url.clone());
 
     let instance = uuid::Uuid::new_v4().simple().to_string();
+    let started_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let owner_id = match cfg.owner {
+        HostOwner::App => cfg.owner_id.clone(),
+        HostOwner::Service => None,
+    };
+    append_owner_generation(
+        &data_dir,
+        &OwnerGeneration {
+            generation,
+            owner: owner_tag(cfg.owner, owner_id.as_deref()),
+            instance: instance.clone(),
+            pid: std::process::id(),
+            started_at_ms,
+        },
+    )
+    .map_err(|e| format!("{OWNER_LOG}: {e}"))?;
     let base = HostJson {
         pid: std::process::id(),
         pgid: own_pgid(),
@@ -661,6 +751,9 @@ pub async fn start_with_engine(
         version: version(),
         identity: process_identity(own_pgid()),
         engine_groups: Vec::new(),
+        owner_id: owner_id.clone(),
+        started_at_ms,
+        data_dir: data_dir.display().to_string(),
     };
     write_host_json(&host_json, &base).map_err(|e| format!("host.json: {e}"))?;
     let snapshots = Arc::new(HostJsonSnapshots::new(host_json.clone(), base));
@@ -693,8 +786,12 @@ pub async fn start_with_engine(
         "ok": true,
         "generation": generation,
         "pid": std::process::id(),
+        "pgid": own_pgid(),
         "instance": instance,
         "version": version(),
+        "ownerId": owner_id,
+        "startedAtMs": started_at_ms,
+        "dataDir": data_dir.display().to_string(),
     });
     let health_lifecycle = lifecycle.clone();
     let app = Router::new()
@@ -1224,6 +1321,7 @@ mod tests {
             antigravity_bin: None,
             exit_on_stdin_close: false,
             owner: Default::default(),
+            owner_id: None,
         };
         let real = super::built_in_factories(&cfg(EngineChoice::Codex), dir.path());
         // Codex, Claude, the ACP engines and the SDK engines that need no helper (Pi, OmO) always register;
@@ -1284,6 +1382,7 @@ mod tests {
             antigravity_bin: None,
             exit_on_stdin_close: false,
             owner,
+            owner_id: None,
         };
         let first = start(cfg(HostOwner::App)).await.unwrap();
         // The running host's engine group, as host.json would record it.
@@ -1322,6 +1421,51 @@ mod tests {
         assert_eq!(health["instance"], first.instance.as_str());
         let _ = engine.kill();
         first.shutdown().await;
+    }
+
+    // Lane R-L slice 1b: the ownership proof the app checks before replacing a host (v1 owner
+    // log + runtime record): the owner log's last line, host.json and /health name the same start
+    // and the app install that started it; a second start appends its own line.
+    #[tokio::test]
+    async fn owner_log_host_json_and_health_name_the_app_that_started_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = fake_cfg(dir.path(), 0);
+        cfg.owner_id = Some("install-1".into());
+        let first = start(cfg).await.unwrap();
+        let entry = last_owner_generation(dir.path()).unwrap();
+        assert_eq!(entry.owner, "app:install-1");
+        assert_eq!(entry.instance, first.instance);
+        assert_eq!(entry.pid, std::process::id());
+        let record = read_host_json(&dir.path().join("host.json")).unwrap();
+        assert_eq!(record.owner_id.as_deref(), Some("install-1"));
+        assert_eq!(record.generation, entry.generation);
+        assert_eq!(record.started_at_ms, entry.started_at_ms);
+        assert_eq!(record.data_dir, dir.path().display().to_string());
+        let health: serde_json::Value =
+            reqwest::get(format!("http://127.0.0.1:{}/health", first.ready.port))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+        assert_eq!(health["ownerId"], "install-1");
+        assert_eq!(health["instance"], first.instance.as_str());
+        assert_eq!(health["dataDir"], dir.path().display().to_string());
+        assert_eq!(health["startedAtMs"], entry.started_at_ms);
+        assert_eq!(health["pgid"], record.pgid);
+        first.shutdown().await;
+        let second = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let entry = last_owner_generation(dir.path()).unwrap();
+        assert_eq!(entry.owner, "app", "a host started without an owner id");
+        assert_eq!(entry.instance, second.instance);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(OWNER_LOG))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        second.shutdown().await;
     }
 
     #[tokio::test]
@@ -1773,6 +1917,7 @@ mod test_support {
             antigravity_bin: None,
             exit_on_stdin_close: false,
             owner: HostOwner::App,
+            owner_id: None,
         }
     }
 

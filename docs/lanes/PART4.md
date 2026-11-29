@@ -60,6 +60,11 @@ lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ow
   CLI `service` / `pair` / `connect` commands, `appServer.ts` (what not to repeat).
 - Done: a headless Linux box installs with one line and runs as a service; Dev S1 on juns-macbook-pro (quit during a
   run, reopen, one `goat2-host`, run shown `interrupted`).
+- Slice 1 (owner 2026-11-29): attach to a host of another version and show "host update needed"; "Restart GOAT Host…"
+  replaces it only when proven started by this app install (v1 owner log + runtime record, matched by `/health`) and
+  idle, else offers "after the current runs finish" or says why not (structure/10_processes.md decision table).
+- Slice 2 (planned): on app start, replace a host of another version automatically when it is proven ours and idle
+  (v1 behaviour, PRD /lifecycle "앱 소유면 바꿔 띄우기"), with the same proof; busy: attach and replace once idle.
 - Gate: starts now.
 
 ### R-C contracts (Part 4) = lane C continues
