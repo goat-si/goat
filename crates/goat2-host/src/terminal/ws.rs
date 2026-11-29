@@ -50,8 +50,13 @@ pub(crate) struct Conn {
     input: Option<mpsc::Sender<Input>>,
     /// Terminals whose input was stopped after the queue overflowed: nothing more is typed into them
     /// (a key lost in the middle of a command line could change what it does) until a new view
-    /// subscribes. The overflow sent one error frame; what follows in the episode is dropped quietly.
+    /// subscribes and the queue has drained. The overflow sent one error frame; what follows in the
+    /// episode is dropped quietly.
     stopped: HashSet<String>,
+    /// Stopped terminals a new view asked for while the core was still behind: their input is
+    /// taken again once the queue has drained. The web client resubscribes as soon as it sees the
+    /// notice, so ending the episode at once would print it again on every key of a long stall.
+    resume: HashSet<String>,
     /// The connection's bounded queue of terminal output frames ([TERMINAL_FRAMES]).
     frames: mpsc::Sender<Value>,
 }
@@ -61,13 +66,30 @@ impl Conn {
         Self {
             input: None,
             stopped: HashSet::new(),
+            resume: HashSet::new(),
             frames,
         }
     }
 
-    /// A new view of the terminal: input to it is taken again.
+    /// Nothing waits for the core: every queued frame has been taken.
+    fn drained(&self) -> bool {
+        self.input
+            .as_ref()
+            .is_none_or(|sender| sender.capacity() == sender.max_capacity())
+    }
+
+    /// A new view of the terminal: input to it is taken again, at once if the queue has drained,
+    /// otherwise once it has.
     fn resume_input(&mut self, terminal_id: &str) {
-        self.stopped.remove(terminal_id);
+        if !self.stopped.contains(terminal_id) {
+            return;
+        }
+        if self.drained() {
+            self.stopped.remove(terminal_id);
+            self.resume.remove(terminal_id);
+        } else {
+            self.resume.insert(terminal_id.to_owned());
+        }
     }
 }
 
@@ -377,7 +399,11 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
         Input::Write(id, _) | Input::Resize(id, ..) => id.clone(),
     };
     if conn.stopped.contains(&id) {
-        return;
+        if !(conn.resume.contains(&id) && conn.drained()) {
+            return;
+        }
+        conn.stopped.remove(&id);
+        conn.resume.remove(&id);
     }
     let sender = conn.input.get_or_insert_with(|| {
         let (sender, mut rx) = mpsc::channel::<Input>(INPUT_QUEUE);
@@ -746,12 +772,63 @@ mod tests {
         );
         assert!(rx.try_recv().is_err());
 
-        // A new view ends the episode; the next overflow is reported again.
+        // A new view ends the episode once the core has taken everything queued; the next
+        // overflow is reported again.
         conn.resume_input("t1");
-        held.recv().await.unwrap();
+        while held.try_recv().is_ok() {}
         queue(&mut conn, &service, &tx, write("t1"));
-        assert!(rx.try_recv().is_err(), "a free slot takes the input");
-        queue(&mut conn, &service, &tx, write("t1"));
+        assert!(rx.try_recv().is_err(), "a drained queue takes the input");
+        assert!(held.try_recv().is_ok(), "the input reached the core");
+        for _ in 0..=INPUT_QUEUE {
+            queue(&mut conn, &service, &tx, write("t1"));
+        }
+        assert_eq!(
+            rx.try_recv().unwrap()["message"],
+            format!("t1{INPUT_OVERFLOW}")
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    /// Review P3-T: the web client resubscribes as soon as it sees the notice. While the core
+    /// stays behind, that view must not end the episode, or every keystroke prints it again.
+    #[tokio::test]
+    async fn a_sustained_stall_sends_one_notice_however_often_the_view_resubscribes() {
+        let service = unconnected();
+        let (frames, _) = mpsc::channel(1);
+        let mut conn = Conn::new(frames);
+        let (sender, mut held) = mpsc::channel(INPUT_QUEUE);
+        conn.input = Some(sender);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let write = |id: &str| Input::Write(id.into(), b"a".to_vec());
+        for _ in 0..=INPUT_QUEUE {
+            queue(&mut conn, &service, &tx, write("t1"));
+        }
+        assert_eq!(
+            rx.try_recv().unwrap()["message"],
+            format!("t1{INPUT_OVERFLOW}")
+        );
+        // The core takes one frame now and then but stays behind; the view resubscribes.
+        for _ in 0..20 {
+            conn.resume_input("t1");
+            held.recv().await.unwrap();
+            queue(&mut conn, &service, &tx, write("t1"));
+            queue(&mut conn, &service, &tx, write("t1"));
+        }
+        assert!(rx.try_recv().is_err(), "one notice for the whole stall");
+        // The core catches up: the resubscribed view types again without a new view.
+        while held.try_recv().is_ok() {}
+        queue(
+            &mut conn,
+            &service,
+            &tx,
+            Input::Write("t1".into(), b"b".to_vec()),
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(matches!(held.try_recv(), Ok(Input::Write(_, bytes)) if bytes == b"b"));
+        // A later stall is a new episode with its own notice.
+        for _ in 0..=INPUT_QUEUE {
+            queue(&mut conn, &service, &tx, write("t1"));
+        }
         assert_eq!(
             rx.try_recv().unwrap()["message"],
             format!("t1{INPUT_OVERFLOW}")
