@@ -398,6 +398,15 @@ fn item_is_finished(item: &TurnItem) -> bool {
         | TurnItemBody::ProposedPlan { streaming, .. } => *streaming,
         _ => false,
     };
+    // An approval or question card is final content while it waits for a person: its open or
+    // answered state lives in request.opened / request.resolved, not in the item's status.
+    let request_card = matches!(
+        item.body,
+        TurnItemBody::ApprovalRequest { .. } | TurnItemBody::UserInputRequest { .. }
+    );
+    if request_card && item.status == TurnItemStatus::Waiting {
+        return true;
+    }
     !streaming
         && !matches!(
             item.status,
