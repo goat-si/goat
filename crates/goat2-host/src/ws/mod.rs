@@ -885,6 +885,11 @@ fn replay(
     after: Option<ThreadCursor>,
     forced: Option<ResetReason>,
 ) -> Result<Replay, StoreError> {
+    // Read first: every seq read after it (last, the replayed lines) is at or past this
+    // checkpoint, so the native history below always folds from a checkpoint inside the replay's
+    // range (a run finishing between two later reads would otherwise put the latest checkpoint
+    // past the replay's end; review P2).
+    let checkpoint = store.latest_checkpoint_seq(id)?;
     let epoch = store
         .thread_epoch(id)
         .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
@@ -923,10 +928,7 @@ fn replay(
             // The client keeps its own copy of everything up to its cursor; the history is
             // folded from the latest checkpoint to the replay's end.
             let upto = lines.last().map_or(last, |line| line.seq.max(last));
-            let from = store
-                .latest_checkpoint_seq(id)?
-                .unwrap_or(1)
-                .saturating_sub(1);
+            let from = checkpoint.unwrap_or(1).saturating_sub(1);
             let native = native_agents_at(id, &epoch, &store.read_after(id, from)?, upto);
             return Ok(Replay {
                 epoch,
@@ -939,10 +941,7 @@ fn replay(
     }
     let from = match start {
         Some(v) => v,
-        None => store
-            .latest_checkpoint_seq(id)?
-            .unwrap_or(1)
-            .saturating_sub(1),
+        None => checkpoint.unwrap_or(1).saturating_sub(1),
     };
     let lines = store.read_after(id, from)?;
     let upto = lines.last().map_or(last, |line| line.seq.max(last));
@@ -2051,6 +2050,155 @@ mod tests {
         write(&mut ws,json!({"type":"subscribe_thread","subId":"s","threadId":"t","after":{"epoch":epoch,"seq":1}})).await;
         assert_eq!(read(&mut ws).await["reason"], "too_far_behind");
     }
+    /// A store whose first read after `trigger` appends `then` right after reading: a run finishing (and its
+    /// checkpoint landing) in the middle of a resume replay.
+    struct Racing {
+        inner: Arc<LaneAStore>,
+        trigger: u64,
+        then: std::sync::Mutex<Option<Vec<LogEvent>>>,
+    }
+
+    impl crate::store::ThreadStore for Racing {
+        fn index_epoch(&self) -> Epoch {
+            self.inner.index_epoch()
+        }
+        fn create(
+            &self,
+            id: &ThreadId,
+            c: ThreadCreated,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.create(id, c)
+        }
+        fn append(
+            &self,
+            id: &ThreadId,
+            e: Vec<LogEvent>,
+        ) -> crate::store::StoreResult<crate::store::Appended> {
+            self.inner.append(id, e)
+        }
+        fn card(&self, id: &ThreadId) -> Option<goat2_contracts::ThreadCard> {
+            self.inner.card(id)
+        }
+        fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+            self.inner.fold(id)
+        }
+        fn cards(&self) -> Vec<goat2_contracts::ThreadCard> {
+            self.inner.cards()
+        }
+        fn cards_after(&self, a: Option<&goat2_contracts::CardCursor>) -> crate::store::CardsAfter {
+            self.inner.cards_after(a)
+        }
+        fn delete(&self, id: &ThreadId) -> crate::store::StoreResult<()> {
+            self.inner.delete(id)
+        }
+        fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+            self.inner.thread_epoch(id)
+        }
+        fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+            self.inner.last_seq(id)
+        }
+        fn read_after(&self, id: &ThreadId, after: u64) -> crate::store::StoreResult<Vec<LogLine>> {
+            let lines = self.inner.read_after(id, after)?;
+            if after == self.trigger
+                && let Some(events) = self.then.lock().unwrap().take()
+            {
+                self.inner.append(id, events)?;
+            }
+            Ok(lines)
+        }
+        fn read_page(
+            &self,
+            id: &ThreadId,
+            before: u64,
+            limit: usize,
+        ) -> crate::store::StoreResult<(Vec<LogLine>, bool)> {
+            self.inner.read_page(id, before, limit)
+        }
+        fn read_blob(
+            &self,
+            id: &ThreadId,
+            b: &goat2_contracts::BlobRef,
+        ) -> crate::store::StoreResult<Vec<u8>> {
+            self.inner.read_blob(id, b)
+        }
+        fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
+            self.inner.latest_checkpoint_seq(id)
+        }
+        fn latest_run_started(
+            &self,
+            id: &ThreadId,
+        ) -> crate::store::StoreResult<Option<goat2_contracts::RunId>> {
+            self.inner.latest_run_started(id)
+        }
+        fn flush(&self) -> crate::store::StoreResult<()> {
+            self.inner.flush()
+        }
+    }
+
+    /// Review P2: a run that finishes during a resume replay writes a checkpoint past the
+    /// replay's end; the history still folds from a checkpoint inside the replay's range.
+    #[test]
+    fn a_run_finishing_during_a_resume_keeps_the_native_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let id = ThreadId::from("t");
+        store.create(&id, created()).unwrap();
+        let ev = |v: serde_json::Value| serde_json::from_value::<LogEvent>(v).unwrap();
+        let agent = |run: &str, sub: &str| {
+            ev(json!({"type": "item.completed", "runId": run, "item": {
+                "id": format!("item-{sub}"), "threadId": "t", "runId": run, "providerThreadId": null,
+                "providerTurnId": "turn-1", "nativeItemRef": null, "parentItemId": null,
+                "ordinal": 1, "status": "completed", "title": null,
+                "startedAt": null, "completedAt": "2026-11-30T00:00:00Z",
+                "updatedAt": "2026-11-30T00:00:00Z",
+                "type": "subagent", "subagentId": sub, "origin": "provider_native",
+                "driver": "codex", "providerInstanceId": "codex", "childThreadId": null,
+                "prompt": "p", "result": null,
+            }, "engineLocator": {"turnId": "turn-1", "itemId": format!("item-{sub}")}}))
+        };
+        let run = |n: &str, input: &str| {
+            vec![
+                ev(
+                    json!({"type": "input.accepted", "inputId": input, "from": {"kind": "user"}, "mode": "followup",
+                    "text": "x", "attachments": [], "clientRequestId": format!("cr-{input}"), "startsRun": false}),
+                ),
+                ev(
+                    json!({"type": "run.started", "runId": n, "inputIds": [input], "generation": 1,
+                    "engineRef": {"driver": "codex", "id": "codex-thread-1"}}),
+                ),
+            ]
+        };
+        let mut events = run("r1", "i1");
+        events.push(agent("r1", "earlier"));
+        events.push(ev(
+            json!({"type": "run.finished", "runId": "r1", "outcome": "completed"}),
+        ));
+        events.extend(run("r2", "i2"));
+        events.push(agent("r2", "running"));
+        store.append(&id, events).unwrap();
+        let cursor = ThreadCursor {
+            epoch: store.thread_epoch(&id).unwrap(),
+            seq: store.last_seq(&id).unwrap(),
+        };
+        let racing = Racing {
+            inner: store.clone(),
+            trigger: cursor.seq,
+            then: std::sync::Mutex::new(Some(vec![ev(
+                json!({"type": "run.finished", "runId": "r2", "outcome": "completed"}),
+            )])),
+        };
+        let replay = super::replay(&racing, &id, Some(cursor), None).unwrap();
+        let mut subs: Vec<String> = replay
+            .native
+            .agents
+            .iter()
+            .map(|a| a.subagent_id.clone())
+            .collect();
+        subs.sort();
+        assert_eq!(subs, ["earlier", "running"]);
+        assert_eq!(replay.native.from, Some(1));
+    }
+
     /// The native agent history rides on thread_caught_up from the fold the snapshot stands for:
     /// an agent finished before the latest checkpoint (whose line the replay does not resend)
     /// is still listed, on a fresh subscribe and on a resume from a cursor (lane C C5-8).
