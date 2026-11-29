@@ -304,14 +304,25 @@ impl ReadAdmission {
                     self.waiting.fetch_sub(1, Ordering::SeqCst);
                     return Err(());
                 }
+                // Counted out on drop too, so an answer cancelled while it waits frees its place
+                // (v1 removes an aborted waiter, secretResolver.ts:22-27).
+                let waiting = Waiting(&self.waiting);
                 let permit = self.active.acquire().await;
-                self.waiting.fetch_sub(1, Ordering::SeqCst);
+                drop(waiting);
                 permit.map_err(|_| ())?
             }
         };
         let value = reader.read(reference).await;
         drop(permit);
         value
+    }
+}
+
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -915,10 +926,27 @@ impl SecretRequests {
                 return Err(UseError::Fill(error));
             }
         };
-        reservation.armed = false;
         let _guard = self.lock();
+        let settled = self.settle_fill(&name, kind, &stored, delivery);
+        // The fill used the value; a failed update must not leave it on disk in flight, so the
+        // ref is removed then (still under the lock, so the guard below has nothing to do).
+        if settled.is_err() {
+            self.remove_logged(&name);
+        }
+        reservation.armed = false;
+        settled.map_err(UseError::Secret)
+    }
+
+    /// The store update after a fill (v1 :492-526). Call under the lock.
+    fn settle_fill(
+        &self,
+        name: &str,
+        kind: Reserved,
+        stored: &StoredSecret,
+        delivery: LoginDelivery,
+    ) -> Result<LoginDelivery, SecretRequestError> {
         if delivery == LoginDelivery::None {
-            self.write_ref(&name, &stored)?;
+            self.write_ref(name, stored)?;
             return Ok(delivery);
         }
         if kind == Reserved::Login && stored.code_setup.is_some() {
@@ -926,7 +954,7 @@ impl SecretRequests {
             spent.value = String::new();
             spent.login_consumed = Some(true);
             spent.code_expires_at = Some((self.now)() + CODE_AFTER_LOGIN_MS);
-            self.write_ref(&name, &spent)?;
+            self.write_ref(name, &spent)?;
             return Ok(delivery);
         }
         if kind == Reserved::Code
@@ -935,7 +963,7 @@ impl SecretRequests {
         {
             let mut counted = stored.clone();
             counted.code_fills = Some(stored.code_fills.unwrap_or(0) + 1);
-            self.write_ref(&name, &counted)?;
+            self.write_ref(name, &counted)?;
             return Ok(delivery);
         }
         if kind == Reserved::Code && stored.login_consumed != Some(true) {
@@ -943,11 +971,11 @@ impl SecretRequests {
             login.code_setup = None;
             login.code_fills = None;
             login.code_expires_at = None;
-            self.write_ref(&name, &login)?;
+            self.write_ref(name, &login)?;
             return Ok(delivery);
         }
-        if !self.remove_logged(&name) {
-            return Err(SecretRequestError::new(Reason::ConsumeFailed).into());
+        if !self.remove_logged(name) {
+            return Err(SecretRequestError::new(Reason::ConsumeFailed));
         }
         Ok(delivery)
     }
@@ -994,7 +1022,8 @@ impl SecretRequests {
                 Err(SecretRequestError::new(Reason::ConsumeFailed))
             }
         };
-        if file.exists() {
+        // Only a regular file the first call wrote counts (never a link or a directory there).
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
             return remove_stored(file);
         }
         // The stored value goes only after the file is complete, so a failed write can retry.
@@ -1101,8 +1130,14 @@ fn write_value_file(dir: &Path, file: &Path, value: &[u8]) -> std::io::Result<()
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    write_exclusive(&partial, value, false)?;
-    std::fs::rename(&partial, file)
+    // A write, mode or rename failure removes the partial copy at once: nothing of the value
+    // stays outside the store (v1 left it to the retry or the sweep).
+    let written =
+        write_exclusive(&partial, value, false).and_then(|()| std::fs::rename(&partial, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
 }
 
 /// v1 `sweepExpiredFiles` (:625-641): files (and partials) older than the TTL by mtime.
@@ -1132,4 +1167,52 @@ fn sweep_files(dir: &Path, now: i64) -> usize {
         }
     }
     removed
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    struct Forever;
+
+    #[async_trait]
+    impl ReferenceReader for Forever {
+        async fn read(&self, _reference: &SecretReference) -> Result<SecretValue, ()> {
+            std::future::pending().await
+        }
+    }
+
+    fn reference() -> SecretReference {
+        serde_json::from_value(serde_json::json!({"provider": "vault", "reference": "op://v/i/f"}))
+            .unwrap()
+    }
+
+    // Review r1: an answer cancelled while it waits for a read slot frees its waiting place.
+    #[tokio::test]
+    async fn cancelled_waiters_free_their_places() {
+        let admission = Arc::new(ReadAdmission::new());
+        let reference = reference();
+        let mut busy = Vec::new();
+        for _ in 0..MAX_ACTIVE_READS {
+            let (admission, reference) = (admission.clone(), reference.clone());
+            busy.push(tokio::spawn(async move {
+                let _ = admission.read(&Forever, &reference).await;
+            }));
+        }
+        while admission.active.available_permits() > 0 {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..(MAX_WAITING_READS + 10) {
+            let waited = tokio::time::timeout(
+                std::time::Duration::from_millis(1),
+                admission.read(&Forever, &reference),
+            )
+            .await;
+            assert!(waited.is_err(), "queued until cancelled, never refused");
+        }
+        assert_eq!(admission.waiting.load(Ordering::SeqCst), 0);
+        for task in busy {
+            task.abort();
+        }
+    }
 }

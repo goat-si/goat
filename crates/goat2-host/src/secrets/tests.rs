@@ -36,6 +36,9 @@ fn request_id() -> RequestId {
 struct MemoryStore {
     values: Mutex<BTreeMap<String, Vec<u8>>>,
     remove_fails: bool,
+    /// The n-th and later `set` calls fail (0-based).
+    fail_sets_from: Option<usize>,
+    sets: AtomicUsize,
     directory: Option<PathBuf>,
 }
 
@@ -62,6 +65,10 @@ impl SecretStore for MemoryStore {
         Ok(self.values.lock().unwrap().get(name).cloned())
     }
     fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
+        let n = self.sets.fetch_add(1, Ordering::SeqCst);
+        if self.fail_sets_from.is_some_and(|from| n >= from) {
+            return Err(StoreError::Persist(std::io::Error::other("disk full")));
+        }
         self.values
             .lock()
             .unwrap()
@@ -161,6 +168,7 @@ struct Options {
     delivery: Option<SecretDelivery>,
     stopped: bool,
     remove_fails: bool,
+    fail_sets_from: Option<usize>,
     closed_first: bool,
     failed_records: usize,
     directory: Option<PathBuf>,
@@ -187,6 +195,8 @@ impl Harness {
         let store = Arc::new(MemoryStore {
             values: Mutex::new(std::mem::take(&mut *store.values.lock().unwrap())),
             remove_fails: options.remove_fails,
+            fail_sets_from: options.fail_sets_from,
+            sets: AtomicUsize::new(0),
             directory: options.directory.clone(),
         });
         let ledger = Arc::new(FakeLedger {
@@ -1636,5 +1646,116 @@ impl SecretRequestLedger for FakeLedgerHandle {
         record: &SecretRequest,
     ) -> Result<(), LedgerError> {
         self.0.record(thread_id, record).await
+    }
+}
+
+// Review r1 regressions (1d5b0c6).
+
+#[tokio::test]
+async fn a_failed_file_rename_leaves_no_partial_copy_and_the_request_can_retry() {
+    let directory = temp_dir();
+    let h = Harness::new(Options {
+        delivery: Some(SecretDelivery::File),
+        directory: Some(directory.path().to_owned()),
+        ..Options::default()
+    });
+    h.answer(save("cf_token")).await.unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let name = secret_ref
+        .as_str()
+        .strip_prefix("secret-ref:")
+        .unwrap()
+        .to_owned();
+    // A non-empty directory where the file goes: the partial is fully written, then the rename
+    // fails.
+    let target = directory.path().join("files").join(&name);
+    std::fs::create_dir_all(target.join("block")).unwrap();
+    assert_eq!(
+        reason(h.service.save_to_file(&thread(), &request_id()).await),
+        Reason::StoreFailed
+    );
+    let partial = directory
+        .path()
+        .join("files")
+        .join(format!("{name}.partial"));
+    assert!(!partial.exists(), "the partial copy was removed");
+    assert!(h.store.values().iter().any(|v| v.contains("cf_token")));
+    std::fs::remove_dir_all(&target).unwrap();
+    let file = h
+        .service
+        .save_to_file(&thread(), &request_id())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "cf_token");
+}
+
+#[tokio::test]
+async fn a_failed_update_after_a_fill_removes_the_used_login() {
+    // Set 0 marks the login in flight; set 1 is the update after the fill.
+    let h = Harness::new(Options {
+        fail_sets_from: Some(1),
+        ..login_options()
+    });
+    h.answer(login("test-user", "test-password", Some(KEY)))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let failed = h
+        .service
+        .use_login(target(&secret_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await;
+    assert_eq!(use_reason(failed), Reason::StoreFailed);
+    assert!(!h.store.values().iter().any(|v| v.contains("test-password")));
+    assert!(h.saved_ref().is_none());
+}
+
+#[tokio::test]
+async fn a_failed_restore_after_no_delivery_removes_the_login() {
+    let h = Harness::new(Options {
+        fail_sets_from: Some(1),
+        ..login_options()
+    });
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let failed = h
+        .service
+        .use_login(target(&secret_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::None)
+        })
+        .await;
+    assert_eq!(use_reason(failed), Reason::StoreFailed);
+    // Never left stuck in flight: gone, so a new request is asked for.
+    assert!(h.saved_ref().is_none());
+}
+
+#[test]
+fn concurrent_repairs_of_an_empty_salt_agree_on_the_value_on_disk() {
+    for _ in 0..20 {
+        let directory = temp_dir();
+        let store = Arc::new(FileSecretStore::open(directory.path().join("secrets")).unwrap());
+        store.set("salt", b"").unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(8));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (store, barrier) = (store.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    store.get_or_create_random("salt", 32).unwrap()
+                })
+            })
+            .collect();
+        let values: Vec<Vec<u8>> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let on_disk = store.get("salt").unwrap().unwrap();
+        assert_eq!(on_disk.len(), 32);
+        assert!(
+            values.iter().all(|v| *v == on_disk),
+            "every caller holds the salt on disk"
+        );
     }
 }

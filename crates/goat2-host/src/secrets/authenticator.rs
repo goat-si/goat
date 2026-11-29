@@ -121,7 +121,11 @@ pub fn parse_setup_key(value: &str) -> Option<AuthenticatorSetup> {
     let mut algorithm = Algorithm::Sha1;
     let mut digits = Digits::Six;
     let mut period = 30u64;
-    if input.len() >= 8 && input[..8].eq_ignore_ascii_case("otpauth:") {
+    // `get` never splits a character: a key like "1234567é" is simply not a URI.
+    if input
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("otpauth:"))
+    {
         let uri = url::Url::parse(input).ok()?;
         if uri.scheme() != "otpauth"
             || uri.host_str() != Some("totp")
@@ -309,5 +313,12 @@ mod tests {
     fn debug_never_prints_the_seed() {
         let setup = parse_setup_key("JBSWY3DP").unwrap();
         assert!(!format!("{setup:?}").contains("JBSWY3DP"));
+    }
+    // Review r1: a key whose eighth byte falls inside a character is not a URI, and never panics.
+    #[test]
+    fn a_unicode_key_never_splits_a_character() {
+        assert!(parse_setup_key("1234567é").is_none());
+        assert!(parse_setup_key("otpauth\u{e9}://totp/x?secret=JBSWY3DP").is_none());
+        assert!(parse_setup_key("ébswy3dp").is_none());
     }
 }

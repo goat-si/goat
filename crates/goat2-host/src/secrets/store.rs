@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 
 use rand::RngCore;
 
+/// v1 `emptySecretRepair` (:224): one repair of an empty value at a time.
+static EMPTY_SECRET_REPAIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// A store failure. The text never names the secret: callers log [StoreError::kind] alone, since
 /// a request value's store name is derived from its ref.
 #[derive(Debug, thiserror::Error)]
@@ -63,8 +66,16 @@ pub trait SecretStore: Send + Sync {
     fn names(&self) -> Result<Vec<String>, StoreError>;
 
     /// v1 `getOrCreateRandom` (:332-382): an empty stored value is replaced; a create that loses
-    /// to a concurrent create reads the winner's bytes.
+    /// to a concurrent create reads the winner's bytes. Repair of an empty value is serialized and
+    /// rechecked (v1 `emptySecretRepair`, :224, :334-343), so one caller never removes another's
+    /// fresh replacement.
     fn get_or_create_random(&self, name: &str, bytes: usize) -> Result<Vec<u8>, StoreError> {
+        if let Some(existing) = self.get(name)?.filter(|v| !v.is_empty()) {
+            return Ok(existing);
+        }
+        let _repair = EMPTY_SECRET_REPAIR
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         match self.get(name)? {
             Some(existing) if !existing.is_empty() => return Ok(existing),
             Some(_) => self.remove(name)?,
