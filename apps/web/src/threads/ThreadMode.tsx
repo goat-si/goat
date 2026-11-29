@@ -220,6 +220,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}
           onUnpin={(threadId) => command({ type: "unpin_thread", threadId }, "Could not unpin")}
           onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "Could not rename")}
+          onSettle={(threadId) => command({ type: "settle_thread", threadId }, "Could not settle")}
+          onUnsettle={(threadId) => command({ type: "unsettle_thread", threadId }, "Could not un-settle")}
+          onSnooze={(threadId, snoozedUntil) => command({ type: "snooze_thread", threadId, snoozedUntil }, "Could not snooze")}
+          onUnsnooze={(threadId) => command({ type: "unsnooze_thread", threadId }, "Could not wake")}
+          onSetAutoSettle={(threadId, enabled) => command({ type: "set_auto_settle", threadId, enabled }, "Could not update auto-settle")}
+          onArchive={(threadId) => command({ type: "archive_thread", threadId, archived: true }, "Could not archive")}
+          onError={setSidebarError}
           onMarkRead={markRead} />
       </V1Boundary>}
     />

@@ -89,8 +89,11 @@ it("serves projects and applies thread actions", async () => {
   expect(card().snoozedUntil).toBeUndefined();
   await command("settle_thread");
   expect(card().settledAt).toBe("2026-01-01T00:00:00Z");
+  expect(card().settledOverride).toBe("settled");
   await command("unsettle_thread");
   expect(card().settledAt).toBeUndefined();
+  expect(card().settledOverride).toBe("active");
+  expect(card().unsettledAt).toBe("2026-01-01T00:00:00Z");
   await command("set_auto_settle", { enabled: false });
   expect(card().autoSettleDisabledAt).toBe("2026-01-01T00:00:00Z");
   expect(host.world.threads["t-main"]!.lines.some((line) => line.type === "thread.changed" && line.autoSettleDisabledAt)).toBe(true);

@@ -9,8 +9,10 @@
 // Recorded GOAT 2 deltas (structure/72): three blocks only, in the order Pinned, Priority, Threads (v1 lists Priority,
 // Pinned, Active and the Working / Snoozed / Settled shelves); the Pinned label uses v1's "Threads" header markup
 // (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; no snooze, settle,
-// drag or multi-select yet; the row's context menu holds only Pin / Unpin (v1 buildThreadActionMenuItems "Pin" /
-// "Unpin"); launch summary dots in GOAT 2 colours (sidebar.css). Rename (double click) sends rename_thread.
+// drag or multi-select yet; the row's context menu is v1's buildThreadActionMenuItems (threadMenu.ts: pin, settle,
+// snooze, rename, auto-settle, copy, archive live; delete, regenerate title, mark unread, project settings and custom
+// snooze shown disabled until their host commands land); launch summary dots in GOAT 2 colours (sidebar.css). Rename
+// (double click or the menu) sends rename_thread.
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
@@ -63,6 +65,8 @@ import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
+import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
+import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
 import "./sidebar.css";
 
 // v1 Sidebar.tsx:289-290.
@@ -81,6 +85,16 @@ export interface ThreadSidebarListProps {
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
+  /** The row menu's thread actions (host settle_thread, unsettle_thread, snooze_thread, unsnooze_thread,
+   * set_auto_settle, archive_thread). */
+  readonly onSettle: (threadId: string) => void;
+  readonly onUnsettle: (threadId: string) => void;
+  readonly onSnooze: (threadId: string, snoozedUntil: string) => void;
+  readonly onUnsnooze: (threadId: string) => void;
+  readonly onSetAutoSettle: (threadId: string, enabled: boolean) => void;
+  readonly onArchive: (threadId: string) => void;
+  /** A menu action that failed on this screen (copy without a clipboard); shown where host refusals show. */
+  readonly onError: (message: string) => void;
   /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   /** GOAT 2's provider list (providers frame), for each row's provider mark; null before it arrives. */
@@ -255,7 +269,33 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   // they stay open), a collapse on the open thread's path held until the route changes, "+N more" for the session.
   const groups = useLaunchGroups(fold, activeKey);
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
-  const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  // v1 Sidebar.tsx:2436-2690 (handleThreadContextMenu): build the menu, show it, run the picked action.
+  const openMenu = (key: string, position: { x: number; y: number }, fromSearch = false) => {
+    const card = cardByKey.get(key);
+    if (!card) return;
+    const { items, snoozePresets } = threadMenuItems(card, new Date(), { fromSearch });
+    const id = card.id as string;
+    const copy = (text: string, what: string) => {
+      const failed = () => props.onError(`Could not copy the ${what}: the clipboard is not available.`);
+      if (!navigator.clipboard) return failed();
+      navigator.clipboard.writeText(text).catch(failed);
+    };
+    void showContextMenuFallback(items, position).then((picked) => {
+      if (picked === null) return;
+      runThreadMenuPick(picked, card, snoozePresets, new Date(), {
+        pin: () => props.onPin(id, topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey))),
+        unpin: () => props.onUnpin(id),
+        settle: () => props.onSettle(id),
+        unsettle: () => props.onUnsettle(id),
+        snooze: (snoozedUntil) => props.onSnooze(id, snoozedUntil),
+        unsnooze: () => props.onUnsnooze(id),
+        setAutoSettle: (enabled) => props.onSetAutoSettle(id, enabled),
+        rename: () => setRenaming({ key, title: card.title }),
+        archive: () => props.onArchive(id),
+        copy,
+      });
+    });
+  };
 
   const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string): ReactNode => {
@@ -329,7 +369,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         onCancelRename={() => setRenaming(null)}
         isRenaming={renaming?.key === key}
         renamingTitle={renaming?.key === key ? renaming.title : ""}
-        onContextMenu={(_ref, position) => setMenu({ key, ...position })}
+        onContextMenu={(_ref, position) => openMenu(key, position)}
         onSettle={noop}
         onActionSweepStart={noop}
         onUnsettle={noop}
@@ -400,7 +440,6 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       setReleaseVersion((v) => v + 1);
     });
   };
-  const menuThread = menu ? shells.find((t) => keyOf(t) === menu.key) : undefined;
   // Unread is a bold title (structure/71 O-4), whatever the row's status slot shows (running, waiting, failed...).
   const unreadRules = shells
     .filter((t) => cardByKey.get(keyOf(t))?.unread === true)
@@ -434,7 +473,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
                   searchQuery={search.query}
                   onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
                   onSelect={() => { clearThreadSidebarSearch(); props.onOpenThread(thread.id as string); }}
-                  onContextMenu={(_ref, position) => setMenu({ key, ...position })}
+                  onContextMenu={(_ref, position) => openMenu(key, position, true)}
                   onFileDropThreads={noop}
                 />
               );
@@ -490,55 +529,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         </ul>
       </SortableContext>
       )}
-      {menu && menuThread ? (
-        <ThreadRowMenu
-          x={menu.x}
-          y={menu.y}
-          pinned={menuThread.pinnedAt != null}
-          onClose={() => setMenu(null)}
-          onPick={() => {
-            setMenu(null);
-            if (menuThread.pinnedAt != null) props.onUnpin(menuThread.id as string);
-            else props.onPin(menuThread.id as string, topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)));
-          }}
-        />
-      ) : null}
     </DndContext>
     </InThreadSidebar>
-  );
-}
-
-/** The row's context menu: only Pin / Unpin in GOAT 2 so far (v1 buildThreadActionMenuItems labels), v1 menu classes. */
-function ThreadRowMenu(props: { x: number; y: number; pinned: boolean; onClose: () => void; onPick: () => void }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    ref.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !ref.current?.contains(event.target as Node)) props.onClose();
-    };
-    window.addEventListener("pointerdown", close, true);
-    window.addEventListener("keydown", close, true);
-    return () => {
-      window.removeEventListener("pointerdown", close, true);
-      window.removeEventListener("keydown", close, true);
-    };
-  });
-  return (
-    <div
-      ref={ref}
-      role="menu"
-      data-goat2-thread-menu=""
-      style={{ position: "fixed", left: props.x, top: props.y, zIndex: 50 }}
-      className="min-w-40 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg/5"
-    >
-      <button
-        type="button"
-        role="menuitem"
-        onClick={props.onPick}
-        className="flex w-full cursor-default items-center rounded-sm px-2 py-1 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent"
-      >
-        {props.pinned ? "Unpin" : "Pin"}
-      </button>
-    </div>
   );
 }

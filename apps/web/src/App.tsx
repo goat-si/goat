@@ -17,7 +17,7 @@ import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
-import { SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
+import { SETTINGS_ARCHIVED_PATH, SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
 import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
 import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
@@ -25,6 +25,7 @@ import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, setV1Location, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
 import { FleetMode } from "./fleet/FleetMode.tsx";
 import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
+import { ArchivedThreadsMain } from "./settings/ArchivedThreadsPage.tsx";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
@@ -241,6 +242,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
           : ui.settingsPath === SETTINGS_MACHINES_PATH
             ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null}
                 main={<MachinesSettingsMain machineId={ui.settingsSearch?.machine ?? null} onSelect={(machine) => setUi({ settingsSearch: { machine } })} />} />
+          : ui.settingsPath === SETTINGS_ARCHIVED_PATH
+            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<ArchivedThreadsMain />} />
           : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
             ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
             : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}

@@ -605,13 +605,17 @@ export class FakeHost implements Transport {
           const last = [...t.lines].reverse().find((line) => line.type === "run.started");
           if (!last || last.runId !== frame.expectedLatestRunId) return this.fail("stale_run", "The thread received another run before settlement.");
         }
-        const patch = frame.type === "settle_thread" ? { settledAt: now }
-          : frame.type === "unsettle_thread" ? { settledAt: null }
+        // As the host (thread_actions/mod.rs settle / Unsettle): settle marks settledOverride "settled" with its time,
+        // unsettle marks it "active" and records when.
+        const patch = frame.type === "settle_thread" ? { settledOverride: "settled" as const, settledAt: now, unsettledAt: null }
+          : frame.type === "unsettle_thread" ? { settledOverride: "active" as const, settledAt: null, unsettledAt: now }
           : frame.type === "snooze_thread" ? { snoozedUntil: frame.snoozedUntil }
           : frame.type === "unsnooze_thread" ? { snoozedUntil: null, ...(t.card.snoozedUntil ? { lastSnoozeWakeAt: now } : {}) }
           : { autoSettleDisabledAt: frame.enabled ? null : now };
         this.append(t, { type: "thread.changed", ...patch });
         const next = { ...t.card };
+        if ("settledOverride" in patch) next.settledOverride = patch.settledOverride;
+        if ("unsettledAt" in patch) { if (patch.unsettledAt) next.unsettledAt = patch.unsettledAt; else delete next.unsettledAt; }
         if ("settledAt" in patch) { if (patch.settledAt) next.settledAt = patch.settledAt; else delete next.settledAt; }
         if ("snoozedUntil" in patch) { if (patch.snoozedUntil) next.snoozedUntil = patch.snoozedUntil; else delete next.snoozedUntil; }
         if ("autoSettleDisabledAt" in patch) { if (patch.autoSettleDisabledAt) next.autoSettleDisabledAt = patch.autoSettleDisabledAt; else delete next.autoSettleDisabledAt; }

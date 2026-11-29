@@ -38,6 +38,10 @@ export interface Goat2SidebarCard {
   readonly unread?: boolean | undefined;
   readonly pinnedAt?: string | undefined;
   readonly pinOrderKey?: string | undefined;
+  /** Thread action fields the row menu reads (host ThreadCard, P5-T). */
+  readonly settledOverride?: string | null | undefined;
+  readonly snoozedUntil?: string | null | undefined;
+  readonly autoSettleDisabledAt?: string | null | undefined;
 }
 
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ThreadShell));

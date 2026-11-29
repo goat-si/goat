@@ -935,7 +935,7 @@ test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrde
     });
   for (const id of ["t-copy", "t-copy2"]) {
     await page.locator(`[data-sidebar-row="goat2-local:${id}"]`).first().click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
     // The next pin reads the shown pins (v1 does too), so wait for this one to be shown.
     await expect.poll(pinnedRows).toContain(`goat2-local:${id}`);
   }
@@ -1175,7 +1175,7 @@ test("thread sidebar top from v1: search, project filter and new thread; title s
   await expect(page.locator('[data-sidebar-row="goat2-local:t-cron"]').first()).toBeVisible();
   // Pinned comes after Priority (v1 Sidebar.tsx:3131-3208).
   await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
   await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
   const order = await page.locator("[data-testid=sidebar-priority-header], [data-testid=sidebar-pinned-header]").evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
   expect(order).toEqual(["sidebar-priority-header", "sidebar-pinned-header"]);
@@ -1317,6 +1317,30 @@ test("new thread has v1's BranchToolbar and details card: New worktree goes out 
   await page.locator("[data-new-thread-hero]").getByRole("button", { name: "or start without a project" }).click();
   await expect(toolbar).not.toContainText("Select ref");
   await expect(page.getByText("Add project script")).toHaveCount(0);
+});
+
+test("the row menu is v1's thread menu: settle flips to un-settle, archive leaves the list and Settings › Archived threads brings it back", async ({ page }) => {
+  await open(page, "1NEM-1");
+  // t-copy is an idle thread in the folded Threads block.
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
+  await row.click({ button: "right" });
+  // Commands without a host yet are shown, disabled, with the later-update note.
+  await expect(page.getByRole("menuitem", { name: /Delete/ })).toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: "Settle thread", exact: true }).click();
+  await expect.poll(() => received(page, "settle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  await row.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Un-settle thread", exact: true })).toBeVisible();
+  await page.getByRole("menuitem", { name: /^Archive/ }).click();
+  await expect.poll(() => received(page, "archive_thread")).toEqual([expect.objectContaining({ threadId: "t-copy", archived: true })]);
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator("[data-settings-nav]").getByRole("button", { name: "Archived threads" }).click();
+  const archived = page.locator('[data-archived-thread="t-copy"]');
+  await expect(archived).toContainText("Update onboarding copy");
+  await archived.getByRole("button", { name: /^Unarchive/ }).click();
+  await expect.poll(() => received(page, "archive_thread").then((f) => f.at(-1))).toEqual(expect.objectContaining({ threadId: "t-copy", archived: false }));
+  await expect(archived).toHaveCount(0);
 });
 
 test("a fenced thread (the host stopped writing it) shows stopped: no Stop, no Working row, no queue (lane C C5-3)", async ({ page }) => {
