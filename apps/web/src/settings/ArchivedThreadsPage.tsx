@@ -6,28 +6,38 @@
 import { useState } from "react";
 import type { ThreadCard } from "../host/wire.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
+import { useHostProjects } from "../host/useHostProjects.ts";
 import { FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 
-const projectOf = (c: ThreadCard) => c.projectId ?? c.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
-
-/** Archived thread cards (bots excluded, as the thread list excludes them), grouped by project, newest archive first. */
-export function archivedGroups(cards: Readonly<Record<string, ThreadCard>>): Array<{ project: string; threads: ThreadCard[] }> {
-  const groups = new Map<string, ThreadCard[]>();
+/** Archived thread cards (bots excluded, as the thread list excludes them), grouped by project, newest archive first.
+ * A group is keyed by the project id, or by the thread's full folder when it has none (two folders with one name stay
+ * apart); its label is the host project's title (v1 shows project.title), else the id, else the folder's name. */
+export function archivedGroups(
+  cards: Readonly<Record<string, ThreadCard>>,
+  projectTitles: ReadonlyMap<string, string> = new Map(),
+): Array<{ key: string; label: string; threads: ThreadCard[] }> {
+  const groups = new Map<string, { key: string; label: string; threads: ThreadCard[] }>();
   const archived = Object.values(cards)
     .filter((c) => c.kind !== "bot" && c.archivedAt !== null)
     .toSorted((a, b) => b.archivedAt!.localeCompare(a.archivedAt!) || b.id.localeCompare(a.id));
   for (const c of archived) {
-    const key = projectOf(c);
-    groups.set(key, [...(groups.get(key) ?? []), c]);
+    const key = c.projectId !== null ? "project:" + c.projectId : "folder:" + c.engine.cwd;
+    const label = c.projectId !== null
+      ? projectTitles.get(c.projectId) ?? c.projectId
+      : c.engine.cwd.split("/").filter(Boolean).at(-1) ?? c.engine.cwd;
+    const group = groups.get(key) ?? { key, label, threads: [] };
+    group.threads.push(c);
+    groups.set(key, group);
   }
-  return [...groups].map(([project, threads]) => ({ project, threads }));
+  return [...groups.values()];
 }
 
 export function ArchivedThreadsMain() {
   const client = useClient();
   const cards = useHostSelector((s) => s.state.cards, Object.is);
+  const { projects } = useHostProjects();
   const [error, setError] = useState<string | null>(null);
-  const groups = archivedGroups(cards);
+  const groups = archivedGroups(cards, new Map(projects.map((p) => [p.id as string, p.title])));
   const unarchive = (threadId: string) => {
     setError(null);
     // v1 :217-222: a failure says so; the row stays until the host's card change takes it out.
@@ -45,9 +55,9 @@ export function ArchivedThreadsMain() {
             <div style={text(13, INK, 500)}>No archived threads</div>
             <div style={text(12, MUTED)}>Archived threads will appear here.</div>
           </div>
-        ) : groups.map(({ project, threads }) => (
-          <section key={project} aria-label={project || "No project"} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-            <h2 style={{ margin: 0, ...text(12, FAINT, 500) }}>{project || "No project"}</h2>
+        ) : groups.map(({ key, label, threads }) => (
+          <section key={key} aria-label={label || "No project"} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <h2 style={{ margin: 0, ...text(12, FAINT, 500) }}>{label || "No project"}</h2>
             {threads.map((c) => (
               <div key={c.id} data-archived-thread={c.id} style={{ alignItems: "center", borderBottom: "1px solid #F0F0F0", display: "flex", gap: 12, paddingBlock: 8 }}>
                 <div style={{ display: "flex", flex: 1, flexDirection: "column", gap: 2, minWidth: 0 }}>

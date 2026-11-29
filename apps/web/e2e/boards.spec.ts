@@ -1330,7 +1330,11 @@ test("the row menu is v1's thread menu: settle flips to un-settle, archive leave
   await page.getByRole("menuitem", { name: "Settle thread", exact: true }).click();
   await expect.poll(() => received(page, "settle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
   await row.click({ button: "right" });
-  await expect(page.getByRole("menuitem", { name: "Un-settle thread", exact: true })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Un-settle thread", exact: true }).click();
+  await expect.poll(() => received(page, "unsettle_thread")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  // The card is active again: the menu offers Settle.
+  await row.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Settle thread", exact: true })).toBeVisible();
   await page.getByRole("menuitem", { name: /^Archive/ }).click();
   await expect.poll(() => received(page, "archive_thread")).toEqual([expect.objectContaining({ threadId: "t-copy", archived: true })]);
   await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]')).toHaveCount(0);
