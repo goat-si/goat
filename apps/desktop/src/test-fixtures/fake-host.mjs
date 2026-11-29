@@ -67,6 +67,15 @@ const dataDir = process.env.GOAT2_DATA_DIR;
 const instance = `fake-${process.pid}-${Date.now()}`;
 const generation = Number(process.env.FAKE_HOST_GENERATION ?? 1);
 const hostJson = dataDir ? join(dataDir, "host.json") : null;
+// The host's own view of its record, kept in memory as goat2-host keeps its ownership: a record the
+// app cannot read (a test makes it unreadable) does not change what the host decides.
+let lastRecord = null;
+function currentRecord() {
+  try {
+    lastRecord = JSON.parse(readFileSync(hostJson, "utf8"));
+  } catch {}
+  return lastRecord;
+}
 if (modes.has("ignore-term")) process.on("SIGTERM", () => {});
 else if (hostJson)
   process.on("SIGTERM", () => {
@@ -86,7 +95,7 @@ if (process.env.FAKE_HOST_EOF_STOPS === "1" && hostJson) {
   process.stdin.on("end", () => {
     let owner = "app";
     try {
-      owner = JSON.parse(readFileSync(hostJson, "utf8")).owner ?? "app";
+      owner = currentRecord()?.owner ?? "app";
     } catch {}
     if (owner === "service") return; // detached: the app going does not end it
     stopping = true;
@@ -103,7 +112,8 @@ const healthUntil = Number(process.env.FAKE_HOST_HEALTH_UNTIL_MS ?? Infinity);
 const server = createServer((req, res) => {
   if (req.url === "/ok") return void res.writeHead(200).end();
   if (req.url?.startsWith("/lifecycle") && hostJson) {
-    const record = JSON.parse(readFileSync(hostJson, "utf8"));
+    const record = currentRecord();
+    if (record === null) return void res.writeHead(503).end();
     if (req.headers.authorization !== `Bearer ${record.token}`) return void res.writeHead(401).end();
     if (req.method === "GET" && req.url === "/lifecycle") {
       return void setTimeout(() => {
@@ -124,7 +134,8 @@ const server = createServer((req, res) => {
             rmSync(hostJson);
           } catch {}
         } else {
-          writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
+          lastRecord = { ...record, owner: "service" };
+          writeFileSync(hostJson, JSON.stringify(lastRecord), { mode: 0o600 });
         }
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ detached: true, owner: "service" }), () => {

@@ -66,12 +66,33 @@ export function hostRecordPath(dataDir: string): string {
   return join(dataDir, "host.json");
 }
 
-export function readHostRecord(dataDir: string): HostRecord | null {
+/**
+ * host.json as read now: "missing" only when the file does not exist. A read error or a file that
+ * does not parse (the host replaces it atomically) is "unreadable": it says nothing about whether
+ * the host published a record, so it never counts as proof that it did not.
+ */
+export type HostRecordRead =
+  | { readonly kind: "missing" }
+  | { readonly kind: "unreadable"; readonly error: string }
+  | { readonly kind: "record"; readonly record: HostRecord };
+
+export function readHostRecordState(dataDir: string): HostRecordRead {
+  let text: string;
   try {
-    return parseHostRecord(readFileSync(hostRecordPath(dataDir), "utf8"));
-  } catch {
-    return null;
+    text = readFileSync(hostRecordPath(dataDir), "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? { kind: "missing" }
+      : { kind: "unreadable", error: String(error) };
   }
+  const record = parseHostRecord(text);
+  return record === null ? { kind: "unreadable", error: "host.json does not parse" } : { kind: "record", record };
+}
+
+/** The record when host.json is present and valid, else null (lookups: any null starts afresh). */
+export function readHostRecord(dataDir: string): HostRecord | null {
+  const read = readHostRecordState(dataDir);
+  return read.kind === "record" ? read.record : null;
 }
 
 /** True while the process exists (EPERM: it exists but belongs to someone else). */

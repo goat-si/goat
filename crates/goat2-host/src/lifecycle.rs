@@ -133,6 +133,37 @@ struct App {
     lifecycle: Arc<Lifecycle>,
 }
 
+/// SIGINT and SIGTERM: an explicit stop, marked under the lifecycle lock before `stop` hears of
+/// it, so a detach from then on is refused (409) instead of answered 200 by a host that is ending.
+/// The SIGTERM handler is installed before this returns. Call inside the Tokio runtime.
+pub fn stop_on_signals(
+    lifecycle: Arc<Lifecycle>,
+    stop: tokio::sync::mpsc::UnboundedSender<&'static str>,
+) {
+    {
+        let lifecycle = lifecycle.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                lifecycle.request_stop();
+                let _ = stop.send("interrupt");
+            }
+        });
+    }
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::spawn(async move {
+            if term.recv().await.is_some() {
+                lifecycle.request_stop();
+                let _ = stop.send("terminate");
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = (lifecycle, stop);
+}
+
 fn authorized(app: &App, headers: &HeaderMap) -> bool {
     let expected = crate::api::WsHost::ui_token(&app.host);
     headers

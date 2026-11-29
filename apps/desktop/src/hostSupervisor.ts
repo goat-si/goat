@@ -42,6 +42,7 @@ import {
   probeHost,
   processAlive,
   readHostRecord,
+  readHostRecordState,
   type HostOwner,
   type HostRecord,
 } from "./hostAttach.ts";
@@ -225,6 +226,11 @@ export class HostSupervisor {
   #detaching: Promise<boolean> | null = null;
   /** /health identity of the host process being started (dataDir only). */
   #healthIdentity: { readonly pid: unknown; readonly instance: unknown } | null = null;
+  /**
+   * The record each spawned child published (its pid, port and token), as last seen: evidence that
+   * survives a later failed read of host.json, so a read error is never taken for "never served".
+   */
+  #published = new WeakMap<ChildProcess, HostRecord>();
   /** Wakes every stuck-group wait (restart and crash recovery can each hold one). */
   readonly #stuckWakers = new Set<() => void>();
 
@@ -500,32 +506,27 @@ export class HostSupervisor {
   }
 
   /**
-   * Asks the host this app spawned (pid) to stop if it is still app-owned; the host decides
-   * against a detach under one lock (lifecycle.rs). "stopping": accepted, it shuts itself down;
-   * "detached": refused, it is not ours to end; "unreachable": no record of that pid with a token,
-   * or no answer: the caller ends the group, unless that record says owner "service".
+   * Asks the host this app spawned to stop if it is still app-owned, at the port and with the
+   * token of the record it published; the host decides against a detach under one lock
+   * (lifecycle.rs). "stopping": accepted, it shuts itself down; "detached": refused, it is not ours
+   * to end; "unreachable": no answer (the caller lets the host decide through its stdin).
    */
-  async #askHostToStop(pid: number): Promise<"stopping" | "detached" | "unreachable"> {
-    const dataDir = this.#opts.dataDir;
-    if (dataDir === undefined) return "unreachable";
-    const record = readHostRecord(dataDir);
-    if (record === null || record.pid !== pid) return "unreachable";
-    if (record.token !== null) {
-      let status: number | null = null;
-      try {
-        const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/stop-if-owned`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${record.token}` },
-          signal: AbortSignal.timeout(1_500),
-        });
-        status = response.status;
-        await response.body?.cancel().catch(() => undefined);
-      } catch {
-        // No answer (or the reply was lost): decided from the record as it is now, below.
-      }
-      if (status === 200) return "stopping";
-      if (status === 409) return "detached";
+  async #askHostToStop(record: HostRecord): Promise<"stopping" | "detached" | "unreachable"> {
+    if (record.token === null) return "unreachable";
+    let status: number | null = null;
+    try {
+      const response = await fetch(`http://127.0.0.1:${record.port}/lifecycle/stop-if-owned`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${record.token}` },
+        signal: AbortSignal.timeout(1_500),
+      });
+      status = response.status;
+      await response.body?.cancel().catch(() => undefined);
+    } catch {
+      // No answer (or the reply was lost).
     }
+    if (status === 200) return "stopping";
+    if (status === 409) return "detached";
     return "unreachable";
   }
 
@@ -543,15 +544,24 @@ export class HostSupervisor {
     const pid = child.pid!;
     const grace = this.#opts.stopGraceMs ?? 5_000;
     if (this.#opts.dataDir === undefined) return "signal";
-    // A detach needs this host's own token from the host.json it writes before it serves: without
-    // such a record (still starting, or stuck before it serves) nothing can have detached it.
-    const record = readHostRecord(this.#opts.dataDir);
-    if (record === null || record.pid !== pid || record.token === null) return "signal";
-    const verdict = await this.#askHostToStop(pid);
-    if (verdict === "detached") return "detached";
-    if (verdict === "stopping") {
-      await Promise.race([exited, sleep(grace)]);
-      return "signal";
+    // A detach needs this host's own token from the host.json it writes before it serves (and
+    // keeps while it holds the data dir). A child never seen publishing one whose host.json is
+    // absent or names another process (still starting, or stuck before it serves) cannot have
+    // been detached. A read error or a file that does not parse proves nothing: the host decides.
+    const read = readHostRecordState(this.#opts.dataDir);
+    if (read.kind === "record" && read.record.pid === pid && read.record.token !== null) {
+      this.#published.set(child, read.record);
+    }
+    const record = this.#published.get(child) ?? null;
+    if (record === null && read.kind !== "unreadable") return "signal";
+    if (read.kind === "unreadable") this.#log(`host.json unreadable while ending host pid ${pid} (${read.error}); the host decides`);
+    if (record !== null) {
+      const verdict = await this.#askHostToStop(record);
+      if (verdict === "detached") return "detached";
+      if (verdict === "stopping") {
+        await Promise.race([exited, sleep(grace)]);
+        return "signal";
+      }
     }
     try {
       child.stdin?.end();
@@ -781,6 +791,7 @@ export class HostSupervisor {
         this.#healthy = false;
         return;
       }
+      this.#published.set(child, record);
       this.#set({ token: record.token, owner: record.owner });
     }
     this.#reachedReady = true;

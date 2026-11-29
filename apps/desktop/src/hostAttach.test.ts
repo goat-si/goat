@@ -3,14 +3,14 @@
 // (thread store split, port takeover 401, Windows lookup skipped), against real fake-host processes.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { parseHostRecord, probeHost, readHostRecord } from "./hostAttach.ts";
+import { parseHostRecord, probeHost, readHostRecord, readHostRecordState } from "./hostAttach.ts";
 import { HostSupervisor, killGroup, type HostState } from "./hostSupervisor.ts";
 
 const FAKE_HOST = fileURLToPath(new URL("./test-fixtures/fake-host.mjs", import.meta.url));
@@ -488,6 +488,54 @@ test("a lost stop reply after the host detached itself leaves the host running",
 
 // Final review a65106bb77 finding 4: a released host whose record is gone is looked up again,
 // never shown ready on a dead pid.
+// Final review a3d3d2f7ab finding 1: a host.json the app cannot read is no proof that its host never
+// published a token. A host that detached itself stays running, whether its stop answer arrives or
+// is lost (then its stdin decides).
+for (const [how, env] of [
+  ["the stop request is answered", {}],
+  ["the stop reply is lost", { FAKE_HOST_STOP_DROPS: "1" }],
+] as const) {
+  test(`an unreadable host.json after the host detached itself never leads to a signal (${how})`, async () => {
+    const dir = tempDir();
+    let signals = 0;
+    const { supervisor } = await supervised(
+      dir,
+      {
+        killGroup: async () => {
+          signals += 1;
+          return true;
+        },
+      },
+      env,
+    );
+    supervisor.start();
+    await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+    const pid = supervisor.state.pid!;
+    cleanups.push(() => {
+      if (alive(pid)) process.kill(pid, "SIGKILL");
+    });
+    const response = await fetch(`http://127.0.0.1:${supervisor.state.announce!.port}/lifecycle/detach`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${supervisor.state.token}` },
+    });
+    assert.equal(response.status, 200);
+    // A real read error (EACCES) on the record the host keeps.
+    chmodSync(join(dir, "host.json"), 0o000);
+    assert.equal(readHostRecordState(dir).kind, "unreadable");
+    await supervisor.stop();
+    assert.equal(signals, 0, "no group signal for a host that detached itself");
+    assert.equal(alive(pid), true);
+  });
+}
+
+test("host.json read: a missing file, an unreadable one, and one that does not parse are told apart", () => {
+  const dir = tempDir();
+  assert.deepEqual(readHostRecordState(dir), { kind: "missing" });
+  writeFileSync(join(dir, "host.json"), "{");
+  assert.equal(readHostRecordState(dir).kind, "unreadable");
+  assert.equal(readHostRecord(dir), null);
+});
+
 test("a detached host that exits right away is not left shown as ready", async () => {
   const dir = tempDir();
   const { supervisor } = await supervised(dir, {}, { FAKE_HOST_DETACH_THEN_EXIT: "1" });

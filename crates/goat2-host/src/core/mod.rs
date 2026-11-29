@@ -21,6 +21,13 @@ use std::time::{Duration, Instant};
 /// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
 pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
 
+/// An engine start admitted before shutdown (see `Inner::starting`).
+struct StartInFlight {
+    /// The engine's process group once the factory produced it.
+    group: Option<i32>,
+    task: Option<tokio::task::AbortHandle>,
+}
+
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
     ENGINE_IDLE_STOP_SECS, ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT,
@@ -189,6 +196,13 @@ pub(crate) struct Inner {
     /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
     /// after that is shut down instead of registered.
     pub shutting_down: std::sync::atomic::AtomicBool,
+    /// Engine starts admitted before shutdown that are not registered or discarded yet (also
+    /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
+    /// together with `shutting_down`: shutdown waits for them within its budget and kills the
+    /// process group of any that did not end.
+    starting: Mutex<HashMap<u64, StartInFlight>>,
+    start_seq: std::sync::atomic::AtomicU64,
+    starts_settled: tokio::sync::Notify,
     pub bots: Mutex<Vec<BotProfile>>,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
@@ -307,6 +321,9 @@ impl Host {
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
+                starting: Mutex::new(HashMap::new()),
+                start_seq: std::sync::atomic::AtomicU64::new(0),
+                starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
@@ -430,6 +447,81 @@ impl Host {
         Ok(())
     }
 
+    /// Admits an engine start, or None once shutdown began (nothing new starts after that).
+    pub(crate) fn admit_start(&self) -> Option<u64> {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return None;
+        }
+        let id = self
+            .inner
+            .start_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.starting.lock().expect("starting").insert(
+            id,
+            StartInFlight {
+                group: None,
+                task: None,
+            },
+        );
+        Some(id)
+    }
+
+    /// The task running an admitted start (aborted if it outlives the shutdown budget).
+    pub(crate) fn start_task(&self, id: u64, task: tokio::task::AbortHandle) {
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.task = Some(task);
+        }
+    }
+
+    /// An admitted start produced an engine in this process group. True when the host is
+    /// shutting down: the caller shuts the engine down instead of handing it on.
+    pub(crate) fn start_produced(&self, id: u64, group: Option<i32>) -> bool {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.group = group;
+        }
+        self.is_shutting_down()
+    }
+
+    /// Registers a started engine and settles its start, unless shutdown began (false: the caller
+    /// shuts it down, then settles the start).
+    pub(crate) fn register_session(
+        &self,
+        thread: &ThreadId,
+        start: u64,
+        pgen: u64,
+        session: Arc<dyn EngineSession>,
+    ) -> bool {
+        let mut sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return false;
+        }
+        sessions.insert(thread.clone(), (pgen, session));
+        self.settle_start(start);
+        true
+    }
+
+    /// An admitted start ended (registered, failed, or its engine was shut down).
+    pub(crate) fn settle_start(&self, id: u64) {
+        if self
+            .inner
+            .starting
+            .lock()
+            .expect("starting")
+            .remove(&id)
+            .is_some()
+        {
+            self.inner.starts_settled.notify_waiters();
+        }
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
         let sessions: Vec<_> = {
@@ -461,7 +553,35 @@ impl Host {
             }
         }
         set.abort_all();
-        for group in pending.into_values().flatten() {
+        // Starts admitted before the fence end within the same budget: each one shuts its engine
+        // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
+        loop {
+            let settled = self.inner.starts_settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if self.inner.starting.lock().expect("starting").is_empty() {
+                break;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                break;
+            }
+        }
+        let stuck: Vec<StartInFlight> = self
+            .inner
+            .starting
+            .lock()
+            .expect("starting")
+            .drain()
+            .map(|(_, start)| start)
+            .collect();
+        let mut groups: Vec<i32> = pending.into_values().flatten().collect();
+        for start in stuck {
+            if let Some(task) = start.task {
+                task.abort();
+            }
+            groups.extend(start.group);
+        }
+        for group in groups {
             tracing::warn!(
                 group,
                 "engine did not stop in time; killing its process group"
