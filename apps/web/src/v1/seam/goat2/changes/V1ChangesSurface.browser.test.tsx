@@ -88,7 +88,8 @@ const patches = (host: VcsHost) => host.sent.filter((f): f is Extract<ClientFram
 
 it("shows This turn's file list first and reads each file's patch on its own", async () => {
   const { host, row } = mount();
-  await expect.poll(() => diffs(host).length).toBeGreaterThan(0);
+  // The panel is a lazy import: its first read waits for the chunk (review r2 P2).
+  await expect.poll(() => diffs(host).length, { timeout: 5000 }).toBeGreaterThan(0);
   expect(diffs(host)[0]).toMatchObject({ scope: "turn", threadId: "t-changes", ignoreWhitespace: true });
   expect(diffs(host)[0]!.runId).toBeUndefined();
   await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
@@ -106,6 +107,12 @@ it("shows This turn's file list first and reads each file's patch on its own", a
   // Three files: the file tree starts open (PRD diff.md decision 8), on the panel's right edge.
   await expect.poll(() => row.querySelector('aside[aria-label]:not([hidden])') !== null || row.querySelector("aside:not([hidden])") !== null).toBe(true);
   expect(row.querySelector('[aria-label="Hide file tree"]')).not.toBeNull();
+  // 178px with a 0.5px line on its left (PRD part3/diff.md tree width).
+  const tree = row.querySelector<HTMLElement>('aside:not([hidden])');
+  expect(tree).not.toBeNull();
+  await expect.poll(() => Math.round(tree!.getBoundingClientRect().width)).toBe(178);
+  // Chromium draws a 0.5px border as one device pixel at a device pixel ratio of 1, so the class is what is checked.
+  expect(tree!.className).toContain("border-l-[0.5px]");
 });
 
 it("offers This turn, Thread and Uncommitted, and Thread reads the thread scope", async () => {

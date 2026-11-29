@@ -1,6 +1,6 @@
 # P3-D Changes tab (docs/lanes/PART3.md P3-D, PRD part3/diff.md). v1 @ 916b5ccc1b2, verbatim.
 # Adapted (PRD part3/diff.md sections 3, 5, 7; docs/PROVENANCE.md): GOAT 2 scopes and host lists.
-adapted:apps/web/src/components/DiffPanel.tsx 74646826d80663039dc5eaf430f7bc0464802edf514de343a9990f92b715f718
+adapted:apps/web/src/components/DiffPanel.tsx 5981f26c0a00a7c394c0317f127b4f04d26ecb4ac52883d49b2bdad2b4bfb39f
 apps/web/src/components/DiffPanel.logic.ts
 apps/web/src/components/DiffPanelShell.tsx
 apps/web/src/components/DiffWorkerPoolProvider.tsx

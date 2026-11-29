@@ -403,7 +403,6 @@ export default function DiffPanel({
     },
   );
 
-
   const isRefreshingDiff = branchDiffPreview.isPending || areFilePatchesPending;
   const renderableFileEntries = renderableFiles.map(getCachedFileEntry);
   const diffFileKeys = renderableFileEntries.map((file) => file.fileKey);
@@ -1158,9 +1157,10 @@ export default function DiffPanel({
                     }}
                   />
                 </div>
+                {/* GOAT 2: the Changes tree is 178px with a 0.5px line on its left (PRD part3/diff.md, Paper D1 67S-2). */}
                 <DiffFileTree
                   open={fileTreeOpen}
-                  className="w-[min(16rem,40%)] min-w-40 shrink-0 border-l border-border/60"
+                  className="w-[min(178px,40%)] min-w-40 shrink-0 border-l-[0.5px] border-border/60"
                   ariaLabel={`${reviewSectionTitle} files`}
                   entries={fileTreeEntries}
                   selectedPath={selectedFilePath}

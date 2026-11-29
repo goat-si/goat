@@ -234,7 +234,6 @@ export const reviewEnvironment = {
   ) => Atom.Atom<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>,
 };
 
-
 // GOAT 2: the Changes tab's Thread scope (PRD part3/diff.md section 3 and decision 2: first turn to now, new in GOAT 2).
 // v1's selection store (diffPanelStore.ts, lifted verbatim) has no such kind, so the choice lives here, per thread on
 // this device, and wins over the v1 selection while set.
