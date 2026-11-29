@@ -250,6 +250,8 @@ export interface EventSinkV2Shape extends EventSinkBatch.Shape {
     readonly eventTypes?: ReadonlyArray<OrchestrationV2DomainEvent["type"]>;
     /** Bound RPC subscribers; internal workers must not drop their subscription under load. */
     readonly bounded?: boolean;
+    readonly liveOnly?: boolean;
+    readonly onReady?: Effect.Effect<void>;
     /** Worker-only: runs after subscription and high-water acquisition, before replay. */
     readonly onSubscribed?: Effect.Effect<void>;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;

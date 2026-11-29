@@ -1,3 +1,4 @@
+import { ReplayTestLayer } from "./wsThreadResume.testkit.ts";
 import { snapshotConfig, settingsUpdated } from "./wsConfig.testkit.ts";
 import { makeWorkspaceProviderFixture } from "./wsProviderFixture.testkit.ts";
 import * as ShellSnapshotLoads from "./orchestration-v2/ShellSnapshotLoads.ts";
@@ -59,7 +60,6 @@ import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
-import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ServerBrowser from "./preview/ServerBrowser.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
@@ -288,9 +288,6 @@ it.effect("SSH workspace handlers delegate once and preserve typed errors", () =
     assert.lengthOf(fetches, 2);
   }).pipe(Effect.scoped),
 );
-const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
-);
 const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
   Effect.gen(function* () {
     const store = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -374,10 +371,13 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
             ThreadManagement.ThreadManagementService["Service"]["streamStoredEventsFrom"]
           >[0],
         ) => {
-          assert.equal(input?.afterSequence, highWater!.sequence);
-          return store
-            .streamApplicationEvents({ afterSequence: input?.afterSequence ?? 0 })
+          if (!input?.liveOnly) assert.equal(input?.afterSequence, highWater!.sequence);
+          const live = store
+            .streamApplicationEvents({ afterSequence: input?.afterSequence ?? highWater!.sequence })
             .pipe(Stream.filter((event): event is OrchestrationV2StoredEvent => "event" in event));
+          return input?.onReady === undefined
+            ? live
+            : Stream.unwrap(input.onReady.pipe(Effect.as(live)));
         },
       } as unknown as ThreadManagement.ThreadManagementService["Service"]),
       Effect.provideService(ProjectStore.ProjectStoreV2, {
@@ -431,74 +431,6 @@ it.effect("an unavailable import runtime rejects before invoking the service fac
     assert.equal(result._tag, "MemoryRpcError");
     if (result._tag === "MemoryRpcError") assert.equal(result.code, "unavailable");
   }),
-);
-
-it.effect("coalesces streaming replay before synchronization and the live tail", () =>
-  Effect.gen(function* () {
-    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
-    const sql = yield* SqlClient.SqlClient;
-    const threadId = ThreadId.make("thread:streaming-replay");
-    const now = "2026-10-27T00:00:00.000Z";
-    const insert = (version: number, text: string, streaming: boolean) => sql<{
-      sequence: number;
-    }>`
-      INSERT INTO orchestration_events (
-        event_id, aggregate_kind, stream_id, stream_version, event_type,
-        occurred_at, actor_kind, payload_json, metadata_json, application_event_version
-      ) VALUES (
-        ${`streaming-replay:${version}`}, 'thread', ${threadId}, ${version}, 'message.updated',
-        ${now}, 'server', ${JSON.stringify({
-          createdBy: "agent",
-          creationSource: "web",
-          id: "message:streaming-replay",
-          threadId,
-          runId: null,
-          nodeId: null,
-          role: "assistant",
-          text,
-          attachments: [],
-          streaming,
-          createdAt: now,
-          updatedAt: now,
-        })}, '{}', 2
-      ) RETURNING sequence
-    `;
-    yield* insert(0, "H", true);
-    yield* insert(1, "He", true);
-    const [latest] = yield* insert(2, "Hello", true);
-    const [completed] = yield* insert(3, "Hello!", false);
-    const items = yield* subscribeOrchestrationV2Thread({
-      threadId,
-      afterSequence: 0,
-      requestCompletionMarker: true,
-    }).pipe(
-      Effect.flatMap(Stream.runCollect),
-      Effect.provideService(ThreadManagement.ThreadManagementService, {
-        ensureLegacyTranscript: () => Effect.void,
-        streamStoredEventsFrom: () =>
-          Stream.unwrap(
-            insert(4, "Next", false).pipe(
-              Effect.map(() =>
-                store.readAgentEvents({ threadId, afterSequence: completed!.sequence }),
-              ),
-            ),
-          ),
-      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
-    );
-    assert.deepEqual(
-      items.map((item) =>
-        item.kind === "event"
-          ? [item.sequence, item.event.type === "message.updated" ? item.event.payload.text : null]
-          : [item.kind],
-      ),
-      [
-        [latest!.sequence, "Hello"],
-        [completed!.sequence, "Hello!"],
-        ["synchronized"],
-        [completed!.sequence + 1, "Next"],
-      ],
-    );
-  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
 it.effect("shell groups read distinct threads once and keep each event's own sequence", () =>
@@ -1304,7 +1236,8 @@ it.effect("thread resume across compacted history keeps message order and final 
       ),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         ensureLegacyTranscript: () => Effect.void,
-        streamStoredEventsFrom: () => Stream.never,
+        streamStoredEventsFrom: (input: { readonly onReady?: Effect.Effect<void> }) =>
+          Stream.unwrap((input.onReady ?? Effect.void).pipe(Effect.as(Stream.never))),
       } as unknown as ThreadManagement.ThreadManagementService["Service"]),
     );
     assert.deepEqual(

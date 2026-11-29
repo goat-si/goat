@@ -81,7 +81,7 @@ export const ORCHESTRATION_HISTORY_TRIM_FIELD_BYTES = 8192;
  * Default days after settlement after which a thread's turn items move to a compressed archive file and
  * come back when the thread is read. Configurable as `storageCleanup.historyArchiveAfterDays`.
  */
-export const ORCHESTRATION_HISTORY_ARCHIVE_AFTER_DAYS = 30;
+export const ORCHESTRATION_HISTORY_ARCHIVE_AFTER_DAYS = 7;
 export const MEMORY_STORAGE_SAMPLE_MAX_DAYS = 30;
 export const MEMORY_STORAGE_SAMPLE_MAX_UTF8_BYTES = 16384;
 export const MEMORY_STORAGE_SAMPLE_MAX_TABLES = 64;

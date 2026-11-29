@@ -1,10 +1,15 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 export interface ThreadArchiveGateSlot {
-  /** Restores a thread's archived turn items before a read; never fails the read. */
-  readonly restore: (threadId: string) => Effect.Effect<void>;
   readonly install: (restore: (threadId: string) => Effect.Effect<void>) => void;
+  readonly changed: (threadId: string) => void;
+  readonly read: <A, E, R>(
+    threadId: string,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
 }
 
 /**
@@ -18,19 +23,52 @@ export class SkipThreadArchiveRestore extends Context.Reference<boolean>(
 
 export const makeThreadArchiveGateSlot = (): ThreadArchiveGateSlot => {
   let current: (threadId: string) => Effect.Effect<void> = () => Effect.void;
+  const reads = new Map<string, { users: number; version: number }>();
+  // These wrappers run on every projection read; restores own their own spans.
+  const readWithGate = Effect.fnUntraced(function* <A, E, R>(
+    threadId: string,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.fn.Return<A, E, R> {
+    if (yield* SkipThreadArchiveRestore) return yield* effect;
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const entry = reads.get(threadId) ?? { users: 0, version: 0 };
+        entry.users++;
+        reads.set(threadId, entry);
+        return entry;
+      }),
+      (entry) => {
+        const read: () => Effect.Effect<A, E, R> = Effect.fnUntraced(function* () {
+          yield* current(threadId);
+          const version = entry.version;
+          const value = yield* effect;
+          return version === entry.version ? value : yield* read();
+        });
+        return read();
+      },
+      (entry) =>
+        Effect.sync(() => {
+          if (--entry.users === 0) reads.delete(threadId);
+        }),
+    );
+  });
   return {
-    // Untraced: it runs before every gated read; a restore opens its own span.
-    restore: Effect.fnUntraced(function* (threadId: string) {
-      if (yield* SkipThreadArchiveRestore) return;
-      yield* current(threadId);
-    }),
     install: (restore) => {
       current = restore;
     },
+    changed: (threadId) => {
+      const entry = reads.get(threadId);
+      if (entry !== undefined) entry.version++;
+    },
+    read: readWithGate,
   };
 };
 
-const inert: ThreadArchiveGateSlot = { restore: () => Effect.void, install: () => undefined };
+const inert: ThreadArchiveGateSlot = {
+  install: () => undefined,
+  changed: () => undefined,
+  read: (_threadId, effect) => effect,
+};
 
 /**
  * Where reads of a thread's turn items wait for its archived history to come back. The server
@@ -70,6 +108,18 @@ const threadOf = (argument: unknown): ThreadId | undefined =>
       ? argument.threadId
       : undefined;
 
+// A writer transaction must not acquire the archive's thread lock.
+export const forTransactions = (
+  slot: ThreadArchiveGateSlot,
+  sql: SqlClient.SqlClient,
+): ThreadArchiveGateSlot => ({
+  ...slot,
+  read: (threadId, effect) =>
+    Effect.flatMap(Effect.serviceOption(sql.transactionService), (transaction) =>
+      Option.isSome(transaction) ? effect : slot.read(threadId, effect),
+    ),
+});
+
 /** Runs each gated read only after the thread it names has been restored. */
 export function gateThreadReads<S extends Record<(typeof GATED_READS)[number], unknown>>(
   slot: ThreadArchiveGateSlot,
@@ -83,8 +133,8 @@ export function gateThreadReads<S extends Record<(typeof GATED_READS)[number], u
       const threadId = threadOf(args[0]);
       return threadId === undefined
         ? read(...args)
-        : Effect.andThen(
-            slot.restore(threadId),
+        : slot.read(
+            threadId,
             Effect.suspend(() => read(...args)),
           );
     };

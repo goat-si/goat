@@ -27,6 +27,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as EventSinkBatch from "./EventSinkBatch.ts";
+import { SkipThreadArchiveRestore } from "./ThreadArchiveGate.ts";
+import { makeThreadLivePubSub } from "./ThreadLivePubSub.ts";
 import {
   EventSinkWriteError,
   EventSinkStreamError,
@@ -93,6 +95,7 @@ const layerBase: Layer.Layer<
       OrchestrationV2DomainEvent["type"],
       PubSub.PubSub<OrchestrationV2StoredEvent>
     >();
+    const liveEventsByThread = makeThreadLivePubSub();
     const publishLiveEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (events: ReadonlyArray<OrchestrationV2StoredEvent>) {
@@ -104,12 +107,14 @@ const layerBase: Layer.Layer<
             events.filter((stored) => stored.event.type === type),
           );
         }
+        yield* liveEventsByThread.publish(events);
       });
     const runOutcomes = makeRunOutcomeRecorder((threadId) =>
       // One payload row; unlike the shell, it still resolves a deleted child thread.
-      projectionStore
-        .getThread(threadId)
-        .pipe(Effect.map((thread) => thread.lineage.relationshipToParent === "subagent")),
+      projectionStore.getThread(threadId).pipe(
+        Effect.provideService(SkipThreadArchiveRestore, true),
+        Effect.map((thread) => thread.lineage.relationshipToParent === "subagent"),
+      ),
     );
     // Recorded before publication, so an interrupted publish cannot lose a committed outcome.
     const publishStoredEvents = (
@@ -342,7 +347,11 @@ const layerBase: Layer.Layer<
       );
     });
 
-    const updateDelegatedCompletionOnly = makeDelegatedCompletionUpdater(projectionStore);
+    const updateDelegatedCompletion = makeDelegatedCompletionUpdater(projectionStore);
+    const updateDelegatedCompletionOnly: typeof updateDelegatedCompletion = (...args) =>
+      updateDelegatedCompletion(...args).pipe(
+        Effect.provideService(SkipThreadArchiveRestore, true),
+      );
 
     const writeEffect = Effect.fn("orchestrationV2.EventSink.write")(function* (
       input: Parameters<EventSinkV2Shape["writeWithEffects"]>[0],
@@ -811,7 +820,9 @@ const layerBase: Layer.Layer<
       return Stream.unwrap(
         Effect.gen(function* () {
           let pubsub = liveEvents;
-          if (input?.eventType !== undefined) {
+          if (input?.liveOnly === true && input.threadId !== undefined) {
+            pubsub = yield* liveEventsByThread.acquire(input.threadId);
+          } else if (input?.eventType !== undefined) {
             const existing = liveEventsByType.get(input.eventType);
             if (existing !== undefined) {
               pubsub = existing;
@@ -824,11 +835,12 @@ const layerBase: Layer.Layer<
           if (input?.bounded === true) {
             return replayAndBufferProjectedLiveEvents({
               subscribe: PubSub.subscribe(pubsub),
-              latestSequence: eventStore.latestSequence(),
+              latestSequence: input.liveOnly ? Effect.succeed(0) : eventStore.latestSequence(),
               afterSequence,
               filter: matches,
-              replay,
+              replay: input.liveOnly ? () => Stream.empty : replay,
               project: projectStoredEventForWire,
+              ...(input.onReady === undefined ? {} : { onReady: input.onReady }),
             });
           }
           const subscription = yield* PubSub.subscribe(pubsub);

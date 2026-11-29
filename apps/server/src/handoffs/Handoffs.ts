@@ -309,13 +309,15 @@ const make = Effect.gen(function* () {
       ).pipe(Effect.mapError(unavailable));
     });
   const read = Effect.fn("Handoffs.read")(function* (input: HandoffReadInput) {
-    yield* archiveGate.restore(input.threadId);
-    const rows = yield* sql<{ handoff_json: string | null }>`
+    const rows = yield* archiveGate.read(
+      input.threadId,
+      sql<{ handoff_json: string | null }>`
       SELECT json_extract(payload_json, '$.handoff') AS handoff_json
       FROM orchestration_v2_projection_turn_items
       WHERE thread_id = ${input.threadId} AND turn_item_id = ${input.handoffId}
         AND type IN ('human_handoff', 'secret_request')
-    `.pipe(Effect.mapError(unavailable));
+    `.pipe(Effect.mapError(unavailable)),
+    );
     const handoff =
       rows[0]?.handoff_json == null
         ? undefined

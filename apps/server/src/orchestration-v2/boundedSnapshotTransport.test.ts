@@ -52,6 +52,8 @@ import * as RuntimeIdentity from "../runtimeIdentity.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import * as ThreadHistoryArchive from "./ThreadHistoryArchive.ts";
 
 const decodeBounded = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot)),
@@ -440,6 +442,11 @@ const seed = Effect.gen(function* () {
 
 const TestLayer = Layer.mergeAll(
   management,
+  ThreadCommandExecutor.layer,
+  Layer.mock(ThreadHistoryArchive.ThreadHistoryArchive)({
+    restore: () => Effect.succeed(false),
+    needsRestoreForResume: () => Effect.succeed(false),
+  }),
   Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(EnvironmentId.make("compact-transport")),
   }),

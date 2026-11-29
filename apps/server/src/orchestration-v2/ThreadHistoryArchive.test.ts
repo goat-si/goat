@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ThreadId } from "@goat/contracts";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -16,6 +17,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadArchiveGate from "./ThreadArchiveGate.ts";
 import * as ThreadHistoryArchive from "./ThreadHistoryArchive.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
 const now = Date.parse("2026-10-22T00:00:00.000Z");
 const day = 86_400_000;
@@ -32,6 +34,7 @@ const layer = () =>
       ),
     ),
     Layer.provideMerge(SqlitePersistence.layerMemory),
+    Layer.provideMerge(ThreadCommandExecutor.layer),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "thread-archive-" })),
     Layer.provideMerge(NodeServices.layer),
   );
@@ -134,6 +137,156 @@ it.effect("records the highest archived event before deletion and retains it thr
     yield* sql`UPDATE orchestration_v2_thread_history_archive_watermarks SET sequence = ${expected!.sequence + 1} WHERE thread_id = 'old'`;
     yield* archive.runPass(policy);
     assert.equal((yield* watermark())[0]?.sequence, expected!.sequence + 1);
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("restores inside a command holding the same thread lock", () =>
+  Effect.gen(function* () {
+    const archive = yield* ThreadHistoryArchive.ThreadHistoryArchive;
+    const commands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    yield* seed;
+    const before = yield* rows("old");
+    yield* archive.runPass(policy);
+    assert.isTrue(yield* commands.withLock(ThreadId.make("old"), archive.restore("old")));
+    assert.deepEqual(yield* rows("old"), before);
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("a command that re-engages during preparation prevents archive publication", () =>
+  Effect.gen(function* () {
+    const archive = yield* ThreadHistoryArchive.ThreadHistoryArchive;
+    const commands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const sql = yield* SqlClient.SqlClient;
+    yield* seed;
+    const before = yield* rows("old");
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let blocked = false;
+    const hold: Statement.Transformer = (statement) => {
+      if (!blocked && /SELECT sequence FROM orchestration_events/u.test(statement.compile()[0])) {
+        blocked = true;
+        return Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as(statement),
+        );
+      }
+      return Effect.succeed(statement);
+    };
+    const pass = yield* archive
+      .runPass(policy)
+      .pipe(Effect.provideService(Statement.CurrentTransformer, hold), Effect.forkChild);
+    yield* Deferred.await(entered);
+    yield* commands.withLock(
+      ThreadId.make("old"),
+      sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.settledAt', NULL) WHERE thread_id = 'old'`,
+    );
+    yield* Deferred.succeed(release, undefined);
+    assert.equal((yield* Fiber.join(pass)).archivedThreads, 0);
+    assert.deepEqual(yield* rows("old"), before);
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("interrupted deletion restores history if the thread re-engaged", () =>
+  Effect.gen(function* () {
+    const archive = yield* ThreadHistoryArchive.ThreadHistoryArchive;
+    const sql = yield* SqlClient.SqlClient;
+    yield* seed;
+    const before = yield* rows("old");
+    const interrupted = yield* archive
+      .runPass(policy)
+      .pipe(
+        Effect.provideService(
+          Statement.CurrentTransformer,
+          crashAt(/DELETE FROM orchestration_v2_projection_turn_items/u, 3),
+        ),
+        Effect.exit,
+      );
+    assert.isTrue(Exit.isFailure(interrupted));
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.settledAt', NULL) WHERE thread_id = 'old'`;
+    yield* archive.runPass(policy);
+    assert.deepEqual(yield* rows("old"), before);
+    assert.isUndefined(yield* archiveState("old"));
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("preserves an item updated during archive deletion at the same timestamp", () =>
+  Effect.gen(function* () {
+    const archive = yield* ThreadHistoryArchive.ThreadHistoryArchive;
+    const sql = yield* SqlClient.SqlClient;
+    yield* seed;
+    let updated = false;
+    const updateDuringDelete: Statement.Transformer = (statement) => {
+      if (
+        !updated &&
+        /DELETE FROM orchestration_v2_projection_turn_items/u.test(statement.compile()[0])
+      ) {
+        updated = true;
+        return sql`UPDATE orchestration_v2_projection_turn_items SET payload_json = '{"output":"new"}' WHERE turn_item_id = 'old:item-0'`.pipe(
+          Effect.orDie,
+          Effect.as(statement),
+        );
+      }
+      return Effect.succeed(statement);
+    };
+    yield* archive
+      .runPass(policy)
+      .pipe(Effect.provideService(Statement.CurrentTransformer, updateDuringDelete));
+    yield* archive.restore("old");
+    const rows = yield* sql<{
+      readonly payload_json: string;
+    }>`SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'old:item-0'`;
+    assert.equal(rows[0]?.payload_json, '{"output":"new"}');
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("a gated read remains complete when archival starts after the gate", () =>
+  Effect.gen(function* () {
+    const archive = yield* ThreadHistoryArchive.ThreadHistoryArchive;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    yield* seed;
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const pauseRead: Statement.Transformer = (statement) =>
+      /SELECT MAX\(ordinal\) AS ordinal/u.test(statement.compile()[0])
+        ? Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(statement),
+          )
+        : Effect.succeed(statement);
+    const read = yield* store
+      .getNextTurnItemOrdinal(ThreadId.make("old"))
+      .pipe(Effect.provideService(Statement.CurrentTransformer, pauseRead), Effect.forkChild);
+    yield* Deferred.await(entered);
+    yield* archive.runPass(policy);
+    yield* Deferred.succeed(release, undefined);
+    assert.equal(yield* Fiber.join(read), items);
+  }).pipe(Effect.provide(layer())),
+);
+
+it.effect("archives node update history and restores its original sequence and payload", () =>
+  Effect.gen(function* () {
+    const archive = yield* ThreadHistoryArchive.ThreadHistoryArchive;
+    const sql = yield* SqlClient.SqlClient;
+    yield* seed;
+    yield* sql`INSERT INTO orchestration_v2_projection_nodes
+      (node_id, thread_id, root_node_id, kind, status, payload_json)
+      VALUES ('n', 'old', 'n', 'agent', 'completed', '{"id":"n","status":"completed"}')`;
+    yield* sql`INSERT INTO orchestration_events
+      (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, actor_kind, payload_json, metadata_json, application_event_version)
+      VALUES ('old:node-event', 'thread', 'old', 42, 'node.updated', '2026-09-01T00:00:00.000Z', 'provider', '{"node":{"id":"n","status":"completed"}}', '{}', 2)`;
+    const before = yield* rows("old");
+    yield* archive.runPass(policy);
+    assert.deepEqual(
+      (yield* rows("old")).events.map((event) => event.event_type),
+      ["message.updated"],
+    );
+    assert.equal(
+      (yield* sql`SELECT payload_json FROM orchestration_v2_projection_nodes WHERE node_id = 'n'`)[0]
+        ?.payload_json,
+      '{"id":"n","status":"completed"}',
+    );
+    assert.isTrue(yield* archive.restore("old"));
+    assert.deepEqual(yield* rows("old"), before);
   }).pipe(Effect.provide(layer())),
 );
 

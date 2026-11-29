@@ -128,7 +128,7 @@ import {
   type ShellThreadRow,
 } from "./ProjectionShellThreadRows.ts";
 import { makeServerActivityReads } from "./goat/ServerActivityReads.ts";
-import { gateThreadReads, ThreadArchiveGate } from "./ThreadArchiveGate.ts";
+import * as ArchiveGate from "./ThreadArchiveGate.ts";
 import { turnStartMessageIds } from "@goat/shared/orchestrationV2ManualContinuation";
 import { LEGACY_MCP_APP_OUTPUT_KEY } from "@goat/contracts/legacyT3Names";
 import {
@@ -983,7 +983,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
   ProjectionStoreV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const archiveGate = yield* ThreadArchiveGate;
+    const archiveGate = ArchiveGate.forTransactions(yield* ArchiveGate.ThreadArchiveGate, sql);
     // Background work cannot outlive this process: provider processes exit with the server. Past
     // that, work that showed no sign of life for STALE_BACKGROUND_WORK_MS was left open by a
     // provider that never closed it, so it no longer holds runtime updates.
@@ -7321,7 +7321,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         );
       }).pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ cause })));
 
-    return gateThreadReads(archiveGate, {
+    return ArchiveGate.gateThreadReads(archiveGate, {
       apply,
       setCompletionNotification: (input) =>
         RunNotification.setCompletionNotification(sql, input).pipe(

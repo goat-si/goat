@@ -1,24 +1,118 @@
+import { ReplayTestLayer } from "./wsThreadResume.testkit.ts";
 import { assert, it } from "@effect/vitest";
 import {
   EventId,
   MessageId,
+  ProviderSessionId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2StoredEvent,
 } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { vi } from "vite-plus/test";
 import { idleThreadProjection, liveThreadShell } from "./mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
-import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { subscribeOrchestrationV2Thread } from "./ws.ts";
-const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
+
+it.effect("starts the live subscription before reporting a resumed thread synchronized", () =>
+  Effect.gen(function* () {
+    let started = false;
+    const stream = yield* subscribeOrchestrationV2Thread({
+      threadId: ThreadId.make("thread:handoff"),
+      afterSequence: 0,
+      requestCompletionMarker: true,
+    }).pipe(
+      Effect.provideService(ThreadManagement.ThreadManagementService, {
+        ensureLegacyTranscript: () => Effect.void,
+        streamStoredEventsFrom: (input: { readonly onReady?: Effect.Effect<void> }) =>
+          Stream.unwrap(
+            Effect.sync(() => {
+              started = true;
+            }).pipe(Effect.andThen(input.onReady ?? Effect.void), Effect.as(Stream.never)),
+          ),
+      } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+    );
+    yield* stream.pipe(
+      Stream.takeUntil((item) => item.kind === "synchronized"),
+      Stream.runCollect,
+    );
+    assert.isTrue(started);
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+it.effect(
+  "delivers a live event committed while the resume high-water is read and closes the subscription",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:resume-race");
+      const events = yield* Queue.unbounded<OrchestrationV2StoredEvent>();
+      const readStarted = yield* Deferred.make<void>();
+      const finishRead = yield* Deferred.make<void>();
+      const closed = yield* Deferred.make<void>();
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const at = DateTime.makeUnsafe("2026-10-31T00:00:00.000Z");
+      const event: OrchestrationV2StoredEvent = {
+        sequence: 1,
+        commandId: null,
+        event: {
+          id: EventId.make("event:resume-race"),
+          type: "provider-session.detached",
+          threadId,
+          occurredAt: at,
+          payload: {
+            providerSessionId: ProviderSessionId.make("session:resume-race"),
+            detachedAt: at,
+          },
+        },
+      };
+      const running = yield* subscribeOrchestrationV2Thread({
+        threadId,
+        afterSequence: 0,
+        requestCompletionMarker: true,
+      }).pipe(
+        Effect.flatMap((stream) => stream.pipe(Stream.take(2), Stream.runCollect)),
+        Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, {
+          ...store,
+          latestAgentSequence: () =>
+            Deferred.succeed(readStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(finishRead)),
+              Effect.as(0),
+            ),
+        }),
+        Effect.provideService(ThreadManagement.ThreadManagementService, {
+          ensureLegacyTranscript: () => Effect.void,
+          streamStoredEventsFrom: (input: { readonly onReady?: Effect.Effect<void> }) =>
+            Stream.unwrap(
+              (input.onReady ?? Effect.void).pipe(
+                Effect.as(
+                  Stream.fromQueue(events).pipe(
+                    Stream.ensuring(Deferred.succeed(closed, undefined)),
+                  ),
+                ),
+              ),
+            ),
+        } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(readStarted);
+      yield* Queue.offer(events, event);
+      yield* Deferred.succeed(finishRead, undefined);
+      const items = yield* Fiber.join(running);
+      assert.deepEqual(
+        Array.from(items, (item) => item.kind),
+        ["synchronized", "event"],
+      );
+      assert.equal(items[1]?.kind === "event" && items[1].sequence, 1);
+      yield* Deferred.await(closed);
+    }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 it.effect("shares each live event item across subscribers and dedupes bodies per subscriber", () =>
   Effect.gen(function* () {
@@ -94,7 +188,10 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
         Effect.map((items) => Array.from(items)),
         Effect.provideService(ThreadManagement.ThreadManagementService, {
           ensureLegacyTranscript: () => Effect.void,
-          streamStoredEventsFrom: () => Stream.fromIterable(live),
+          streamStoredEventsFrom: (input: { readonly onReady?: Effect.Effect<void> }) =>
+            Stream.unwrap(
+              (input.onReady ?? Effect.void).pipe(Effect.as(Stream.fromIterable(live))),
+            ),
         } as unknown as ThreadManagement.ThreadManagementService["Service"]),
       );
     const [deduped, first, second] = yield* Effect.forEach([true, false, false], subscribe);
@@ -189,7 +286,12 @@ it.effect("negotiates compact visits for both persisted replay and the live tail
         Effect.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({
             ensureLegacyTranscript: () => Effect.void,
-            streamStoredEventsFrom: () => Stream.make(next, archive, afterArchive),
+            streamStoredEventsFrom: (input) =>
+              Stream.unwrap(
+                (input?.onReady ?? Effect.void).pipe(
+                  Effect.as(Stream.make(next, archive, afterArchive)),
+                ),
+              ),
             getThreadSnapshot: () =>
               Effect.sync(() => {
                 if (servedInitialSnapshot)
@@ -266,7 +368,8 @@ it.effect("thread resume replays a deleted thread's deletion and nothing recorde
       Effect.flatMap(Stream.runCollect),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         ensureLegacyTranscript: () => Effect.void,
-        streamStoredEventsFrom: () => Stream.empty,
+        streamStoredEventsFrom: (input: { readonly onReady?: Effect.Effect<void> }) =>
+          Stream.unwrap((input.onReady ?? Effect.void).pipe(Effect.as(Stream.empty))),
       } as unknown as ThreadManagement.ThreadManagementService["Service"]),
     );
     assert.deepEqual(

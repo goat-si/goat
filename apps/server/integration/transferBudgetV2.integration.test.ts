@@ -53,6 +53,8 @@ import * as EventStore from "../src/orchestration-v2/EventStore.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../src/orchestration-v2/ThreadManagementService.ts";
+import * as ThreadCommandExecutor from "../src/orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadHistoryArchive from "../src/orchestration-v2/ThreadHistoryArchive.ts";
 import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
 import * as ShellSnapshotLoads from "../src/orchestration-v2/ShellSnapshotLoads.ts";
 import * as ProjectService from "../src/project/ProjectService.ts";
@@ -192,6 +194,12 @@ const layerEnrichment = Layer.unwrap(
 );
 const layerServices = ShellSnapshotLoads.layer.pipe(
   Layer.provideMerge(layerManagement),
+  Layer.provideMerge(ThreadCommandExecutor.layer),
+  Layer.provideMerge(
+    Layer.mock(ThreadHistoryArchive.ThreadHistoryArchive)({
+      needsRestoreForResume: () => Effect.succeed(false),
+    }),
+  ),
   Layer.provideMerge(
     Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
       getEnvironmentId: Effect.succeed(EnvironmentId.make("transfer-test")),

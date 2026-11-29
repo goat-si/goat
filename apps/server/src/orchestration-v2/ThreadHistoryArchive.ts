@@ -3,6 +3,7 @@ import { RECOVERY_PARK_MARKER_PREFIX } from "./goat/RecoveryParkMarker.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeZlib from "node:zlib";
+import { ThreadId } from "@goat/contracts";
 
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -21,6 +22,7 @@ import type { SqlError } from "effect/sql/SqlError";
 
 import * as ServerConfig from "../config.ts";
 import { ThreadArchiveGate } from "./ThreadArchiveGate.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
 /** Raw bytes per zstd frame: large enough to compress like one stream, small enough to stall ~2 ms. */
 const FRAME_RAW_BYTES = 1_048_576;
@@ -99,6 +101,10 @@ export class ThreadHistoryArchive extends Context.Service<
     ) => Effect.Effect<ThreadHistoryArchivePass, ThreadHistoryArchiveError>;
     /** Copies an archived thread's turn items back. True when something was restored. */
     readonly restore: (threadId: string) => Effect.Effect<boolean, ThreadHistoryArchiveError>;
+    readonly needsRestoreForResume: (
+      threadId: string,
+      afterSequence: number,
+    ) => Effect.Effect<boolean, ThreadHistoryArchiveError>;
     readonly stats: Effect.Effect<ThreadHistoryArchiveStats, ThreadHistoryArchiveError>;
     /**
      * Which needles appear in the archived history of threads that are not deleted. Null when an
@@ -151,6 +157,10 @@ type ArchiveRow = {
 };
 
 type ItemKey = { readonly id: string; readonly updatedAt: string };
+type ArchivedItemKey = ItemKey & { readonly payloadHash: string };
+
+const itemPayloadHash = (payload: string) =>
+  NodeCrypto.createHash("sha256").update(payload).digest("hex");
 
 /**
  * Work or questions in these states still have someone waiting on them, so their thread stays
@@ -174,8 +184,9 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
   const gate = yield* ThreadArchiveGate;
+  const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const directory = path.join(path.dirname(config.dbPath), "thread-archive");
-  // Archiving and restoring the same thread must not interleave; both are rare and short.
+  // Only one background pass scans and cleans up files at a time.
   const lock = yield* Semaphore.make(1);
   const fail = (operation: string, threadId?: string) => (cause: unknown) =>
     new ThreadHistoryArchiveError({
@@ -202,7 +213,9 @@ const make = Effect.gen(function* () {
   const restoreFailedUntil = new Map<string, number>();
   const changes = yield* PubSub.unbounded<ThreadHistoryArchiveChange>();
   const announce = (threadId: string, state: ThreadHistoryArchiveChange["state"]) =>
-    PubSub.publish(changes, { threadId, state });
+    Effect.sync(() => gate.changed(threadId)).pipe(
+      Effect.andThen(PubSub.publish(changes, { threadId, state })),
+    );
 
   const fileNameFor = (threadId: string) =>
     `${NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 32)}.jsonl.zst`;
@@ -273,7 +286,7 @@ const make = Effect.gen(function* () {
       if (page.length === 0) return keys;
       const matching = yield* sql<{ readonly sequence: number }>`
         SELECT sequence FROM orchestration_events
-        WHERE sequence IN ${sql.in(page.map((row) => row.sequence))} AND event_type = 'turn-item.updated'
+        WHERE sequence IN ${sql.in(page.map((row) => row.sequence))} AND event_type IN ('turn-item.updated', 'node.updated')
       `;
       for (const row of matching) keys.push(row.sequence);
       yield* Effect.yieldNow;
@@ -309,7 +322,7 @@ const make = Effect.gen(function* () {
   // Deletes exactly the archived versions: an item updated after archiving keeps its newer row.
   const deleteArchivedRows = Effect.fn("ThreadHistoryArchive.deleteArchivedRows")(function* (
     threadId: string,
-    items: ReadonlyArray<ItemKey>,
+    items: ReadonlyArray<ArchivedItemKey>,
     events: ReadonlyArray<number>,
   ) {
     yield* deleteBounded(
@@ -321,7 +334,7 @@ const make = Effect.gen(function* () {
           Effect.map((rows) => rows[0]?.bytes ?? 0),
         ),
       (sequences) =>
-        sql`DELETE FROM orchestration_events WHERE sequence IN ${sql.in(sequences)} AND event_type = 'turn-item.updated'`,
+        sql`DELETE FROM orchestration_events WHERE sequence IN ${sql.in(sequences)} AND event_type IN ('turn-item.updated', 'node.updated')`,
     );
     yield* deleteBounded(
       items,
@@ -335,7 +348,17 @@ const make = Effect.gen(function* () {
         Effect.forEach(
           keys,
           (key) =>
-            sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${key.id} AND thread_id = ${threadId} AND updated_at = ${key.updatedAt}`,
+            Effect.gen(function* () {
+              const [current] = yield* sql<{
+                readonly payload_json: string;
+              }>`SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${key.id}`;
+              if (
+                current === undefined ||
+                itemPayloadHash(current.payload_json) !== key.payloadHash
+              )
+                return;
+              yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${key.id} AND thread_id = ${threadId} AND updated_at = ${key.updatedAt} AND payload_json = ${current.payload_json}`;
+            }),
           { discard: true },
         ),
     );
@@ -354,7 +377,9 @@ const make = Effect.gen(function* () {
   // Every line, frame by frame, with a yield between frames.
   const readArchive = Effect.fn("ThreadHistoryArchive.readArchive")(function* (
     row: ArchiveRow,
-    visitFrame: (lines: ReadonlyArray<string>) => Effect.Effect<void, SqlError>,
+    visitFrame: (
+      lines: ReadonlyArray<string>,
+    ) => Effect.Effect<void, SqlError | ThreadHistoryArchiveError>,
   ) {
     const bytes = yield* fs.readFile(path.join(directory, row.file_name));
     const digest = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
@@ -366,10 +391,16 @@ const make = Effect.gen(function* () {
       });
     let offset = 0;
     let lines = 0;
-    for (const length of decodeFrames(row.frames_json)) {
-      const text = NodeZlib.zstdDecompressSync(bytes.subarray(offset, offset + length)).toString(
-        "utf8",
-      );
+    const frames = yield* Effect.try({
+      try: () => decodeFrames(row.frames_json),
+      catch: fail("decode frames", row.thread_id),
+    });
+    for (const length of frames) {
+      const text = yield* Effect.try({
+        try: () =>
+          NodeZlib.zstdDecompressSync(bytes.subarray(offset, offset + length)).toString("utf8"),
+        catch: fail("decompress", row.thread_id),
+      });
       offset += length;
       // Lines stay text here; visitors decode what they use, a group at a time.
       const decoded = text.split("\n").filter((line) => line !== "");
@@ -396,6 +427,7 @@ const make = Effect.gen(function* () {
     if (existing !== undefined) return undefined;
     const items = yield* itemKeys(threadId, observation);
     if (items === undefined) return undefined;
+    const archivedItems: ArchivedItemKey[] = [];
     const events = yield* eventKeys(threadId, observation);
     if (items.length === 0 && events.length === 0) return undefined;
     const fileName = fileNameFor(threadId);
@@ -435,7 +467,10 @@ const make = Effect.gen(function* () {
           const [row] = yield* sql<
             Record<string, unknown>
           >`SELECT * FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${key.id}`;
-          if (row !== undefined) yield* append(encodeLine({ t: "item", r: row }));
+          if (row !== undefined) {
+            archivedItems.push({ ...key, payloadHash: itemPayloadHash(String(row.payload_json)) });
+            yield* append(encodeLine({ t: "item", r: row }));
+          }
           yield* Effect.yieldNow;
         }
         for (const sequence of events) {
@@ -464,9 +499,12 @@ const make = Effect.gen(function* () {
     };
     // Verify what is on disk before any row leaves the database.
     yield* readArchive(row, () => Effect.void);
-    const published = yield* sql.withTransaction(
+    return yield* threadCommands.withLock(
+      ThreadId.make(threadId),
       Effect.gen(function* () {
-        const eligible = yield* sql<{ readonly eligible: number }>`
+        const published = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const eligible = yield* sql<{ readonly eligible: number }>`
         SELECT 1 AS eligible FROM orchestration_v2_projection_threads AS thread
         WHERE thread.thread_id = ${threadId}
           AND json_valid(thread.payload_json)
@@ -474,40 +512,42 @@ const make = Effect.gen(function* () {
           AND json_extract(thread.payload_json, '$.settledAt') <= ${settledBefore}
           AND json_extract(thread.payload_json, '$.settledAt') = ${settledAt}
       `;
-        if (eligible.length === 0) return false;
-        const liveRun = yield* sql`SELECT 1 FROM orchestration_v2_projection_runs
+            if (eligible.length === 0) return false;
+            const liveRun = yield* sql`SELECT 1 FROM orchestration_v2_projection_runs
         WHERE thread_id = ${threadId} AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting') LIMIT ${1}`;
-        if (liveRun.length > 0) return false;
-        const liveItem =
-          yield* sql`SELECT 1 FROM orchestration_v2_projection_turn_items INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+            if (liveRun.length > 0) return false;
+            const liveItem =
+              yield* sql`SELECT 1 FROM orchestration_v2_projection_turn_items INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
         WHERE thread_id = ${threadId} AND type IN ('command_execution', 'dynamic_tool', 'subagent', 'human_handoff', 'secret_request', 'user_input_request', 'approval_request')
           AND status IN ('pending', 'running', 'waiting') LIMIT ${1}`;
-        if (liveItem.length > 0) return false;
-        yield* sql`
+            if (liveItem.length > 0) return false;
+            yield* sql`
         INSERT INTO orchestration_v2_thread_history_archives
           (thread_id, state, archived_at, file_name, file_bytes, raw_bytes, item_count, event_count, sha256, frames_json, rows_deleted)
         VALUES (${threadId}, 'archived', ${row.archived_at}, ${fileName}, ${fileBytes}, ${rawBytes}, ${items.length}, ${events.length}, ${row.sha256}, ${row.frames_json}, 0)
       `;
-        const highestSequence = events.reduce(
-          (highest, sequence) => Math.max(highest, sequence),
-          0,
-        );
-        if (highestSequence > 0) {
-          yield* sql`INSERT INTO orchestration_v2_thread_history_archive_watermarks (thread_id, sequence)
+            const highestSequence = events.reduce(
+              (highest, sequence) => Math.max(highest, sequence),
+              0,
+            );
+            if (highestSequence > 0) {
+              yield* sql`INSERT INTO orchestration_v2_thread_history_archive_watermarks (thread_id, sequence)
             VALUES (${threadId}, ${highestSequence})
             ON CONFLICT(thread_id) DO UPDATE SET sequence = max(sequence, excluded.sequence)`;
+            }
+            return true;
+          }),
+        );
+        if (!published) {
+          yield* fs.remove(finalPath);
+          return undefined;
         }
-        return true;
+        pending.add(threadId);
+        yield* announce(threadId, "archived");
+        yield* deleteArchivedRows(threadId, archivedItems, events);
+        return { rawBytes, fileBytes };
       }),
     );
-    if (!published) {
-      yield* fs.remove(finalPath);
-      return undefined;
-    }
-    pending.add(threadId);
-    yield* announce(threadId, "archived");
-    yield* deleteArchivedRows(threadId, items, events);
-    return { rawBytes, fileBytes };
   });
 
   const insertRow = (
@@ -543,7 +583,10 @@ const make = Effect.gen(function* () {
             bytes += lines[end]!.length;
             end++;
           }
-          const group = lines.slice(start, end).map((line) => decodeLine(line));
+          const group = yield* Effect.try({
+            try: () => lines.slice(start, end).map((line) => decodeLine(line)),
+            catch: fail("decode row", threadId),
+          });
           yield* sql.withTransaction(
             Effect.forEach(
               group,
@@ -568,8 +611,8 @@ const make = Effect.gen(function* () {
 
   const restore = Effect.fn("ThreadHistoryArchive.restore")(function* (threadId: string) {
     if (!pending.has(threadId)) return false;
-    return yield* lock
-      .withPermits(1)(restoreLocked(threadId))
+    return yield* threadCommands
+      .withLockIfHeld(ThreadId.make(threadId), restoreLocked(threadId))
       .pipe(Effect.mapError(fail("restore", threadId)));
   });
 
@@ -602,23 +645,58 @@ const make = Effect.gen(function* () {
       WHERE state = 'restoring' OR (state = 'archived' AND rows_deleted = 0)
     `;
     for (const row of rows) {
-      if (row.state === "restoring") {
-        yield* restoreLocked(row.thread_id);
-        continue;
-      }
-      const items: ItemKey[] = [];
-      const events: number[] = [];
-      yield* readArchive(row, (lines) =>
-        Effect.sync(() => {
-          for (const text of lines) {
-            const line = decodeLine(text);
-            if (line.t === "event") events.push(Number(line.r.sequence));
-            else
-              items.push({ id: String(line.r.turn_item_id), updatedAt: String(line.r.updated_at) });
+      yield* threadCommands.withLock(
+        ThreadId.make(row.thread_id),
+        Effect.gen(function* () {
+          const current = yield* readArchiveRow(row.thread_id);
+          if (
+            current === undefined ||
+            current.state === "deleted" ||
+            (current.rows_deleted === 1 && current.state === "archived")
+          )
+            return;
+          if (current.state !== row.state || current.sha256 !== row.sha256) return;
+          yield* Effect.sync(() => gate.changed(row.thread_id));
+          if (row.state === "restoring") {
+            yield* restoreLocked(row.thread_id);
+            return;
           }
+          const settled = yield* sql`SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${row.thread_id} AND json_valid(payload_json)
+          AND json_type(payload_json, '$.settledAt') = 'text'
+          AND json_extract(payload_json, '$.settledAt') <= ${row.archived_at}
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_runs
+            WHERE thread_id = ${row.thread_id} AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting'))
+          AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${row.thread_id}
+              AND type IN ('command_execution', 'dynamic_tool', 'subagent', 'human_handoff', 'secret_request', 'user_input_request', 'approval_request')
+              AND status IN ('pending', 'running', 'waiting'))`;
+          if (settled.length === 0) {
+            yield* restoreLocked(row.thread_id);
+            return;
+          }
+          const items: ArchivedItemKey[] = [];
+          const events: number[] = [];
+          yield* readArchive(row, (lines) =>
+            Effect.try({
+              try: () => {
+                for (const text of lines) {
+                  const line = decodeLine(text);
+                  if (line.t === "event") events.push(Number(line.r.sequence));
+                  else
+                    items.push({
+                      id: String(line.r.turn_item_id),
+                      updatedAt: String(line.r.updated_at),
+                      payloadHash: itemPayloadHash(String(line.r.payload_json)),
+                    });
+                }
+              },
+              catch: fail("decode row", row.thread_id),
+            }),
+          );
+          yield* deleteArchivedRows(row.thread_id, items, events);
         }),
       );
-      yield* deleteArchivedRows(row.thread_id, items, events);
     }
   });
 
@@ -640,14 +718,31 @@ const make = Effect.gen(function* () {
       SELECT thread_id, file_name FROM orchestration_v2_thread_history_archives
       WHERE state = 'archived' AND rows_deleted = 1 AND archived_at < ${before}
     `;
+    let deleted = 0;
     for (const row of rows) {
-      // The row changes first: a crash before the file goes leaves only a stray file to sweep.
-      yield* sql`UPDATE orchestration_v2_thread_history_archives SET state = 'deleted', file_bytes = 0 WHERE thread_id = ${row.thread_id}`;
-      pending.delete(row.thread_id);
-      yield* announce(row.thread_id, "deleted");
-      yield* fs.remove(path.join(directory, row.file_name)).pipe(Effect.ignore);
+      const removed = yield* threadCommands.withLock(
+        ThreadId.make(row.thread_id),
+        Effect.gen(function* () {
+          const current = yield* readArchiveRow(row.thread_id);
+          if (
+            current === undefined ||
+            current.state !== "archived" ||
+            current.rows_deleted !== 1 ||
+            current.archived_at >= before ||
+            current.file_name !== row.file_name
+          )
+            return false;
+          // The row changes first: a crash before the file goes leaves only a stray file to sweep.
+          yield* sql`UPDATE orchestration_v2_thread_history_archives SET state = 'deleted', file_bytes = 0 WHERE thread_id = ${row.thread_id}`;
+          pending.delete(row.thread_id);
+          yield* announce(row.thread_id, "deleted");
+          yield* fs.remove(path.join(directory, row.file_name)).pipe(Effect.ignore);
+          return true;
+        }),
+      );
+      if (removed) deleted++;
     }
-    return rows.length;
+    return deleted;
   });
 
   const runPass = Effect.fn("ThreadHistoryArchive.runPass")(function* (
@@ -748,6 +843,24 @@ const make = Effect.gen(function* () {
   return ThreadHistoryArchive.of({
     runPass,
     restore,
+    needsRestoreForResume: Effect.fn("ThreadHistoryArchive.needsRestoreForResume")(
+      (threadId, afterSequence) =>
+        sql<{ readonly sequence: number | null; readonly state: string | null }>`
+        SELECT watermark.sequence, archive.state FROM (SELECT ${threadId} AS thread_id) AS target
+        LEFT JOIN orchestration_v2_thread_history_archives AS archive ON archive.thread_id = target.thread_id
+        LEFT JOIN orchestration_v2_thread_history_archive_watermarks AS watermark
+          ON watermark.thread_id = target.thread_id
+      `.pipe(
+          Effect.map((rows) => {
+            const row = rows[0];
+            return (
+              row !== undefined &&
+              (row.sequence === null ? row.state !== null : afterSequence < row.sequence)
+            );
+          }),
+          Effect.mapError(fail("resume", threadId)),
+        ),
+    ),
     stats,
     mentions,
     snapshotKey: sql<{ readonly key: string | null }>`
@@ -763,4 +876,6 @@ const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(ThreadHistoryArchive, make);
+export const layer = Layer.effect(ThreadHistoryArchive, make).pipe(
+  Layer.provide(ThreadCommandExecutor.layer),
+);

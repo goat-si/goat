@@ -26,6 +26,9 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
+import { ThreadArchiveGate, type ThreadArchiveGateSlot } from "./ThreadArchiveGate.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Option from "effect/Option";
 
 const driver = ProviderDriverKind.make("codex");
 function event(index: number, text = `delta:${index}`): ProviderAdapter.ProviderAdapterV2Event {
@@ -56,6 +59,51 @@ const control: ProviderAdapter.ProviderAdapterV2Event = {
   providerTurnId: ProviderTurnId.make("turn"),
   pending: false,
 };
+
+it.effect("does not enter the archive gate during a provider batch transaction", () => {
+  const transactionStates: boolean[] = [];
+  let inTransaction: Effect.Effect<boolean> = Effect.succeed(false);
+  let pending = false;
+  const gate: ThreadArchiveGateSlot = {
+    install: () => undefined,
+    changed: () => undefined,
+    read: (_threadId, effect) =>
+      Effect.suspend(() =>
+        pending
+          ? inTransaction.pipe(
+              Effect.tap((active) =>
+                Effect.sync(() => {
+                  transactionStates.push(active);
+                  pending = false;
+                }),
+              ),
+              Effect.andThen(effect),
+            )
+          : effect,
+      ),
+  };
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    inTransaction = Effect.serviceOption(sql.transactionService).pipe(Effect.map(Option.isSome));
+    const sink = yield* EventSink.EventSinkV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:batch-archive-order"), now);
+    yield* sink.write({
+      events: [threadCreatedEvent({ id: "archive-order-create", thread, now })],
+    });
+    transactionStates.length = 0;
+    pending = true;
+    yield* projections.getThreadRecords(thread.id, ["turnItems"]);
+    pending = true;
+    yield* sink.withProviderBatch(projections.getThreadRecords(thread.id, ["turnItems"]));
+    assert.deepEqual(transactionStates, [false]);
+  }).pipe(
+    Effect.provide(Layer.fresh(layerTest)),
+    Effect.provideService(ThreadArchiveGate, gate),
+    Effect.scoped,
+  );
+});
 
 const recordBatches = Effect.fn("test.recordProviderBatches")(function* (
   beforeCommit: Effect.Effect<void> = Effect.void,

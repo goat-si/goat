@@ -95,11 +95,12 @@ export const layer = Layer.effect(
     });
 
     const forThread = Effect.fn("McpAppModelContext.forThread")(function* (threadId: ThreadId) {
-      yield* archiveGate.restore(threadId);
       // The item can live in a thread this one was forked from, so it is
       // matched by id alone; that thread rolling the run back later leaves the
       // fork's copy in place.
-      return yield* sql<McpAppModelContextEntry>`
+      return yield* archiveGate.read(
+        threadId,
+        sql<McpAppModelContextEntry>`
         SELECT context.item_id AS "itemId", context.server, context.tool, context.text,
           context.updated_at AS "updatedAt"
         FROM mcp_app_model_context AS context
@@ -114,7 +115,8 @@ export const layer = Layer.effect(
             OR run.thread_id <> context.thread_id
           )
         ORDER BY context.updated_at, context.item_id
-      `.pipe(NodeSqliteClient.readOnly, Effect.mapError(fail));
+      `.pipe(NodeSqliteClient.readOnly, Effect.mapError(fail)),
+      );
     });
 
     return McpAppModelContext.of({ set, forThread });

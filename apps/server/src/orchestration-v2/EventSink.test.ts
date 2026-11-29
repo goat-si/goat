@@ -286,6 +286,44 @@ it.effect("onSubscribed runs after acquisition and retains replay/live overlap",
 );
 
 it.effect(
+  "live-only thread subscriptions start ready, exclude history and other threads, and close",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const makeEvent = (name: string, id: string) => {
+        const thread = idleThreadProjection(liveThreadShell(ThreadId.make(name))).thread;
+        return {
+          id: EventId.make(id),
+          type: "thread.created" as const,
+          threadId: thread.id,
+          occurredAt: now,
+          payload: thread,
+        };
+      };
+      const threadId = ThreadId.make("thread:live-only");
+      yield* sink.write({ events: [makeEvent(threadId, "live-only:old")] });
+      const ready = yield* Deferred.make<void>();
+      const reader = yield* sink
+        .stream({
+          threadId,
+          bounded: true,
+          liveOnly: true,
+          onReady: Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+        })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.forkScoped);
+      yield* Deferred.await(ready);
+      yield* sink.write({ events: [makeEvent("thread:unrelated", "live-only:other")] });
+      const written = yield* sink.write({ events: [makeEvent(threadId, "live-only:new")] });
+      const received = yield* Fiber.join(reader);
+      assert.deepEqual(
+        received.map((event) => event.sequence),
+        written.map((event) => event.sequence),
+      );
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+);
+
+it.effect(
   "invariant #2552: the bounded event sink preserves commit order during catch-up and delivers strictly increasing sequences",
   () =>
     Effect.gen(function* () {

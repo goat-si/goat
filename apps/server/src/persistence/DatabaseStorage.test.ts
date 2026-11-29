@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -123,6 +124,38 @@ const compactionLayer = (
 const minute = 60_000;
 const startupTime = Date.UTC(2026, 9, 19);
 const emptyCompaction = { deletedEventCount: 0, deletedReceiptCount: 0, reclaimableBytes: 0 };
+
+it.effect("archives settled history at the default seven-day boundary and keeps the archive", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(startupTime);
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const storage = yield* DatabaseStorage.DatabaseStorage;
+      const settledAt = DateTime.formatIso(DateTime.makeUnsafe(startupTime - 7 * 86_400_000 + 1));
+      yield* sql`INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+        VALUES ('boundary', 'project', 'boundary', 'codex', 'full-access', 'default', ${settledAt}, ${settledAt}, json_object('settledAt', ${settledAt}))`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, ordinal, type, status, updated_at, payload_json)
+        VALUES ('item', 'boundary', 0, 'command_execution', 'completed', ${settledAt}, '{"id":"item","output":"kept"}')`;
+      yield* storage.compactNow;
+      assert.lengthOf(
+        yield* sql`SELECT * FROM orchestration_v2_projection_turn_items WHERE thread_id = 'boundary'`,
+        1,
+      );
+      yield* TestClock.adjust(1);
+      yield* storage.compactNow;
+      assert.lengthOf(
+        yield* sql`SELECT * FROM orchestration_v2_projection_turn_items WHERE thread_id = 'boundary'`,
+        0,
+      );
+      assert.deepEqual(
+        yield* sql`SELECT state FROM orchestration_v2_thread_history_archives WHERE thread_id = 'boundary'`,
+        [{ state: "archived" }],
+      );
+    }).pipe(Effect.provide(storageLayer(testConfig)));
+  }),
+);
 
 it.effect("remembers completion only after the paced pass finishes", () =>
   Effect.gen(function* () {

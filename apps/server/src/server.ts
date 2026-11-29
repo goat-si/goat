@@ -228,7 +228,6 @@ import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as PersistenceRecoveryOwner from "./persistence/PersistenceRecoveryOwner.ts";
-import * as PreviewSessions from "./preview/PreviewSessions.ts";
 import * as BrowserOriginGrants from "./preview/BrowserOriginGrantsLayer.ts";
 import * as BrowserClaimMcpLayers from "./preview/BrowserClaimMcpLayers.ts";
 import * as BrowserClaimResponder from "./handoffs/BrowserClaimResponder.ts";
@@ -273,7 +272,7 @@ import * as DelegatedTaskAnalytics from "./telemetry/DelegatedTaskAnalytics.ts";
 import * as NodePtyAdapter from "./terminal/NodePtyAdapter.ts";
 import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as UsageService from "./usage/UsageService.ts";
-import * as Ws from "./ws.ts";
+import * as WsRouteLayer from "./wsRouteLayer.ts";
 import { layerDisposableAttach } from "./hub/disposable/layer.ts";
 import * as PenServer from "./pen/PenServerLayers.ts";
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
@@ -933,7 +932,7 @@ const layerMakeRoutes = Layer.mergeAll(
     HubProxyHttp.layer,
     ServerBrowserStream.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
-    Ws.layer.pipe(Layer.provide(PreviewSessions.layer), Layer.provide(layerDisposableAttach)),
+    WsRouteLayer.layer.pipe(Layer.provide(layerDisposableAttach)),
     PenServer.layerWithMembership,
   ),
   Layer.mergeAll(
@@ -1195,6 +1194,7 @@ const layerMakeServer = Layer.unwrap(
     return layerServerApplication.pipe(
       Layer.provide(VoiceRoutes.layerManagement),
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+      Layer.provideMerge(WsRouteLayer.archiveLayer),
       Layer.provideMerge(layerRuntimeServices),
       Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
       Layer.provide(layerActivation),

@@ -251,6 +251,14 @@ export const bufferLiveStream = <A extends object, E, R>(
     }),
   );
 
+export const bufferLiveStreamScoped = Effect.fn("LiveStreamBudget.bufferLiveStreamScoped")(
+  function* <A extends object, E, R>(source: Stream.Stream<A, E, R>) {
+    const budget = yield* makeLiveStreamBudget();
+    const stream = budget.deliver(yield* retainLiveStream(source, budget));
+    return { stream, failed: budget.failed };
+  },
+);
+
 /** Coalesce queued full states; delivered states stay charged until the next pull ACKs them. */
 export const bufferLatestLiveStream = <A extends { readonly sequence: number }, E, R>(
   source: Stream.Stream<A, E, R>,
@@ -339,6 +347,7 @@ type ReplayLiveInput<A extends { readonly sequence: number }, E, R> = {
   readonly replay: (throughSequence: number) => Stream.Stream<A, E, R>;
   readonly afterSequence?: number;
   readonly filter?: (event: A) => boolean;
+  readonly onReady?: Effect.Effect<void>;
 };
 
 export const replayAndBufferLiveEvents = <A extends { readonly sequence: number }, E, R>(
@@ -372,6 +381,7 @@ export const replayAndBufferProjectedLiveEvents = <
         ),
         budget,
       );
+      if (input.onReady !== undefined) yield* input.onReady;
       const replay = Stream.unwrap(
         input.latestSequence.pipe(
           Effect.map((highWater) => {
