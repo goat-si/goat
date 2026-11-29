@@ -18,7 +18,6 @@ apps/web/src/components/preview/PreviewPanelShell.tsx
 apps/web/src/components/preview/RightPanelResizeHandle.tsx
 apps/web/src/components/preview/thumbButtons.ts
 apps/web/src/components/preview/previewActionBus.ts
-apps/web/src/hooks/usePreviewPanelInlineSize.ts
 apps/web/src/hooks/useResizableWidth.ts
 apps/web/src/lib/favicon.ts
 # v1 tests with a GOAT 2 runner (vitest unit): surface shortcuts, typing contexts, PR tab snapshots, panel tab keyboard.

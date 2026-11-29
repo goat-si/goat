@@ -132,7 +132,8 @@ function PresentRightPanel(
   const state = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
   const inlineSize = usePreviewPanelInlineSize({
     container: props.container,
-    widthStorageKey: `goat:preview-panel-width:${scopedThreadKey(ref)}`,
+    // One width for every thread (PRD part3/side-chat.md section 3: "스레드 상관없이 마지막 폭 기억"): v1's default key
+    // goat:preview-panel-width, where v1 ChatView.tsx:4119 keeps one per thread.
   });
   const store = useRightPanelStore.getState;
   const hasWorkspace = props.cwd !== null && props.cwd !== "";
