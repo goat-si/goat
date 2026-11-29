@@ -6,6 +6,7 @@ import type { EngineRef } from "./EngineRef.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
+import type { LastTitleRegeneration } from "./LastTitleRegeneration.ts";
 import type { LatestRunOutcome } from "./LatestRunOutcome.ts";
 import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
@@ -18,12 +19,13 @@ import type { ThreadKind } from "./ThreadKind.ts";
 import type { ThreadStatus } from "./ThreadStatus.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { ThreadWorkspace } from "./ThreadWorkspace.ts";
+import type { TitleRegeneration } from "./TitleRegeneration.ts";
 import type { TitleSource } from "./TitleSource.ts";
 
 /**
  * One row per thread. Every text field is bounded.
  */
-export type ThreadCard = {
+export type ThreadCard = { titleRegeneration?: TitleRegeneration, lastTitleRegeneration?: LastTitleRegeneration,
 /**
  * Wire-only origin set by a forwarding host; absent means this host. Never stored.
  */

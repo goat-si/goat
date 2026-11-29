@@ -1085,6 +1085,17 @@ pub enum ClientFrame {
         thread_id: ThreadId,
         archived: bool,
     },
+    #[serde(deserialize_with = "closed_regenerate_thread_title")]
+    #[schemars(extend("additionalProperties" = false))]
+    RegenerateThreadTitle {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
     RenameThread {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -1325,6 +1336,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::RenameThread {
+                client_request_id, ..
+            }
+            | Self::RegenerateThreadTitle {
                 client_request_id, ..
             }
             | Self::ChangeThread {
@@ -2033,6 +2047,9 @@ closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "clie
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_retry_thread, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
 closed_frame!(closed_change_thread_workspace, (String, String, ThreadId, crate::WorkspaceStrategy, Option<Option<crate::AbsoluteWorktreePath>>, Option<Option<crate::GitRefName>>), {

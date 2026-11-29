@@ -722,7 +722,7 @@ impl Store {
             // Inputs admitted to start (startsRun) whose run never started: the start died with
             // the host. They stay queued; a store-written input.changed withdraws each admission
             // so live, replay and restart agree.
-            let withdrawn: Vec<LogEvent> = slot
+            let mut withdrawn: Vec<LogEvent> = slot
                 .fold
                 .starting_input_ids
                 .iter()
@@ -737,6 +737,17 @@ impl Store {
                     })
                 })
                 .collect();
+            if let Some(pending) = &slot.card.title_regeneration {
+                withdrawn.push(LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    last_title_regeneration: Some(LastTitleRegeneration {
+                        request_id: pending.request_id.clone(),
+                        outcome: TitleRegenerationOutcome::Failed,
+                        message: Some("The host restarted before the title was generated.".into()),
+                        completed_at: now_rfc3339(),
+                    }),
+                    ..Default::default()
+                })));
+            }
             let Some(run_id) = slot.fold.active_run_id.clone() else {
                 if !withdrawn.is_empty() {
                     store.append_locked(&mut slot, withdrawn)?;
@@ -1350,7 +1361,7 @@ impl Store {
             for slot in &entries {
                 {
                     let slot = lock(slot);
-                    let active = needs_startup_check(&slot.fold);
+                    let active = needs_startup_check(&slot.fold, &slot.card);
                     writes.push((slot.card.clone(), active, card_doc(&slot.card, &slot.fold)?));
                 }
             }
@@ -1412,7 +1423,9 @@ impl Store {
                         detail: format!("line {seq}: type {kind:?} v {v}"),
                     });
                 }
-                if needs_startup_check(&slot.fold) && matches!(slot.health, Health::Ready) {
+                if needs_startup_check(&slot.fold, &slot.card)
+                    && matches!(slot.health, Health::Ready)
+                {
                     // Settlement appends and persists this thread right after recovery.
                     slot.stale = true;
                 } else {
@@ -1646,7 +1659,7 @@ impl Store {
         }
         let doc = card_doc(&slot.card, &slot.fold)?;
         atomic_write(&slot.dir.join(CARD_FILE), doc.as_bytes(), false)?;
-        let active = needs_startup_check(&slot.fold);
+        let active = needs_startup_check(&slot.fold, &slot.card);
         {
             let mut shared = lock(&self.shared);
             shared.index.upsert(&[(&slot.card, active, active, doc)])?;
@@ -1957,6 +1970,72 @@ impl Store {
                 }
             }
             LogEvent::ThreadChanged(e) => {
+                if let Some(result) = &e.last_title_regeneration {
+                    let matching = e
+                        .title_regeneration
+                        .as_ref()
+                        .or(card.title_regeneration.as_ref())
+                        .is_some_and(|pending| pending.request_id == result.request_id);
+                    if !matching {
+                        let mut other = (**e).clone();
+                        other.last_title_regeneration = None;
+                        if other != ThreadChanged::default() {
+                            return invalid(
+                                "stale title regeneration completion cannot change other fields"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+                if let Some(pending) = &e.title_regeneration {
+                    if card.title_regeneration.is_some() {
+                        return invalid("title regeneration is already pending".into());
+                    }
+                    if !goat2_contracts::serde_util::is_rfc3339(&pending.started_at) {
+                        return invalid(
+                            "title regeneration startedAt is not an RFC 3339 timestamp".into(),
+                        );
+                    }
+                }
+                if let Some(result) = &mut e.last_title_regeneration {
+                    if !goat2_contracts::serde_util::is_rfc3339(&result.completed_at) {
+                        return invalid(
+                            "title regeneration completedAt is not an RFC 3339 timestamp".into(),
+                        );
+                    }
+                    match result.outcome {
+                        TitleRegenerationOutcome::Renamed => {
+                            if e.title.is_none() || e.title_source != Some(Some(TitleSource::Auto))
+                            {
+                                return invalid("renamed title regeneration requires title and titleSource auto".into());
+                            }
+                            let pending = e
+                                .title_regeneration
+                                .as_ref()
+                                .or(card.title_regeneration.as_ref());
+                            if pending.is_none_or(|p| p.request_id != result.request_id) {
+                                return invalid(
+                                    "renamed title regeneration does not match pending request"
+                                        .into(),
+                                );
+                            }
+                        }
+                        TitleRegenerationOutcome::Unchanged | TitleRegenerationOutcome::Failed => {
+                            if e.title.is_some() {
+                                return invalid(
+                                    "unchanged or failed title regeneration cannot include title"
+                                        .into(),
+                                );
+                            }
+                        }
+                        TitleRegenerationOutcome::Unknown(_) => {
+                            return invalid("unknown title regeneration outcome".into());
+                        }
+                    }
+                    if let Some(message) = &mut result.message {
+                        *message = clamp_chars(message, NEEDS_YOU_SUMMARY_MAX_CHARS);
+                    }
+                }
                 if e.provider_instance_id.is_some() {
                     if fold.counters.inputs != 0
                         || fold.counters.runs != 0
@@ -3139,6 +3218,8 @@ pub mod testing {
 
 /// A row startup must reopen: a run is active, or an input was admitted to start a run that may
 /// never have started (settlement withdraws it).
-fn needs_startup_check(fold: &Fold) -> bool {
-    fold.active_run_id.is_some() || !fold.starting_input_ids.is_empty()
+fn needs_startup_check(fold: &Fold, card: &ThreadCard) -> bool {
+    fold.active_run_id.is_some()
+        || !fold.starting_input_ids.is_empty()
+        || card.title_regeneration.is_some()
 }

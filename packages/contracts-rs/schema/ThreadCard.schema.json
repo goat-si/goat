@@ -176,6 +176,30 @@
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
     },
+    "LastTitleRegeneration": {
+      "properties": {
+        "completedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "message": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/TitleRegenerationOutcome"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "requestId",
+        "outcome",
+        "completedAt"
+      ],
+      "type": "object"
+    },
     "LatestRunOutcome": {
       "anyOf": [
         {
@@ -307,6 +331,10 @@
         }
       ],
       "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
+    },
+    "RequestId": {
+      "description": "A human-in-the-loop request (approval, question, sign-in).",
+      "type": "string"
     },
     "RequestKind": {
       "anyOf": [
@@ -646,6 +674,37 @@
       ],
       "type": "object"
     },
+    "TitleRegeneration": {
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "startedAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "startedAt"
+      ],
+      "type": "object"
+    },
+    "TitleRegenerationOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "renamed",
+            "unchanged",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "TitleSource": {
       "anyOf": [
         {
@@ -809,6 +868,9 @@
         "null"
       ]
     },
+    "lastTitleRegeneration": {
+      "$ref": "#/$defs/LastTitleRegeneration"
+    },
     "latestAnswerExcerpt": {
       "description": "Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1\n`latestAnswerExcerpt`).",
       "type": "string"
@@ -949,6 +1011,9 @@
     "title": {
       "description": "At most [CARD_TITLE_MAX_CHARS] characters.",
       "type": "string"
+    },
+    "titleRegeneration": {
+      "$ref": "#/$defs/TitleRegeneration"
     },
     "titleSource": {
       "anyOf": [

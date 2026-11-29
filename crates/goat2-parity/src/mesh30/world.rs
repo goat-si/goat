@@ -205,6 +205,8 @@ impl World {
                         name: format!("Machine {:02}", m + 1),
                     }),
                     fenced: None,
+                    title_regeneration: None,
+                    last_title_regeneration: None,
                     needs_you_at: needs_you.then(|| now.to_owned()),
                     last_activity_at: Some(now.to_owned()),
                     latest_run_completed_at: None,

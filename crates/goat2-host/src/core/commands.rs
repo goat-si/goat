@@ -939,6 +939,10 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             archived,
             ..
         } => archive_thread(host, &thread_id, archived),
+        Command::RegenerateThreadTitle { .. } => Err(command_error(
+            Reason::NotAvailable,
+            "Title regeneration is not available yet.",
+        )),
         Command::RenameThread {
             thread_id, title, ..
         } => change(

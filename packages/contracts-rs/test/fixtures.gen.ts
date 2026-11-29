@@ -741,6 +741,13 @@ export const client_frame__refresh_providers = {
   "type": "refresh_providers"
 } satisfies ClientFrame;
 
+export const client_frame__regenerate_thread_title = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "regenerate_thread_title"
+} satisfies ClientFrame;
+
 export const client_frame__rename_thread = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -3859,6 +3866,25 @@ export const log_event__thread_created_side_chat = {
   "type": "thread.created"
 } satisfies LogEvent;
 
+export const log_event__title_regeneration = {
+  "titleRegeneration": {
+    "requestId": "r",
+    "startedAt": "2026-11-30T00:00:00Z"
+  },
+  "type": "thread.changed"
+} satisfies LogEvent;
+
+export const log_event__title_regeneration_result = {
+  "lastTitleRegeneration": {
+    "completedAt": "2026-11-30T00:01:00Z",
+    "outcome": "renamed",
+    "requestId": "r"
+  },
+  "title": "Generated",
+  "titleSource": "auto",
+  "type": "thread.changed"
+} satisfies LogEvent;
+
 export const log_event__user_notified = {
   "kind": "ack",
   "runId": null,
@@ -5183,6 +5209,31 @@ export const log_line__thread_created_side_chat = {
   "sideChatOf": "main-thread",
   "title": "example",
   "type": "thread.created",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__title_regeneration = {
+  "at": "2026-11-30T00:00:00Z",
+  "seq": 2,
+  "titleRegeneration": {
+    "requestId": "r",
+    "startedAt": "2026-11-30T00:00:00Z"
+  },
+  "type": "thread.changed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__title_regeneration_result = {
+  "at": "2026-11-30T00:01:00Z",
+  "lastTitleRegeneration": {
+    "completedAt": "2026-11-30T00:01:00Z",
+    "outcome": "renamed",
+    "requestId": "r"
+  },
+  "seq": 3,
+  "title": "Generated",
+  "titleSource": "auto",
+  "type": "thread.changed",
   "v": 1
 } satisfies LogLine;
 

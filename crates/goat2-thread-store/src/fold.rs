@@ -20,6 +20,8 @@ pub fn initial(
     at: &str,
 ) -> (ThreadCard, Fold) {
     let card = ThreadCard {
+        title_regeneration: None,
+        last_title_regeneration: None,
         machine: None,
         fenced: None,
         id: id.clone(),
@@ -162,6 +164,19 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::ThreadChanged(e) => {
+            if let Some(pending) = &e.title_regeneration {
+                card.title_regeneration = Some(pending.clone());
+            }
+            if let Some(result) = &e.last_title_regeneration {
+                if card
+                    .title_regeneration
+                    .as_ref()
+                    .is_some_and(|p| p.request_id == result.request_id)
+                {
+                    card.title_regeneration = None;
+                }
+                card.last_title_regeneration = Some(result.clone());
+            }
             if let Some(id) = &e.provider_instance_id {
                 card.engine.provider_instance_id = id.clone();
             }

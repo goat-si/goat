@@ -535,6 +535,28 @@ export class FakeHost implements Transport {
         this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}) }, ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         return this.ok({ threadId: t.card.id });
       }
+      case "regenerate_thread_title": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (t.card.titleRegeneration) {
+          const previous = { requestId: t.card.titleRegeneration.requestId, outcome: "failed" as const, message: "Title generation failed.", completedAt: now };
+          this.append(t, { type: "thread.changed", lastTitleRegeneration: previous });
+          delete t.card.titleRegeneration;
+          this.touch(t, { lastTitleRegeneration: previous });
+        }
+        const pending = { requestId: frame.clientRequestId, startedAt: now };
+        this.append(t, { type: "thread.changed", titleRegeneration: pending });
+        this.touch(t, { titleRegeneration: pending });
+        setTimeout(() => {
+          if (t.card.titleRegeneration?.requestId !== pending.requestId) return;
+          const title = "New conversation";
+          const result = { requestId: pending.requestId, outcome: "renamed" as const, completedAt: this.opts.now() };
+          this.append(t, { type: "thread.changed", title, titleSource: "auto", lastTitleRegeneration: result });
+          delete t.card.titleRegeneration;
+          this.touch(t, { title, titleSource: "auto", lastTitleRegeneration: result });
+        }, 10);
+        return this.ok({ threadId: t.card.id });
+      }
       case "rename_thread":
       case "archive_thread": {
         const t = this.world.threads[frame.threadId];
