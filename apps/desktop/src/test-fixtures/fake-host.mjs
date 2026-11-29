@@ -28,6 +28,9 @@
 //                                       service) and the reply is lost (connection dropped)
 //   FAKE_HOST_DETACH_THEN_EXIT=1        detach answers 200, then host.json goes and the host exits
 //   FAKE_HOST_STOP_DROPS=1              stop-if-owned: the connection drops, nothing changes
+//   FAKE_HOST_EOF_STOPS=1               stdin closing is an owned stop (as goat2-host): unless
+//                                       detached, remove host.json and exit
+//   FAKE_HOST_NO_RECORD=1               never writes host.json (a host stuck before it serves)
 //   FAKE_HOST_HEALTH_OWNER  owner /health answers (default: host.json's current owner, else app)
 //   mode health-other-instance   /health names another instance than host.json
 //   FAKE_HOST_BUSY          GET /lifecycle answers this many busy threads (token required);
@@ -79,6 +82,21 @@ if (modes.has("grandchild")) {
 }
 const startedAt = Date.now();
 let stopping = false;
+if (process.env.FAKE_HOST_EOF_STOPS === "1" && hostJson) {
+  process.stdin.on("end", () => {
+    let owner = "app";
+    try {
+      owner = JSON.parse(readFileSync(hostJson, "utf8")).owner ?? "app";
+    } catch {}
+    if (owner === "service") return; // detached: the app going does not end it
+    stopping = true;
+    try {
+      if (JSON.parse(readFileSync(hostJson, "utf8")).instance === instance) rmSync(hostJson);
+    } catch {}
+    process.exit(0);
+  });
+  process.stdin.resume();
+}
 const healthStatus = Number(process.env.FAKE_HOST_HEALTH_STATUS ?? 200);
 const healthDelay = Number(process.env.FAKE_HOST_HEALTH_DELAY_MS ?? 0);
 const healthUntil = Number(process.env.FAKE_HOST_HEALTH_UNTIL_MS ?? Infinity);
@@ -158,7 +176,7 @@ const server = createServer((req, res) => {
 });
 server.listen(port, "127.0.0.1", () => {
   console.log("booting");
-  if (hostJson) {
+  if (hostJson && process.env.FAKE_HOST_NO_RECORD !== "1") {
     const legacy = process.env.FAKE_HOST_LEGACY === "1";
     const record = { pid: process.pid, pgid: Number(process.env.FAKE_HOST_PGID ?? process.pid), port, generation };
     if (process.env.FAKE_HOST_NO_TOKEN !== "1") record.token = `fake-token-${process.pid}`;

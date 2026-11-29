@@ -341,9 +341,12 @@ pub fn read_host_json(path: &Path) -> Option<HostJson> {
 /// write: never one another account could have prepared). Files created in it cannot be opened by
 /// anyone else from the moment they exist, whatever the data dir's mode or inheritable ACLs allow.
 fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("host.json has no parent folder"))?;
+    // Resolved once: the checks below and the staging folder all use the real directory, never a
+    // symlink to it (metadata would follow the link while the ACL listing would not).
+    let parent = &std::fs::canonicalize(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("host.json has no parent folder"))?,
+    )?;
     // The data dir must be this user's alone to change: otherwise another account could swap the
     // staging folder between its creation and the token write.
     #[cfg(unix)]
@@ -451,12 +454,13 @@ fn foreign_write_acl(dir: &Path) -> std::io::Result<Option<String>> {
     if !out.status.success() {
         return Err(std::io::Error::other("ls -led on the data dir failed"));
     }
-    // Entry lines: " 0: group:everyone allow add_file,delete_child"
+    // Entry lines: " 0: group:everyone allow add_file,delete_child", inherited ones
+    // " 0: group:everyone inherited allow add_file,...".
     for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
         let Some((_, rest)) = line.trim().split_once(": ") else {
             continue;
         };
-        let mut words = rest.split_whitespace();
+        let mut words = rest.split_whitespace().filter(|w| *w != "inherited");
         let (Some(who), Some(kind), Some(perms)) = (words.next(), words.next(), words.next())
         else {
             continue;
@@ -1608,6 +1612,52 @@ mod tests {
             .arg(dir.path())
             .status();
         write_host_json(&path, &record).unwrap();
+    }
+
+    // Final review f8e1ffddc3 finding 1: an inherited write ACL counts, and a symlinked data dir is
+    // checked at its target.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn inherited_acls_and_symlinked_data_dirs_are_checked_at_the_real_folder() {
+        let top = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("/bin/chmod")
+            .args([
+                "+a",
+                "group:everyone allow add_file,delete_child,directory_inherit",
+            ])
+            .arg(top.path())
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let data = top.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let listing = std::process::Command::new("/bin/ls")
+            .arg("-led")
+            .arg(&data)
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&listing.stdout).contains("inherited allow"),
+            "setup: the data dir inherits the entry"
+        );
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        assert!(write_host_json(&data.join("host.json"), &record).is_err());
+        // A symlink to a folder with a direct write ACL: refused like the folder itself.
+        let real = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow add_file,delete_child"])
+            .arg(real.path())
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("data");
+        std::os::unix::fs::symlink(real.path(), &link).unwrap();
+        assert!(write_host_json(&link.join("host.json"), &record).is_err());
+        assert!(!real.path().join("host.json").exists());
     }
 
     // Final review finding 4: macOS ACLs are not the mode. A data dir whose ACL makes new files

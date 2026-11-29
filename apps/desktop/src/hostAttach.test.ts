@@ -538,3 +538,41 @@ test("a detach committed after a lost stop request keeps the host running", asyn
   await stopped;
   assert.equal(alive(pid), true);
 });
+
+// Final review f8e1ffddc3 finding 2: the app signals its host's group only after the host agreed or
+// exited; a host that did neither when its stdin closed is left running, never signalled on a file
+// read outside the host's lock.
+test("a host that neither answers nor stops when its stdin closes is left running", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir, {}, { FAKE_HOST_STOP_DROPS: "1" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  cleanups.push(() => {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  await supervisor.stop();
+  assert.equal(alive(pid), true);
+});
+
+test("a host that does not answer but stops on stdin EOF ends, and its group is cleaned", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir, {}, { FAKE_HOST_STOP_DROPS: "1", FAKE_HOST_EOF_STOPS: "1", FAKE_HOST_MODE: "grandchild" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  const pids = readFileSync(join(dir, "app-pids"), "utf8");
+  const agent = Number(pids.split("\n").find((l) => l.startsWith("agent "))!.split(" ")[1]);
+  await supervisor.stop();
+  assert.equal(alive(pid), false);
+  assert.equal(alive(agent), false, "what the host left in its group is cleaned up");
+});
+test("a spawned host that never wrote its record (stuck before it serves) is ended on quit", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir, {}, { FAKE_HOST_NO_RECORD: "1" });
+  supervisor.start();
+  await until(() => supervisor.state.pid !== null);
+  const pid = supervisor.state.pid!;
+  await supervisor.stop();
+  assert.equal(alive(pid), false);
+});

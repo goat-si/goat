@@ -391,12 +391,16 @@ export class HostSupervisor {
       if (this.#restartInProgress !== null) await this.#restartInProgress;
       const child = this.#child;
       const decision = child?.pid === undefined ? "signal" : await this.#decideEnd(child, this.#childExited);
-      if (child?.pid !== undefined && decision === "detached") {
-        // The host refused: it was detached (by its own route), so it is not ours to end.
-        this.#log("host is detached; leaving it running");
+      if (child?.pid !== undefined && decision !== "signal") {
+        // Refused (detached by its own route), or neither answered nor stopped: not ours to end.
+        this.#log(
+          decision === "detached"
+            ? "host is detached; leaving it running"
+            : `host pid ${child.pid} neither answered nor stopped when its stdin closed; leaving it running (goat2-host stop --data-dir ends it)`,
+        );
         this.#generation += 1;
         this.#child = null;
-        this.#set({ mode: "attached", owner: "service" });
+        this.#set({ mode: "attached", owner: decision === "detached" ? "service" : null });
       } else if (child?.pid !== undefined) {
         // The host stopped itself or could not be asked; the group signal ends what is left.
         this.#set({ phase: "stopping" });
@@ -529,30 +533,33 @@ export class HostSupervisor {
 
   /**
    * Whether the app may signal the group of the child it spawned. The host decides, under the one
-   * lock that also decides a detach: asked over HTTP (accepted: it stops itself, the group signal
-   * only cleans up; refused: detached), or, when it does not answer, by closing its stdin (an owned
-   * host stops; a detached one keeps running). Only a host still running after that and whose own
-   * record does not say "service" (hung: it could not commit a detach either) is signalled.
+   * lock that also decides a detach: asked over HTTP (accepted: it stops itself, and the group
+   * signal only cleans up what is left; refused: detached), or, when it does not answer, by closing
+   * its stdin (an owned host stops; a detached one keeps running). The group is signalled only
+   * after the host agreed or exited: a host that did neither is left running ("leave"), since
+   * nothing outside the host's own lock can tell a hung owned host from a detached one.
    */
-  async #decideEnd(child: ChildProcess, exited: Promise<void>): Promise<"detached" | "signal"> {
+  async #decideEnd(child: ChildProcess, exited: Promise<void>): Promise<"detached" | "signal" | "leave"> {
     const pid = child.pid!;
     const grace = this.#opts.stopGraceMs ?? 5_000;
+    if (this.#opts.dataDir === undefined) return "signal";
+    // A detach needs this host's own token from the host.json it writes before it serves: without
+    // such a record (still starting, or stuck before it serves) nothing can have detached it.
+    const record = readHostRecord(this.#opts.dataDir);
+    if (record === null || record.pid !== pid || record.token === null) return "signal";
     const verdict = await this.#askHostToStop(pid);
     if (verdict === "detached") return "detached";
     if (verdict === "stopping") {
       await Promise.race([exited, sleep(grace)]);
       return "signal";
     }
-    if (this.#opts.dataDir === undefined) return "signal";
     try {
       child.stdin?.end();
     } catch {
       // Already closed.
     }
     const gone = await Promise.race([exited.then(() => true), sleep(grace).then(() => false)]);
-    if (gone) return "signal";
-    const record = readHostRecord(this.#opts.dataDir);
-    return record !== null && record.pid === pid && record.owner === "service" ? "detached" : "signal";
+    return gone ? "signal" : "leave";
   }
 
   #restartInProgress: Promise<void> | null = null;
@@ -590,9 +597,15 @@ export class HostSupervisor {
       // A crash cleanup holding a group that survived SIGKILL keeps showing "stuck" until it is gone.
       this.#set({ phase: this.#state.phase === "stuck" ? "stuck" : "restarting", pid: null, announce: null });
       if (child?.pid !== undefined) {
-        if ((await this.#decideEnd(child, exited)) === "detached") {
-          // The host refused: detached through its own route, not ours to end; use it attached.
-          this.#log("restart: the host is detached; attaching instead of restarting it");
+        const decision = await this.#decideEnd(child, exited);
+        if (decision !== "signal") {
+          // Detached (use it attached) or neither answered nor stopped (look it up again: it holds
+          // the data dir, and the blocked state names it). Not ours to end either way.
+          this.#log(
+            decision === "detached"
+              ? "restart: the host is detached; attaching instead of restarting it"
+              : `restart: host pid ${child.pid} neither answered nor stopped; leaving it running`,
+          );
           if (!this.#stopping) this.#attachOrSpawn();
           return;
         }
