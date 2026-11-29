@@ -9,9 +9,21 @@
 import type { ReactNode } from "react";
 import type { El } from "../paper/parts.tsx";
 
-// P3-T wp5b: the side chat toggle (sideChat) sits before the menu, in the PRD's fixed order (part3/sidebar.md: notes, side
-// chat, menu, terminal, panel); v1 ChatHeader.tsx:506-522.
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth, headerInset, sideChat }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; sideChat?: ReactNode }) {
+//
+// P3-W: the chat column and v1's right panel share one row (data-workspace-row, v1 ChatView's workspace layout): the
+// header, the main pane and the window's top-right controls live in the chat column, so an open inline panel takes the
+// row's right end from the title bar down and its own tab row (tabs, "+", full view, collapse) sits in the title bar.
+export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth, headerInset, sideChat, rightPanel, panelInline, chatAway, rowRef }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined;
+  /** P3-T wp5b: the side chat toggle, before the menu (PRD part3/sidebar.md: notes, side chat, menu, terminal, panel); v1 ChatHeader.tsx:506-522. */
+  sideChat?: ReactNode;
+  /** P3-W: v1's right panel (seam goat2/rightPanel), the row's last column. */
+  rightPanel?: ReactNode;
+  /** The inline panel is open: its tab row carries collapse, so the window's panel toggle is not drawn twice. */
+  panelInline?: boolean;
+  /** Full view (v1 ChatView.tsx:3358-3365): the chat column shrinks to 0 and goes inert. */
+  chatAway?: boolean;
+  /** The row the chat column and the panel share (v1 workspaceLayoutElement, caps the panel width). */
+  rowRef?: (row: HTMLDivElement | null) => void }) {
   const mainLeft = `${44 + sidebarWidth}px`;
   return (
     <div data-frame="" data-thread-frame="" style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
@@ -19,11 +31,39 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu,
         <div data-rail-col="" style={{ boxSizing: 'border-box', height: '860px', left: '0px', position: 'absolute', top: '40px', width: '44px' }}>
           {rail}
         </div>
-        <div style={{ backgroundColor: '#FFFFFF', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: mainLeft, position: 'absolute', right: '0px', top: '40px' }}>
-          {main}
-        </div>
-        <div data-topbar="" style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: mainLeft, paddingInline: '20px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
-          {header}
+        <div data-workspace-row="" ref={rowRef} style={{ bottom: '0px', boxSizing: 'border-box', display: 'flex', left: mainLeft, position: 'absolute', right: '0px', top: '0px' }}>
+          <div data-chat-column-maximized-away={chatAway ? 'true' : 'false'} inert={chatAway} style={{ boxSizing: 'border-box', flex: chatAway ? 'none' : '1 1 0%', minWidth: 0, overflow: 'clip', position: 'relative', width: chatAway ? 0 : undefined }}>
+            <div style={{ backgroundColor: '#FFFFFF', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', position: 'absolute', right: '0px', top: '40px' }}>
+              {main}
+            </div>
+            <div data-topbar="" style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingInline: '20px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
+              {header}
+            </div>
+            <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', height: '40px', position: 'absolute', right: '13px', top: '0px' }}>
+              {stamp}
+              {sideChat}
+              <div {...menu} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
+                  <path d="M20 7L4 7" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                  <path d="M20 12L4 12" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                  <path d="M20 17L4 17" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                </svg>
+              </div>
+              <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
+                  <path d="M13 2C16.771 2 18.657 2 19.828 3.172C21 4.343 21 6.229 21 10L21 14C21 17.771 21 19.657 19.828 20.828C18.657 22 16.771 22 13 22L11 22C7.229 22 5.343 22 4.172 20.828C3 19.657 3 17.771 3 14L3 10C3 6.229 3 4.343 4.172 3.172C5.343 2 7.229 2 11 2L13 2Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                  <path d="M3 15L21 15" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                </svg>
+              </div>
+              {!panelInline && <div {...panel} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
+                  <path d="M2 11C2 7.229 2 5.343 3.172 4.172C4.343 3 6.229 3 10 3H14C17.771 3 19.657 3 20.828 4.172C22 5.343 22 7.229 22 11V13C22 16.771 22 18.657 20.828 19.828C19.657 21 17.771 21 14 21H10C6.229 21 4.343 21 3.172 19.828C2 18.657 2 16.771 2 13V11Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                  <path d="M15 21L15 3" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                </svg>
+              </div>}
+            </div>
+          </div>
+          {rightPanel}
         </div>
         {lights}
         <div data-sidebar-col="" style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '900px', left: '44px', position: 'absolute', top: '0px', width: `${sidebarWidth}px` }}>
@@ -33,29 +73,6 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu,
         <div data-overlay="" style={{ borderBottomLeftRadius: '14px', borderLeftColor: '#E2E2E2', borderLeftStyle: 'solid', borderLeftWidth: '0.5px', borderTopColor: '#E2E2E2', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '0.5px', bottom: '0px', boxSizing: 'border-box', left: '44px', position: 'absolute', right: '0px', top: '39px' }} />
         <div data-thread-titlebar-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', height: '28px', left: '91px', position: 'absolute', top: '6px' }}>
           {toggle}
-        </div>
-        <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', height: '40px', position: 'absolute', right: '13px', top: '0px' }}>
-          {stamp}
-          {sideChat}
-          <div {...menu} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
-              <path d="M20 7L4 7" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M20 12L4 12" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M20 17L4 17" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-            </svg>
-          </div>
-          <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
-              <path d="M13 2C16.771 2 18.657 2 19.828 3.172C21 4.343 21 6.229 21 10L21 14C21 17.771 21 19.657 19.828 20.828C18.657 22 16.771 22 13 22L11 22C7.229 22 5.343 22 4.172 20.828C3 19.657 3 17.771 3 14L3 10C3 6.229 3 4.343 4.172 3.172C5.343 2 7.229 2 11 2L13 2Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M3 15L21 15" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-            </svg>
-          </div>
-          <div {...panel} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
-              <path d="M2 11C2 7.229 2 5.343 3.172 4.172C4.343 3 6.229 3 10 3H14C17.771 3 19.657 3 20.828 4.172C22 5.343 22 7.229 22 11V13C22 16.771 22 18.657 20.828 19.828C19.657 21 17.771 21 14 21H10C6.229 21 4.343 21 3.172 19.828C2 18.657 2 16.771 2 13V11Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-              <path d="M15 21L15 3" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-            </svg>
-          </div>
         </div>
       </div>
     </div>

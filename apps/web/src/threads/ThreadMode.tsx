@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1InboxSidebarRow, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadTerminal, V1ThreadTimeline, sideChat, useThreadSidebarWidth } from "@v1/surfaces";
+import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1InboxSidebarRow, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useThreadRightPanel, useThreadSidebarWidth } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
@@ -139,6 +139,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
   const providers = useProviderEntries();
+  // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
+  const rightPanel = useThreadRightPanel(ui.threadId);
+  const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
+  const panelInline = rightPanel.open && !rightPanel.sheet;
   // The list's cards (structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
   const listCards = useMemo(() => {
     const out: Record<string, ThreadCard> = {};
@@ -178,12 +182,17 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   ) : null;
   return (
     <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp} sidebarWidth={ui.sidebarOpen ? sidebarWidth.width : 0} headerInset={ui.sidebarOpen ? undefined : sidebarWidth.collapsedInset}
+      rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
+      rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+        <V1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow} />
+      </V1Boundary>}
       toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sidebarWidth.probe}
         <ThreadTitlebarControls sidebarOpen={ui.sidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
           {...(ui.sidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: bellCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
       </V1Boundary>}
-      menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")} panel={plannedProps("multiplexer")}
+      menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")}
+      panel={btn("Toggle right panel", rightPanel.toggle, { "aria-pressed": rightPanel.open, "data-right-panel-toggle": "", title: "Toggle right panel" })}
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={() => sideChat.toggleSideChat(selected.id)} shortcutLabel={sideChat.sideChatShortcutLabel} /> : null}
       header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
       main={<div style={{ display: "flex", height: "100%", minHeight: 0, width: "100%" }}>

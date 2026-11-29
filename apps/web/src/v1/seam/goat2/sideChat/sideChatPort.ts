@@ -15,7 +15,7 @@ import { useSideChatStore } from "../../../components/sideChat/sideChatStore";
 import { composerSideChatIsLocal } from "../../../components/chat/composerSideChatPresentation";
 import type { ChatComposerProps } from "../../../components/chat/ChatComposer";
 import type { ComposerThreadDraftState } from "../../../composerDraftStore";
-import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
+import { selectActiveRightPanel, useRightPanelStore } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 
 const refOf = (threadId: string): ScopedThreadRef => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));

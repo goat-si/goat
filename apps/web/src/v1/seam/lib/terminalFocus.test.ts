@@ -2,7 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environmen
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { useRightPanelStore } from "../rightPanelStore";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import {
   consumePendingTerminalFocus,
@@ -19,12 +19,12 @@ const threadRef = (threadId: string) =>
   scopeThreadRef(EnvironmentId.make("env"), ThreadId.make(threadId));
 
 const terminalSurface = (terminalId: string) => ({
-  id: `terminal:${terminalId}`, kind: "terminal" as const, terminalIds: [terminalId], activeTerminalId: terminalId,
+  id: `terminal:${terminalId}` as const, kind: "terminal" as const, resourceId: terminalId, terminalIds: [terminalId], activeTerminalId: terminalId,
 });
 
 const setPanel = (
   ref: ReturnType<typeof threadRef>,
-  surfaces: Array<ReturnType<typeof terminalSurface> | { id: string; kind: "diff" }>,
+  surfaces: Array<ReturnType<typeof terminalSurface> | { id: "diff"; kind: "diff" }>,
   activeSurfaceId: string,
 ) => useRightPanelStore.setState((state) => ({
   byThreadKey: { ...state.byThreadKey, [scopedThreadKey(ref)]: { isOpen: true, activeSurfaceId, surfaces } },
@@ -306,7 +306,7 @@ describe("focusTerminal", () => {
   it("refocuses the panel terminal only when closing changed the active surface", () => {
     const ref = threadRef("panel-after-close");
     const terminal = terminalSurface("a");
-    const diff = { id: "diff", kind: "diff" as const };
+    const diff = { id: "diff" as const, kind: "diff" as const };
     setPanel(ref, [terminal, diff], terminal.id);
     const focus = vi.fn(() => true);
     const unregister = registerTerminalFocusTarget({ threadRef: ref, terminalId: "a", focus });
