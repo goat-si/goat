@@ -814,6 +814,8 @@ const NEAR_EQUAL_MS: f64 = 100.0;
 const STARTUP_LOG_BOUND: u64 = 50;
 /// Runs left open by the crash in criterion 1's second case (owner: reads may grow by these only).
 const OPEN_RUNS: usize = 5;
+/// Clean-shutdown restarts per thread count in criterion 1, taken in alternating pairs.
+const RESTART_PAIRS: usize = 7;
 
 /// One start of the host: every goat.jsonl aged first; once the first cards arrive, file access
 /// times tell which logs the start read (the host settles and rebuilds before its ready line).
@@ -913,7 +915,20 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
     let mut first = BTreeMap::new();
     let mut reads = BTreeMap::new();
     let mut ok = true;
-    let mut big = None;
+    // Create both data sets first, then restart them alternately (10, 1,000, 10, 1,000, ...), so a
+    // change in machine load hits both sides alike; "near equal" is the median of the paired
+    // differences (review r3: back-to-back sets let a load swing decide the comparison).
+    struct Set {
+        n: usize,
+        data: PathBuf,
+        fake: PathBuf,
+        ws: PathBuf,
+        tp: PathBuf,
+        refused: usize,
+        ids: Vec<String>,
+        create_ms: f64,
+    }
+    let mut sets = Vec::new();
     for n in [10usize, 1000] {
         let (data, fake, ws) = ctx.dir(&format!("c1-{n}"))?;
         let tp = fake.join("transcript.ndjson");
@@ -953,24 +968,59 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
         let create_ms = ms(created.elapsed());
         // A clean shutdown: stdin closes and the host exits by itself.
         host.stop()?;
-        let mut samples = Vec::new();
-        for _ in 0..5 {
-            samples.push(measure_start(&env, "startup thread ")?);
-        }
-        let all_cards = samples
-            .iter()
-            .all(|s| s["start"]["createdThreadCards"].as_u64() == Some(n as u64));
-        let store_card_only = samples
-            .iter()
-            .all(|s| s["storeOpen"]["logsOpened"].as_u64() == Some(0));
-        ok &= refused == 0 && all_cards && ids.len() == n;
-        reads.insert(n, most_read(&samples));
-        first.insert(n, median_of(&samples, "firstCardsFrameMs"));
-        evidence.insert(format!("threads{n}"), json!({"shutdown": "clean", "created": n, "refused": refused, "createMs": create_ms, "restarts": samples, "medianReadyMs": median_of(&samples, "readyMs"), "medianFirstCardsFrameMs": first[&n], "medianCardsCaughtUpMs": median_of(&samples, "cardsCaughtUpMs"), "medianStoreOpenTotalMs": median(samples.iter().map(|s| s["storeOpen"]["timings"]["totalMs"].as_f64().unwrap_or(f64::NAN)).collect()), "everyCardRead": all_cards, "storeOpenOpenedNoLog": store_card_only, "mostLogsReadAtOneStart": reads[&n]}));
-        if n == 1000 {
-            big = Some((data, ws, ids));
+        sets.push(Set {
+            n,
+            data,
+            fake,
+            ws,
+            tp,
+            refused,
+            ids,
+            create_ms,
+        });
+    }
+    let mut samples: Vec<Vec<Value>> = vec![Vec::new(), Vec::new()];
+    for _ in 0..RESTART_PAIRS {
+        for (k, s) in sets.iter().enumerate() {
+            let env = HostEnv {
+                data: &s.data,
+                fake: &s.fake,
+                transcript: &s.tp,
+                max_runs: None,
+                hold: false,
+            };
+            samples[k].push(measure_start(&env, "startup thread ")?);
         }
     }
+    let paired: Vec<f64> = samples[0]
+        .iter()
+        .zip(&samples[1])
+        .map(|(small, large)| {
+            large["start"]["firstCardsFrameMs"]
+                .as_f64()
+                .unwrap_or(f64::NAN)
+                - small["start"]["firstCardsFrameMs"]
+                    .as_f64()
+                    .unwrap_or(f64::NAN)
+        })
+        .collect();
+    let paired_median = median(paired.clone());
+    for (s, samples) in sets.iter().zip(&samples) {
+        let n = s.n;
+        let all_cards = samples
+            .iter()
+            .all(|x| x["start"]["createdThreadCards"].as_u64() == Some(n as u64));
+        let store_card_only = samples
+            .iter()
+            .all(|x| x["storeOpen"]["logsOpened"].as_u64() == Some(0));
+        ok &= s.refused == 0 && all_cards && s.ids.len() == n;
+        reads.insert(n, most_read(samples));
+        first.insert(n, median_of(samples, "firstCardsFrameMs"));
+        evidence.insert(format!("threads{n}"), json!({"shutdown": "clean", "created": n, "refused": s.refused, "createMs": s.create_ms, "restarts": samples, "medianReadyMs": median_of(samples, "readyMs"), "medianFirstCardsFrameMs": first[&n], "medianCardsCaughtUpMs": median_of(samples, "cardsCaughtUpMs"), "medianStoreOpenTotalMs": median(samples.iter().map(|x| x["storeOpen"]["timings"]["totalMs"].as_f64().unwrap_or(f64::NAN)).collect()), "everyCardRead": all_cards, "storeOpenOpenedNoLog": store_card_only, "mostLogsReadAtOneStart": reads[&n]}));
+    }
+    evidence.insert("pairedFirstCardsDifferenceMs".into(), json!({"order": "10 then 1,000 threads, alternately", "differences": paired, "median": paired_median}));
+    let big_set = sets.pop().ok_or("no 1,000-thread data")?;
+    let big = Some((big_set.data, big_set.ws, big_set.ids));
     // The second case: the same 1,000 threads, 5 of them with a run open when the host is killed
     // (SIGKILL, no settling). Each of 5 starts runs on a fresh copy of that crashed data dir, so
     // every start finds the 5 open runs.
@@ -1037,19 +1087,18 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
     let crash_ok = crash_settled && crash_read <= STARTUP_LOG_BOUND + OPEN_RUNS as u64;
     evidence.insert("threads1000OpenRuns5".into(), json!({"shutdown": "SIGKILL with 5 runs open", "openRunThreads": targets, "restarts": crash, "mostLogsReadAtOneStart": crash_read, "medianFirstCardsFrameMs": median_of(&crash, "firstCardsFrameMs"), "everyStartSettledTheOpenRuns": crash_settled, "withinReadLimit": crash_read <= STARTUP_LOG_BOUND + OPEN_RUNS as u64}));
     let (a, b) = (first[&10], first[&1000]);
-    let near = (b - a) <= NEAR_EQUAL_MS;
+    let near = paired_median <= NEAR_EQUAL_MS;
     let read_1000 = reads[&1000];
     let card_only = read_1000 <= STARTUP_LOG_BOUND;
     evidence.insert("machine".into(), json!({"before": machine_before, "after": machine(), "note": "absolute times are reported, not gated"}));
-    evidence.insert("rule".into(), json!(format!("pass (owner-approved): after a clean shutdown, every restart shows every created thread's card and no start with 1,000 threads reads more than {STARTUP_LOG_BOUND} goat.jsonl files (file access times; the host's fixed bound for rebuilding send de-duplication, crates/goat2-host/src/core/commands.rs rebuild_dedupe); after a SIGKILL with {OPEN_RUNS} of the 1,000 threads mid-run, every start settles those {OPEN_RUNS} runs and reads at most {STARTUP_LOG_BOUND} + {OPEN_RUNS} logs (reads grow only with threads that need settling); and the median time from spawning the host to its first cards frame with 1,000 threads is within {NEAR_EQUAL_MS} ms of the one with 10 threads")));
+    evidence.insert("rule".into(), json!(format!("pass (owner-approved): after a clean shutdown, every restart shows every created thread's card and no start with 1,000 threads reads more than {STARTUP_LOG_BOUND} goat.jsonl files (file access times; the host's fixed bound for rebuilding send de-duplication, crates/goat2-host/src/core/commands.rs rebuild_dedupe); after a SIGKILL with {OPEN_RUNS} of the 1,000 threads mid-run, every start settles those {OPEN_RUNS} runs and reads at most {STARTUP_LOG_BOUND} + {OPEN_RUNS} logs (reads grow only with threads that need settling); and, over {RESTART_PAIRS} alternating restart pairs (10 then 1,000 threads), the median of the paired differences in time from spawning the host to its first cards frame is within {NEAR_EQUAL_MS} ms")));
     evidence.insert("note".into(), json!("store_open logsOpened counts only the store's own open; the access times also count what goat2-host's start reads to settle runs and child results (crates/goat2-host/src/core/settle.rs) and to rebuild send de-duplication (commands.rs rebuild_dedupe)."));
     Ok(Criterion {
         n: 1,
         title: "Startup reads only cards; 1,000 threads start about as fast as 10",
         pass: ok && near && card_only && crash_ok,
         summary: format!(
-            "spawn to first cards frame (median of 5 restarts after a clean shutdown): 10 threads {a:.1} ms, 1,000 threads {b:.1} ms (+{:.1} ms, limit +{NEAR_EQUAL_MS} ms); goat.jsonl files read at start (most of 5): 10 threads {}, 1,000 threads {read_1000} (limit {STARTUP_LOG_BOUND}), 1,000 threads after a SIGKILL with {OPEN_RUNS} runs open {crash_read} (limit {}; all {OPEN_RUNS} open runs settled at every start: {crash_settled}); machine {} {} cpus, load {}",
-            b - a,
+            "spawn to first cards frame after a clean shutdown ({RESTART_PAIRS} alternating restart pairs): median 10 threads {a:.1} ms, 1,000 threads {b:.1} ms, median paired difference +{paired_median:.1} ms (limit +{NEAR_EQUAL_MS} ms); goat.jsonl files read at start (most of any start): 10 threads {}, 1,000 threads {read_1000} (limit {STARTUP_LOG_BOUND}), 1,000 threads after a SIGKILL with {OPEN_RUNS} runs open {crash_read} (limit {}; all {OPEN_RUNS} open runs settled at every start: {crash_settled}); machine {} {} cpus, load {}",
             reads[&10],
             STARTUP_LOG_BOUND + OPEN_RUNS as u64,
             machine_before["model"]
@@ -1902,6 +1951,14 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
             .cloned()
     };
     let out = PathBuf::from(value("--out").unwrap_or_else(|| "docs/part1-demo".into()));
+    // Arguments are checked before the work dir exists, so a refused run leaves nothing behind.
+    let only: Option<u8> = match value("--only") {
+        None => None,
+        Some(v) => match v.parse::<u8>() {
+            Ok(n @ 1..=7) => Some(n),
+            _ => return Err(format!("--only takes a criterion number 1 to 7, got {v:?}")),
+        },
+    };
     let work = owned_work_root(value("--work").map(PathBuf::from))?;
     let ctx = Ctx {
         root: work.clone(),
@@ -1911,13 +1968,6 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
     // Read before any output is written, so a clean checkout is not reported dirty by our own files.
     let tree = head_commit();
     let started = Instant::now();
-    let only: Option<u8> = match value("--only") {
-        None => None,
-        Some(v) => match v.parse::<u8>() {
-            Ok(n @ 1..=7) => Some(n),
-            _ => return Err(format!("--only takes a criterion number 1 to 7, got {v:?}")),
-        },
-    };
     let keep = args.iter().any(|a| a == "--keep-work");
     if keep {
         eprintln!("work directory: {}", work.display());
