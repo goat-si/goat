@@ -17,7 +17,7 @@ fn pin_state_survives_replay_and_restart_and_can_be_cleared() {
     )
     .unwrap();
     store
-        .append(&t, vec![LogEvent::ThreadChanged(changed)])
+        .append(&t, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .unwrap();
     let card = store.card(&t).unwrap().unwrap();
     assert_eq!(serde_json::to_value(&card).unwrap()["pinOrderKey"], "a0");
@@ -32,11 +32,62 @@ fn pin_state_survives_replay_and_restart_and_can_be_cleared() {
     let changed: ThreadChanged =
         serde_json::from_value(serde_json::json!({"pinnedAt":null,"pinOrderKey":null})).unwrap();
     store
-        .append(&t, vec![LogEvent::ThreadChanged(changed)])
+        .append(&t, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .unwrap();
     let card = serde_json::to_value(store.card(&t).unwrap().unwrap()).unwrap();
     assert!(card.get("pinnedAt").is_none());
     assert!(card.get("pinOrderKey").is_none());
+}
+
+#[test]
+fn part5_fields_survive_replay_and_restart_and_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("part5");
+    let (store, _) = open(dir.path());
+    store
+        .create_thread(Some(t.clone()), created("part5", "/w"))
+        .unwrap();
+    let values = serde_json::json!({
+        "workspace": {"mode":"future-mode", "root":"/w", "worktreePath":null,
+            "branch":null, "baseRef":null, "managed":false, "preparation":"future-state"},
+        "snoozedUntil":"2026-11-29T00:00:00Z", "snoozedAt":"2026-11-29T00:00:00Z",
+        "settledAt":"2026-11-29T00:00:00Z", "unsettledAt":"2026-11-29T00:00:00Z",
+        "settledOverride":"future-override", "autoSettleDisabledAt":"2026-11-29T00:00:00Z",
+        "forkedFrom":{"threadId":"parent", "seq":2, "runId":null}, "titleSource":"future-source"
+    });
+    let changed: ThreadChanged = serde_json::from_value(values.clone()).unwrap();
+    store
+        .append(&t, vec![LogEvent::ThreadChanged(Box::new(changed))])
+        .unwrap();
+    let card = store.card(&t).unwrap().unwrap();
+    let encoded = serde_json::to_value(&card).unwrap();
+    for (key, value) in values.as_object().unwrap() {
+        assert_eq!(&encoded[key], value);
+    }
+    assert!(same_card(&card, &replay(dir.path(), "part5").0));
+    drop(store);
+    let (store, _) = open(dir.path());
+    assert!(same_card(&card, &store.card(&t).unwrap().unwrap()));
+    let disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("threads/part5/card.json")).unwrap())
+            .unwrap();
+    for (key, value) in values.as_object().unwrap() {
+        assert_eq!(&disk["card"][key], value);
+    }
+    let clear: serde_json::Map<String, serde_json::Value> = values
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|key| (key.clone(), serde_json::Value::Null))
+        .collect();
+    let changed: ThreadChanged = serde_json::from_value(clear.into()).unwrap();
+    store
+        .append(&t, vec![LogEvent::ThreadChanged(Box::new(changed))])
+        .unwrap();
+    let card = serde_json::to_value(store.card(&t).unwrap().unwrap()).unwrap();
+    for key in values.as_object().unwrap().keys() {
+        assert!(card.get(key).is_none());
+    }
 }
 
 fn settle_with(evidence: Vec<LogEvent>) -> (RunOutcome, ThreadCard) {

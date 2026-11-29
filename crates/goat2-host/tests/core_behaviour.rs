@@ -1525,9 +1525,9 @@ async fn keyed_send_is_found_past_the_recent_lines() {
             .store()
             .append(
                 &child,
-                vec![LogEvent::ThreadChanged(
+                vec![LogEvent::ThreadChanged(Box::new(
                     goat2_contracts::ThreadChanged::default(),
-                )],
+                ))],
             )
             .unwrap();
     }

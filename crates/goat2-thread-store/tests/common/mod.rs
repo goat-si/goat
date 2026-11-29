@@ -180,10 +180,10 @@ pub fn notified(text: &str) -> LogEvent {
 }
 
 pub fn renamed(title: &str) -> LogEvent {
-    LogEvent::ThreadChanged(ThreadChanged {
+    LogEvent::ThreadChanged(Box::new(ThreadChanged {
         title: Some(title.into()),
         ..Default::default()
-    })
+    }))
 }
 
 /// One complete run: input, start, accept, delivered, answer, finish(done).
