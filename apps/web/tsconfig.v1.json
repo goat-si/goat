@@ -10,5 +10,14 @@
     "lib": ["ES2023", "ES2024.Promise", "ESNext.Disposable", "DOM", "DOM.Iterable"],
     "types": ["vite/client", "node"]
   },
-  "files": ["src/v1/seam/goat2/globals.d.ts", "src/v1/seam/goat2/surfaces.ts"]
+  "files": [
+    "src/v1/seam/goat2/globals.d.ts",
+    "src/v1/seam/goat2/surfaces.ts",
+    "src/v1/seam/components/ProviderAuthTerminal.browser.test.tsx",
+    "src/v1/components/terminalDrawerLayout.ts",
+    "src/v1/components/terminal/closingTerminals.ts",
+    "src/v1/components/terminal/terminalFontOptions.ts",
+    "src/v1/components/terminal/terminalViewportUtils.ts",
+    "src/v1/components/terminal/useTerminalLinkValidation.ts"
+  ]
 }

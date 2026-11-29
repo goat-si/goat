@@ -116,6 +116,9 @@
       "@goat/client-runtime/state/subagentRuntime": [
         "./src/v1/packages/client-runtime/src/state/subagentRuntime.ts"
       ],
+      "@goat/client-runtime/state/terminal": [
+        "./src/v1/seam/packages/client-runtime/src/state/terminal.ts"
+      ],
       "@goat/client-runtime/state/thread-activity-announcement": [
         "./src/v1/packages/client-runtime/src/state/threadActivityAnnouncement.ts"
       ],

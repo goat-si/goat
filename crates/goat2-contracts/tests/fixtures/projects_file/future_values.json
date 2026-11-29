@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "prj_future",
+      "title": "future",
+      "workspaceRoot": "/Users/me/future",
+      "repositoryIdentity": {
+        "canonicalKey": "hg.example/future",
+        "locator": {
+          "source": "hg-remote",
+          "remoteName": "default",
+          "remoteUrl": "https://hg.example/future"
+        }
+      },
+      "projectIcon": {
+        "kind": "sticker",
+        "sticker": "rocket",
+        "size": 2
+      },
+      "defaultModelSelection": null,
+      "defaultThreadEnvMode": "cloud",
+      "scripts": [
+        {
+          "id": "ship",
+          "name": "Ship",
+          "command": "make ship",
+          "icon": "deploy",
+          "runOnWorktreeCreate": false
+        }
+      ],
+      "createdAt": "2026-11-04T09:00:00.000Z",
+      "updatedAt": "2026-11-04T09:00:00.000Z",
+      "deletedAt": null
+    },
+    {
+      "id": "prj_future_color",
+      "title": "future color",
+      "workspaceRoot": "/Users/me/fc",
+      "projectIcon": {
+        "kind": "lucide",
+        "name": "box",
+        "color": "chartreuse"
+      },
+      "defaultModelSelection": null,
+      "scripts": [],
+      "createdAt": "2026-11-04T09:00:00.000Z",
+      "updatedAt": "2026-11-04T09:00:00.000Z",
+      "deletedAt": null
+    }
+  ]
+}

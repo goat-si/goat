@@ -156,3 +156,9 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 ### P5-D parity (lane D continues, `goat2_parity`, juns-macbook-pro)
 - v1 recorded scenarios: start in a worktree, preparation failure Retry, cleanup preview, fork, search; same MCP
   call → same result shape. Deliberate differences in `docs/parity/`.
+
+### C5-1 thread contract provenance (partial)
+
+`workspace` combines `ThreadEnvMode` (`packages/contracts/src/environment.ts:65 @ 916b5ccc1b2`) with `branch` / `worktreePath` (`packages/contracts/src/orchestrationV2.ts:428-429 @ 916b5ccc1b2`) and the Part 5 worktree PRD section 2. The host maintains `engine.cwd = worktreePath ?? root`; expected path/branch checks are later commands (`orchestrationV2.ts:3038-3041 @ 916b5ccc1b2`). `forkedFrom`, settlement and snooze fields retain the v1 names (`orchestrationV2.ts:447,461,464,467-469 @ 916b5ccc1b2`); `titleSource` maps `titleRenamed` to `person` (`orchestrationV2.ts:493,2895 @ 916b5ccc1b2`). The Part 5 thread-actions PRD section 2 and owner decision retain `autoSettleDisabledAt` as a timestamp.
+
+C5-1 remains incomplete until project types, project codegen roots and the requested canonical and negative fixtures are added.

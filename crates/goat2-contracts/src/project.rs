@@ -1,0 +1,779 @@
+//! Projects, lifted from GOAT v1 at 916b5ccc1b2 (goat-si/goat): `packages/contracts/src/project.ts` (Project,
+//! ProjectScript, project icons), `goatProjectFile.ts` (goat.json) and `environment.ts:400-426`
+//! (RepositoryIdentity). Field names are v1's (PRD part5/projects.md section 2: "the same, down to the
+//! field names"). The host keeps every project in one `projects.json` ([ProjectsFile]); `goat.json` is
+//! the checked-in file a repository may carry ([GoatProjectFile]).
+//!
+//! Persisted string enums are open (`Unknown(raw)`, step 3h-1). A project icon of a kind this build does not
+//! know is kept as written ([ProjectIcon::Unknown]); v1 reads it as no icon.
+
+use std::sync::LazyLock;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize, de};
+use serde_json::{Map, Value};
+use ts_rs::TS;
+
+use crate::card::ThreadEnvMode;
+use crate::ids::ProjectId;
+use crate::model::ModelSelection;
+
+/// v1 GOAT_PROJECT_FILE_NAME (goatProjectFile.ts:8).
+pub const GOAT_PROJECT_FILE_NAME: &str = "goat.json";
+/// v1 GOAT_PROJECT_FILE_SCHEMA_URL (goatProjectFile.ts:10).
+pub const GOAT_PROJECT_FILE_SCHEMA_URL: &str = "https://goat-si.github.io/goat/schema/goat.json";
+/// v1 GOAT_PROJECT_FILE_PATH_MAX_LENGTH (goatProjectFile.ts:12), UTF-16 units.
+pub const GOAT_PROJECT_FILE_PATH_MAX_UTF16: usize = 512;
+/// v1 GOAT_PROJECT_FILE_MAX_SCRIPTS (goatProjectFile.ts:13).
+pub const GOAT_PROJECT_FILE_MAX_SCRIPTS: usize = 50;
+/// v1 worktreeSparseExclude isMaxLength(32) (goatProjectFile.ts:128).
+pub const GOAT_PROJECT_FILE_MAX_SPARSE_EXCLUDE: usize = 32;
+/// [ProjectsFile::version] this build writes. A reader refuses a newer version (no-downgrade rule).
+pub const PROJECTS_FILE_VERSION: u32 = 1;
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// A string that v1 reads as a TrimmedNonEmptyString with optional extra checks. Serde trims
+/// ECMAScript whitespace and returns the trimmed value. The schema allows that whitespace around a
+/// patterned value; its `maxLength` counts the untrimmed string in code points, while serde
+/// counts the trimmed one in UTF-16 units (the crate precedent, tests/roundtrip.rs
+/// decision_reason_counts_utf16_units_like_v1), so the two differ only for padded or astral text
+/// at the bound.
+macro_rules! text_type {
+    ($(#[$meta:meta])* $name:ident { max: $max:expr, raw_max: $raw:expr, pattern: $pattern:expr }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+        #[serde(transparent)]
+        pub struct $name(String);
+
+        impl $name {
+            const MAX: Option<usize> = $max;
+            const RAW_MAX: bool = $raw;
+            const PATTERN: Option<&'static str> = $pattern;
+
+            /// Trim and check, as the reader does.
+            pub fn parse(raw: &str) -> Result<Self, String> {
+                let what = stringify!($name);
+                if Self::RAW_MAX {
+                    if let Some(max) = Self::MAX {
+                        if raw.is_empty() || utf16_len(raw) > max {
+                            return Err(format!("invalid {what}"));
+                        }
+                    }
+                }
+                let value = raw.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+                if value.is_empty() || Self::MAX.is_some_and(|max| utf16_len(value) > max) {
+                    return Err(format!("invalid {what}"));
+                }
+                if let Some(pattern) = Self::PATTERN {
+                    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+                        regex::Regex::new($pattern.unwrap_or("")).expect("valid pattern")
+                    });
+                    let _ = pattern;
+                    if !RE.is_match(value) {
+                        return Err(format!("invalid {what}"));
+                    }
+                }
+                Ok(Self(value.to_owned()))
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let raw = String::deserialize(deserializer)?;
+                Self::parse(&raw).map_err(de::Error::custom)
+            }
+        }
+
+        impl ts_rs::TS for $name {
+            type WithoutGenerics = Self;
+            type OptionInnerType = Self;
+            fn name(_: &ts_rs::Config) -> String {
+                "string".to_owned()
+            }
+            fn inline(_: &ts_rs::Config) -> String {
+                "string".to_owned()
+            }
+            fn decl(_: &ts_rs::Config) -> String {
+                format!("type {} = string;", stringify!($name))
+            }
+            fn decl_concrete(cfg: &ts_rs::Config) -> String {
+                <Self as ts_rs::TS>::decl(cfg)
+            }
+        }
+
+        impl JsonSchema for $name {
+            fn inline_schema() -> bool {
+                true
+            }
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                stringify!($name).into()
+            }
+            fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                // Serde trims before checking, so the schema pattern allows the same surrounding
+                // ECMAScript whitespace around the checked value.
+                let pattern = match Self::PATTERN {
+                    Some(p) => format!(r"^\s*(?:{})\s*$", p.trim_start_matches('^').trim_end_matches('$')),
+                    None => r"\S".to_owned(),
+                };
+                let mut schema = schemars::json_schema!({
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": pattern,
+                });
+                if let Some(max) = Self::MAX {
+                    schema.insert("maxLength".into(), max.into());
+                }
+                schema
+            }
+        }
+    };
+}
+
+text_type! {
+    /// v1 TrimmedNonEmptyString (baseSchemas.ts).
+    ProjectText { max: None, raw_max: false, pattern: None }
+}
+text_type! {
+    /// v1 ProjectLucideIconName (project.ts:75-78): at most 64, kebab-case.
+    ProjectLucideIconName { max: Some(64), raw_max: false, pattern: Some(r"^[a-z0-9]+(?:-[a-z0-9]+)*$") }
+}
+text_type! {
+    /// v1 ProjectEmoji (project.ts:80): at most 32.
+    ProjectEmoji { max: Some(32), raw_max: false, pattern: None }
+}
+text_type! {
+    /// v1 ProjectMonogramText (project.ts:83-86): at most 32, a letter or digit first, then
+    /// letters, digits, marks, ZWNJ or ZWJ. Grapheme counting stays at the command boundary (v1).
+    ProjectMonogramText { max: Some(32), raw_max: false, pattern: Some(r"^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$") }
+}
+text_type! {
+    /// v1 SourceControlProviderKind (sourceControl.ts:6-9): at most 64, `^[a-z][a-z0-9-]*$`.
+    SourceControlProviderKind { max: Some(64), raw_max: false, pattern: Some(r"^[a-z][a-z0-9-]*$") }
+}
+text_type! {
+    /// A goat.json path (goatProjectFile.ts:16-23 with GOAT_PROJECT_FILE_PATH_MAX_LENGTH): v1 checks
+    /// the written string (non-empty, at most 512) and then the trimmed one.
+    GoatProjectFilePath { max: Some(GOAT_PROJECT_FILE_PATH_MAX_UTF16), raw_max: true, pattern: None }
+}
+
+crate::open_enum! {
+    /// v1 ProjectScriptIcon (project.ts:25-32).
+    pub enum ProjectScriptIcon => ProjectScriptIconKnown {
+        Play => "play",
+        Test => "test",
+        Lint => "lint",
+        Configure => "configure",
+        Build => "build",
+        Debug => "debug",
+    }
+}
+
+crate::open_enum! {
+    /// v1 ProjectIconColor (project.ts:53-72).
+    pub enum ProjectIconColor => ProjectIconColorKnown {
+        Gray => "gray",
+        Red => "red",
+        Orange => "orange",
+        Amber => "amber",
+        Yellow => "yellow",
+        Lime => "lime",
+        Green => "green",
+        Emerald => "emerald",
+        Teal => "teal",
+        Cyan => "cyan",
+        Sky => "sky",
+        Blue => "blue",
+        Indigo => "indigo",
+        Violet => "violet",
+        Purple => "purple",
+        Fuchsia => "fuchsia",
+        Pink => "pink",
+        Rose => "rose",
+    }
+}
+
+crate::open_enum! {
+    /// v1 RepositoryIdentityLocator.source (environment.ts:401).
+    pub enum RepositoryLocatorSource => RepositoryLocatorSourceKnown {
+        GitRemote => "git-remote",
+    }
+}
+
+crate::open_enum! {
+    /// v1 WorktreeSubmodules (environment.ts:68).
+    pub enum WorktreeSubmodules => WorktreeSubmodulesKnown {
+        Recursive => "recursive",
+        TopLevel => "top-level",
+        None => "none",
+    }
+}
+
+/// v1 ProjectScript (project.ts:35-50). Optional fields are absent when unset; v1 refuses null.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectScript {
+    pub id: ProjectText,
+    pub name: ProjectText,
+    pub command: ProjectText,
+    pub icon: ProjectScriptIcon,
+    pub run_on_worktree_create: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub run_on_settle: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub stop_on_settle: Option<bool>,
+    /// Runs when a thread's run completes; GOAT records its exit code beside the reported tests.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub run_as_check: Option<bool>,
+    /// Lets the check also run for threads in the shared checkout.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub check_in_shared_checkout: Option<bool>,
+    #[serde(
+        rename = "async",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(rename = "async", optional)]
+    #[schemars(rename = "async", with = "bool")]
+    pub run_async: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub preview_url: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub auto_open_preview: Option<bool>,
+}
+
+/// A project icon this build knows (v1 ProjectIconOverride, project.ts:88-113).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum KnownProjectIcon {
+    Lucide {
+        name: ProjectLucideIconName,
+        color: ProjectIconColor,
+    },
+    Emoji {
+        emoji: ProjectEmoji,
+    },
+    Monogram {
+        text: ProjectMonogramText,
+        color: ProjectIconColor,
+    },
+}
+
+const KNOWN_ICON_KINDS: [&str; 3] = ["lucide", "emoji", "monogram"];
+
+/// An icon object whose `kind` is not one of [KNOWN_ICON_KINDS], kept as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct UnknownProjectIcon(pub Map<String, Value>);
+
+impl UnknownProjectIcon {
+    pub fn kind(&self) -> &str {
+        self.0
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+}
+
+impl ts_rs::TS for UnknownProjectIcon {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn name(cfg: &ts_rs::Config) -> String {
+        <Self as ts_rs::TS>::inline(cfg)
+    }
+    fn inline(_: &ts_rs::Config) -> String {
+        "{ kind: string, [key: string]: unknown }".to_owned()
+    }
+    fn decl(cfg: &ts_rs::Config) -> String {
+        format!(
+            "type UnknownProjectIcon = {};",
+            <Self as ts_rs::TS>::inline(cfg)
+        )
+    }
+    fn decl_concrete(cfg: &ts_rs::Config) -> String {
+        <Self as ts_rs::TS>::decl(cfg)
+    }
+}
+
+impl JsonSchema for UnknownProjectIcon {
+    fn inline_schema() -> bool {
+        true
+    }
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "UnknownProjectIcon".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "required": ["kind"],
+            "properties": {"kind": {"type": "string", "not": {"enum": KNOWN_ICON_KINDS}}},
+        })
+    }
+}
+
+/// v1 ReceivedProjectIcon (project.ts:115-156): a known icon, or one from a newer build. A legacy
+/// lucide icon carrying `monogramText` (or `monogram`) reads as a monogram with that text and color
+/// (v1 fromLegacyMonogram, project.ts:127-133).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(untagged)]
+pub enum ProjectIcon {
+    Known(KnownProjectIcon),
+    Unknown(UnknownProjectIcon),
+}
+
+/// The reader's input: the three known kinds (lucide may carry the legacy `monogramText` or
+/// `monogram`, each a [ProjectMonogramText]) or an object of another kind.
+impl JsonSchema for ProjectIcon {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ProjectIcon".into()
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let name = generator.subschema_for::<ProjectLucideIconName>();
+        let color = generator.subschema_for::<ProjectIconColor>();
+        let emoji = generator.subschema_for::<ProjectEmoji>();
+        let text = generator.subschema_for::<ProjectMonogramText>();
+        let unknown = generator.subschema_for::<UnknownProjectIcon>();
+        schemars::json_schema!({
+            "anyOf": [
+                {
+                    "type": "object",
+                    "required": ["kind", "name", "color"],
+                    "properties": {
+                        "kind": {"type": "string", "const": "lucide"},
+                        "name": name,
+                        "color": color,
+                        "monogramText": text,
+                        "monogram": text,
+                    },
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "emoji"],
+                    "properties": {"kind": {"type": "string", "const": "emoji"}, "emoji": emoji},
+                },
+                {
+                    "type": "object",
+                    "required": ["kind", "text", "color"],
+                    "properties": {
+                        "kind": {"type": "string", "const": "monogram"},
+                        "text": text,
+                        "color": color,
+                    },
+                },
+                unknown,
+            ]
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectIcon {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map = Map::<String, Value>::deserialize(deserializer)?;
+        let kind = match map.get("kind") {
+            Some(Value::String(kind)) => kind.clone(),
+            _ => return Err(de::Error::custom("project icon needs a string kind")),
+        };
+        if !KNOWN_ICON_KINDS.contains(&kind.as_str()) {
+            return Ok(Self::Unknown(UnknownProjectIcon(map)));
+        }
+        if kind == "lucide" {
+            let monogram_text = map.remove("monogramText");
+            let monogram = map.remove("monogram");
+            let parse = |v: Option<Value>| -> Result<Option<ProjectMonogramText>, D::Error> {
+                v.map(|v| ProjectMonogramText::deserialize(v).map_err(de::Error::custom))
+                    .transpose()
+            };
+            let (monogram_text, monogram) = (parse(monogram_text)?, parse(monogram)?);
+            let icon =
+                KnownProjectIcon::deserialize(Value::Object(map)).map_err(de::Error::custom)?;
+            if let (KnownProjectIcon::Lucide { color, .. }, Some(text)) =
+                (&icon, monogram_text.or(monogram))
+            {
+                return Ok(Self::Known(KnownProjectIcon::Monogram {
+                    text,
+                    color: color.clone(),
+                }));
+            }
+            return Ok(Self::Known(icon));
+        }
+        KnownProjectIcon::deserialize(Value::Object(map))
+            .map(Self::Known)
+            .map_err(de::Error::custom)
+    }
+}
+
+/// v1 RepositoryIdentityLocator (environment.ts:400-404).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryIdentityLocator {
+    pub source: RepositoryLocatorSource,
+    pub remote_name: ProjectText,
+    pub remote_url: ProjectText,
+}
+
+/// v1 RepositoryOrigin (environment.ts:407-411).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryOrigin {
+    pub canonical_key: ProjectText,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub remote_url: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub display_name: Option<ProjectText>,
+}
+
+/// v1 RepositoryIdentity (environment.ts:414-425). The sidebar groups projects by
+/// `origin.canonicalKey ?? canonicalKey` (v1 repositoryGroupingKeyOf, environment.ts:428-430).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RepositoryIdentity {
+    pub canonical_key: ProjectText,
+    pub locator: RepositoryIdentityLocator,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub web_url: Option<ProjectText>,
+    /// Work tree root, or the git dir for a bare repository.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub root_path: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub display_name: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "SourceControlProviderKind")]
+    pub provider: Option<SourceControlProviderKind>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub owner: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub name: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "RepositoryOrigin")]
+    pub origin: Option<RepositoryOrigin>,
+}
+
+/// v1 Project (project.ts:158-175). Fields v1 marks `optional(NullOr(..))` read absent or null and are
+/// written absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).
+/// Timestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: ProjectId,
+    pub title: ProjectText,
+    pub workspace_root: ProjectText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub repository_identity: Option<RepositoryIdentity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub favicon_path: Option<ProjectText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub project_icon: Option<ProjectIcon>,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<ModelSelection>")]
+    pub default_model_selection: Option<ModelSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub default_thread_env_mode: Option<ThreadEnvMode>,
+    /// Opt-in: background sync performs network I/O and may move the checkout.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub auto_pull: Option<bool>,
+    pub scripts: Vec<ProjectScript>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub pinned_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub archived_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<String>")]
+    pub deleted_at: Option<String>,
+}
+
+/// The host's `projects.json` (PRD part5/projects.md section 2: one file, written to a temporary file and
+/// renamed, like card.json). `version` is [PROJECTS_FILE_VERSION].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectsFile {
+    /// Always [PROJECTS_FILE_VERSION]; any other value is refused, so a build never rewrites a
+    /// newer file it cannot fully read.
+    #[serde(with = "projects_file_version")]
+    #[ts(type = "1")]
+    #[schemars(with = "u32", extend("const" = 1))]
+    pub version: u32,
+    pub projects: Vec<Project>,
+}
+
+mod projects_file_version {
+    use serde::{Deserialize, Deserializer, Serializer, de, ser};
+    pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
+        if *v != super::PROJECTS_FILE_VERSION {
+            return Err(ser::Error::custom("unsupported projects.json version"));
+        }
+        s.serialize_u32(*v)
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+        let v = u32::deserialize(d)?;
+        if v != super::PROJECTS_FILE_VERSION {
+            return Err(de::Error::custom(format!(
+                "unsupported projects.json version {v}"
+            )));
+        }
+        Ok(v)
+    }
+}
+
+/// v1 GoatProjectFileScript (goatProjectFile.ts:25-87). Every field but name and command may be
+/// absent; v1 refuses null.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoatProjectFileScript {
+    pub name: ProjectText,
+    pub command: ProjectText,
+    /// Defaults to play.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectScriptIcon")]
+    pub icon: Option<ProjectScriptIcon>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub run_on_worktree_create: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub run_on_settle: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub stop_on_settle: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub run_as_check: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub check_in_shared_checkout: Option<bool>,
+    /// Only for runOnWorktreeCreate scripts; v1 default true.
+    #[serde(
+        rename = "async",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(rename = "async", optional)]
+    #[schemars(rename = "async", with = "bool")]
+    pub run_async: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub preview_url: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub auto_open_preview: Option<bool>,
+}
+
+fn bounded_vec<'de, D, T, const MAX: usize>(d: D) -> Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let items = Vec::<T>::deserialize(d)?;
+    if items.len() > MAX {
+        return Err(de::Error::custom(format!("at most {MAX} entries")));
+    }
+    Ok(Some(items))
+}
+
+/// v1 GoatProjectFile (goatProjectFile.ts:90-141): `goat.json` at the repository root. Read when a
+/// thread of that project starts (PRD). Unknown keys are ignored, as in v1.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GoatProjectFile {
+    /// Usually [GOAT_PROJECT_FILE_SCHEMA_URL].
+    #[serde(
+        rename = "$schema",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(rename = "$schema", optional)]
+    #[schemars(rename = "$schema", with = "String")]
+    pub schema: Option<String>,
+    /// Workspace-relative path to the project icon.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "GoatProjectFilePath")]
+    pub icon_path: Option<GoatProjectFilePath>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadEnvMode")]
+    pub default_thread_env_mode: Option<ThreadEnvMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "WorktreeSubmodules")]
+    pub worktree_submodules: Option<WorktreeSubmodules>,
+    /// Repository-relative directories new worktrees leave out (sparse checkout).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "bounded_vec::<_, _, GOAT_PROJECT_FILE_MAX_SPARSE_EXCLUDE>"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<GoatProjectFilePath>", length(max = 32))]
+    pub worktree_sparse_exclude: Option<Vec<GoatProjectFilePath>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "bounded_vec::<_, _, GOAT_PROJECT_FILE_MAX_SCRIPTS>"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<GoatProjectFileScript>", length(max = 50))]
+    pub scripts: Option<Vec<GoatProjectFileScript>>,
+}

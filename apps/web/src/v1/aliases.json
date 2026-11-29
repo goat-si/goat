@@ -36,6 +36,7 @@
   "@goat/client-runtime/state/shell": "apps/web/src/v1/seam/packages/client-runtime/src/state/shell.ts",
   "@goat/client-runtime/state/subagent-display": "apps/web/src/v1/packages/client-runtime/src/state/subagentDisplay.ts",
   "@goat/client-runtime/state/subagentRuntime": "apps/web/src/v1/packages/client-runtime/src/state/subagentRuntime.ts",
+  "@goat/client-runtime/state/terminal": "apps/web/src/v1/seam/packages/client-runtime/src/state/terminal.ts",
   "@goat/client-runtime/state/thread-activity-announcement": "apps/web/src/v1/packages/client-runtime/src/state/threadActivityAnnouncement.ts",
   "@goat/client-runtime/state/thread-checkpoints": "apps/web/src/v1/packages/client-runtime/src/state/threadCheckpoints.ts",
   "@goat/client-runtime/state/thread-execution": "apps/web/src/v1/packages/client-runtime/src/state/threadExecution.ts",

@@ -5,13 +5,17 @@ import type { EngineConfig } from "./EngineConfig.ts";
 import type { EngineRef } from "./EngineRef.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
+import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
+import type { SettledOverride } from "./SettledOverride.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKind } from "./ThreadKind.ts";
 import type { ThreadStatus } from "./ThreadStatus.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
+import type { ThreadWorkspace } from "./ThreadWorkspace.ts";
+import type { TitleSource } from "./TitleSource.ts";
 
 /**
  * One row per thread. Every text field is bounded.
@@ -44,7 +48,7 @@ pinnedAt?: string,
  * v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section
  * (drag order); omitted when unset. Cleared on unpin.
  */
-pinOrderKey?: string,
+pinOrderKey?: string, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null,
 /**
  * RFC 3339 UTC timestamp.
  */
