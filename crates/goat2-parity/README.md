@@ -86,7 +86,8 @@ REQUIRED.json gates the v1 target only; an unfiltered goat2 run fails when no sc
 seven Part 1 done criteria (PRD part1/index.md "완료 조건") headless against the real `goat2-host` with the fake
 codex replaying v1 recordings, and writes `docs/part1-demo/RESULT.md` plus `evidence/c<N>.json`. `--only N` runs one
 criterion for diagnosis (no RESULT.md) and `--keep-work` keeps the data dirs. `--work BASE` puts the run's new work
-directory under BASE (default: the system temp dir); only that new directory is removed. Criterion 2 runs the host with
+directory under BASE (default: `~/.cache/goat2/scratch/goat2_parity/part1-demo`); only that new directory is removed, and
+work directories an earlier run of the demo left there are removed at the start. Criterion 2 runs the host with
 `GOAT2_MAX_RUNS=2`. Criterion 7's GOAT 1 side replays the same recording through `v1-runner/run-v1.sh` with
 `GOAT2_PARITY_MEASURE_BYTES` / `GOAT2_PARITY_MEASURE_SENDS` (file database, WAL checkpointed before measuring). The
 fake codex reads two demo-only transcript records: `goat_mcp_call {name, arguments}` (it calls the host's MCP endpoint
