@@ -1223,7 +1223,11 @@ impl Actor {
     }
 
     async fn on_permit(&mut self, permit: RunPermit) {
-        self.permit_wait = None;
+        // A newer wait may be outstanding (stop, then a new input, while this permit was on its
+        // way): this permit starts the run, so that request is withdrawn.
+        if let Some(wait) = self.permit_wait.take() {
+            wait.abort();
+        }
         if !matches!(self.phase, Phase::WaitingPermit) {
             return;
         }

@@ -1157,17 +1157,25 @@ impl Host {
             let interval = host.inner.opts.pressure_interval;
             let mut tick = tokio::time::interval(interval);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // A reading that hangs (a stuck volume) is given up after 10 s and the level stands;
+            // no new reading starts while it still runs, so stuck readings never pile up on
+            // the blocking pool.
+            let mut stuck: Option<tokio::task::JoinHandle<crate::pressure::Sample>> = None;
             loop {
                 tick.tick().await;
-                let sampler = sampler.clone();
-                // A reading that hangs (a stuck volume) is skipped; the level stands until the
-                // next one.
-                let read = tokio::task::spawn_blocking(move || sampler.sample());
-                let Ok(Ok(sample)) = tokio::time::timeout(Duration::from_secs(10), read).await
-                else {
+                if stuck.as_ref().is_some_and(|read| !read.is_finished()) {
                     continue;
-                };
-                host.pressure_reading(&sample);
+                }
+                let sampler = sampler.clone();
+                let mut read = tokio::task::spawn_blocking(move || sampler.sample());
+                match tokio::time::timeout(Duration::from_secs(10), &mut read).await {
+                    Ok(Ok(sample)) => {
+                        stuck = None;
+                        host.pressure_reading(&sample);
+                    }
+                    Ok(Err(_)) => stuck = None,
+                    Err(_) => stuck = Some(read),
+                }
             }
         });
         self.track(&task);
