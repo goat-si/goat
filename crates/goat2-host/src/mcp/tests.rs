@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct Fake {
     calls: AtomicUsize,
+    routes: std::sync::Mutex<Vec<&'static str>>,
     /// Some: keyed outcomes are kept under this dir (as the host's data dir).
     dir: Option<std::path::PathBuf>,
     /// Some: the host's own keyed store, asked on every keyed call (as Host::keys).
@@ -28,7 +29,7 @@ impl McpHost for Fake {
     }
     fn grant(&self, token: &str) -> Option<McpGrant> {
         match token {
-            "good" | "inactive" => Some(McpGrant {
+            "good" | "inactive" | "parent" | "worker" => Some(McpGrant {
                 thread_id: ThreadId::from(token),
                 process_generation: 1,
                 host_generation: 1,
@@ -48,10 +49,15 @@ impl McpHost for Fake {
         Ok(api::Caller {
             thread_id: g.thread_id.clone(),
             run_id: RunId::from("run"),
-            kind: ThreadKind::Worker,
+            kind: if g.thread_id.as_str() == "parent" {
+                ThreadKind::Bot
+            } else {
+                ThreadKind::Worker
+            },
         })
     }
     async fn thread_start(&self, c: &api::Caller, a: api::ThreadStartArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.start");
         if self.settles_own {
             if a.task == "parallel" {
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -85,27 +91,36 @@ impl McpHost for Fake {
         SurfaceResult::ok(json!({"threadId":c.thread_id,"task":a.task}))
     }
     async fn thread_send(&self, _: &api::Caller, _: api::ThreadSendArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.send");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_read(&self, _: &api::Caller, _: api::ThreadReadArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.read");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_list(&self, _: &api::Caller, _: api::ThreadListArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.list");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_wait(&self, _: &api::Caller, _: api::ThreadWaitArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.wait");
         SurfaceResult::ok(json!({}))
     }
     async fn thread_stop(&self, _: &api::Caller, _: api::ThreadStopArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("thread.stop");
         SurfaceResult::ok(json!({}))
     }
-    async fn report_result(&self, _: &api::Caller, _: api::ReportResultArgs) -> SurfaceResult {
+    async fn report_result(&self, caller: &api::Caller, _: api::ReportResultArgs) -> SurfaceResult {
+        assert_eq!(caller.kind, ThreadKind::Worker);
+        self.routes.lock().unwrap().push("thread.report_result");
         SurfaceResult::ok(json!({}))
     }
     async fn user_send(&self, _: &api::Caller, _: api::UserSendArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("user.send");
         SurfaceResult::ok(json!({}))
     }
     async fn request_ask(&self, _: &api::Caller, _: api::RequestAskArgs) -> SurfaceResult {
+        self.routes.lock().unwrap().push("request.ask");
         SurfaceResult::ok(json!({}))
     }
     async fn html_render(&self, _: &api::Caller, a: api::HtmlRenderArgs) -> SurfaceResult {
@@ -311,15 +326,42 @@ fn registry_examples_decode() {
                     .map(|a| assert_eq!(a.check(), Ok(()))),
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
-                    assert!(a.is_object(), "{} expects an object", e["path"]);
-                    if e["path"] == "surface.call" {
-                        assert!(a["path"].is_string());
-                    }
+                    let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
+                    assert!(
+                        validator.is_valid(&a),
+                        "{}: {:?}",
+                        e["path"],
+                        validator.validate(&a)
+                    );
                     Ok(())
                 }
                 path => panic!("no example decoder for {path}"),
             };
             assert!(decoded.is_ok(), "{}: {decoded:?}", e["path"]);
+        }
+    }
+}
+
+#[test]
+fn surface_schemas_reject_wrong_types_and_unknown_fields() {
+    for (path, cases) in [
+        (
+            "surface.describe",
+            vec![json!({"query": 3}), json!({"unknown": true})],
+        ),
+        (
+            "surface.call",
+            vec![
+                json!({"path": 3}),
+                json!({"path":"thread.list", "unknown":true}),
+                json!({}),
+            ],
+        ),
+    ] {
+        let schema = &entry(path).unwrap()["inputSchema"];
+        let validator = jsonschema::validator_for(schema).unwrap();
+        for args in cases {
+            assert!(!validator.is_valid(&args), "{path}: {args}");
         }
     }
 }
@@ -361,24 +403,58 @@ fn registry_schema_fields_match_structs() {
 /// Exercise the real Service admission and dispatcher over HTTP, with effects confined to Fake.
 #[tokio::test]
 async fn every_canonical_example_reaches_a_handler() {
-    let (url, _) = serve().await;
+    let (url, host) = serve().await;
     for e in registry() {
         let path = e["path"].as_str().unwrap();
         if e.get("canonicalPath").unwrap_or(&e["path"]).as_str() != Some(path) {
             continue;
         }
         for example in e["examples"].as_array().unwrap() {
+            let before = host.routes.lock().unwrap().len();
+            let token = if path == "thread.report_result" {
+                "worker"
+            } else {
+                "parent"
+            };
             let result = call(
                 &url,
-                "good",
+                token,
                 "goat_call",
                 json!({"path": path, "args": example["args"]}),
             )
             .await;
-            assert_ne!(
-                result["error"]["reason"], "unknown_path",
-                "{path}: {result}"
-            );
+            assert_eq!(result["status"], "ok", "{path}: {result}");
+            let recorded = host.routes.lock().unwrap();
+            match path {
+                "surface.describe" => {
+                    assert_eq!(result["value"]["depth"], "surface", "{result}");
+                    assert_eq!(&recorded[before..], &[] as &[&str]);
+                }
+                "surface.call" => {
+                    assert_eq!(example["args"]["path"], "thread.list");
+                    assert_eq!(result["value"], json!({}));
+                    assert_eq!(&recorded[before..], &["thread.list"]);
+                }
+                "thread.start" => {
+                    assert_eq!(
+                        result["value"],
+                        json!({"threadId":"parent", "task":example["args"]["task"]})
+                    );
+                    assert_eq!(&recorded[before..], &["thread.start"]);
+                }
+                "thread.send"
+                | "thread.read"
+                | "thread.list"
+                | "thread.wait"
+                | "thread.stop"
+                | "thread.report_result"
+                | "user.send"
+                | "request.ask" => {
+                    assert_eq!(result["value"], json!({}), "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[path]);
+                }
+                _ => panic!("no dispatch expectation for {path}"),
+            }
         }
     }
 }
