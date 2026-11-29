@@ -76,6 +76,10 @@ cancelled wake, so the mapper never emits those transitions.
 
 ## GOAT 2 target
 
+The real-host tests in `tests/goat2_runner.rs` use the `goat2-host` binary next to the runner: run
+`cargo build -p goat2-host --bins` before `cargo test -p goat2-parity` so they test the current host
+(`cargo test --workspace` builds it). A missing binary fails them; `GOAT2_PARITY_ALLOW_SKIP=1` skips them instead.
+
 `cargo run -p goat2-parity -- run --target goat2` runs `goat2-parity-goat2-runner` per scenario. It starts a
 real `goat2-host` (`GOAT2_HOST_BIN`, default next to the runner) on a temporary data dir with
 `GOAT2_ENGINE=codex` and `GOAT2_CODEX_BIN` pointing at `goat2-parity-fake-codex`, drives the steps over the

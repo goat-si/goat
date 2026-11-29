@@ -2,7 +2,7 @@
 
 This is a source-reading specification of v1's settle / unsettle, the per-thread auto-settle switch, the automatic settlement sweep, and snooze / unsnooze with the snooze wake rules, mapped onto GOAT 2's host `thread_actions` module (lane P5-T, slice 1, merged into goat2 at 1241eeef0a8). Scenario expectations are proposed projections of the cited source, not executed replays. Pull request settlement (merge / close / keep-PRs), title, archive, delete, fork and search are outside this slice and appear only where they bound a rule.
 
-Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only checkout `/Users/jun/Developer/goat_v1_ref`). GOAT 2: origin/goat2 at 4a5f0e7269d (contains 1241eeef0a8). Lane brief: `goat2/docs/lanes/PART5.md:90-100`, P5-D at `goat2/docs/lanes/PART5.md:159-161`. PRD: Part 5 thread actions (private; behaviour statements below are paraphrased). The decisions file in goat2-design has no thread-actions entry, so every GOAT 2 difference below rests on a PRD proposal or on the P5-T code, not on an owner decision; the open questions list the ones that need one.
+Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only checkout `the v1 reference checkout`). GOAT 2: origin/goat2 at 4a5f0e7269d (contains 1241eeef0a8). Lane brief: `goat2/docs/lanes/PART5.md:90-100`, P5-D at `goat2/docs/lanes/PART5.md:159-161`. PRD: Part 5 thread actions (private; behaviour statements below are paraphrased). The decisions file in goat2-design has no thread-actions entry, so every GOAT 2 difference below rests on a PRD proposal or on the P5-T code, not on an owner decision; the open questions list the ones that need one.
 
 ## Owner decisions (2026-11-29)
 
@@ -146,7 +146,7 @@ Expectations are **INFERRED** from the cited source. `T` is the thread under tes
 
 - Source: `apps/server/src/orchestration-v2/goat/ThreadSettlementAdmission.ts:28-35`, `apps/server/src/orchestration-v2/QueuedAutomaticSettlement.test.ts:171-183`; turn bodies `apps/server/src/orchestration-v2/testkit/fixtures/queued_turn/codex_transcript.ndjson:1-50` and `apps/server/src/orchestration-v2/testkit/fixtures/plan_questions/codex_transcript.ndjson:27-28`. GOAT 2 twins `goat2/crates/goat2-host/tests/thread_actions.rs:316`, `goat2/crates/goat2-host/tests/thread_actions.rs:1054`, `goat2/crates/goat2-host/src/thread_actions/tests.rs:236`.
 - Drives: settle while the turn runs; queue a user message and settle; with a live Codex question open, settle.
-- Expect: `action.refused` with the running, then the queued wording. Live question: v1 refuses with the approval-or-question wording; GOAT 2 refuses with the running wording while the turn is active, and withdraws the question and settles when it is a session question on an idle thread. This scenario pins open question 1.
+- Expect: `action.refused` with the running, then the queued wording. Live question: both refuse with v1's approval-or-question wording (owner decision 2026-11-29: follow v1). Today GOAT 2 refuses with the running wording while the turn is active, but withdraws the question and settles when it is a session question on an idle thread; that changes with P5-T, and until then the GOAT 2 side of this step is expected to fail.
 - GOAT 2 runner: blocked on H1; also needs the fake Codex to hold a recorded `requestUserInput` open (INFERRED from its server-request handling, `goat2/crates/goat2-parity/src/fake_codex.rs:378`; to verify). v1 runner: needs-harness-work (H2, H3).
 
 ### `snooze_refusals`

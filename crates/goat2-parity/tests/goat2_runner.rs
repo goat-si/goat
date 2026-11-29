@@ -10,10 +10,17 @@ use std::path::{Path, PathBuf};
 fn run(scenario: &Path) -> Option<ObservedTrace> {
     let runner = PathBuf::from(env!("CARGO_BIN_EXE_goat2-parity-goat2-runner"));
     if !runner.with_file_name("goat2-host").is_file() {
-        println!(
-            "SKIPPED goat2 runner process test: build goat2-host first (cargo test --workspace does)"
+        // A missing host must not turn these tests into silent passes (review on b62d034):
+        // skipping needs an explicit opt-out.
+        if std::env::var_os("GOAT2_PARITY_ALLOW_SKIP").is_some_and(|v| v == "1") {
+            println!(
+                "SKIPPED goat2 runner process test: no goat2-host (GOAT2_PARITY_ALLOW_SKIP=1)"
+            );
+            return None;
+        }
+        panic!(
+            "goat2-host is not built next to the runner: run cargo build -p goat2-host --bins first (cargo test --workspace builds it), or set GOAT2_PARITY_ALLOW_SKIP=1 to skip"
         );
-        return None;
     }
     let out = std::env::temp_dir().join(format!(
         "goat2-runner-test-{}-{}.json",

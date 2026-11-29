@@ -138,8 +138,8 @@ Harness work shared by several scenarios:
 ### inbox_archived_thread_request
 - Source: v1 `apps/server/src/goatclaw/DecisionFeedHandoffs.test.ts:105-147` and `apps/server/src/goatclaw/DecisionInbox.ts:597-607`; GOAT 2 `goat2/apps/web/e2e/boards.spec.ts:991-1002`.
 - Drives: a thread with an open question is archived.
-- Expectation: v1 drops the item and the count; GOAT 2 keeps both.
-- Status: **blocked** on open question 1. After the ruling, the GOAT 2 side needs an archive step and H3.
+- Expectation: v1 drops the item and the count; GOAT 2 keeps both (owner decision 2026-11-29: keep GOAT 2, a deliberate difference, so the GOAT 2 target carries its own expectation).
+- Status: **needs-harness-work**: the archive step exists now (side-chat scenarios); the GOAT 2 side still needs H3 and the engine-request fix that blocks `inbox_approval_counted_then_answered`.
 
 ### inbox_closed_question_withdrawn
 - Source: `apps/server/src/goatclaw/DecisionInboxClosedQuestion.test.ts:16-45`.

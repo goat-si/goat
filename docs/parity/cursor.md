@@ -2,7 +2,7 @@
 
 This brief covers the host side of the agent cursor: who decides the cursor's phase and point, how a host call, a cell end, a target end and a turn end change it, how the agent turns it on and off, and how the snapshot reaches drawing surfaces. Drawing (shape, motion, timings) belongs to lane P3-K's `packages/agent-cursor` and is covered here only where a surface rule constrains the host. Scenario traces are proposed semantic projections, not executed replays.
 
-Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (`/Users/jun/Developer/goat_v1_ref`). GOAT 2: origin/goat2 `4a5f0e7269d` (includes `1241eeef0a8`). Lane scope: `goat2/docs/lanes/PART3.md:73-82`, `goat2/docs/lanes/PART3.md:219-221`, `goat2/docs/lanes/PART5.md:159-161`.
+Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`. GOAT 2: origin/goat2 `4a5f0e7269d` (includes `1241eeef0a8`). Lane scope: `goat2/docs/lanes/PART3.md:73-82`, `goat2/docs/lanes/PART3.md:219-221`, `goat2/docs/lanes/PART5.md:159-161`.
 
 ## Owner decisions (2026-11-29)
 
@@ -188,10 +188,10 @@ The GOAT 2 runner starts a real `goat2-host` with the fake codex (`goat2/crates/
 
 - Source: v1 `apps/server/src/cua/ComputerUseLeaseProxy.cursorTools.test.ts:84-160`; GOAT 2 `goat2/crates/goat2-host/src/cursor/phases.rs:1102-1196`.
 - Drives: `screen.cursor.state()` before any action, an action, `setEnabled(false)`, another action, `setEnabled(true)`, a malformed toggle.
-- Expectation, v1: `{enabled: true, visible: false}`, the helper gets `hide idle` while off but previews continue, on redraws in the same generation, malformed toggle is `invalid_arguments`. GOAT 2 (deliberate differences, R13, R14): off sends one `hidden` per live target of the run and nothing else until on; on sends the last phase and point in a new generation; the malformed-toggle answer is still to be defined.
+- Expectation, v1: `{enabled: true, visible: false}`, the helper gets `hide idle` while off but previews continue, on redraws in the same generation, malformed toggle is `invalid_arguments`. GOAT 2 (owner decision 2026-11-29: follow v1): off affects only the on-screen helper, and GOAT's panels, mirrors and the phone keep showing where the agent acts; today GOAT 2 instead sends one `hidden` per live target of the run (R13, R14), which changes with P3-K. The malformed-toggle answer is still to be defined.
 - GOAT 2: `goat_mcp_call` to `screen_run`, `tool.result` from the cell value, frames captured.
 - v1: lease proxy harness (`apps/server/src/cua/ComputerUseLeaseProxy.testkit.ts`) copied into a runner file.
-- Status: blocked on P3-S (cell binding) and on owner answer to open question 1.
+- Status: blocked on P3-S (cell binding); the GOAT 2 expectation applies after P3-K's change.
 
 ### cursor_reconnect_replay_and_final_hidden
 

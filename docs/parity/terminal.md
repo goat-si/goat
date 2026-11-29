@@ -176,9 +176,9 @@ Harness work shared by every scenario below:
 
 - Source: `apps/server/src/terminal/Manager.test.ts:1974-2019`, `packages/client-runtime/src/state/terminal.test.ts:212-221`; `goat2/crates/goat2-host/src/terminal/tests.rs:56-143`.
 - Drives: emit marker, finish the program with exit code 3, subscribe a new view, send input.
-- Expect: `terminal.exited {reason:exited, code:3}` once; the late view replays the marker and the exit; input to it is `terminal.refused {code: terminal_error}` (message "has ended") on GOAT 2 and silently ignored on v1 (R7).
+- Expect: `terminal.exited {reason:exited, code:3}` once; the late view replays the marker and the exit; input to it is silently ignored on both (R7; owner decision 2026-11-29: follow v1). Today GOAT 2 answers `terminal.refused {code: terminal_error}` ("has ended"); that changes with P3-T.
 - goat2-host headless: yes with H1-H4. v1: H5 with `emitExit`.
-- Status: needs-harness-work; the input step pins open question 2.
+- Status: needs-harness-work; the GOAT 2 side of the input step passes only after P3-T's change.
 
 ### terminal_large_paste_ordered
 

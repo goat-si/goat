@@ -2,7 +2,7 @@
 
 This brief covers the side chat: a hidden thread beside a main thread that answers questions about it without adding to the main thread's history. It covers how a side chat starts (v1 client fork or create, GOAT 2 `start_thread {sideChatOf}`), what it inherits, the `/side` command and the mod+/ binding, how many starts a parent can have in flight, the archived-parent refusal and archive cascade, and the parent-context note every side prompt carries. It started as a source reading. side_chat_create_guards and side_chat_archive_cascade now run against a real goat2-host through the lane's goat2 target (status lines below); the other scenarios have not been executed.
 
-Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only checkout /Users/jun/Developer/goat_v1_ref). GOAT 2: origin/goat2 at 4a5f0e7269d (descendant of 1241eeef0a8). PRD: goat2-design main e2b1da1 (side chat lines unchanged since 77a8776). Lane rules: `goat2/docs/lanes/PART3.md:85-94`, `goat2/docs/lanes/PART5.md:159-161`.
+Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only checkout the v1 reference checkout). GOAT 2: origin/goat2 at 4a5f0e7269d (descendant of 1241eeef0a8). PRD: goat2-design main e2b1da1 (side chat lines unchanged since 77a8776). Lane rules: `goat2/docs/lanes/PART3.md:85-94`, `goat2/docs/lanes/PART5.md:159-161`.
 
 The PRD changed on 2026-11-29: side chats become right-panel tabs named Side 1, Side 2, several per parent, with no header row and no fork display (`goat2-design/prd-src/decisions.md:115-117`, `goat2-design/prd-src/part3/side-chat.md:37-43`). That page replaces the earlier "one side chat per parent, parent status in the header" rule (`goat2-design/prd-src/part3/sidebar.md:184-188`). The GOAT 2 code on goat2 still implements the earlier v1-shaped rule; the mapping marks each affected row.
 
@@ -157,13 +157,13 @@ Shared harness work (H) referenced below:
 - Headless: GOAT 2 after H1 and H3 (the fake Codex text check exists). v1: the v1 replay harness compares outbound requests with the recording, so the transformed recording must carry v1's note text, or the harness needs a containment check like GOAT 2's; a fresh real recording would need a paid model call and owner approval.
 - Status: **needs-harness-work** (H1, H3, recording transform; v1 text matching).
 
-### side_chat_parent_block_excludes_unfinished
+### side_chat_parent_block_shows_unfinished
 
 - Source: `goat2/crates/goat2-host/tests/core_behaviour/side_chat.rs:290-366`; v1 `apps/server/src/orchestration-v2/SideChatParentContext.ts:88-102`.
 - Drives: M mid-turn with a completed plan item, a streaming assistant delta and a queued undelivered follow-up; side question.
-- Expect GOAT 2: the block shows "running a turn right now", the task list, M's delivered prompt, and neither the streaming text nor the queued text. Expect v1: the streaming text appears marked "(still writing)"; whether the undelivered queued message appears is INFERRED.
+- Expect (both, owner decision 2026-11-29: follow v1 for the parent block): the block shows the turn is running, the task list, M's delivered prompt, and the streaming answer marked "(still writing)". Whether the undelivered queued message appears is INFERRED from v1 and still to be checked. Today GOAT 2 leaves the streaming text out; that changes with P3-T.
 - Headless: GOAT 2 needs a recording whose main turn stays open with a partial delta while the side turn runs (two processes interleaved); v1 likewise.
-- Status: **blocked** on an owner ruling (open question 2), then **needs-harness-work** (H1, H3, interleaved recording).
+- Status: **needs-harness-work** (H1, H3, interleaved recording); the GOAT 2 side passes only after P3-T's change.
 
 ### side_chat_concurrent_starts
 
