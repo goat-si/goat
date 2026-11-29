@@ -34,6 +34,7 @@ import {
   type RightPanelSurface,
 } from "../../../rightPanelStore";
 import type { ShortcutMatchContext } from "../../../keybindings";
+import { isTerminalFocused } from "../../../lib/terminalFocus";
 import { isElectron } from "../../../env";
 import { Planned } from "../../../../planned/Planned.tsx";
 import { PLANNED, type PlannedId } from "../../../../planned/registry.ts";
@@ -138,7 +139,8 @@ function PresentRightPanel(
   const activeSurface = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
   const getShortcutContext = useStableCallback(
     (): ShortcutMatchContext => ({
-      terminalFocus: false,
+      // v1 binds mod+t to "rightPanel.new" only when !terminalFocus (keybindings.ts:181): a focused terminal keeps the key.
+      terminalFocus: isTerminalFocused(),
       terminalOpen: false,
       previewFocus: false,
       previewOpen: activeSurface?.kind === "preview",

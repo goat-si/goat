@@ -113,3 +113,24 @@ it("offers v1's launcher surfaces except the pull request pair until GOAT 2 thre
   const labels = [...launcher()!.querySelectorAll("span.truncate")].map((label) => label.textContent);
   expect(labels).toEqual(["Browser", "Terminal", "Files", "Diff", "Device"]);
 });
+
+it("leaves mod+t to a focused terminal and opens the + menu otherwise (v1 rightPanel.new when !terminalFocus)", async () => {
+  openTerminals(1);
+  useRightPanelStore.getState().setMaximized(ref, false);
+  const row = await mount(1100);
+  const drawer = document.createElement("div");
+  drawer.dataset.terminalOwner = "drawer";
+  const terminal = document.createElement("textarea");
+  terminal.setAttribute("aria-label", "Terminal input");
+  drawer.append(terminal);
+  document.body.append(drawer);
+  cleanups.push(() => drawer.remove());
+  const menuOpen = () => document.querySelector('[role="menuitem"]') !== null;
+  terminal.focus();
+  await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(menuOpen()).toBe(false);
+  row.querySelector<HTMLElement>('[role="tab"]')!.focus();
+  await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
+  await expect.poll(menuOpen).toBe(true);
+});
