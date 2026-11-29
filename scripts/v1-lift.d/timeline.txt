@@ -88,3 +88,7 @@ packages/client-runtime/src/connection/model.ts
 packages/client-runtime/src/connection/desktopLocal.ts
 packages/client-runtime/src/environment/knownEnvironment.ts
 packages/client-runtime/src/environment/endpoint.ts
+# thread sidebar Working rows: v1 ProjectFavicon fallback (no favicon service in GOAT 2) = ProjectMonogram
+apps/web/src/components/ProjectMonogram.tsx
+apps/web/src/projectIdentity.ts
+apps/web/src/projectIconColors.ts

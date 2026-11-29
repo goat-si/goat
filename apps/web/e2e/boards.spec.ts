@@ -149,6 +149,33 @@ test("1OXX-1 queued message: edit, reorder via arrows, delete", async ({ page })
   await expect(page.getByText("Also add a regression test (edited)")).toHaveCount(0);
 });
 
+// Paper boards draw icons as stand-in shapes (a solid gray/black square or circle); the app must pass real icons.
+async function standInBoxes(page: Page) {
+  return page.evaluate(() => [...document.querySelectorAll("body *")].filter((el) => {
+    if (el.children.length > 0 || (el.textContent ?? "").trim() !== "") return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.width > 24 || Math.abs(r.width - r.height) > 0.5) return false;
+    const m = getComputedStyle(el).backgroundColor.match(/rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)/);
+    if (!m) return false;
+    const [red, green, blue] = [m[1], m[2], m[3]].map(Number) as [number, number, number];
+    const alpha = m[4] === undefined ? 1 : Number(m[4]);
+    return alpha > 0.5 && Math.max(red, green, blue) - Math.min(red, green, blue) <= 8 && Math.max(red, green, blue) < 0xe0;
+  }).map((el) => el.outerHTML.slice(0, 200)));
+}
+
+test("icons are real icons: no Paper stand-in shapes on bot home or thread mode", async ({ page }) => {
+  for (const id of ["2R-1", "1KL4-1", "25D-0", "1N65-1", "1NEM-1", "1OXX-1"]) {
+    await open(page, id);
+    expect(await standInBoxes(page), id).toEqual([]);
+  }
+  // Thread rows lead with the thread's provider mark (v1 SidebarThreadRow ProviderInstanceIcon), the sidebar top with
+  // the GOAT mark.
+  await expect(page.locator("[data-thread-row=t-auth] [data-provider-icon=codex] svg")).toBeVisible();
+  await expect(page.getByRole("button", { name: "GOAT", exact: true }).locator("svg").first()).toBeVisible();
+  // Working rows lead with the project's v1 monogram (ProjectFavicon fallback), letters from the project name.
+  await expect(page.getByRole("button", { name: "Fix empty list fallback" }).locator("svg text")).toHaveText("OX");
+});
+
 test("thread mode: open a thread from the rail and back to bots", async ({ page }) => {
   await open(page, "2R-1");
   await page.getByRole("button", { name: "Threads", exact: true }).click();
