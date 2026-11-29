@@ -861,6 +861,11 @@ pub async fn create_worktree(
                     "its worktree {at_str} has uncommitted changes"
                 )));
             }
+            // v1 holds the workspace lease across the recheck and the fast-forward
+            // (`GitVcsDriverCore.ts:3871-3899`), so no thread starts in the checkout meanwhile.
+            let Some(_lease) = super::lease::try_lease(at) else {
+                return Err(conflict("has a worktree that is in use".into()));
+            };
             let current = inspect_existing_branch(git, cwd, branch, &input.ref_name).await?;
             let unchanged = current.as_ref().is_some_and(|c| {
                 c.worktree_path.as_deref() == Some(at.as_path()) && c.tip == state.tip && !c.dirty
@@ -932,6 +937,9 @@ pub async fn create_worktree(
         fast_forwarded,
     };
 
+    // GOAT's creation lock stays releasable until the worktree is handed to the caller: a
+    // cancellation anywhere before `Ok` (submodules, config writes) unlocks it.
+    let mut guard: Option<LockGuard> = None;
     if existing != Some(ExistingBranch::Reused) {
         let help = git
             .run(
@@ -972,7 +980,7 @@ pub async fn create_worktree(
             env.push(("GOAT_WORKTREE_SETUP".into(), "0".into()));
         }
         ACTIVE_LOCKS.lock().unwrap().insert(lock_reason.clone());
-        let mut guard = LockGuard {
+        let mut lock_guard = LockGuard {
             git: git.clone(),
             cwd: cwd.to_path_buf(),
             path: path.clone(),
@@ -1045,7 +1053,7 @@ pub async fn create_worktree(
         .await;
         if let Err(mut error) = added {
             let registered = registered_with(git, cwd, &path, &lock_reason).await;
-            guard.armed = false;
+            lock_guard.armed = false;
             ACTIVE_LOCKS.lock().unwrap().remove(&lock_reason);
             unlock_if_ours(git, cwd, &path, &lock_reason).await;
             if error.detail.contains("already exists") && error.detail.contains("branch") {
@@ -1059,7 +1067,9 @@ pub async fn create_worktree(
             }
             return Err(error);
         }
-        guard.armed = false;
+        guard = Some(lock_guard);
+        #[cfg(test)]
+        test_hooks::pause_after_add(new_branch).await;
     }
 
     if path.join(".gitmodules").exists() {
@@ -1098,6 +1108,9 @@ pub async fn create_worktree(
                 break;
             }
         }
+    }
+    if let Some(g) = guard.as_mut() {
+        g.armed = false;
     }
     Ok(created)
 }
@@ -1193,4 +1206,21 @@ pub async fn release_worktree(git: &Git, cwd: &Path, created: &CreatedWorktree) 
     };
     ACTIVE_LOCKS.lock().unwrap().remove(reason);
     unlock_if_ours(git, cwd, &created.path, reason).await;
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    //! Lets a test stop a creation right after `git worktree add`, to cancel it there.
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+
+    pub(crate) static PAUSE_AFTER_ADD: LazyLock<Mutex<HashSet<String>>> =
+        LazyLock::new(Default::default);
+
+    pub(crate) async fn pause_after_add(branch: Option<&str>) {
+        let paused = branch.is_some_and(|b| PAUSE_AFTER_ADD.lock().unwrap().contains(b));
+        if paused {
+            std::future::pending::<()>().await;
+        }
+    }
 }

@@ -1006,3 +1006,87 @@ mod review_round_1 {
         assert!(opts.unbounded && opts.stall.is_none() && opts.timeout.is_none());
     }
 }
+
+mod review_round_2 {
+    //! One test per finding of review round 2 on 3c9d579613.
+    use super::*;
+    use crate::worktree::create::{ExistingBranch, test_hooks::PAUSE_AFTER_ADD};
+    use crate::worktree::lease::try_lease;
+    use crate::worktree::redact::MAX_OPEN_KEYS;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn finding_1_cancelling_after_the_add_releases_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        PAUSE_AFTER_ADD.lock().unwrap().insert("late/cancel".into());
+        let inp = input(&root, dir.path(), "late/cancel");
+        let r =
+            tokio::time::timeout(Duration::from_secs(3), create_worktree(&git, &inp, &sink)).await;
+        assert!(r.is_err(), "the create was paused after git worktree add");
+        let mut unlocked = false;
+        for _ in 0..100 {
+            let records = list_worktrees(&git, "t", &root).await.unwrap();
+            let rec = records
+                .iter()
+                .find(|r| r.branch.as_deref() == Some("late/cancel"))
+                .unwrap();
+            if rec.locked.is_none() {
+                unlocked = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            unlocked,
+            "the lock was released although the add had finished"
+        );
+        // and the branch it left is reusable at once (its holder is gone)
+        PAUSE_AFTER_ADD.lock().unwrap().remove("late/cancel");
+        let mut again = input(&root, dir.path(), "late/cancel");
+        again.reuse_existing_branch = true;
+        let reused = create_worktree(&git, &again, &sink).await.unwrap();
+        assert_eq!(reused.existing, Some(ExistingBranch::Reused));
+    }
+
+    #[tokio::test]
+    async fn finding_2_reuse_waits_for_no_one_holding_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let first = create_worktree(&git, &input(&root, dir.path(), "held/branch"), &sink)
+            .await
+            .unwrap();
+        release_worktree(&git, &root, &first).await;
+        let mut again = input(&root, dir.path(), "held/branch");
+        again.reuse_existing_branch = true;
+        let lease = try_lease(&first.path).expect("free");
+        // the same checkout through its /private real path is the same lease
+        assert!(try_lease(&std::fs::canonicalize(&first.path).unwrap()).is_none());
+        let refused = create_worktree(&git, &again, &sink).await.unwrap_err();
+        assert!(
+            refused.detail.contains("has a worktree that is in use"),
+            "{}",
+            refused.detail
+        );
+        drop(lease);
+        let reused = create_worktree(&git, &again, &sink).await.unwrap();
+        assert_eq!(reused.existing, Some(ExistingBranch::Reused));
+    }
+
+    #[test]
+    fn finding_3_unmatched_pem_markers_keep_bounded_state_and_fail_closed() {
+        let mut log = PreparationLog::new();
+        for i in 0..10_000 {
+            log.append(&format!("-----BEGIN K{} PRIVATE KEY-----", i % 7));
+        }
+        log.append("-----END K0 PRIVATE KEY-----");
+        log.append("secret body after the flood");
+        let text = log.render().unwrap();
+        assert!(!text.contains("secret body"), "{text}");
+        assert!(log.open_key_depth() <= MAX_OPEN_KEYS);
+    }
+}

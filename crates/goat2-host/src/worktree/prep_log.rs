@@ -31,6 +31,11 @@ impl PreparationLog {
         &self.lines
     }
 
+    /// Open PEM blocks carried to the next line (bounded by `redact::MAX_OPEN_KEYS`).
+    pub fn open_key_depth(&self) -> usize {
+        self.open_keys.len()
+    }
+
     /// `appendPreparationLine` (`preparationLog.ts:18-29`): blank lines are dropped, long lines
     /// cut with `…`, a git progress line replaces the previous line of the same step.
     pub fn append(&mut self, raw: &str) {

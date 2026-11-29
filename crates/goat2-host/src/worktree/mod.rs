@@ -17,6 +17,7 @@
 pub mod create;
 pub mod directory;
 pub mod git;
+pub mod lease;
 pub mod list;
 pub mod names;
 pub mod preflight;

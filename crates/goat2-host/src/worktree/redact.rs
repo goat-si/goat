@@ -441,11 +441,18 @@ fn word_end(text: &str, start: usize, stop: impl Fn(u8) -> bool) -> usize {
     next_pos(text, i.min(b.len()))
 }
 
+/// Nested PEM openings tracked across lines before the log fails closed.
+pub const MAX_OPEN_KEYS: usize = 16;
+/// A block label no END marker carries.
+const UNCLOSABLE: &str = "\u{0}unclosable";
+
 static PRIVATE_KEY_MARKER: LazyLock<Regex> =
     LazyLock::new(|| re(r"-----(BEGIN|END) ((?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?)-----"));
 
 /// `maskPrivateKeys` (`:345-365`), resumable: `open` holds the labels of blocks still open
 /// from earlier lines; the text inside them is hidden.
+/// The stack is bounded: past [`MAX_OPEN_KEYS`] nested openings it collapses to a label no END
+/// marker matches, so the rest of the log stays hidden (fail closed) and memory stays bounded.
 fn mask_private_keys(text: &str, open: &mut Vec<String>) -> String {
     let mut out = String::new();
     let mut shown: Option<usize> = open.is_empty().then_some(0);
@@ -460,7 +467,12 @@ fn mask_private_keys(text: &str, open: &mut Vec<String>) -> String {
                 out.push_str(MASK);
                 shown = None;
             }
-            open.push(label);
+            if open.len() >= MAX_OPEN_KEYS {
+                open.clear();
+                open.push(UNCLOSABLE.into());
+            } else if open.last().map(String::as_str) != Some(UNCLOSABLE) {
+                open.push(label);
+            }
         } else if open.last() == Some(&label) {
             open.pop();
             if open.is_empty() {
