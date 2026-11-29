@@ -1629,6 +1629,29 @@ export const host_frame__inbox = {
   "type": "inbox"
 } satisfies HostFrame;
 
+export const host_frame__item_started = {
+  "item": {
+    "completedAt": null,
+    "id": "item-1",
+    "input": "cargo test -p goat2-contracts",
+    "nativeItemRef": null,
+    "ordinal": 3,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": "run-1",
+    "startedAt": "2026-11-29T10:00:00Z",
+    "status": "running",
+    "threadId": "t",
+    "title": null,
+    "type": "command_execution",
+    "updatedAt": "2026-11-29T10:00:00Z"
+  },
+  "subId": "s",
+  "threadId": "t",
+  "type": "item_started"
+} satisfies HostFrame;
+
 export const host_frame__page = {
   "hasMore": true,
   "lines": [],
