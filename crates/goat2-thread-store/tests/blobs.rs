@@ -127,6 +127,11 @@ fn screen_tool_payload_is_removed_before_size_checks_and_storage() {
             "use_tool",
             json!({"server":"goat","tool":"goat_call","arguments":{"path":"screen.run","args":{"code":code,"invocationToken":"TOKEN_CANARY"}}}),
         ),
+        (
+            "antigravity-dispatch",
+            "MCP Tool goat_call",
+            json!({"ServerName":"goat","ToolName":"goat_call","Arguments":{"path":"screen.run","args":{"code":code,"invocationToken":"TOKEN_CANARY"}}}),
+        ),
     ] {
         let event = item(
             "r1",

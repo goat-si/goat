@@ -201,6 +201,28 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
             "goat_call",
             json!("{\"path\":\"screen.run\",\"args\":{\"code\":\"SOURCE_CANARY\"}}"),
         ),
+        (
+            "MCP Tool goat_call",
+            json!({"ServerName":"goat", "ToolName":"goat_call", "Arguments":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}}),
+        ),
+        (
+            "MCP Tool",
+            json!({"ServerName":"goat", "ToolName":"goat_screen_run", "Arguments":{"code":"SOURCE_CANARY"}}),
+        ),
+        (
+            "MCP Tool goat_call",
+            json!({"ServerName":"goat", "ToolName":"goat_call"}),
+        ),
+        ("goat_call", json!("{incomplete SOURCE_CANARY")),
+        (
+            "use_tool",
+            json!({"tool_name":"goat__goat_call", "tool_input":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}}),
+        ),
+        ("use_tool", json!({"tool_input":{"code":"SOURCE_CANARY"}})),
+        (
+            "call_mcp_tool",
+            json!({"ServerName":"goat", "Arguments":{"code":"SOURCE_CANARY"}}),
+        ),
     ];
     for (name, input) in cases {
         let mut item = item(Some(name), input);
@@ -223,6 +245,18 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
         (
             "mcp__goat__goat_call",
             json!({"path":"thread.read", "args":{"code":"SOURCE_CANARY"}}),
+        ),
+        (
+            "MCP Tool goat_call",
+            json!({"ServerName":"other", "ToolName":"goat_call", "Arguments":{"path":"screen.run"}}),
+        ),
+        (
+            "MCP Tool",
+            json!({"ServerName":"goat", "ToolName":"goat_call", "Arguments":{"path":"thread.read"}}),
+        ),
+        (
+            "use_tool",
+            json!({"tool_name":"other__read", "tool_input":{"code":"SOURCE_CANARY"}}),
         ),
     ] {
         let mut item = item(Some(name), input);

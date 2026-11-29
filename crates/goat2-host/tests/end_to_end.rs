@@ -210,6 +210,11 @@ async fn ui_and_agent_paths_through_the_real_server() {
             "use_tool",
             json!({"server":"goat","tool":"goat_call","arguments":{"path":"screen.run","args":{"code":source,"invocationToken":"TOKEN_CANARY"}}}),
         ),
+        (
+            "screen-antigravity-dispatch",
+            "MCP Tool goat_call",
+            json!({"ServerName":"goat","ToolName":"goat_call","Arguments":{"path":"screen.run","args":{"code":source,"invocationToken":"TOKEN_CANARY"}}}),
+        ),
     ] {
         let item_id = goat2_contracts::ItemId::from(id);
         let mut item = goat2_host::engine::fake::assistant_item(&tid, &item_id, &turn, "unused");

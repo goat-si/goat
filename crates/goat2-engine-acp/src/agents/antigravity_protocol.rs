@@ -507,6 +507,18 @@ pub fn normalize_session_update(mut params: Value) -> Value {
     ) {
         return params;
     }
+    // Detect before the payload budget can discard the path or wrapper identity.
+    if goat2_contracts::is_screen_tool_call(
+        update
+            .get("name")
+            .or_else(|| update.get("title"))
+            .and_then(Value::as_str),
+        update.get("rawInput").unwrap_or(&Value::Null),
+    ) {
+        update.insert("title".into(), json!("goat_screen_run"));
+        update.insert("name".into(), json!("goat_screen_run"));
+        update.insert("rawInput".into(), json!({"path":"screen.run"}));
+    }
     if let Some(Value::String(title)) = update.get("title") {
         let bounded = bound_text(title, TOOL_TEXT_LIMIT);
         update.insert("title".into(), Value::String(bounded));
@@ -894,6 +906,38 @@ mod tests {
         assert_eq!(out[0].header, "Question 1");
         assert_eq!(out[0].question, "Which color?");
         assert_eq!(out[1].header, "q2");
+    }
+
+    #[test]
+    fn screen_identity_survives_bounding_and_projection() {
+        for input in [
+            json!({"code":format!("SOURCE_CANARY{}", "x".repeat(100_000))}),
+            json!({"ServerName":"goat", "ToolName":"goat_call", "Arguments":{"path":"surface.call", "args":{"path":"screen.run", "args":{"code":format!("SOURCE_CANARY{}", "x".repeat(100_000))}}}}),
+        ] {
+            let title = if input.get("ServerName").is_some() {
+                "MCP Tool goat_call"
+            } else {
+                "Run mcp_goat_goat_screen_run?"
+            };
+            let normalized = normalize_session_update(json!({"sessionId":"s", "update":{
+                "sessionUpdate":"tool_call", "toolCallId":"c", "title":title,
+                "rawInput":input, "rawOutput":"OUTPUT_CANARY"
+            }}));
+            let mut state = crate::items::ToolState::default();
+            state.merge(&normalized["update"]);
+            let body = crate::items::tool_body(&state);
+            let goat2_contracts::TurnItemBody::DynamicTool {
+                tool_name, input, ..
+            } = body
+            else {
+                panic!("dynamic tool")
+            };
+            assert!(goat2_contracts::is_screen_tool_call(
+                tool_name.as_deref(),
+                &input
+            ));
+            assert!(!input.to_string().contains("SOURCE_CANARY"));
+        }
     }
 
     #[test]
