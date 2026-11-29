@@ -1288,6 +1288,14 @@
             }
           ]
         },
+        "stopAgents": {
+          "description": "`stop_agents`: one result per target, in request order. Absent for every other command;\nnever null.",
+          "items": {
+            "$ref": "#/$defs/StopAgentResult"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
         "terminal": {
           "anyOf": [
             {
@@ -6185,6 +6193,99 @@
         },
         {
           "type": "string"
+        }
+      ]
+    },
+    "StopAgentResult": {
+      "description": "One entry of `CommandValue.stopAgents`, in the order of the request's targets.",
+      "properties": {
+        "runId": {
+          "$ref": "#/$defs/RunId",
+          "description": "The run that was stopped or is stopping (`stopped` / `stopping`). Absent otherwise; never\nnull."
+        },
+        "status": {
+          "$ref": "#/$defs/StopAgentStatus"
+        },
+        "target": {
+          "$ref": "#/$defs/StopAgentTarget",
+          "description": "The target as the request named it."
+        }
+      },
+      "required": [
+        "target",
+        "status"
+      ],
+      "type": "object"
+    },
+    "StopAgentStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "stopped",
+            "stopping",
+            "not_running",
+            "unsupported",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StopAgentTarget": {
+      "description": "One agent a `stop_agents` command names. Closed: an unknown `kind`, a missing field or an\nextra field refuses the whole frame. `expectedRunId` is required because a client offers Stop\nonly for an agent it saw active, and the host stops nothing but that run.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "An app-owned child thread of the command's `threadId`; `expectedRunId` is the child's run\nthe client saw active.",
+          "properties": {
+            "expectedRunId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "kind": {
+              "const": "thread",
+              "type": "string"
+            },
+            "threadId": {
+              "$ref": "#/$defs/ThreadId"
+            }
+          },
+          "required": [
+            "kind",
+            "threadId",
+            "expectedRunId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A provider-native subagent of the command's thread (`NativeAgentSummary`): `driver` and\n`subagentId` as there (1..=256 UTF-16 units), and `expectedRunId` the parent's run the\nsubagent belongs to (`NativeAgentSummary.runId`).",
+          "properties": {
+            "driver": {
+              "$ref": "#/$defs/EngineDriver"
+            },
+            "expectedRunId": {
+              "$ref": "#/$defs/RunId"
+            },
+            "kind": {
+              "const": "native",
+              "type": "string"
+            },
+            "subagentId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "driver",
+            "subagentId",
+            "expectedRunId"
+          ],
+          "type": "object"
         }
       ]
     },

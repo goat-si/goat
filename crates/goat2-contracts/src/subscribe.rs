@@ -886,6 +886,50 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
     },
+    /// Stop chosen agents of `threadId` (the parent): app-owned child threads and provider-native
+    /// subagents, each fenced by the run the client saw (P3-A agents view). Closed like the other
+    /// closed frames, with 1..=256 `targets`. Answer: `command_result` with `value.stopAgents`,
+    /// one [crate::StopAgentResult] per target in request order. The real host refuses with
+    /// `not_available` (through normal deduplication) until lane E2 builds it; the host it builds
+    /// must follow these rules:
+    ///
+    /// - Fence: stop only the run `expectedRunId` names: for a thread target, that child's active
+    ///   run; for a native target, the subagent while the parent's active run is `expectedRunId`.
+    ///   Any other active run, or none, answers `not_running` and stops nothing, so a run started
+    ///   after the client's snapshot is never stopped.
+    /// - A thread target interrupts that one run and then always holds that child's queue, the
+    ///   same hold `stop_thread` sets: queued follow-ups stay queued (not cancelled) until a person
+    ///   sends `resume_queue`. No cascade: if the interrupted child run was waiting on its own
+    ///   children, those waits end with the run, but the grandchildren keep running and are not
+    ///   reported as stopped; stop them with their own targets. A thread target that is not a
+    ///   child of `threadId` answers `failed` and stops nothing.
+    /// - `stopped` only after the terminal outcome: for a thread target that run's `run.finished`,
+    ///   for a native target the subagent item's terminal status. The host waits at most 10 s per
+    ///   command, for all targets in parallel; a target not terminal by then answers `stopping`,
+    ///   and the client follows the card / item stream (it never infers the outcome from coalesced
+    ///   cards). `runId` names the run stopped or stopping.
+    /// - `unsupported`: the driver has no single-subagent stop. The planned engine capability is
+    ///   `EngineSession::stop_subagent(subagent_id) -> Stopped | NotRunning | Unsupported`
+    ///   (default `Unsupported`) in lane E's engine-api crate; it does not exist yet.
+    /// - `failed`: the stop could not be delivered (engine error) or the target is not this
+    ///   thread's agent.
+    /// - Idempotency: `clientRequestId` reserves its arguments (other arguments with the same key
+    ///   answer `idempotency_conflict`), but the result is not replayed: a retry with the same key
+    ///   and arguments runs again and reports the current state, and the run fence means it never
+    ///   stops a later run.
+    #[serde(deserialize_with = "closed_stop_agents")]
+    #[schemars(extend("additionalProperties" = false))]
+    StopAgents {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[schemars(length(min = 1, max = 256))]
+        targets: Vec<crate::StopAgentTarget>,
+    },
     /// Release a queue held after a stop.
     ResumeQueue {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1315,6 +1359,9 @@ impl ClientFrame {
             | Self::StopThread {
                 client_request_id, ..
             }
+            | Self::StopAgents {
+                client_request_id, ..
+            }
             | Self::ResumeQueue {
                 client_request_id, ..
             }
@@ -1580,6 +1627,16 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::workspace_files::WorkspaceFileWritten")]
     pub workspace_file_written: Option<crate::workspace_files::WorkspaceFileWritten>,
+    /// `stop_agents`: one result per target, in request order. Absent for every other command;
+    /// never null.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::stop_agents::results"
+    )]
+    #[ts(optional, as = "Option<Vec<crate::StopAgentResult>>")]
+    #[schemars(with = "Vec<crate::StopAgentResult>", length(max = 256))]
+    pub stop_agents: Option<Vec<crate::StopAgentResult>>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -2071,6 +2128,10 @@ closed_frame!(closed_retry_thread, (String, String, ThreadId), {
 closed_frame!(closed_delete_thread, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_stop_agents, (String, String, ThreadId, Vec<crate::StopAgentTarget>), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId,
+    #[serde(deserialize_with = "crate::stop_agents::targets")] targets: Vec<crate::StopAgentTarget>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.targets));
 closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));

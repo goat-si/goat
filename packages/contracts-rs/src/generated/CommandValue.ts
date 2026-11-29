@@ -13,6 +13,7 @@ import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
+import type { StopAgentResult } from "./StopAgentResult.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItem } from "./TurnItem.ts";
@@ -73,4 +74,9 @@ workspaceFile?: WorkspaceFile,
 /**
  * `workspace_write_file`: the file was saved.
  */
-workspaceFileWritten?: WorkspaceFileWritten, };
+workspaceFileWritten?: WorkspaceFileWritten,
+/**
+ * `stop_agents`: one result per target, in request order. Absent for every other command;
+ * never null.
+ */
+stopAgents?: Array<StopAgentResult>, };

@@ -25,6 +25,7 @@ import type { RunId } from "./RunId.ts";
 import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
 import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { StartMode } from "./StartMode.ts";
+import type { StopAgentTarget } from "./StopAgentTarget.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -90,7 +91,7 @@ machine?: MachineRef,
 /**
  * Required for ordinary threads. A side chat can inherit its parent's selection.
  */
-modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, cwd?: string, text?: string, mode?: StartMode, workspaceStrategy?: WorkspaceStrategy, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
+modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, cwd?: string, text?: string, mode?: StartMode, workspaceStrategy?: WorkspaceStrategy, } | { "type": "stop_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "stop_agents", reqId: string, clientRequestId: string, threadId: ThreadId, targets: Array<StopAgentTarget>, } | { "type": "resume_queue", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "resolve_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, outcome: RequestOutcomeKnown, text?: string, answers?: { [key in string]: JsonValue },
 /**
  * Kind `decision`: the chosen option id (with outcome `decided`).
  */

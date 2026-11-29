@@ -15,6 +15,8 @@ import type {
 } from "./wire.ts";
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
+type StopAgentTarget = Extract<ClientFrame, { type: "stop_agents" }>["targets"][number];
+type StopAgentResult = NonNullable<CommandValue["stopAgents"]>[number];
 
 export interface FakeThread { card: ThreadCard; lines: LogLine[] }
 export interface FakeWorld {
@@ -337,8 +339,9 @@ export class FakeHost implements Transport {
       return;
     }
     // A take over is state-free and repeatable, like the real host: its key is reserved with its
-    // arguments (another command reusing it conflicts) but every call is answered afresh.
-    if (frame.type === "handoff_take_over") {
+    // arguments (another command reusing it conflicts) but every call is answered afresh. stop_agents
+    // likewise (ClientFrame StopAgents): a retry runs again and reports the current state.
+    if (frame.type === "handoff_take_over" || frame.type === "stop_agents") {
       const result = this.run(frame);
       if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
       this.emit({ ...result, reqId } as CommandResult);
@@ -477,18 +480,12 @@ export class FakeHost implements Transport {
       case "stop_thread": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
-        const run = this.activeRun(t);
-        if (run) this.append(t, { type: "run.finished", runId: run, outcome: "interrupted", reason: "Stopped" });
-        // A Stop inside the start window: the start does not happen, the inputs wait (host: input.changed startsRun false).
-        const pending = this.starts.get(t.card.id);
-        if (pending) {
-          clearTimeout(pending.timer);
-          this.starts.delete(t.card.id);
-          for (const id of pending.inputIds) this.append(t, { type: "input.changed", inputId: id, startsRun: false });
-        }
-        // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
-        this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
+        this.stopRun(t);
         return this.ok({ threadId: t.card.id });
+      }
+      case "stop_agents": {
+        if (!this.world.threads[frame.threadId]) return this.fail("thread_not_found", "No such thread.");
+        return this.ok({ stopAgents: frame.targets.map((target) => this.stopAgent(frame.threadId, target)) });
       }
       case "resume_queue": {
         const t = this.world.threads[frame.threadId];
@@ -787,6 +784,32 @@ export class FakeHost implements Transport {
       if (l.type === "run.finished" && l.runId === run) run = null;
     }
     return run;
+  }
+  /** Stop: end the active run as interrupted and hold the queue (nothing waiting starts until resume_queue or a send).
+   * The thread's own children are left alone. */
+  private stopRun(t: FakeThread) {
+    const run = this.activeRun(t);
+    if (run) this.append(t, { type: "run.finished", runId: run, outcome: "interrupted", reason: "Stopped" });
+    // A Stop inside the start window: the start does not happen, the inputs wait (host: input.changed startsRun false).
+    const pending = this.starts.get(t.card.id);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.starts.delete(t.card.id);
+      for (const id of pending.inputIds) this.append(t, { type: "input.changed", inputId: id, startsRun: false });
+    }
+    // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
+    this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
+  }
+  /** One stop_agents target (ClientFrame StopAgents rules). The demo has no native subagent stop; a thread target stops
+   * only the run the client saw, then holds that child's queue like stop_thread. The demo's runs end at once, so it never
+   * answers stopping. */
+  private stopAgent(parentId: string, target: StopAgentTarget): StopAgentResult {
+    if (target.kind === "native") return { target, status: "unsupported" };
+    const child = this.world.threads[target.threadId];
+    if (!child || child.card.parent?.threadId !== parentId) return { target, status: "failed" };
+    if (this.activeRun(child) !== target.expectedRunId) return { target, status: "not_running" };
+    this.stopRun(child);
+    return { target, status: "stopped", runId: target.expectedRunId };
   }
   private openRequestIds(t: FakeThread): Set<string> {
     const open = new Set<string>();

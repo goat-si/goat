@@ -1226,6 +1226,7 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         | Command::MarkRead { .. }
         | Command::RetryThread { .. }
         | Command::DeleteThread { .. }
+        | Command::StopAgents { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::HandoffWorktree { .. } => Err(command_error(
             Reason::NotAvailable,
