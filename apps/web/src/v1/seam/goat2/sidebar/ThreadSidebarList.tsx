@@ -187,10 +187,11 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   });
   const scopedKeys = widensScope ? null : chosenKeys;
   useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
-  // The reveal is spent once the route's list has rendered (v1 completes it when the open row mounts), so a scope the
-  // person chooses afterwards is never widened again by the same route.
+  // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person
+  // chooses afterwards is never widened again by the same route; a route whose card has not arrived yet keeps it pending.
   useEffect(() => {
-    if (!isSearching && threadSidebarRouteReveal.pendingKey === activeKey) completeSidebarRouteReveal(threadSidebarRouteReveal);
+    if (isSearching || threadSidebarRouteReveal.pendingKey !== activeKey) return;
+    if (activeKey !== null && shells.some((thread) => keyOf(thread) === activeKey)) completeSidebarRouteReveal(threadSidebarRouteReveal);
   });
   const visible = scopedKeys === null ? shells : shells.filter((thread) => isInSidebarProjectScope(thread, scopedKeys));
   const searchResults = isSearching ? searchSidebarThreads(visible, search.query).titleMatches : [];

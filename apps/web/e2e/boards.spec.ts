@@ -1092,5 +1092,8 @@ test("while the host refuses projects, the project filter shows v1's disabled st
   });
   const filter = page.getByLabel("Filter threads by project (unavailable: the projects module is not on this host yet)", { exact: true });
   await expect(filter).toBeVisible();
-  await expect(filter).toBeDisabled();
+  // The folder button itself is v1's disabled state; the reason shows on hover.
+  await expect(filter.locator("button")).toBeDisabled();
+  await filter.hover();
+  await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet")).toBeVisible();
 });

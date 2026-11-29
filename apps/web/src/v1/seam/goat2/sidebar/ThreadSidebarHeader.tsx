@@ -7,7 +7,7 @@
 // a remount as v1's does.
 //
 // GOAT 2 differences: projects come from the host's subscribe_projects (lane P5-P). While the host refuses it, the
-// filter shows disabled with the host's reason (v1's SidebarHeaderIconButton, disabled); with the feed served but empty,
+// filter shows v1's header icon button disabled, its reason on hover; with the feed served but empty,
 // v1 hides it. New thread stays enabled without projects (GOAT 2 threads may start without one; v1 disables it at
 // Sidebar.tsx:2782). Thread search matches titles only until message search exists (P5-S). The app has no client
 // command to add a project or open its settings yet (the project operations are agent tools), so those two items answer
@@ -16,9 +16,11 @@ import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent a
 import type { Project as WireProject } from "@goat2/contracts-rs";
 import { FolderIcon } from "../../../components/solar";
 import { SidebarProjectScope } from "../../../components/sidebar/SidebarProjectScope";
-import { SidebarHeaderIconButton, SidebarThreadHeader } from "../../../components/sidebar/SidebarThreadHeader";
+import { SidebarThreadHeader } from "../../../components/sidebar/SidebarThreadHeader";
 import type { SidebarRouteReveal } from "../../../components/sidebar/routeReveal";
 import { SidebarProvider } from "../../../components/ui/sidebar";
+import { SidebarMenuButton } from "../../../components/ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { environmentProjectsOf, sidebarProjectGroupsOf } from "./sidebarProjects";
 
@@ -102,10 +104,17 @@ export function ThreadSidebarHeader(props: {
     }
   };
   const projectScope = unavailable !== null ? (
-    // v1's header icon button in its disabled state, saying why (owner brief: v1's disabled state with the reason).
-    <SidebarHeaderIconButton label={`Filter threads by project (unavailable: ${unavailable})`} tooltip={`Projects are not available yet: ${unavailable}`} disabled>
-      <FolderIcon className="size-4" />
-    </SidebarHeaderIconButton>
+    // v1's header icon button (SidebarHeaderIconButton's markup) in its disabled state, saying why (owner brief: v1's
+    // disabled state with the reason). A disabled SidebarMenuButton takes no pointer or focus, so the tooltip hangs on a
+    // focusable wrapper around it.
+    <Tooltip>
+      <TooltipTrigger render={<span tabIndex={0} data-projects-unavailable="" aria-label={`Filter threads by project (unavailable: ${unavailable})`} className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/70" />}>
+        <SidebarMenuButton size="icon" type="button" disabled aria-hidden tabIndex={-1} className="relative size-7 shrink-0">
+          <FolderIcon className="size-4" />
+        </SidebarMenuButton>
+      </TooltipTrigger>
+      <TooltipPopup side="top">{`Projects are not available yet: ${unavailable}`}</TooltipPopup>
+    </Tooltip>
   ) : (
     <SidebarProjectScope
       onAddProject={() => setNotice("Adding a project from the app is not available yet.")}
