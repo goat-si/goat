@@ -3102,6 +3102,7 @@ impl Store {
                 let frames = segment::frames(seg)?;
                 let wanted = before.min(seg.last + 1) - seg.first;
                 let mut k = frames
+                    .starts
                     .iter()
                     .rposition(|&(line, _)| line < wanted)
                     .unwrap_or(0);
@@ -3109,10 +3110,11 @@ impl Store {
                     window.clear();
                     window_bytes = 0;
                     trimmed = false;
-                    seq = seg.first + frames[k].0;
+                    seq = seg.first + frames.starts[k].0;
                     segment::for_each_line_from(
                         seg,
-                        frames[k],
+                        frames.starts[k],
+                        frames.end,
                         segment_error,
                         |raw| -> Result<bool> {
                             if seq >= before {
@@ -3250,23 +3252,46 @@ impl Store {
                 // Skip whole frames before the first wanted line (the index gives each frame's first
                 // line), then count from there.
                 let skip = after.saturating_sub(index);
-                let frame = segment::frames(&seg)?
-                    .into_iter()
-                    .rfind(|&(line, _)| line <= skip)
+                let frames = segment::frames(&seg)?;
+                let frame = frames
+                    .starts
+                    .iter()
+                    .rfind(|&&(line, _)| line <= skip)
+                    .copied()
                     .unwrap_or((0, 0));
                 let mut seen = frame.0;
                 index += frame.0;
-                segment::for_each_line_from(&seg, frame, corrupt, |raw| -> Result<bool> {
-                    seen += 1;
-                    if seen > count {
-                        return Err(corrupt(format!("more than {count} lines")));
-                    }
-                    index += 1;
-                    if index > after {
-                        out.push(String::from_utf8_lossy(raw).into_owned());
-                    }
-                    Ok(out.len() < limit as usize)
-                })?;
+                // Raw lines are handed out as they are, so check where the decode started: its
+                // first line must have the seq the index promised.
+                let mut checked = false;
+                segment::for_each_line_from(
+                    &seg,
+                    frame,
+                    frames.end,
+                    corrupt,
+                    |raw| -> Result<bool> {
+                        if !checked {
+                            checked = true;
+                            let expected = seg.first + frame.0;
+                            let found = line::decode(raw).map(|p| p.seq()).ok();
+                            if found != Some(expected) {
+                                return Err(corrupt(format!(
+                                    "frame at line {} does not start at seq {expected}",
+                                    frame.0
+                                )));
+                            }
+                        }
+                        seen += 1;
+                        if seen > count {
+                            return Err(corrupt(format!("more than {count} lines")));
+                        }
+                        index += 1;
+                        if index > after {
+                            out.push(String::from_utf8_lossy(raw).into_owned());
+                        }
+                        Ok(out.len() < limit as usize)
+                    },
+                )?;
                 if out.len() >= limit as usize {
                     return Ok(out);
                 }

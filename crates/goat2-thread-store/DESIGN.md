@@ -274,12 +274,16 @@ is a cut: no run is active and the checkpoint carries the whole fold.
    never change once written), and only the lines that end up on a page are decoded. Startup never
    touches segments; an append writes one only when it compacts.
 6a. A segment is a run of zstd frames of about 256 KiB of whole lines each, then a zstd skippable
-   frame that indexes them (first line and byte offset per frame, tag `G2SX`). A page decodes from
+   frame that indexes them (first line and byte offset per frame, an FNV-1a checksum of the entries,
+   the count and tag `G2SX`). A page decodes from
    the frame that holds its newest wanted line and steps back a frame only while the page still has
    room, and `read_raw` starts at the frame of its first wanted line, so paging back costs about the
    page, not the segment up to it (E2's measurement: every page decoded the segment from its start).
    Plain zstd decoders read the whole file and skip the index frame. Segments written before the
-   index, and an index that does not check out, are read as one frame from the start.
+   index, and an index that does not check out (header, checksum, order), are read as one frame from
+   the start, up to the index frame when its place is known. A raw read also checks that the first
+   line it decodes has the seq the index promised, and a page checks every seq, so even a wrong
+   entry with a matching checksum gives CorruptLog, never a wrong line.
 7. Older builds that do not know segments would see a log that starts at a checkpoint and report it
    corrupt on rebuild: covered by the no-downgrade rule.
 

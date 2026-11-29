@@ -649,3 +649,60 @@ fn paging_cost_with_and_without_frames() {
         );
     }
 }
+
+/// Review cc-02 P1: even an index whose checksum was made to match a wrong entry (a frame said to
+/// start one line later than it does) never makes a read hand out the wrong line: raw reads check
+/// the seq they start at and pages check every seq, so each read is either right or CorruptLog.
+#[test]
+fn a_wrong_frame_entry_never_returns_a_wrong_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_with(
+        dir.path(),
+        SMALL,
+        Faults {
+            segment_frame_bytes: 700,
+            ..Default::default()
+        },
+    );
+    fill(&store, 40);
+    let (_r, reference) = reference(40);
+    drop(store);
+    let seg = dir.path().join("threads/t").join(&segments(dir.path())[0]);
+    let mut bytes = std::fs::read(&seg).unwrap();
+    let n = bytes.len();
+    let count = u32::from_le_bytes(bytes[n - 8..n - 4].try_into().unwrap()) as usize;
+    assert!(count > 3);
+    let entries = n - 16 - count * 16;
+    // Frame 2 claims to start one line later; the checksum is recomputed to match.
+    let at = entries + 2 * 16;
+    let line = u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    bytes[at..at + 8].copy_from_slice(&(line + 1).to_le_bytes());
+    let sum = bytes[entries..entries + count * 16]
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+    bytes[entries + count * 16..entries + count * 16 + 8].copy_from_slice(&sum.to_le_bytes());
+    std::fs::write(&seg, &bytes).unwrap();
+    let store = open_with(dir.path(), SMALL, Faults::default());
+    let t = tid("t");
+    let mut refused = 0;
+    for after in 0..(line + 6) {
+        let seqs = |v: Vec<String>| -> Vec<u64> {
+            v.iter()
+                .map(|l| {
+                    serde_json::from_str::<serde_json::Value>(l).unwrap()["seq"]
+                        .as_u64()
+                        .unwrap()
+                })
+                .collect()
+        };
+        let expected = seqs(reference.read_raw(&t, after, 3).unwrap());
+        match store.read_raw(&t, after, 3) {
+            Ok(got) => assert_eq!(seqs(got), expected, "after {after}"),
+            Err(StoreError::CorruptLog { .. }) => refused += 1,
+            Err(e) => panic!("after {after}: {e:?}"),
+        }
+    }
+    assert!(refused > 0, "the wrong entry was never used");
+}

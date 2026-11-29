@@ -171,13 +171,16 @@ pub fn write(
                 break;
             }
         }
-        let payload_len = index.len() * 16 + 8;
+        let mut entries = Vec::with_capacity(index.len() * 16);
+        for (line, at) in &index {
+            entries.extend_from_slice(&line.to_le_bytes());
+            entries.extend_from_slice(&at.to_le_bytes());
+        }
+        let payload_len = entries.len() + 16;
         out.write_all(&INDEX_MAGIC.to_le_bytes())?;
         out.write_all(&(payload_len as u32).to_le_bytes())?;
-        for (line, at) in &index {
-            out.write_all(&line.to_le_bytes())?;
-            out.write_all(&at.to_le_bytes())?;
-        }
+        out.write_all(&entries)?;
+        out.write_all(&index_checksum(&entries).to_le_bytes())?;
         out.write_all(&(index.len() as u32).to_le_bytes())?;
         out.write_all(INDEX_TAG)?;
         let out = out.into_inner().map_err(|e| e.into_error())?;
@@ -198,7 +201,8 @@ pub fn write(
 }
 
 /// Call `f` for every line of a segment from a frame start [frames] returned (`(first line,
-/// byte offset)`; `(0, 0)` reads the whole segment), oldest first, until it returns false. Data
+/// byte offset)`; `(0, 0)` reads the whole segment) up to its `end`, oldest first, until it
+/// returns false. Data
 /// that does not decompress (a broken frame, a checksum mismatch, a frame cut short or an empty file) goes to
 /// `corrupt`; other I/O errors (the file cannot be opened or read) stay I/O errors. zstd reports
 /// its own errors as `Other` and an early end of frame as `UnexpectedEof`; no OS errno maps to
@@ -206,6 +210,7 @@ pub fn write(
 pub fn for_each_line_from<E: From<io::Error>>(
     seg: &Segment,
     frame: (u64, u64),
+    end: u64,
     corrupt: impl Fn(String) -> E,
     mut f: impl FnMut(&[u8]) -> Result<bool, E>,
 ) -> Result<(), E> {
@@ -221,7 +226,8 @@ pub fn for_each_line_from<E: From<io::Error>>(
     };
     let mut file = File::open(&seg.path)?;
     file.seek(SeekFrom::Start(frame.1))?;
-    let decoder = zstd::stream::read::Decoder::new(file).map_err(classify)?;
+    let data = file.take(end.saturating_sub(frame.1));
+    let decoder = zstd::stream::read::Decoder::new(data).map_err(classify)?;
     let mut reader = BufReader::new(decoder);
     let mut buf = Vec::new();
     loop {
@@ -237,51 +243,81 @@ pub fn for_each_line_from<E: From<io::Error>>(
     }
 }
 
-/// The frame starts of a segment, oldest first: `(first line within the segment, byte offset)`.
-/// A segment without a valid index (an older one, or an index that does not check out) is one
-/// frame from its start, `[(0, 0)]`: reading it whole is always correct, only slower.
-pub fn frames(seg: &Segment) -> io::Result<Vec<(u64, u64)>> {
-    let whole = vec![(0, 0)];
+/// FNV-1a over the index entries: a damaged index (even one whose entries still look ordered) is
+/// never used to seek.
+fn index_checksum(entries: &[u8]) -> u64 {
+    entries.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &byte| {
+        (h ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Where a segment's lines can be read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Frames {
+    /// Frame starts, oldest first: `(first line within the segment, byte offset)`.
+    pub starts: Vec<(u64, u64)>,
+    /// Where the zstd data frames end: the start of the index frame, or the file length.
+    pub end: u64,
+}
+
+/// The frame starts of a segment. A segment without an index (written before it existed) is one
+/// frame from its start, `[(0, 0)]`. An index that does not check out (bad header, checksum or
+/// entries) is not used to seek either: the segment is read whole, up to the index frame when its
+/// place is known, which is always correct, only slower.
+pub fn frames(seg: &Segment) -> io::Result<Frames> {
     let mut file = File::open(&seg.path)?;
     let len = file.metadata()?.len();
-    if len < 16 {
-        return Ok(whole);
+    let whole = |end: u64| Frames {
+        starts: vec![(0, 0)],
+        end,
+    };
+    if len < 24 {
+        return Ok(whole(len));
     }
     let mut tail = [0u8; 8];
     file.seek(SeekFrom::Start(len - 8))?;
     file.read_exact(&mut tail)?;
     if &tail[4..] != INDEX_TAG {
-        return Ok(whole);
+        return Ok(whole(len));
     }
-    let count = u32::from_le_bytes(tail[..4].try_into().expect("4 bytes")) as u64;
-    let payload = count * 16 + 8;
+    let count = u64::from(u32::from_le_bytes(tail[..4].try_into().expect("4 bytes")));
+    let payload = count * 16 + 16;
     let Some(start) = len.checked_sub(payload + 8) else {
-        return Ok(whole);
+        return Ok(whole(len));
     };
     let mut bytes = vec![0u8; (payload + 8) as usize];
     file.seek(SeekFrom::Start(start))?;
     file.read_exact(&mut bytes)?;
     let word = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().expect("4 bytes"));
-    if word(0) != INDEX_MAGIC || u64::from(word(4)) != payload || count == 0 {
-        return Ok(whole);
+    let entries = &bytes[8..8 + count as usize * 16];
+    let sum = u64::from_le_bytes(
+        bytes[8 + entries.len()..16 + entries.len()]
+            .try_into()
+            .expect("8 bytes"),
+    );
+    if word(0) != INDEX_MAGIC
+        || u64::from(word(4)) != payload
+        || count == 0
+        || sum != index_checksum(entries)
+    {
+        return Ok(whole(start));
     }
-    let mut out = Vec::with_capacity(count as usize);
-    for i in 0..count as usize {
-        let at = 8 + i * 16;
-        let line = u64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
-        let offset = u64::from_le_bytes(bytes[at + 8..at + 16].try_into().expect("8 bytes"));
-        let ordered = out
+    let mut starts = Vec::with_capacity(count as usize);
+    for entry in entries.chunks_exact(16) {
+        let line = u64::from_le_bytes(entry[..8].try_into().expect("8 bytes"));
+        let offset = u64::from_le_bytes(entry[8..].try_into().expect("8 bytes"));
+        let ordered = starts
             .last()
             .is_none_or(|&(l, o): &(u64, u64)| line > l && offset > o);
         if !ordered || offset >= start {
-            return Ok(whole);
+            return Ok(whole(start));
         }
-        out.push((line, offset));
+        starts.push((line, offset));
     }
-    if out[0] != (0, 0) {
-        return Ok(whole);
+    if starts[0] != (0, 0) {
+        return Ok(whole(start));
     }
-    Ok(out)
+    Ok(Frames { starts, end: start })
 }
 
 /// Rewrite `goat.jsonl` as its header (`[0, header_end)`) plus everything from `cut` (the start of
@@ -351,26 +387,40 @@ mod tests {
         (dir, file, len, text)
     }
 
-    fn read_from(seg: &Segment, frame: (u64, u64)) -> Vec<String> {
+    fn read_whole(seg: &Segment) -> Result<Vec<String>, io::Error> {
+        let f = frames(seg)?;
+        read_from(seg, (0, 0), f.end)
+    }
+
+    fn read_from(seg: &Segment, frame: (u64, u64), end: u64) -> Result<Vec<String>, io::Error> {
         let mut out = Vec::new();
-        for_each_line_from(seg, frame, io::Error::other, |l| {
+        for_each_line_from(seg, frame, end, io::Error::other, |l| {
             out.push(String::from_utf8(l.to_vec()).unwrap());
             Ok::<_, io::Error>(true)
-        })
-        .unwrap();
-        out
+        })?;
+        Ok(out)
+    }
+
+    /// The index frame of a segment file: (start of the index frame, entries start, count).
+    fn index_layout(bytes: &[u8]) -> (usize, usize, usize) {
+        let count = u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap())
+            as usize;
+        let entries = bytes.len() - 16 - count * 16;
+        (entries - 8, entries, count)
     }
 
     #[test]
     fn a_segment_is_indexed_frames_that_each_start_on_a_line() {
         let (dir, file, len, text) = source(500);
         let seg = write(dir.path(), 1, 500, &file, 0, len, false, 600).unwrap();
-        let starts = frames(&seg).unwrap();
-        assert!(starts.len() > 10, "{} frames", starts.len());
-        assert_eq!(starts[0], (0, 0));
-        for &(line, offset) in &starts {
+        let f = frames(&seg).unwrap();
+        assert!(f.starts.len() > 10, "{} frames", f.starts.len());
+        assert_eq!(f.starts[0], (0, 0));
+        let bytes = fs::read(&seg.path).unwrap();
+        assert_eq!(f.end as usize, index_layout(&bytes).0);
+        for &(line, offset) in &f.starts {
             assert_eq!(
-                read_from(&seg, (line, offset)),
+                read_from(&seg, (line, offset), f.end).unwrap(),
                 text[line as usize..].to_vec(),
                 "frame at line {line}"
             );
@@ -381,14 +431,14 @@ mod tests {
         assert_eq!(String::from_utf8(all).unwrap(), joined);
         // One frame when the frame size is larger than the segment.
         let seg = write(dir.path(), 1, 500, &file, 0, len, false, usize::MAX).unwrap();
-        assert_eq!(frames(&seg).unwrap(), vec![(0, 0)]);
-        assert_eq!(read_from(&seg, (0, 0)), text);
+        assert_eq!(frames(&seg).unwrap().starts, vec![(0, 0)]);
+        assert_eq!(read_whole(&seg).unwrap(), text);
     }
 
     #[test]
     fn a_segment_without_a_usable_index_is_read_whole() {
         let (dir, file, len, text) = source(200);
-        // Written before the index existed: one frame, no index.
+        // Written before the index existed: one frame, no index, read to the end of the file.
         let old = dir.path().join(file_name(1, 200));
         let mut encoder =
             zstd::stream::write::Encoder::new(File::create(&old).unwrap(), LEVEL).unwrap();
@@ -398,20 +448,36 @@ mod tests {
         let seg = Segment {
             first: 1,
             last: 200,
-            path: old,
+            path: old.clone(),
         };
-        assert_eq!(frames(&seg).unwrap(), vec![(0, 0)]);
-        assert_eq!(read_from(&seg, (0, 0)), text);
-        // An index that does not check out (a bad entry) falls back to reading from the start.
-        let seg = write(dir.path(), 1, 200, &file, 0, len, false, 300).unwrap();
-        let mut bytes = fs::read(&seg.path).unwrap();
-        let count = u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap())
-            as usize;
-        let first_entry = bytes.len() - 8 - count * 16;
-        bytes[first_entry] = 7; // frame 0 no longer starts at line 0
-        fs::write(&seg.path, &bytes).unwrap();
-        assert_eq!(frames(&seg).unwrap(), vec![(0, 0)]);
-        assert_eq!(read_from(&seg, (0, 0)), text);
+        let f = frames(&seg).unwrap();
+        assert_eq!(f.starts, vec![(0, 0)]);
+        assert_eq!(f.end, fs::metadata(&old).unwrap().len());
+        assert_eq!(read_whole(&seg).unwrap(), text);
+        let fresh = || {
+            let seg = write(dir.path(), 1, 200, &file, 0, len, false, 300).unwrap();
+            let bytes = fs::read(&seg.path).unwrap();
+            assert!(frames(&seg).unwrap().starts.len() > 2);
+            (seg, bytes)
+        };
+        // Damaged indexes are never used to seek, and the intact data frames before them are
+        // still read whole: a bad magic, a bad length, a bad first entry, and (review cc-02 P1)
+        // a later entry changed so the entries still look ordered.
+        for case in ["magic", "length", "first entry", "ordered entry"] {
+            let (seg, mut bytes) = fresh();
+            let (header, entries, _) = index_layout(&bytes);
+            match case {
+                "magic" => bytes[header] ^= 0xff,
+                "length" => bytes[header + 4] ^= 0x01,
+                "first entry" => bytes[entries] = 7,
+                _ => bytes[entries + 16] += 1,
+            }
+            fs::write(&seg.path, &bytes).unwrap();
+            let f = frames(&seg).unwrap();
+            assert_eq!(f.starts, vec![(0, 0)], "{case}");
+            assert_eq!(f.end as usize, header, "{case}");
+            assert_eq!(read_whole(&seg).unwrap(), text, "{case}");
+        }
     }
 
     #[test]
