@@ -311,7 +311,8 @@ impl TryFrom<RawAnswer> for SecretRequestAnswer {
                     return Err("provider is not a slug".into());
                 }
                 let value = trimmed_non_empty(reference.reference, "reference")?;
-                if value.chars().count() > 1024 || value.contains(['\r', '\n']) {
+                // v1 `isMaxLength(1024)` counts UTF-16 code units (JavaScript `length`).
+                if value.encode_utf16().count() > 1024 || value.contains(['\r', '\n']) {
                     return Err("reference must be one line of at most 1024 characters".into());
                 }
                 Self::Reference {
@@ -327,7 +328,15 @@ impl TryFrom<RawAnswer> for SecretRequestAnswer {
 
 impl<'de> Deserialize<'de> for SecretRequestAnswer {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::try_from(RawAnswer::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        // serde's own messages quote the offending input (a numeric password, an unknown tag or
+        // field), so they are replaced by one fixed message. The checks above name fields only.
+        let raw = RawAnswer::deserialize(deserializer).map_err(|_| {
+            serde::de::Error::custom(
+                "invalid secret answer: expected type save, save_login, save_card, decline or \
+                 reference with its string fields",
+            )
+        })?;
+        Self::try_from(raw).map_err(serde::de::Error::custom)
     }
 }
 
@@ -454,5 +463,52 @@ mod tests {
             "expiryYear": "2030", "cvc": "000", "name": "N"});
         let error = answer(value).unwrap_err().to_string();
         assert!(!error.contains("marker"), "{error}");
+        use serde_json::json;
+        for (value, marker) in [
+            (
+                json!({"type": "save_login", "username": "u", "password": 987654321}),
+                "987654321",
+            ),
+            (json!({"type": "save", "secret": 123456789}), "123456789"),
+            (
+                json!({"type": "save", "secret": ["arr-marker"]}),
+                "arr-marker",
+            ),
+            (
+                json!({"type": "save_card", "number": 4111111111111111u64, "expiryMonth": "01",
+                "expiryYear": "2030", "cvc": "000", "name": "N"}),
+                "4111111111111111",
+            ),
+            (json!({"type": "tag-marker", "secret": "v"}), "tag-marker"),
+            (
+                json!({"type": "save", "secret": "v", "field-marker": 1}),
+                "field-marker",
+            ),
+            (
+                json!({"type": "reference", "reference": {"provider": 7, "reference": "ref-marker"}}),
+                "ref-marker",
+            ),
+        ] {
+            let error = answer(value.clone()).unwrap_err().to_string();
+            assert!(!error.contains(marker), "{error}");
+            let input = json!({"threadId": "t", "requestId": "r", "answer": value});
+            let error = serde_json::from_value::<SecretRequestAnswerInput>(input)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains(marker), "{error}");
+        }
+    }
+
+    #[test]
+    fn reference_length_counts_utf16_units_like_v1() {
+        let reference = |value: String| {
+            answer(serde_json::json!({"type": "reference",
+                "reference": {"provider": "p", "reference": value}}))
+        };
+        assert!(reference("a".repeat(1024)).is_ok());
+        assert!(reference("a".repeat(1025)).is_err());
+        assert!(reference("\u{1F600}".repeat(512)).is_ok());
+        assert!(reference("\u{1F600}".repeat(513)).is_err());
+        assert!(reference("\u{1F600}".repeat(600)).is_err());
     }
 }
