@@ -183,7 +183,9 @@ pub enum TraceEvent {
     #[serde(rename = "host.restarted")]
     HostRestarted { thread: String },
     /// A thread came into being. `sideChatOf` and `parent` name scenario threads; `model` and
-    /// `runtimeMode` are the engine settings it was created with (a side chat's inherited ones).
+    /// `runtimeMode` are the engine settings it was created with (a side chat's inherited ones),
+    /// `provider` the provider instance its engine runs on and `cwd` its working folder (the
+    /// run's workspace written `<workspace>`, so no expectation holds a machine path).
     #[serde(rename = "thread.created")]
     ThreadCreated {
         thread: String,
@@ -197,6 +199,10 @@ pub enum TraceEvent {
         model: Option<String>,
         #[serde(rename = "runtimeMode", skip_serializing_if = "Option::is_none")]
         runtime_mode: Option<RuntimeMode>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
     },
     /// A thread was archived or unarchived. `stamp` aliases the archive time (`a1`, `a2`, ... in
     /// first-seen order across all threads), so threads archived together share one stamp.

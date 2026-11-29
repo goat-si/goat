@@ -51,7 +51,7 @@
       "thread": "main",
       "kind": "user",
       "model": "gpt-6-luna",
-      "runtimeMode": "approval-required"
+      "runtimeMode": "auto-accept-edits"
     },
     {
       "do": "start",
@@ -130,7 +130,9 @@
           "thread": "main",
           "threadKind": "user",
           "model": "gpt-6-luna",
-          "runtimeMode": "approval-required"
+          "runtimeMode": "auto-accept-edits",
+          "provider": "codex",
+          "cwd": "<workspace>"
         },
         {
           "id": "v2",
@@ -154,7 +156,9 @@
           "threadKind": "user",
           "sideChatOf": "main",
           "model": "gpt-6-luna",
-          "runtimeMode": "approval-required"
+          "runtimeMode": "auto-accept-edits",
+          "provider": "codex",
+          "cwd": "<workspace>"
         }
       ],
       "side_of_side": [
@@ -165,7 +169,9 @@
           "threadKind": "user",
           "sideChatOf": "side",
           "model": "gpt-6-luna",
-          "runtimeMode": "approval-required"
+          "runtimeMode": "auto-accept-edits",
+          "provider": "codex",
+          "cwd": "<workspace>"
         }
       ],
       "side_of_missing": [
@@ -176,7 +182,9 @@
           "threadKind": "user",
           "sideChatOf": "missing",
           "model": "gpt-6-luna",
-          "runtimeMode": "approval-required"
+          "runtimeMode": "auto-accept-edits",
+          "provider": "codex",
+          "cwd": "<workspace>"
         }
       ],
       "side_of_archived": [
@@ -187,7 +195,9 @@
           "threadKind": "user",
           "sideChatOf": "main",
           "model": "gpt-6-luna",
-          "runtimeMode": "approval-required"
+          "runtimeMode": "auto-accept-edits",
+          "provider": "codex",
+          "cwd": "<workspace>"
         }
       ],
       "side_after_unarchive": [
@@ -198,7 +208,9 @@
           "threadKind": "user",
           "sideChatOf": "main",
           "model": "gpt-6-luna",
-          "runtimeMode": "approval-required"
+          "runtimeMode": "auto-accept-edits",
+          "provider": "codex",
+          "cwd": "<workspace>"
         }
       ]
     },
@@ -207,7 +219,7 @@
   "targets": {
     "v1": {
       "status": "pending",
-      "reason": "The v1 runner has no start/archive steps yet (docs/parity/side-chat.md H4: thread.create with sideChatOf and the copied settings of R3, thread.archive/unarchive, projected into thread.created and thread.archived). The expectation above is INFERRED (complete: false): v1's server copies sideChatOf without checking the main thread (R5), its client copies the main thread's model and runtime mode (R3), and archive touches one thread (R16); the worker and bot starts have no v1 counterpart and are left out."
+      "reason": "The v1 runner has no start/archive steps yet (docs/parity/side-chat.md H4: thread.create with sideChatOf and the copied settings of R3, thread.archive/unarchive, projected into thread.created and thread.archived). The expectation above is INFERRED (complete: false): v1's server copies sideChatOf without checking the main thread (R5), its client copies the main thread's model selection (provider instance and model), runtime mode and worktree path (R3; the main thread is started in auto-accept-edits, neither the default full-access nor the host's approval-required fallback), and archive touches one thread (R16); the worker and bot starts have no v1 counterpart and are left out."
     },
     "goat2": {
       "status": "supported",
@@ -231,7 +243,9 @@
               "thread": "main",
               "threadKind": "user",
               "model": "gpt-6-luna",
-              "runtimeMode": "approval-required"
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
             },
             {
               "id": "g2",
@@ -255,7 +269,9 @@
               "threadKind": "user",
               "sideChatOf": "main",
               "model": "gpt-6-luna",
-              "runtimeMode": "approval-required"
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
             },
             {
               "id": "g5",
@@ -324,7 +340,9 @@
               "threadKind": "user",
               "sideChatOf": "main",
               "model": "gpt-6-luna",
-              "runtimeMode": "approval-required"
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
             }
           ]
         },
@@ -339,7 +357,7 @@
           ]
         ]
       },
-      "decision": "Deliberate difference (goat2-design prd-src/part3/side-chat.md:88-90; docs/parity/side-chat.md R3, R5, R16): the GOAT 2 host refuses a side chat of a side chat (not_allowed, depth 1), of a missing main thread (thread_not_found), of an archived main thread (not_allowed) and a side chat that is not an independent user thread (not_allowed); a refused start leaves no thread (the runner fails on any card it cannot name). A side chat started without engine settings inherits the main thread's model and runtime mode on the host (crates/goat2-host/src/core/commands.rs StartThread), where v1's client copies them. Archiving the main thread archives its live side chat first with the same stamp, and unarchiving releases it first."
+      "decision": "Deliberate difference (goat2-design prd-src/part3/side-chat.md:88-90; docs/parity/side-chat.md R3, R5, R16): the GOAT 2 host refuses a side chat of a side chat (not_allowed, depth 1), of a missing main thread (thread_not_found), of an archived main thread (not_allowed) and a side chat that is not an independent user thread (not_allowed); a refused start leaves no thread (the runner fails on any card it cannot name). A side chat started without engine settings inherits the main thread's provider instance, model, runtime mode and cwd on the host (crates/goat2-host/src/core/commands.rs StartThread), where v1's client copies them. Archiving the main thread archives its live side chat first with the same stamp, and unarchiving releases it first."
     }
   }
 }

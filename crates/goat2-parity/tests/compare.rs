@@ -521,6 +521,31 @@ fn side_chat_refusal_codes_and_inheritance_are_compared() {
         *runtime_mode = Some(goat2_parity::scenario::RuntimeMode::FullAccess);
     }
     assert!(!compare(&s, &not_inherited).passed());
+    // The host's fallback for a parent mode it does not know is not the main thread's mode.
+    let mut fallback = o.clone();
+    if let TraceEvent::ThreadCreated { runtime_mode, .. } =
+        &mut fallback.events[position("g4")].event
+    {
+        *runtime_mode = Some(goat2_parity::scenario::RuntimeMode::ApprovalRequired);
+    }
+    assert!(!compare(&s, &fallback).passed());
+    let mut wrong_cwd = o.clone();
+    if let TraceEvent::ThreadCreated { cwd, .. } = &mut wrong_cwd.events[position("g12")].event {
+        *cwd = Some("/elsewhere".into());
+    }
+    assert!(!compare(&s, &wrong_cwd).passed());
+    let mut no_cwd = o.clone();
+    if let TraceEvent::ThreadCreated { cwd, .. } = &mut no_cwd.events[position("g4")].event {
+        *cwd = None;
+    }
+    assert!(!compare(&s, &no_cwd).passed());
+    let mut wrong_provider = o.clone();
+    if let TraceEvent::ThreadCreated { provider, .. } =
+        &mut wrong_provider.events[position("g1")].event
+    {
+        *provider = Some("claude".into());
+    }
+    assert!(!compare(&s, &wrong_provider).passed());
     let mut created = o.clone();
     created.events.push(goat2_parity::trace::ObservedEvent {
         seq: 99,
@@ -531,6 +556,8 @@ fn side_chat_refusal_codes_and_inheritance_are_compared() {
             parent: None,
             model: None,
             runtime_mode: None,
+            provider: None,
+            cwd: None,
         },
     });
     assert!(!compare(&s, &created).passed());

@@ -27,7 +27,8 @@ have no streams at all). A thread declared `"absent": true` names no thread: the
 never created (a side chat of a missing main thread), and no step may target it. `archive {thread, archived}`
 archives or unarchives. `resolve {thread, request, outcome}` answers the thread's request `q<n>` (requests are
 `q1`, `q2`, ... per thread in open order) once it has opened. Trace kinds for them: `thread.created {threadKind,
-sideChatOf?, parent?, model?, runtimeMode?}`, `thread.archived {archived, stamp?}` (stamps are `a1`, `a2`, ... per
+sideChatOf?, parent?, model?, runtimeMode?, provider?, cwd?}` (`cwd` is the run's workspace written `<workspace>`,
+so a committed expectation never holds a machine path), `thread.archived {archived, stamp?}` (stamps are `a1`, `a2`, ... per
 distinct archive time in observation order across threads, so threads archived together share one),
 `command.refused {command, code}` (a refused start, archive or resolve, by step id and the host's stable reason;
 a refused send stays `input.refused`), `request.opened {request, requestKind}`, `request.resolved {request,

@@ -485,6 +485,24 @@ pub mod drive {
         fn fold(&self, alias: &str) -> Option<&Fold> {
             self.folds.get(self.threads.get(alias)?)
         }
+        /// A refused start must leave no thread behind: a card of a thread the scenario cannot
+        /// name (no started or absent alias, not a thread the host had before the first step)
+        /// is an error.
+        fn stray_threads(&self) -> Option<String> {
+            let named: BTreeSet<&ThreadId> = self.threads.values().collect();
+            let strays: Vec<String> = self
+                .needs
+                .keys()
+                .filter(|id| !named.contains(id) && !self.preexisting.contains(*id))
+                .map(ToString::to_string)
+                .collect();
+            (!strays.is_empty()).then(|| {
+                format!(
+                    "the host has threads the scenario does not name: {}",
+                    strays.join(", ")
+                )
+            })
+        }
         fn inputs(&self) -> BTreeMap<String, InputId> {
             self.folds.values().flat_map(|f| f.inputs.clone()).collect()
         }
@@ -1122,19 +1140,8 @@ pub mod drive {
                 .all(Fold::idle)
                 && s.last_change.is_some_and(|t| t.elapsed() > quiet)
         });
-        // A refused start must leave no thread behind: a card the scenario cannot name is an error.
-        let named: BTreeSet<&ThreadId> = session.threads.values().collect();
-        let strays: Vec<String> = session
-            .needs
-            .keys()
-            .filter(|id| !named.contains(id) && !session.preexisting.contains(*id))
-            .map(ToString::to_string)
-            .collect();
-        if !strays.is_empty() {
-            failure.get_or_insert(format!(
-                "the host has threads the scenario does not name: {}",
-                strays.join(", ")
-            ));
+        if let Some(strays) = session.stray_threads() {
+            failure.get_or_insert(strays);
         }
         let failures: Vec<String> = session
             .folds
@@ -1147,6 +1154,7 @@ pub mod drive {
             .map(|(alias, id)| (id.clone(), alias.clone()))
             .collect();
         for map in aliases.values_mut() {
+            map.register_workspace(workspace_text.clone());
             for (id, alias) in &by_id {
                 map.register_thread(id.to_string(), alias.clone());
             }
@@ -1332,6 +1340,34 @@ pub mod drive {
             }
             assert!(!env["GOAT2_HC_BIN"].exists());
             assert_eq!(env["HC_SESSION"], PathBuf::from("goat2-parity"));
+        }
+
+        /// A card of a thread the scenario never named (a start the host refused but still made,
+        /// say) fails the run; the host's own threads from before the first step and the
+        /// scenario's started threads do not.
+        #[test]
+        fn a_thread_the_scenario_cannot_name_is_an_error() {
+            let card = |id: &str, seq: u64| serde_json::json!({"id": id, "appliedSeq": 1, "cardSeq": seq, "openAsks": 0, "openResends": 0});
+            let mut session = Session::default();
+            session.card(&card("bot-home", 1));
+            session.cards_caught_up = true;
+            session
+                .threads
+                .insert("main".into(), ThreadId::from("thr-main"));
+            session
+                .threads
+                .insert("gone".into(), ThreadId::from("parity-absent-gone"));
+            session.card(&card("thr-main", 2));
+            assert_eq!(session.stray_threads(), None);
+            session.card(&card("thr-refused", 3));
+            let failure = session
+                .stray_threads()
+                .expect("a stray thread fails the run");
+            assert!(failure.contains("thr-refused"), "{failure}");
+            assert!(
+                !failure.contains("bot-home") && !failure.contains("thr-main"),
+                "{failure}"
+            );
         }
     }
 }
@@ -1620,11 +1656,45 @@ mod tests {
                 "unknown field",
                 Box::new(|s| s["steps"][2]["extra"] = json!(1)),
             ),
+            (
+                "absent thread gone has no stream or parent",
+                Box::new(|s| s["threads"]["gone"]["parent"] = json!("m")),
+            ),
+            (
+                "send c: thread m has no stream",
+                Box::new(
+                    |s| s["steps"][2] = json!({"do": "send", "id": "c", "thread": "m", "input": "i1", "text": "hi", "mode": "start"}),
+                ),
+            ),
+            (
+                "unknown thread in e3",
+                Box::new(|s| {
+                    s["expect"]["exhaustive"] =
+                        json!(["command.refused", "thread.archived", "thread.created"]);
+                    s["expect"]["threads"]["m"] = json!([{"id": "e3", "kind": "thread.created", "thread": "m", "threadKind": "user", "sideChatOf": "nobody"}]);
+                }),
+            ),
+            (
+                "unknown thread in e3",
+                Box::new(|s| {
+                    s["expect"]["exhaustive"] =
+                        json!(["command.refused", "thread.archived", "thread.created"]);
+                    s["expect"]["threads"]["m"] = json!([{"id": "e3", "kind": "thread.created", "thread": "m", "threadKind": "worker", "parent": "nobody"}]);
+                }),
+            ),
+            (
+                "invalid request alias r1",
+                Box::new(|s| {
+                    s["expect"]["exhaustive"] =
+                        json!(["command.refused", "thread.archived", "request.opened"]);
+                    s["expect"]["threads"]["m"] = json!([{"id": "e3", "kind": "request.opened", "thread": "m", "request": "r1", "requestKind": "approval"}]);
+                }),
+            ),
         ];
         for (want, change) in cases {
             let mut s = ok.clone();
             change(&mut s);
-            let err = load(s).unwrap_err();
+            let err = load(s).expect_err(want);
             assert!(err.contains(want), "{want}: {err}");
         }
     }

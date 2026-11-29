@@ -189,11 +189,18 @@ macro_rules! frozen_mapping {
         }
     };
 }
-frozen_mapping!(
-    map_thread_created,
-    "thread.created",
-    serde_json::json!([{"kind":"thread.created","thread":"t","threadKind":"bot","model":"gpt-6.1-terra","runtimeMode":"auto"}])
-);
+/// thread.created carries the engine's provider instance and cwd; with no workspace registered
+/// the cwd stays as the host logged it.
+#[test]
+fn map_thread_created() {
+    let mut m = prepared_aliases();
+    let event = frozen_event("thread.created");
+    let LogEvent::ThreadCreated(created) = &event else {
+        panic!("{event:?}")
+    };
+    let expected: Vec<TraceEvent> = serde_json::from_value(serde_json::json!([{"kind":"thread.created","thread":"t","threadKind":"bot","model":"gpt-6.1-terra","runtimeMode":"auto","provider":"codex","cwd":created.engine.cwd}])).unwrap();
+    assert_eq!(m.map("t", &event).unwrap(), expected);
+}
 frozen_mapping!(map_thread_changed, "thread.changed", serde_json::json!([]));
 frozen_mapping!(
     map_input_accepted,
@@ -250,7 +257,7 @@ fn map_side_chat_creation_and_archive() {
     assert!(m.map("side", &created("thr-main")).is_err());
     let mut m = AliasMap::default();
     m.register_thread("thr-main", "main");
-    let expected: Vec<TraceEvent> = serde_json::from_value(serde_json::json!([{"kind":"thread.created","thread":"side","threadKind":"user","sideChatOf":"main","model":"gpt-6-luna","runtimeMode":"approval-required"}])).unwrap();
+    let expected: Vec<TraceEvent> = serde_json::from_value(serde_json::json!([{"kind":"thread.created","thread":"side","threadKind":"user","sideChatOf":"main","model":"gpt-6-luna","runtimeMode":"approval-required","provider":"codex","cwd":"/w"}])).unwrap();
     assert_eq!(m.map("side", &created("thr-main")).unwrap(), expected);
     let changed = |at: serde_json::Value| -> LogEvent {
         serde_json::from_value(serde_json::json!({"type":"thread.changed","archivedAt":at}))
@@ -286,6 +293,44 @@ fn map_side_chat_creation_and_archive() {
     unknown["kind"] = "robot".into();
     let unknown: LogEvent = serde_json::from_value(unknown).unwrap();
     assert!(m.map("side", &unknown).is_err());
+}
+
+/// A thread.created cwd at or under the run's workspace is written `<workspace>`; a folder that
+/// only shares the workspace's name as a prefix, or any other folder, keeps the logged path.
+#[test]
+fn thread_created_cwd_names_the_workspace() {
+    let cwd_of = |workspace: Option<&str>, cwd: &str| {
+        let mut m = AliasMap::default();
+        if let Some(w) = workspace {
+            m.register_workspace(w);
+        }
+        let event: LogEvent = serde_json::from_value(serde_json::json!({"type":"thread.created","kind":"user","title":"t","projectId":null,"botId":null,"parent":null,"engine":{"providerInstanceId":"codex","modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"auto-accept-edits","cwd":cwd},"followUpMode":"steer"})).unwrap();
+        match &m.map("main", &event).unwrap()[..] {
+            [TraceEvent::ThreadCreated { cwd, provider, .. }] => {
+                assert_eq!(provider.as_deref(), Some("codex"));
+                cwd.clone().unwrap()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        cwd_of(Some("/run/workspace"), "/run/workspace"),
+        "<workspace>"
+    );
+    assert_eq!(
+        cwd_of(Some("/run/workspace/"), "/run/workspace"),
+        "<workspace>"
+    );
+    assert_eq!(
+        cwd_of(Some("/run/workspace"), "/run/workspace/sub/"),
+        "<workspace>/sub"
+    );
+    assert_eq!(
+        cwd_of(Some("/run/workspace"), "/run/workspace2"),
+        "/run/workspace2"
+    );
+    assert_eq!(cwd_of(Some("/run/workspace"), "/home/me"), "/home/me");
+    assert_eq!(cwd_of(None, "/run/workspace"), "/run/workspace");
 }
 frozen_mapping!(
     map_run_finished,

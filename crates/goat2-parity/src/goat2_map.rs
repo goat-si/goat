@@ -128,6 +128,8 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
             parent: e.parent.as_ref().map(|p| p.thread_id.to_string()),
             model: Some(e.engine.model_selection.model.clone()),
             runtime_mode: Some(literal("runtime mode", &e.engine.runtime_mode)?),
+            provider: Some(e.engine.provider_instance_id.to_string()),
+            cwd: Some(e.engine.cwd.clone()),
         }),
         // Only the archive field is trace evidence; the other changes are thread settings.
         LogEvent::ThreadChanged(e) => {
@@ -184,6 +186,8 @@ pub struct AliasMap {
     pub children: std::collections::BTreeMap<String, String>,
     /// Host thread ids of every scenario thread, for `sideChatOf` and `parent`.
     threads: std::collections::BTreeMap<String, String>,
+    /// The run's workspace folder, written `<workspace>` in a `thread.created` cwd.
+    workspace: Option<String>,
     /// Host request ids by alias `q1`, `q2`, ... in open order.
     asks: std::collections::BTreeMap<String, String>,
     inputs: std::collections::BTreeMap<String, String>,
@@ -218,6 +222,22 @@ impl AliasMap {
     /// Name a scenario thread's host id, for the thread references of `thread.created`.
     pub fn register_thread(&mut self, id: impl Into<String>, alias: impl Into<String>) {
         self.threads.insert(id.into(), alias.into());
+    }
+    /// Name the run's workspace folder: a `thread.created` cwd at or under it is written
+    /// `<workspace>` (or `<workspace>/sub`); any other cwd is kept as the host logged it.
+    pub fn register_workspace(&mut self, path: impl Into<String>) {
+        self.workspace = Some(path.into());
+    }
+    fn placeholder(&self, cwd: &str) -> String {
+        let Some(workspace) = self.workspace.as_deref().map(|w| w.trim_end_matches('/')) else {
+            return cwd.to_owned();
+        };
+        match cwd.strip_prefix(workspace) {
+            Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                format!("<workspace>{}", rest.trim_end_matches('/'))
+            }
+            _ => cwd.to_owned(),
+        }
     }
     fn thread_alias(&self, id: &str) -> Result<String, MappingError> {
         self.threads
@@ -411,10 +431,14 @@ impl AliasMap {
                 ThreadCreated {
                     side_chat_of,
                     parent,
+                    cwd,
                     ..
                 } => {
                     for id in side_chat_of.iter_mut().chain(parent.iter_mut()) {
                         *id = self.thread_alias(id)?;
+                    }
+                    if let Some(cwd) = cwd {
+                        *cwd = self.placeholder(cwd);
                     }
                 }
                 RequestOpened { request, .. } | RequestResolved { request, .. } => {

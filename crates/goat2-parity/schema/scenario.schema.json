@@ -441,8 +441,14 @@
         },
         {
           "additionalProperties": false,
-          "description": "A thread came into being. `sideChatOf` and `parent` name scenario threads; `model` and `runtimeMode` are the engine settings it was created with (a side chat's inherited ones).",
+          "description": "A thread came into being. `sideChatOf` and `parent` name scenario threads; `model` and `runtimeMode` are the engine settings it was created with (a side chat's inherited ones), `provider` the provider instance its engine runs on and `cwd` its working folder (the run's workspace written `<workspace>`, so no expectation holds a machine path).",
           "properties": {
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -459,6 +465,12 @@
               ]
             },
             "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provider": {
               "type": [
                 "string",
                 "null"

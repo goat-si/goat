@@ -94,3 +94,15 @@ fn side_chat_archive_cascade_passes_on_goat2() {
     let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
     assert!(report.passed(), "{report:?}");
 }
+
+/// Side chat starts through the real host: the refusals leave no thread, and the side chats that
+/// start inherit the main thread's provider, model, runtime mode and workspace.
+#[test]
+fn side_chat_create_guards_passes_on_goat2() {
+    let dir = scenarios().join("side_chat_create_guards");
+    let Some(trace) = run(&dir) else { return };
+    assert_eq!(trace.outcome, Outcome::Ok, "{trace:?}");
+    assert!(trace.streams.is_empty(), "{trace:?}");
+    let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
+    assert!(report.passed(), "{report:?}");
+}
