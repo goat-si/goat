@@ -31,6 +31,24 @@ export function cursorCatalog(models: ReadonlyArray<SDKModel>): ServerProviderMo
     return [{ slug, name, ...(aliases.length ? { aliases } : {}), isCustom: false, capabilities: { optionDescriptors } }];
   });
 }
+// v1 CursorSdkCatalog.ts:111-165: read public catalog routes directly, without SDK key exchange.
+export async function fetchCursorCatalog(key: string): Promise<{ user: object; models: ServerProviderModel[] }> {
+  const configured = (process.env.CURSOR_BACKEND_URL?.trim() || "https://api2.cursor.sh").replace(/\/+$/, "");
+  const parsed = new URL(configured);
+  const base = `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, "")}` === "https://api2.cursor.sh" ? "https://api.cursor.com" : configured;
+  const get = async (path: string) => {
+    const response = await fetch(`${base}${path}`, { method: "GET", headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(30_000), redirect: "error" });
+    if (!response.ok) throw Object.assign(new Error("Cursor catalog request failed"), { status: response.status });
+    const length = Number(response.headers.get("content-length") ?? 0);
+    if (length > 4 * 1024 * 1024) throw new Error("Cursor catalog response too large");
+    const body = await response.text();
+    if (Buffer.byteLength(body) > 4 * 1024 * 1024) throw new Error("Cursor catalog response too large");
+    return JSON.parse(body) as unknown;
+  };
+  const [user, models] = await Promise.all([get("/v1/me"), get("/v1/models")]);
+  if (typeof user !== "object" || user === null || typeof models !== "object" || models === null || !("items" in models) || !Array.isArray(models.items)) throw new Error("Invalid Cursor catalog response");
+  return { user, models: cursorCatalog(models.items as Parameters<typeof cursorCatalog>[0]) };
+}
 function priority(id: string): number {
   switch (id) { case "effort": case "reasoning": return 0; case "context": return 1; case "fast": return 2; case "thinking": return 3; default: return 4; }
 }
