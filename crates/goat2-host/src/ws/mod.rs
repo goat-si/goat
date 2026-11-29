@@ -385,7 +385,7 @@ async fn connection(socket: WebSocket, app: App) {
                                     // had room for one, as for the other bursts: burst_done moves the
                                     // watermark every subscription shares, so a client asking for pages
                                     // without reading would otherwise free a full cap each time.
-                                    match result { Ok(Ok((lines,has_more))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}); if room { tx.burst_done(); } } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
+                                    match result { Ok(Ok((lines,has_more))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page { machine: None,req_id,thread_id,lines,has_more}); if room { tx.burst_done(); } } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
                                 });
                             }
                             ClientFrame::Pong { .. } => {}
@@ -396,7 +396,7 @@ async fn connection(socket: WebSocket, app: App) {
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
                                     let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await;
                                     tx.wait_drained().await;
-                                    match answer { Some(diff) => send(&tx,HostFrame::VcsDiff {req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
+                                    match answer { Some(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
                                     drop(slot);
                                 });
                             }
@@ -406,7 +406,7 @@ async fn connection(socket: WebSocket, app: App) {
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
                                     let answer = crate::checkpoint::serve_patch(store.as_ref(),&svc,&thread_id,&from,&to,&paths,ignore_whitespace.unwrap_or(true)).await;
                                     tx.wait_drained().await;
-                                    match answer { Ok(patch) => send(&tx,HostFrame::VcsPatch {req_id,thread_id,patch}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                                    match answer { Ok(patch) => send(&tx,HostFrame::VcsPatch { machine: None,req_id,thread_id,patch}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
                                     drop(slot);
                                 });
                             }
@@ -749,6 +749,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                 send(
                     &tx,
                     HostFrame::CardRemoved {
+                        machine: None,
                         sub_id: sub_id.clone(),
                         thread_id,
                         card_seq,
@@ -916,6 +917,7 @@ async fn do_replay(
             send(
                 tx,
                 HostFrame::ThreadReset {
+                    machine: None,
                     sub_id: sub.into(),
                     thread_id: id.clone(),
                     reason: ResetReason::ThreadMissing,
@@ -937,6 +939,7 @@ async fn do_replay(
         send(
             tx,
             HostFrame::ThreadReset {
+                machine: None,
                 sub_id: sub.into(),
                 thread_id: id.clone(),
                 reason,
@@ -950,6 +953,7 @@ async fn do_replay(
         send(
             tx,
             HostFrame::ThreadEvent {
+                machine: None,
                 sub_id: sub.into(),
                 thread_id: id.clone(),
                 line: Box::new(line),
@@ -959,6 +963,7 @@ async fn do_replay(
     send(
         tx,
         HostFrame::ThreadCaughtUp {
+            machine: None,
             sub_id: sub.into(),
             thread_id: id.clone(),
             cursor: ThreadCursor {
@@ -1008,7 +1013,7 @@ async fn thread(
                 cursor = cursor_rx.recv(), if cursor_open => match cursor {
                     Some(snapshot) => {
                         streams.flush(&tx, &full, &sub, &id);
-                        send(&tx, HostFrame::AgentCursor {
+                        send(&tx, HostFrame::AgentCursor { machine: None,
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             snapshot,
@@ -1025,7 +1030,7 @@ async fn thread(
                         // the queue has room; otherwise the subscription resets (a client that
                         // repeats resync_item without reading cannot grow the queue).
                         if tx.has_burst_room() && !tx.behind() {
-                            send(&full, HostFrame::TextAppend {
+                            send(&full, HostFrame::TextAppend { machine: None,
                                 sub_id: sub.clone(),
                                 thread_id: id.clone(),
                                 item_id,
@@ -1043,7 +1048,7 @@ async fn thread(
                     Ok(ThreadLive::Line(line)) if line.seq > last => {
                         streams.flush(&tx, &full, &sub, &id);
                         last = line.seq;
-                        send_whole_if_large(&tx, &full, HostFrame::ThreadEvent {
+                        send_whole_if_large(&tx, &full, HostFrame::ThreadEvent { machine: None,
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             line: Box::new((*line).clone()),
@@ -1059,7 +1064,7 @@ async fn thread(
                     }
                     Ok(ThreadLive::Usage { usage, updated_at }) => {
                         streams.flush(&tx, &full, &sub, &id);
-                        send(&tx, HostFrame::ThreadUsage {
+                        send(&tx, HostFrame::ThreadUsage { machine: None,
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             usage: *usage,
@@ -1112,6 +1117,7 @@ fn send_cursors(
         send(
             tx,
             HostFrame::AgentCursor {
+                machine: None,
                 sub_id: sub.into(),
                 thread_id: id.clone(),
                 snapshot,
@@ -1151,6 +1157,7 @@ impl Streams {
             send(
                 tx,
                 HostFrame::TextAppend {
+                    machine: None,
                     sub_id: sub.into(),
                     thread_id: id.clone(),
                     item_id: item.item_id.clone(),
@@ -1224,6 +1231,7 @@ impl Streams {
                     send(
                         out,
                         HostFrame::TextAppend {
+                            machine: None,
                             sub_id: sub.into(),
                             thread_id: id.clone(),
                             item_id: item_id.clone(),

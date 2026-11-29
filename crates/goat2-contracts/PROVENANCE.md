@@ -1,5 +1,13 @@
 # Provenance
 
+## R-C2 machine routing (v1 `916b5ccc1b2`)
+
+- `ThreadCard.machine`, `DecisionItem.machine`, thread frame origins, machine commands and `MeshCache` are GOAT 2 adaptations from the private PRD [mesh design](https://goat2.lidgeai.com/prd/mesh-design), section “goat2-host 그물 모듈”. Absent machine means this host; the store strips it before writing card.json. The mesh cache is disk-only.
+- v1 identifies a thread by host and thread id (`apps/server/src/mcp/HostThreadsMcpService.ts:86-89`); remote work follows reports again after a send (`:888-890`). GOAT 2 uses `MachineRef` instead of the v1 host argument.
+- v1 remote reports retain client request identity and a delivery receipt (`apps/server/src/remoteReports/RemoteReportService.ts:117-130,208-221`); remote worker answers are forwarded in the background (`apps/server/src/channels/ChannelRemoteWorkers.ts:407-409`). GOAT 2 documents send-first with no automatic resend and at-most-once `clientRequestId`.
+- `ThreadStartMcpInput` mirrors current GOAT 2 `crates/goat2-host/src/api.rs:173-194`, adding only machine; lane E adopts it later. v1 launch routing is described in `packages/contracts/src/agentSurface/surfaceEntries.ts:34,48`.
+- Cache machine lists are capped at 1000. Fields preserved from the existing host MCP input retain its legacy semantics; JSON Schema's number and UTF-16 precision can differ from serde at the boundary.
+
 ## R-C1 machine and mesh boundaries (v1 `916b5ccc1b2`)
 
 - Fleet telemetry: `apps/web/src/components/fleet/fleetTelemetry.ts:53-84` defines client samples and derives CPU, memory and one-minute load; `:159-177` describes live/stale/unreachable tones; `:341-357` defines alert tone and detail. GOAT 2 `HostSample` is a host wire projection, not the v1 client history sample; `FleetAlert` retains tone/detail with a machine reference and a GOAT 2 kind. The compact `FleetSummary` is new (PRD `part4/plan`, Fleet; `mesh`, summary).

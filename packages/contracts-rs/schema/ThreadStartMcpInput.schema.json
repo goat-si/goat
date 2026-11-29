@@ -1,0 +1,100 @@
+{
+  "$defs": {
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "StartMode": {
+      "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
+      "enum": [
+        "async",
+        "wait"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "MCP `thread.start` arguments. The host adopts this input in a later lane and must\nrefuse remote targets as not_available until R-D is wired. With no machine the\nexisting host input semantics apply.\nThis mirrors the current `api.rs` decoder: its string fields have no per-field bound. The host\nrefuses a task payload over 64 KiB in `core/mcp_ops.rs`; per-field bounds come when lane E\nswitches its decode to this type.",
+  "properties": {
+    "clientRequestId": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cwd": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "machine": {
+      "$ref": "#/$defs/MachineRef",
+      "description": "Absent selects this host. An offline target remains queued in the UI; no automatic resend."
+    },
+    "mode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StartMode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "model": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "task": {
+      "type": "string"
+    },
+    "timeoutMs": {
+      "default": null,
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "title": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "task"
+  ],
+  "title": "ThreadStartMcpInput",
+  "type": "object"
+}

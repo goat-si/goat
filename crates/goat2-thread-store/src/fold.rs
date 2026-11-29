@@ -20,6 +20,7 @@ pub fn initial(
     at: &str,
 ) -> (ThreadCard, Fold) {
     let card = ThreadCard {
+        machine: None,
         id: id.clone(),
         kind: created.kind.clone(),
         title: clamp_chars(&created.title, CARD_TITLE_MAX_CHARS),

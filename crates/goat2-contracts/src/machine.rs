@@ -4,6 +4,73 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use ts_rs::TS;
 
+/// Disk-only mesh cache. A forwarding host can show these last-known cards before reconnecting;
+/// it is never embedded in a frame. Unknown fields are retained when rewritten.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshCache {
+    #[serde(
+        deserialize_with = "cache_machines_read",
+        serialize_with = "cache_machines_write"
+    )]
+    #[schemars(length(max = 1000))]
+    pub machines: Vec<MeshCacheEntry>,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+/// One cached machine and its last card and observation time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshCacheEntry {
+    pub machine: MachineRef,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ThreadCard")]
+    pub last_card: Option<crate::ThreadCard>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "cache_timestamp_read",
+        serialize_with = "crate::serde_util::rfc3339_opt::serialize"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "String", regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+    pub last_seen_at: Option<String>,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+fn cache_timestamp_read<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let value =
+        String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid timestamp"))?;
+    if crate::serde_util::is_rfc3339(&value) {
+        Ok(Some(value))
+    } else {
+        Err(serde::de::Error::custom("invalid timestamp"))
+    }
+}
+fn cache_machines_read<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MeshCacheEntry>, D::Error> {
+    let values = Vec::<MeshCacheEntry>::deserialize(d)
+        .map_err(|_| serde::de::Error::custom("invalid mesh cache"))?;
+    if values.len() > 1000 {
+        Err(serde::de::Error::custom("invalid mesh cache"))
+    } else {
+        Ok(values)
+    }
+}
+fn cache_machines_write<S: Serializer>(
+    values: &[MeshCacheEntry],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if values.len() > 1000 {
+        return Err(serde::ser::Error::custom("invalid mesh cache"));
+    }
+    values.serialize(serializer)
+}
+
 crate::open_enum! { pub enum MachineState { Online => "online", GoatOff => "goat_off", Offline => "offline", Blocked => "blocked", UpdateNeeded => "update_needed", } }
 crate::open_enum! { pub enum DirectRoute { Lan => "lan", Tailscale => "tailscale", } }
 crate::open_enum! { pub enum MachinePath { Direct => "direct", Relay => "relay", } }

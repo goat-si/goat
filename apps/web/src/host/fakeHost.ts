@@ -397,6 +397,11 @@ export class FakeHost implements Transport {
   private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      case "open_machine":
+      case "set_machine_interest":
+        return frame.machine.nodeId === "demo-local"
+          ? this.ok()
+          : this.fail("not_available", "This machine is not available in the demo.");
       case "terminal_open_tui":
         return this.openTui(frame);
       case "terminal_list":
@@ -576,6 +581,7 @@ export class FakeHost implements Transport {
         return this.ok({ threadId: t.card.id });
       }
       case "start_thread": {
+        if (frame.machine && frame.machine.nodeId !== "demo-local") return this.fail("not_available", "This machine is not available in the demo.");
         if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
         const id = `t-${frame.clientRequestId}`;
         const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;

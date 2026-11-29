@@ -8,12 +8,17 @@ import type { DecisionPending } from "./DecisionPending.ts";
 import type { DecisionRoute } from "./DecisionRoute.ts";
 import type { DecisionSource } from "./DecisionSource.ts";
 import type { DecisionStatus } from "./DecisionStatus.ts";
+import type { MachineRef } from "./MachineRef.ts";
 import type { RequestKind } from "./RequestKind.ts";
 
 /**
  * v1 `DecisionItem`: one inbox row.
  */
-export type DecisionItem = { id: string, source: DecisionSource,
+export type DecisionItem = {
+/**
+ * Wire-only origin of a forwarded request; absent means this host.
+ */
+machine?: MachineRef, id: string, source: DecisionSource,
 /**
  * Request kind for a projected pending request.
  */

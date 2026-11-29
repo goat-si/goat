@@ -314,6 +314,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             kind: ThreadKind::User,

@@ -510,6 +510,14 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> CommandReply {
     let store = host.inner.store.clone();
     match frame {
+        Command::OpenMachine { .. }
+        | Command::SetMachineInterest { .. }
+        | Command::StartThread {
+            machine: Some(_), ..
+        } => Err(command_error(
+            Reason::NotAvailable,
+            "remote machines are not available yet",
+        )),
         Command::TerminalOpenTui {
             thread_id,
             cols,

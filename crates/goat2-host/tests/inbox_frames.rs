@@ -73,6 +73,52 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
         .unwrap();
     let mut all = Vec::new();
 
+    for (req, frame) in [
+        (
+            "open-machine",
+            json!({"type":"open_machine","reqId":"open-machine","clientRequestId":"rc2-open","machine":{"nodeId":"remote","name":"Remote"}}),
+        ),
+        (
+            "interest",
+            json!({"type":"set_machine_interest","reqId":"interest","clientRequestId":"rc2-interest","machine":{"nodeId":"remote","name":"Remote"},"level":"visible"}),
+        ),
+        (
+            "remote-start",
+            json!({"type":"start_thread","reqId":"remote-start","clientRequestId":"rc2-start","kind":"user","machine":{"nodeId":"remote","name":"Remote"}}),
+        ),
+    ] {
+        ws.send(Message::text(frame.to_string())).await.unwrap();
+        let res = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == req
+        })
+        .await;
+        assert_eq!(res["ok"], false, "{res}");
+        assert_eq!(res["error"]["reason"], "not_available", "{res}");
+        assert!(!res.to_string().contains("Remote"), "{res}");
+        let mut same = frame.clone();
+        same["reqId"] = json!(format!("{req}-same"));
+        ws.send(Message::text(same.to_string())).await.unwrap();
+        let replay = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == format!("{req}-same")
+        })
+        .await;
+        assert_eq!(replay["error"], res["error"]);
+        assert!(replay.get("value").is_none());
+        let mut different = frame;
+        different["reqId"] = json!(format!("{req}-different"));
+        different["machine"]["name"] = json!("sentinel-secret-arguments");
+        ws.send(Message::text(different.to_string())).await.unwrap();
+        let conflict = until(&mut ws, &mut all, |f| {
+            f["type"] == "command_result" && f["reqId"] == format!("{req}-different")
+        })
+        .await;
+        assert_eq!(
+            conflict["error"]["reason"], "idempotency_conflict",
+            "{conflict}"
+        );
+        assert!(!conflict.to_string().contains("sentinel-secret-arguments"));
+    }
+
     for (frame, sub) in [
         (json!({"type":"subscribe_inbox","subId":"inbox"}), "inbox"),
         (

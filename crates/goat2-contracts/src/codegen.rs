@@ -28,7 +28,10 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 89] = [
+pub const ROOTS: [&str; 92] = [
+    "MeshCache",
+    "MeshCacheEntry",
+    "ThreadStartMcpInput",
     "MachineRef",
     "MachineStatus",
     "HostSample",
@@ -184,6 +187,9 @@ pub fn render_typescript() -> Result<Files, String> {
     let cfg = ts_config(&dir);
     let result = (|| {
         export::<MemberRole>(&cfg)?;
+        export::<MeshCache>(&cfg)?;
+        export::<MeshCacheEntry>(&cfg)?;
+        export::<ThreadStartMcpInput>(&cfg)?;
         export::<MachineRef>(&cfg)?;
         export::<MachineStatus>(&cfg)?;
         export::<HostSample>(&cfg)?;
@@ -446,6 +452,9 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProjectReadResult>(&mut files, "ProjectReadResult");
     schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
     schema_file::<HostFrame>(&mut files, "HostFrame");
+    schema_file::<MeshCache>(&mut files, "MeshCache");
+    schema_file::<MeshCacheEntry>(&mut files, "MeshCacheEntry");
+    schema_file::<ThreadStartMcpInput>(&mut files, "ThreadStartMcpInput");
     schema_file::<MachineRef>(&mut files, "MachineRef");
     schema_file::<MachineStatus>(&mut files, "MachineStatus");
     schema_file::<HostSample>(&mut files, "HostSample");
@@ -534,6 +543,9 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut files = Files::new();
     for root in [
+        "mesh_cache",
+        "mesh_cache_entry",
+        "thread_start_mcp_input",
         "machine_ref",
         "direct_route",
         "host_engine_group",

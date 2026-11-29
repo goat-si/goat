@@ -7,6 +7,7 @@ import type { Epoch } from "./Epoch.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { LatestRunOutcome } from "./LatestRunOutcome.ts";
+import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
@@ -21,7 +22,11 @@ import type { TitleSource } from "./TitleSource.ts";
 /**
  * One row per thread. Every text field is bounded.
  */
-export type ThreadCard = { id: ThreadId, kind: ThreadKind,
+export type ThreadCard = {
+/**
+ * Wire-only origin set by a forwarding host; absent means this host. Never stored.
+ */
+machine?: MachineRef, id: ThreadId, kind: ThreadKind,
 /**
  * At most [CARD_TITLE_MAX_CHARS] characters.
  */

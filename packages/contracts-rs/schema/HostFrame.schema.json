@@ -1583,6 +1583,10 @@
           ],
           "description": "Request kind for a projected pending request."
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin of a forwarded request; absent means this host."
+        },
         "options": {
           "items": {
             "$ref": "#/$defs/DecisionOption"
@@ -6230,6 +6234,10 @@
           ],
           "description": "Absent on old cached cards or before a run finishes; absent means unknown."
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin set by a forwarding host; absent means this host. Never stored."
+        },
         "needsYou": {
           "anyOf": [
             {
@@ -8778,6 +8786,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8823,6 +8835,10 @@
         "epoch": {
           "$ref": "#/$defs/Epoch"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "reason": {
           "$ref": "#/$defs/ResetReason"
         },
@@ -8852,6 +8868,10 @@
         "line": {
           "$ref": "#/$defs/LogLine"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8874,6 +8894,10 @@
     {
       "description": "Live, non-stored usage; updated_at is host receipt time (v1 contextWindow.ts:46-90).",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8906,6 +8930,10 @@
         "cursor": {
           "$ref": "#/$defs/ThreadCursor"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8928,6 +8956,10 @@
     {
       "description": "Ephemeral cursor state, never written to goat.jsonl or the card: latest only per\n(threadId, snapshot.identity.targetId). Delivered to connections subscribed with\n`subscribe_thread`; after `thread_caught_up` the host sends each live target's current\nsnapshot so reconnects redraw, without a new subscription command. The host coalesces\neach target to at most one frame per animation tick (about 30/s). When a run or target\nends it sends a final `hidden` snapshot so stale cursors do not linger on reconnect.\nSurfaces own ordering by identity generation and sequence.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "snapshot": {
           "$ref": "#/$defs/AgentCursorSnapshot"
         },
@@ -8956,6 +8988,10 @@
         "item": {
           "$ref": "#/$defs/TurnItem"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8980,6 +9016,10 @@
       "properties": {
         "itemId": {
           "$ref": "#/$defs/ItemId"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
         },
         "offset": {
           "format": "uint64",
@@ -9034,6 +9074,10 @@
           },
           "type": "array"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "reqId": {
           "type": "string"
         },
@@ -9060,6 +9104,10 @@
         "diff": {
           "$ref": "#/$defs/DiffList"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "reqId": {
           "type": "string"
         },
@@ -9082,6 +9130,10 @@
     {
       "description": "Answer to [ClientFrame::VcsPatch] (lane P3-D).",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "patch": {
           "$ref": "#/$defs/DiffPatch"
         },
