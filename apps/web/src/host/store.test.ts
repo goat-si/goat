@@ -110,6 +110,23 @@ describe("thread fold", () => {
 });
 
 describe("text_append", () => {
+  it("a run's run.finished ends what still streams in that run, and only that (gap G12: no live answer after Stop)", () => {
+    let s = run(withSub(), { type: "text_append", subId: "s1", threadId: "t", itemId: "early", offset: 0, text: "before any run" });
+    s = run(s, ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })));
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "cut", offset: 0, text: "1 2 3" });
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "cut", offset: 5, text: " 4" });
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "think", offset: 0, text: "hm", streamKind: "reasoning_text" });
+    expect(s.threads.t!.streamRuns).toEqual({ early: null, cut: "r1", think: "r1" });
+    s = run(s, ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." })));
+    expect(s.threads.t!.streaming).toEqual({ early: "before any run" });
+    expect(s.threads.t!.streamKinds).toEqual({ early: "assistant_text" });
+    expect(s.threads.t!.streamRuns).toEqual({ early: null });
+    // The next run streams again from scratch.
+    s = run(s, ev(line(3, "t", { type: "run.started", runId: "r2", inputIds: [], generation: 2, engineRef: null })));
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "next", offset: 0, text: "1 … 200" });
+    expect(s.threads.t!.streamRuns!.next).toBe("r2");
+  });
+
   it("appends at the UTF-16 offset and asks for a resync on mismatch", () => {
     const base = withSub();
     const a = apply(base, { type: "text_append", subId: "s1", threadId: "t", itemId: "x", offset: 0, text: "hi 👋" });

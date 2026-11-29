@@ -22,6 +22,24 @@ const project = (lines: LogLine[], streaming: Record<string, string> = {}) => pr
 const kinds = (p: ReturnType<typeof project>) => p.visibleTurnItems.map((r) => r.item.type + ":" + r.sourceItemId);
 
 describe("projectGoat2Thread", () => {
+  it("a stopped run's cut-off answer stays inside that run, finished, before the next run (gap G12)", () => {
+    const cut = line(4, at(4), { type: "item.completed", runId: "r1", engineLocator: null,
+      item: { ...item("t", "r1", "a1", at(4), { type: "assistant_message", messageId: "m-a1", text: "1 … 87", streaming: false }), status: "interrupted" } as import("../../../../host/wire.ts").TurnItem });
+    const p = project([
+      accepted(1, "i1", "count to 200"), started(2, "r1", ["i1"]), cut,
+      line(5, at(5), { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." }),
+      accepted(6, "i2", "again"), started(7, "r2", ["i2"]), answer(8, "r2", "a2", "1 … 200"), finished(9, "r2"),
+    ]);
+    expect(p.undecodable).toEqual([]);
+    const rows = p.visibleTurnItems.map((r) => [r.item.type, r.sourceItemId, (r.item as { streaming?: boolean }).streaming ?? null]);
+    const cutAt = rows.findIndex((r) => r[1] === "a1");
+    const nextAt = rows.findIndex((r) => r[1] === "a2");
+    expect(rows[cutAt]).toEqual(["assistant_message", "a1", false]);
+    expect(cutAt).toBeLessThan(rows.findIndex((r) => r[1] === "input:i2"));
+    expect(cutAt).toBeLessThan(nextAt);
+    expect(rows.some((r) => r[2] === true)).toBe(false);
+  });
+
   it("renders a future item as a generic notice", () => {
     const future = { ...item("t", "r1", "new", at(2), { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("../../../../host/wire.ts").TurnItem;
     const p = project([started(1, "r1", []), line(2, at(2), { type: "item.completed", runId: "r1", engineLocator: null, item: future })]);
