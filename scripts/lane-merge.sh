@@ -59,6 +59,7 @@ lock() {
     fi
     sleep 5
   done
+  git fetch -q origin goat2   # the wait above can take minutes: read goat2 AFTER holding the lock (P3-D/E2 report)
 }
 release() {
   [ -n "$RLV" ] && git push -q --force-with-lease="$RL:$RLV" origin ":$RL" 2>/dev/null
@@ -73,6 +74,7 @@ HEAD_SHA=$(git rev-parse "origin/$BR")
 MSG="$BR: $WHAT (squash of $BR@${HEAD_SHA:0:11})"
 
 for round in 1 2 3 4; do
+  git fetch -q origin goat2 || exit 1   # every round starts from the current goat2
   git checkout -q --detach "${GOAT2_MERGE_TEST_BASE:-origin/goat2}" || exit 1
   BASE=$(git rev-parse HEAD)
   if ! git merge --squash -q "origin/$BR" >/dev/null 2>&1; then
