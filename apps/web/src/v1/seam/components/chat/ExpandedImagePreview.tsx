@@ -24,7 +24,10 @@ export interface ExpandedImagePreview {
 }
 
 // Message markdown (lane F wp7): GOAT 2 has no asset server or image dialog, so nothing resolves to a preview.
-export async function resolveMarkdownMediaPreview(_input: object): Promise<ExpandedImagePreview | null> {
+export async function resolveMarkdownMediaPreview(_input: {
+  readonly onOpenFile?: ((path: string) => void) | undefined;
+  readonly [key: string]: unknown;
+}): Promise<ExpandedImagePreview | null> {
   return null;
 }
 

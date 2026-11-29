@@ -2,6 +2,10 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { ReactNode } from "react";
 
-export function PullRequestLinkPreview(props: { readonly link: ReactNode } & Record<string, unknown>) {
+export function PullRequestLinkPreview(props: {
+  readonly link: ReactNode;
+  readonly onOpenPullRequest?: (targetUrl: string) => unknown;
+  readonly onOpenFallback?: (targetUrl: string) => unknown;
+} & Record<string, unknown>) {
   return <>{props.link}</>;
 }

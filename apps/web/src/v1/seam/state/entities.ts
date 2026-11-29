@@ -42,7 +42,7 @@ export function readThreadShell(_ref: ScopedThreadRef): EnvironmentThreadShell |
   return null;
 }
 
-export function useProject(_ref: unknown): null {
+export function useProject(_ref: unknown): { readonly repositoryIdentity?: { readonly rootPath?: string } | null; readonly workspaceRoot?: string } | null {
   return null;
 }
 

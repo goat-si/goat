@@ -74,7 +74,7 @@ export function usePrimaryEnvironment(): EnvironmentPresentation | null {
 }
 
 /** wp7: GOAT 2's one environment is connected while the host is. */
-export function useConnectedEnvironmentIds(): ReadonlySet<EnvironmentId> {
+export function useConnectedEnvironmentIds(): ReadonlyArray<EnvironmentId> {
   const id = usePrimaryEnvironmentId();
-  return new Set(id === null ? [] : [id]);
+  return id === null ? [] : [id];
 }

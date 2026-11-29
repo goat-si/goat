@@ -2,6 +2,9 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { memo } from "react";
 
-export const ChangedFilesCard = memo(function ChangedFilesCard(_props: Record<string, unknown>): null {
+export const ChangedFilesCard = memo(function ChangedFilesCard(_props: {
+  readonly onOpenTurnDiff: (runId: never, filePath?: string) => void;
+  readonly onFileContextMenu?: ((filePath: string, event: { clientX: number; clientY: number }) => void) | undefined;
+} & Record<string, unknown>): null {
   return null;
 });

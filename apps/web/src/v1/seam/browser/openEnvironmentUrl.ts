@@ -12,7 +12,7 @@ export function readEnvironmentMediaRoute(_environmentId: EnvironmentId | null, 
   return { _tag: "Open", url: resolveProtocolRelativeMediaUrl(url) };
 }
 
-export function isEnvironmentUrlUnreachableError(_error: unknown): _error is never {
+export function isEnvironmentUrlUnreachableError(_error: unknown): _error is { readonly message: string } {
   return false;
 }
 

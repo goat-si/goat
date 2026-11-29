@@ -2,6 +2,9 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { memo, type ReactNode } from "react";
 
-export const MarkdownFileLink = memo(function MarkdownFileLink(props: { readonly label: ReactNode } & Record<string, unknown>) {
+export const MarkdownFileLink = memo(function MarkdownFileLink(props: {
+  readonly label: ReactNode;
+  readonly onOpenInPanel?: ((path: string) => void) | undefined;
+} & Record<string, unknown>) {
   return <code>{props.label}</code>;
 });

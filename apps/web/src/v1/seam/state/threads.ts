@@ -4,6 +4,7 @@ import * as Cause from "effect/Cause";
 import { Atom, AsyncResult } from "effect/reactivity";
 import type { AtomCommand } from "@goat/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@goat/contracts";
+import type * as DateTime from "effect/DateTime";
 
 const noHistory = new Error("GOAT 2 replays the whole thread; there is no earlier history to load.");
 
@@ -21,8 +22,8 @@ interface Goat2LiveSubagent {
   readonly id: string;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   readonly status: any;
-  readonly startedAt: string | null;
-  readonly completedAt: string | null;
+  readonly startedAt: DateTime.Utc | null;
+  readonly completedAt: DateTime.Utc | null;
 }
 const noThread = Atom.make<{ readonly projection: { readonly subagents?: ReadonlyArray<Goat2LiveSubagent> } } | null>(null);
 
