@@ -90,6 +90,8 @@ pub struct HostOptions {
     pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
     pub pressure_settings: crate::pressure::Settings,
     pub pressure_interval: Duration,
+    /// Receipt guard timers for a person's messages to a bot (v1 20 s / 55 s).
+    pub bot_guards: crate::bot::guards::GuardOptions,
 }
 
 impl HostOptions {
@@ -125,6 +127,7 @@ impl HostOptions {
             pressure_sampler: None,
             pressure_settings: crate::pressure::Settings::default(),
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
+            bot_guards: crate::bot::guards::GuardOptions::default(),
         }
     }
 }
@@ -1010,6 +1013,16 @@ impl Host {
             usage: Box::new(usage),
             updated_at: crate::util::now_rfc3339(),
         });
+    }
+
+    /// An item of the thread is streaming text now.
+    pub(crate) fn is_streaming(&self, id: &ThreadId) -> bool {
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(id)
+            .is_some_and(|l| !l.streaming.is_empty())
     }
 
     pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {

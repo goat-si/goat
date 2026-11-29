@@ -1010,8 +1010,7 @@ impl Actor {
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        let mode = input
-            .mode
+        let mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
@@ -1048,6 +1047,7 @@ impl Actor {
             events
         })?;
         self.starts_admitted |= starts_run;
+        crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
             input_id: input_id.clone(),
@@ -1123,6 +1123,9 @@ impl Actor {
             live_answers(host, parent)
         })
         .await;
+        // Bound before the engine can answer for it (the steer window).
+        let one = std::slice::from_ref(&q.input_id);
+        crate::bot::inputs_bound(&self.host, &run_id, one);
         match session.steer(&turn_id, inputs).await {
             SteerResult::Accepted => {
                 // Persisted before the input is acknowledged as steered.
@@ -1136,11 +1139,14 @@ impl Actor {
                 Ok(Some(run_id))
             }
             SteerResult::Declined { .. } => {
+                // Queued again: its guard goes on as queued.
+                crate::bot::inputs_unbound(&self.host, &run_id, one);
                 // Back in the queue only once that is on disk.
                 self.write_durable(vec![delivered(DeliveryOutcome::Declined)])?;
                 Ok(None)
             }
             SteerResult::RefusedUnowned { reason } => {
+                crate::bot::inputs_dropped(&self.host, &run_id, one);
                 // Fails closed: the input leaves the queue and is never retried.
                 self.append(vec![delivered(DeliveryOutcome::Refused)]);
                 Err(Refusal::new(Reason::SteerRefused, reason))
@@ -1886,6 +1892,8 @@ impl Actor {
             crate::bot::apply_brief(&self.host, &card, &engine_ref, &mut inputs)
                 .map(|b| (engine_ref, b))
         });
+        // Bound before the engine can call goat_send_to_user for this run (the start window).
+        crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
         let (pgen, slot) = (self.pgen, permit.slot());
         // The TurnStarted promise covers start_turn only; a continuation start publishes early.
         if continuation.is_none() && session.reports_turn_started() {
@@ -1967,6 +1975,7 @@ impl Actor {
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
+                crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
                 if let Some((engine_ref, _)) = brief {
                     self.brief_due = Some(engine_ref);
                 }
@@ -1989,6 +1998,9 @@ impl Actor {
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } if continuation.is_some() => {
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
                 // The engine no longer holds the continuation: dropped, never sent as a fresh
                 // prompt, and the queue goes on (nothing to retry).
                 let run_id_for_report = run_id.clone();
@@ -2018,6 +2030,8 @@ impl Actor {
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } => {
+                // Held behind a resend request the person answers: no guard line for them.
+                crate::bot::inputs_dropped(&self.host, &run_id, &input_ids);
                 if let Some((engine_ref, _)) = brief {
                     self.brief_due = Some(engine_ref);
                 }
@@ -2519,6 +2533,8 @@ impl Actor {
             }
             return;
         }
+        // Queued again for the next run: their guards go on there.
+        crate::bot::inputs_unbound(&self.host, &run_id, &requeue);
         self.sync_runtime();
         self.maybe_start();
     }
@@ -2796,6 +2812,18 @@ impl Actor {
                 .after_run(&self.id, &card.engine.cwd, &run.run_id);
         }
         self.append(events);
+        if let Some(rt) = self.host.runtime_of(&self.id)
+            && let Some(kind) = rt.kind
+        {
+            crate::bot::run_finished(
+                &self.host,
+                kind,
+                &self.id,
+                &run.run_id,
+                &outcome,
+                &rt.last_answer,
+            );
+        }
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;
             rt.run_slot = None;
