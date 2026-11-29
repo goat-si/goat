@@ -27,7 +27,7 @@ that never happens again. They are not optional.
 Lane worktrees are created by GOAT, not by hand (owner rule 2026-11-29): the owner launches a lane with
 `workspaceStrategy {type: "worktree", baseRef: "goat2", branch: "goat2_<lane>", startFromOrigin: true}`, so the
 folder lives in GOAT's managed worktrees path and GOAT's retention, cleanup preview and snapshot rules cover it.
-Never `git worktree add ~/Developer/goat2_<x>` for a lane. Older lanes still in `~/Developer/goat2_<x>` keep working
+That is the default; a hand-made worktree elsewhere is an exception the owner chooses for a reason (say why in the lane brief), and it is then outside GOAT's automatic cleanup. Older lanes still in `~/Developer/goat2_<x>` keep working
 there until they end, then `scripts/sweep-lane.sh` removes them.
 
 Each machine has a small, fixed set of build folders. Nothing else may hold a `target/`.
