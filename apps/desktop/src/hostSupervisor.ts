@@ -390,16 +390,15 @@ export class HostSupervisor {
       // A restart in progress is ending the old group; it sees #stopping and starts nothing new.
       if (this.#restartInProgress !== null) await this.#restartInProgress;
       const child = this.#child;
-      const verdict = child?.pid === undefined ? "unreachable" : await this.#askHostToStop(child.pid);
-      if (child?.pid !== undefined && verdict === "detached") {
+      const decision = child?.pid === undefined ? "signal" : await this.#decideEnd(child, this.#childExited);
+      if (child?.pid !== undefined && decision === "detached") {
         // The host refused: it was detached (by its own route), so it is not ours to end.
         this.#log("host is detached; leaving it running");
         this.#generation += 1;
         this.#child = null;
         this.#set({ mode: "attached", owner: "service" });
       } else if (child?.pid !== undefined) {
-        // Accepted: it shuts itself down (engines included); the group signal below only cleans up.
-        if (verdict === "stopping") await Promise.race([this.#childExited, sleep(this.#opts.stopGraceMs ?? 5_000)]);
+        // The host stopped itself or could not be asked; the group signal ends what is left.
         this.#set({ phase: "stopping" });
         const pgid = child.pid;
         const empty = await (this.#opts.killGroup ?? killGroup)(pgid, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
@@ -523,14 +522,38 @@ export class HostSupervisor {
       if (status === 200) return "stopping";
       if (status === 409) return "detached";
     }
-    // Re-read now: a detach that happened while asking shows as owner "service" in this same
-    // instance's record.
-    const now = readHostRecord(dataDir);
-    if (now !== null && now.pid === pid && now.instance === record.instance && now.owner === "service") return "detached";
     return "unreachable";
   }
 
 
+
+  /**
+   * Whether the app may signal the group of the child it spawned. The host decides, under the one
+   * lock that also decides a detach: asked over HTTP (accepted: it stops itself, the group signal
+   * only cleans up; refused: detached), or, when it does not answer, by closing its stdin (an owned
+   * host stops; a detached one keeps running). Only a host still running after that and whose own
+   * record does not say "service" (hung: it could not commit a detach either) is signalled.
+   */
+  async #decideEnd(child: ChildProcess, exited: Promise<void>): Promise<"detached" | "signal"> {
+    const pid = child.pid!;
+    const grace = this.#opts.stopGraceMs ?? 5_000;
+    const verdict = await this.#askHostToStop(pid);
+    if (verdict === "detached") return "detached";
+    if (verdict === "stopping") {
+      await Promise.race([exited, sleep(grace)]);
+      return "signal";
+    }
+    if (this.#opts.dataDir === undefined) return "signal";
+    try {
+      child.stdin?.end();
+    } catch {
+      // Already closed.
+    }
+    const gone = await Promise.race([exited.then(() => true), sleep(grace).then(() => false)]);
+    if (gone) return "signal";
+    const record = readHostRecord(this.#opts.dataDir);
+    return record !== null && record.pid === pid && record.owner === "service" ? "detached" : "signal";
+  }
 
   #restartInProgress: Promise<void> | null = null;
 
@@ -567,15 +590,12 @@ export class HostSupervisor {
       // A crash cleanup holding a group that survived SIGKILL keeps showing "stuck" until it is gone.
       this.#set({ phase: this.#state.phase === "stuck" ? "stuck" : "restarting", pid: null, announce: null });
       if (child?.pid !== undefined) {
-        const verdict = await this.#askHostToStop(child.pid);
-        if (verdict === "detached") {
+        if ((await this.#decideEnd(child, exited)) === "detached") {
           // The host refused: detached through its own route, not ours to end; use it attached.
           this.#log("restart: the host is detached; attaching instead of restarting it");
           if (!this.#stopping) this.#attachOrSpawn();
           return;
         }
-        // Accepted: it shuts itself down; the group signal only cleans up what is left.
-        if (verdict === "stopping") await Promise.race([exited, sleep(this.#opts.stopGraceMs ?? 5_000)]);
         await this.#endGroup(child.pid);
       }
       await this.#recovering;

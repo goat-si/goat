@@ -27,6 +27,7 @@
 //   FAKE_HOST_STOP_DETACHES_SILENTLY=1  stop-if-owned: the host detaches itself instead (owner
 //                                       service) and the reply is lost (connection dropped)
 //   FAKE_HOST_DETACH_THEN_EXIT=1        detach answers 200, then host.json goes and the host exits
+//   FAKE_HOST_STOP_DROPS=1              stop-if-owned: the connection drops, nothing changes
 //   FAKE_HOST_HEALTH_OWNER  owner /health answers (default: host.json's current owner, else app)
 //   mode health-other-instance   /health names another instance than host.json
 //   FAKE_HOST_BUSY          GET /lifecycle answers this many busy threads (token required);
@@ -114,6 +115,7 @@ const server = createServer((req, res) => {
       }, Number(process.env.FAKE_HOST_DETACH_DELAY_MS ?? 0));
     }
     if (req.method === "POST" && req.url === "/lifecycle/stop-if-owned") {
+      if (process.env.FAKE_HOST_STOP_DROPS === "1") return void req.socket.destroy();
       if (process.env.FAKE_HOST_STOP_DETACHES_SILENTLY === "1") {
         writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
         return void req.socket.destroy();

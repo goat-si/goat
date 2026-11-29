@@ -515,3 +515,26 @@ test("restart while the host accepts the stop and exits gives exactly one new, l
   assert.equal(alive(supervisor.state.pid!), true);
   assert.equal(supervisor.state.restarts, 0, "not counted as a crash");
 });
+// Final review 317a85e9ec finding 1: with the stop request lost, a detach that commits a moment
+// later must win; the app never signals on a snapshot taken before it.
+test("a detach committed after a lost stop request keeps the host running", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir, {}, { FAKE_HOST_STOP_DROPS: "1" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  const port = supervisor.state.announce!.port!;
+  const token = supervisor.state.token!;
+  cleanups.push(() => {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  const stopped = supervisor.stop();
+  await pause(100);
+  const response = await fetch(`http://127.0.0.1:${port}/lifecycle/detach`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(response.status, 200);
+  await stopped;
+  assert.equal(alive(pid), true);
+});

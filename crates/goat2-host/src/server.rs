@@ -5,7 +5,9 @@
 //! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
 //! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+#[cfg(unix)]
+use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -357,6 +359,15 @@ fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
             )));
         }
     }
+    // macOS ACLs sit beside the mode bits: an entry letting anyone else add, delete or replace
+    // entries in the data dir is refused too.
+    #[cfg(target_os = "macos")]
+    if let Some(entry) = foreign_write_acl(parent)? {
+        return Err(std::io::Error::other(format!(
+            "{} has an ACL entry letting others change it ({entry}); remove it (chmod -N) to hold host.json",
+            parent.display()
+        )));
+    }
     let dir = parent.join(format!(".host-json-{}", uuid::Uuid::new_v4().simple()));
     #[cfg(unix)]
     {
@@ -412,6 +423,49 @@ fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
         return Err(e);
     }
     Ok(dir)
+}
+
+/// The first ACL entry on `dir` that lets someone other than this user change its entries.
+#[cfg(target_os = "macos")]
+fn foreign_write_acl(dir: &Path) -> std::io::Result<Option<String>> {
+    const CHANGE: [&str; 10] = [
+        "add_file",
+        "add_subdirectory",
+        "delete_child",
+        "delete",
+        "write",
+        "append",
+        "writeattr",
+        "writeextattr",
+        "writesecurity",
+        "chown",
+    ];
+    let me = std::process::Command::new("/usr/bin/id")
+        .arg("-un")
+        .output()?;
+    let me = format!("user:{}", String::from_utf8_lossy(&me.stdout).trim());
+    let out = std::process::Command::new("/bin/ls")
+        .arg("-led")
+        .arg(dir)
+        .output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other("ls -led on the data dir failed"));
+    }
+    // Entry lines: " 0: group:everyone allow add_file,delete_child"
+    for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
+        let Some((_, rest)) = line.trim().split_once(": ") else {
+            continue;
+        };
+        let mut words = rest.split_whitespace();
+        let (Some(who), Some(kind), Some(perms)) = (words.next(), words.next(), words.next())
+        else {
+            continue;
+        };
+        if kind == "allow" && who != me && perms.split(',').any(|p| CHANGE.contains(&p)) {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
@@ -834,7 +888,19 @@ fn process_gone(pid: u32) -> Option<bool> {
     {
         // SAFETY: kill with signal 0 only checks that the pid exists.
         let rc = unsafe { libc::kill(pid as i32, 0) };
-        Some(rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+        if rc != 0 {
+            return Some(std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
+        }
+        // Exited but not yet reaped by its parent (a zombie, state Z): it has exited.
+        let stat = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        Some(
+            String::from_utf8_lossy(&stat.stdout)
+                .trim()
+                .starts_with('Z'),
+        )
     }
     // Windows: open the pid; an invalid pid is gone, an opened handle tells whether it exited, and
     // access denied (another account's process) cannot be told.
@@ -1513,6 +1579,37 @@ mod tests {
         write_host_json(&path, &record).unwrap();
     }
 
+    // Final review 317a85e9ec finding 2: a data dir whose ACL lets others add or delete entries is
+    // refused like a group-writable one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_json_is_refused_where_an_acl_lets_others_change_the_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow add_file,delete_child"])
+            .arg(dir.path())
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let path = dir.path().join("host.json");
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        assert!(write_host_json(&path, &record).is_err());
+        assert!(!path.exists());
+        // A read-only entry for others is not a change right.
+        let _ = std::process::Command::new("/bin/chmod")
+            .arg("-N")
+            .arg(dir.path())
+            .status();
+        let _ = std::process::Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow list,search"])
+            .arg(dir.path())
+            .status();
+        write_host_json(&path, &record).unwrap();
+    }
+
     // Final review finding 4: macOS ACLs are not the mode. A data dir whose ACL makes new files
     // readable by everyone must still give host.json no ACL entry at all.
     #[cfg(target_os = "macos")]
@@ -1626,6 +1723,7 @@ mod test_support {
 mod port_tests {
     use super::test_support::{fake_cfg, reuse_listen};
     use super::*;
+    use std::net::Ipv6Addr;
 
     // GOAT v1 "two servers on one port" (2026-11-18): a server already on *:PORT must keep the
     // host off PORT instead of the host listening on 127.0.0.1:PORT beside it.
@@ -1749,6 +1847,12 @@ mod stop_tests {
             .spawn()
             .unwrap();
         let pid = child.id();
+        // Exited but not reaped yet (a zombie): already gone for stop (review 317a85e9ec, 3).
+        #[cfg(unix)]
+        {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(process_gone(pid), Some(true), "an unreaped exited child");
+        }
         child.wait().unwrap();
         assert_eq!(process_gone(pid), Some(true));
     }
