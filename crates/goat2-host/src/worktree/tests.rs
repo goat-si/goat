@@ -644,7 +644,8 @@ mod review_round_1 {
     }
 
     async fn wait_for(mut f: impl FnMut() -> bool) -> bool {
-        for _ in 0..100 {
+        // Up to 30 s: a loaded test host (a full goat2-host run) can be slow to start processes.
+        for _ in 0..600 {
             if f() {
                 return true;
             }
@@ -3074,5 +3075,29 @@ mod review_round_19 {
                 );
             }
         }
+    }
+}
+
+mod load_tolerance {
+    //! Flakes seen in loaded full goat2-host runs (lane E, 2026-11-30).
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn a_program_busy_for_a_moment_is_retried() {
+        // Holding the script open for writing makes exec fail with "Text file busy" on Linux,
+        // as a fork in another test thread does for a moment.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("git");
+        std::fs::write(&p, "#!/bin/sh\necho ok\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let writer = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(writer);
+        });
+        let out = Git::new(&p).stdout("t", dir.path(), &["x"]).await.unwrap();
+        release.join().unwrap();
+        assert_eq!(out, "ok");
     }
 }

@@ -36,6 +36,8 @@ const STDERR_CAP: usize = 1 << 20;
 const PARTIAL_LINE_CAP: usize = 64 * 1024;
 /// After git exits, how long its pipes are still read: a hook may leave a descendant holding them.
 const EXIT_DRAIN: Duration = Duration::from_secs(2);
+/// "Text file busy" on macOS and Linux.
+const ETXTBSY: i32 = 26;
 
 /// v1 `REPOSITORY_SELECTORS` (`VcsProcess.ts:159-167`): inherited selectors such as a hook's
 /// `GIT_DIR` are unset so git finds the repository from the working directory.
@@ -254,13 +256,25 @@ impl Git {
         .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
-        let mut child = cmd.spawn().map_err(|e| {
-            fail(
-                GitFailureReason::Spawn,
-                format!("Failed to spawn Git process: {e}"),
-                None,
-            )
-        })?;
+        // A program written a moment ago can be "busy" (ETXTBSY) while another thread of this
+        // process forks and briefly holds the writer's descriptor: retry a few times.
+        let mut attempts = 0u64;
+        let mut child = loop {
+            match cmd.spawn() {
+                Ok(child) => break child,
+                Err(e) if e.raw_os_error() == Some(ETXTBSY) && attempts < 10 => {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(20 * attempts)).await;
+                }
+                Err(e) => {
+                    return Err(fail(
+                        GitFailureReason::Spawn,
+                        format!("Failed to spawn Git process: {e}"),
+                        None,
+                    ));
+                }
+            }
+        };
         let mut guard = GroupGuard::new(child.id());
         if let Some(input) = opts.stdin.clone()
             && let Some(mut stdin) = child.stdin.take()
