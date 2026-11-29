@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 94] = [
+pub const ROOTS: [&str; 95] = [
     "MeshCache",
     "MeshCacheEntry",
     "ThreadStartMcpInput",
@@ -75,6 +75,7 @@ pub const ROOTS: [&str; 94] = [
     "ProjectCreateInput",
     "ProjectCreateResult",
     "ProjectDeleteInput",
+    "ProjectOpened",
     "ProjectListInput",
     "ProjectListResult",
     "ProjectReadInput",
@@ -231,6 +232,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProjectCreateInput>(&cfg)?;
         export::<ProjectCreateResult>(&cfg)?;
         export::<ProjectDeleteInput>(&cfg)?;
+        export::<ProjectOpened>(&cfg)?;
         export::<ProjectListInput>(&cfg)?;
         export::<ProjectListResult>(&cfg)?;
         export::<ProjectReadInput>(&cfg)?;
@@ -454,6 +456,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProjectCreateInput>(&mut files, "ProjectCreateInput");
     schema_file::<ProjectCreateResult>(&mut files, "ProjectCreateResult");
     schema_file::<ProjectDeleteInput>(&mut files, "ProjectDeleteInput");
+    schema_file::<ProjectOpened>(&mut files, "ProjectOpened");
     schema_file::<ProjectListInput>(&mut files, "ProjectListInput");
     schema_file::<ProjectListResult>(&mut files, "ProjectListResult");
     schema_file::<ProjectReadInput>(&mut files, "ProjectReadInput");
@@ -596,6 +599,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "project_clone_result",
         "project_create_input",
         "project_create_result",
+        "project_opened",
         "project_delete_input",
         "project_list_input",
         "project_list_result",

@@ -208,6 +208,7 @@ export type * from "./ProjectIconColor.ts";
 export type * from "./ProjectId.ts";
 export type * from "./ProjectListInput.ts";
 export type * from "./ProjectListResult.ts";
+export type * from "./ProjectOpened.ts";
 export type * from "./ProjectReadInput.ts";
 export type * from "./ProjectReadResult.ts";
 export type * from "./ProjectReceipt.ts";

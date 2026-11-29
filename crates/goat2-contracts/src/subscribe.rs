@@ -315,6 +315,166 @@ pub enum ClientFrame {
         #[schemars(length(min = 1, max = 256))]
         sub_id: String,
     },
+    /// Create a project (the UI's add project; C5-15). The fields and rules of
+    /// [crate::ProjectCreateInput] (v1 `project.create`, `apps/server/src/mcp/toolkits/project/tools.ts:96-101`,
+    /// `ProjectCreatePayload` `packages/contracts/src/project.ts:194-200` @ 916b5ccc1b2) laid flat in the
+    /// frame, decoded by the same decoder: the same field types and bounds, `defaultModelSelection`
+    /// absent or null for none, the other optional fields absent-only. The input's own retry key is
+    /// this frame's `clientRequestId`. Without `workspaceRoot` GOAT creates a Git repository from the
+    /// title in its own projects folder; a folder that another live project has is refused.
+    ///
+    /// Answered by `command_result` with `value.projectCreated`; the new project then arrives on
+    /// `subscribe_projects`. The four project frames refuse with v1's `ProjectServiceError` tags
+    /// (`ProjectService.ts:64-103`) in snake case: `not_found` / `project_not_found`, `conflict` /
+    /// `project_conflict` (another live project has the folder), `failed_precondition` /
+    /// `project_not_empty` (`delete_project` of a project with threads, without `force`) and
+    /// `invalid_request` / `project_invalid`. Until lane P5-P wires them, the real host answers all
+    /// four with `not_available` through normal deduplication.
+    #[serde(deserialize_with = "closed_create_project")]
+    #[schemars(extend("additionalProperties" = false))]
+    CreateProject {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        title: crate::ProjectText,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText")]
+        workspace_root: Option<crate::ProjectText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        create_workspace_root_if_missing: Option<bool>,
+        /// Absent or null: no default model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional = nullable, as = "Option<crate::project_ops::ClosedModelSelection>")]
+        #[schemars(with = "Option<crate::project_ops::ClosedModelSelection>")]
+        default_model_selection: Option<ModelSelection>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<crate::project_ops::ClosedProjectScript>")]
+        scripts: Option<Vec<crate::ProjectScript>>,
+    },
+    /// Change a project (project settings; C5-15). The fields of [crate::ProjectUpdateInput] (v1
+    /// `project.update`, tools.ts:108, `ProjectUpdatePayload` project.ts:203-222) laid flat and decoded by
+    /// its decoder, with its nullability: an absent field stays as it is; `defaultModelSelection`,
+    /// `projectIcon`, `faviconPath` and `defaultThreadEnvMode` take null to clear; the others are
+    /// absent-only. `archived: false` brings an archived project back. Answered by `value.project`, the
+    /// updated project, which then arrives on `subscribe_projects`. Refusals as `create_project`.
+    #[serde(deserialize_with = "closed_update_project")]
+    #[schemars(extend("additionalProperties" = false))]
+    UpdateProject {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        project_id: crate::ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText")]
+        title: Option<crate::ProjectText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::ProjectText")]
+        workspace_root: Option<crate::ProjectText>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(
+            optional,
+            as = "Option<Option<crate::project_ops::ClosedModelSelection>>"
+        )]
+        #[schemars(with = "Option<crate::project_ops::ClosedModelSelection>")]
+        default_model_selection: Option<Option<ModelSelection>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        auto_pull: Option<bool>,
+        /// Only the known icon kinds (v1 `ProjectIconOverride`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Option<crate::project_ops::ClosedProjectIcon>")]
+        project_icon: Option<Option<crate::KnownProjectIcon>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Option<crate::ProjectText>")]
+        favicon_path: Option<Option<crate::ProjectText>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Option<crate::card::ThreadEnvModeKnown>")]
+        default_thread_env_mode: Option<Option<crate::card::ThreadEnvModeKnown>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "Vec<crate::project_ops::ClosedProjectScript>")]
+        scripts: Option<Vec<crate::ProjectScript>>,
+        /// Pinned projects lead project pickers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        pinned: Option<bool>,
+        /// Archived projects leave pickers; threads and files are kept.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        archived: Option<bool>,
+    },
+    /// Delete a project (C5-15) with the rules of [crate::ProjectDeleteInput] (v1 `project.delete`,
+    /// tools.ts:113-117): a project with threads needs `force: true`, which deletes its threads first
+    /// (card subscribers receive `card_removed` for each); the repository directory stays. Answered by
+    /// `value.project`, the deleted project (`deletedAt` set); `subscribe_projects` then no longer lists
+    /// it. Refusals as `create_project`.
+    #[serde(deserialize_with = "closed_delete_project")]
+    #[schemars(extend("additionalProperties" = false))]
+    DeleteProject {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        project_id: crate::ProjectId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        force: Option<bool>,
+    },
+    /// Open a folder as a project (a folder dropped on the sidebar, `goat <dir>`; C5-15): GOAT 2's host
+    /// step for v1's `open-workspace` activation (v1 `apps/web/src/components/sidebar/SidebarFolderDrop.tsx:60-86`
+    /// -> `apps/web/src/hooks/useOpenLocalWorkspace.ts:25` -> `apps/web/src/desktopAppActivation.ts:57-91`;
+    /// `goat <dir>` builds the same request in `apps/server/src/cli/app.ts:253-258` @ 916b5ccc1b2).
+    ///
+    /// v1's client looks the folder up among its projects (`findProjectByPath`,
+    /// `packages/client-runtime/src/state/projects.ts:124-136`: whitespace and trailing separators
+    /// trimmed, Windows drive and UNC paths compared without case) and creates a project when none has
+    /// it. GOAT 2's host does it in one step, as v1's server `ProjectService.bootstrap` does
+    /// (`ProjectService.ts:531-537`): the folder is normalized as `create_project` normalizes a root
+    /// (`getByWorkspaceRoot`, `ProjectService.ts:392-410`: trimmed, a leading `~` expanded, made absolute,
+    /// it must exist, symlinks resolved) and a project that is not deleted and names the same folder is
+    /// answered with `created: false`. An archived one is unarchived first, as v1's open does
+    /// (`useOpenLocalWorkspace.ts:80-86`). Otherwise a project is created with v1's values
+    /// (`useOpenLocalWorkspace.ts:55-64`): the title is the folder's last path segment after trimming
+    /// whitespace and trailing separators (`inferProjectTitleFromPath`, `projects.ts:149-157`; the
+    /// whole path when it has none, as `/`), `createWorkspaceRootIfMissing` false, no default model,
+    /// no scripts; it is answered with `created: true`. A missing folder is refused as `create_project`
+    /// refuses it. Opening a thread in the project is the client's next step (v1
+    /// `desktopAppActivation.ts:93-111`).
+    ///
+    /// Answered by `value.projectOpened`; a created or unarchived project then arrives on
+    /// `subscribe_projects`. Refusals as `create_project`.
+    #[serde(deserialize_with = "closed_open_project_folder")]
+    #[schemars(extend("additionalProperties" = false))]
+    OpenProjectFolder {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        workspace_root: crate::ProjectText,
+    },
     /// Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.
     /// This feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows
     /// "This Mac is busy" and the pressure reasons.
@@ -1493,6 +1653,18 @@ impl ClientFrame {
             | Self::UpdateSettings {
                 client_request_id, ..
             }
+            | Self::CreateProject {
+                client_request_id, ..
+            }
+            | Self::UpdateProject {
+                client_request_id, ..
+            }
+            | Self::DeleteProject {
+                client_request_id, ..
+            }
+            | Self::OpenProjectFolder {
+                client_request_id, ..
+            }
             | Self::AnswerSecretRequest {
                 client_request_id, ..
             }
@@ -1771,6 +1943,34 @@ pub struct CommandValue {
     #[ts(optional)]
     #[schemars(with = "crate::workspace_files::WorkspaceFileWritten")]
     pub workspace_file_written: Option<crate::workspace_files::WorkspaceFileWritten>,
+    /// `create_project`: the new project (`commitError` when the first commit of a title-only
+    /// creation failed; the project exists either way).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ProjectCreateResult")]
+    pub project_created: Option<crate::ProjectCreateResult>,
+    /// `update_project`: the updated project; `delete_project`: the deleted one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::Project")]
+    pub project: Option<crate::Project>,
+    /// `open_project_folder`: the folder's project and whether this command created it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::ProjectOpened")]
+    pub project_opened: Option<crate::ProjectOpened>,
 }
 
 /// Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in
@@ -2297,6 +2497,131 @@ closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, M
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_open_project_folder, (String, String, crate::ProjectText), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, workspace_root: crate::ProjectText
+}, |r: Raw| (r.req_id, r.client_request_id, r.workspace_root));
+
+/// A JSON object that refuses a repeated key, as a struct decoder does.
+struct UniqueObject(serde_json::Map<String, serde_json::Value>);
+impl<'de> Deserialize<'de> for UniqueObject {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = UniqueObject;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<UniqueObject, A::Error> {
+                let mut map = serde_json::Map::new();
+                while let Some((key, value)) = access.next_entry::<String, serde_json::Value>()? {
+                    if map.insert(key, value).is_some() {
+                        return Err(serde::de::Error::custom("duplicate field"));
+                    }
+                }
+                Ok(UniqueObject(map))
+            }
+        }
+        d.deserialize_map(Visitor)
+    }
+}
+
+/// A flat project command (C5-15): the frame's `reqId` and `clientRequestId` are taken out and the
+/// rest decodes as the agent tool's input T, so the frame has exactly that input's rules. Every
+/// failure is the fixed `invalid client frame`, which quotes nothing.
+fn keyed_project_input<'de, D, T>(d: D) -> Result<(String, String, T), D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    fn invalid<E: serde::de::Error>() -> E {
+        E::custom("invalid client frame")
+    }
+    fn take_id<E: serde::de::Error>(
+        map: &mut serde_json::Map<String, serde_json::Value>,
+        key: &str,
+    ) -> Result<String, E> {
+        client_frame_id(map.remove(key).ok_or_else(invalid)?).map_err(|_| invalid())
+    }
+    let UniqueObject(mut map) = UniqueObject::deserialize(d).map_err(|_| invalid())?;
+    let req_id = take_id(&mut map, "reqId")?;
+    let client_request_id = take_id(&mut map, "clientRequestId")?;
+    let input = T::deserialize(serde_json::Value::Object(map)).map_err(|_| invalid())?;
+    Ok((req_id, client_request_id, input))
+}
+
+type CreateProjectFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<crate::ProjectText>,
+    Option<bool>,
+    Option<ModelSelection>,
+    Option<Vec<crate::ProjectScript>>,
+);
+fn closed_create_project<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<CreateProjectFields, D::Error> {
+    let (req_id, client_request_id, input): (_, _, crate::ProjectCreateInput) =
+        keyed_project_input(d)?;
+    Ok((
+        req_id,
+        client_request_id,
+        input.title,
+        input.workspace_root,
+        input.create_workspace_root_if_missing,
+        input.default_model_selection,
+        input.scripts,
+    ))
+}
+
+type UpdateProjectFields = (
+    String,
+    String,
+    crate::ProjectId,
+    Option<crate::ProjectText>,
+    Option<crate::ProjectText>,
+    Option<Option<ModelSelection>>,
+    Option<bool>,
+    Option<Option<crate::KnownProjectIcon>>,
+    Option<Option<crate::ProjectText>>,
+    Option<Option<crate::card::ThreadEnvModeKnown>>,
+    Option<Vec<crate::ProjectScript>>,
+    Option<bool>,
+    Option<bool>,
+);
+fn closed_update_project<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<UpdateProjectFields, D::Error> {
+    let (req_id, client_request_id, input): (_, _, crate::ProjectUpdateInput) =
+        keyed_project_input(d)?;
+    Ok((
+        req_id,
+        client_request_id,
+        input.project_id,
+        input.title,
+        input.workspace_root,
+        input.default_model_selection,
+        input.auto_pull,
+        input.project_icon,
+        input.favicon_path,
+        input.default_thread_env_mode,
+        input.scripts,
+        input.pinned,
+        input.archived,
+    ))
+}
+
+fn closed_delete_project<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<(String, String, crate::ProjectId, Option<bool>), D::Error> {
+    let (req_id, client_request_id, input): (_, _, crate::ProjectDeleteInput) =
+        keyed_project_input(d)?;
+    Ok((req_id, client_request_id, input.project_id, input.force))
+}
+
 closed_frame!(closed_retry_thread, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));

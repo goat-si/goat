@@ -118,7 +118,11 @@ async fn project_commands_are_refused_until_wired_and_never_echo() {
         ),
     ] {
         let mut replies = Vec::new();
-        for (n, value) in [(1, frame[field].clone()), (2, frame[field].clone()), (3, different)] {
+        for (n, value) in [
+            (1, frame[field].clone()),
+            (2, frame[field].clone()),
+            (3, different),
+        ] {
             let req = format!("{ty}-{n}");
             let mut f = frame.clone();
             f["type"] = json!(ty);
