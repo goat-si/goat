@@ -116,7 +116,7 @@ Newest at the bottom.
 - **The device mesh keeps working when any one machine or relay is down; the goal is agentic Kubernetes** (owner,
   2026-11-29). No single point: a person-chosen Home machine is the preferred leader of a small replicated control
   log (proposal: openraft over a Pen service stream, 1/3/5 always-on voters) and hands over when it is down; LAN direct paths are built from the first remote step (decided). Proposal, not yet
-  fixed here: Pen nearly as is (shared Go node with GOAT v1), relay metered from day one, direct free, no model
+  fixed here: Pen nearly as is, relay metered from day one, direct free, no model
   traffic relayed by default, no connect-all at startup, at least two relays. https://goat2.lidgeai.com/prd/mesh-design
 
 ## 2026-11-29
@@ -140,3 +140,10 @@ Newest at the bottom.
   Antigravity) and ACP registry agents (their own yolo / bypass / auto-approve mode, chosen from the modes the agent
   reports; if none exists, the closest one plus a visible note). A mode a person lowers stays on that thread.
   Unchanged cap: an unlinked person's ceiling (Part 8) stays `approval-required`.
+- **Pen 2: GOAT 2's own copy of Pen** (owner, 2026-11-29). The GOAT v1 Pen node, relay and contract (Go) move into
+  `pen/` on this branch and become GOAT 2 only: no compatibility with or migration from GOAT v1 meshes (the owner is the
+  only Pen user). Separate identity dir (`~/.goat2/pen`), OS service name, relay hosts and protocol name, so it can run
+  next to GOAT v1 Pen on one machine. The host talks to it over its control socket (`service.register`,
+  `watch.snapshot`). No separate `goat-si/pen` repo; GOAT 2 lanes still never touch `dev`. Login, billing, push, the
+  public gateway and GOAT VM management live in a private `goat-si/goat-cloud`; GOAT VM uses one `VmProvider` shape,
+  Boat first (GOAT-held key, lifting v1 `BoatClient`). Plan: https://goat2.lidgeai.com/prd/part4/plan
