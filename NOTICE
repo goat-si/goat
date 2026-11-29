@@ -22,3 +22,8 @@ The pen binary (apps/pen) links these Go modules:
   github.com/flynn/noise — BSD-3-Clause
   github.com/coder/websocket — ISC
   golang.org/x/crypto, golang.org/x/net, golang.org/x/sys, golang.org/x/text — BSD-3-Clause
+
+openraft — https://github.com/databendlabs/openraft
+  crates/goat2-control store, network and timing code is adapted from openraft v0.10.1 examples
+  (log-mem, sm-mem, utils/append_reply, network-v2-http, raft-kv-memstore). MIT OR Apache-2.0,
+  Copyright the openraft authors.

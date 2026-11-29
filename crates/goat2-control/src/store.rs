@@ -1,0 +1,222 @@
+//! In-memory log store and the state-machine store.
+//!
+//! Shapes adapted from openraft 0.10.1 `examples/log-mem/src/log_store.rs` and
+//! `examples/sm-mem/src/lib.rs` (MIT/Apache-2.0). The on-disk store under `~/.goat2/control/`
+//! (PRD home.md "저장") replaces [`MemLogStore`] in a later slice; the state machine stays in
+//! memory and is rebuilt from the snapshot plus the log.
+
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+use std::io;
+use std::io::Cursor;
+use std::ops::RangeBounds;
+use std::sync::Arc;
+
+use futures_util::{Stream, TryStreamExt};
+use openraft::entry::RaftEntry;
+use openraft::storage::{EntryResponder, IOFlushed, RaftLogStorage, RaftStateMachine};
+use openraft::type_config::alias::{
+    LogIdOf, SnapshotMetaOf, SnapshotOf, StoredMembershipOf, VoteOf,
+};
+use openraft::{EntryPayload, LogState, OptionalSend, RaftLogReader, RaftSnapshotBuilder};
+use tokio::sync::Mutex;
+
+use crate::state::{ControlState, Response, decode_snapshot, encode_snapshot};
+use crate::types::{SnapshotData, TypeConfig};
+
+type C = TypeConfig;
+type Entry = <C as openraft::RaftTypeConfig>::Entry;
+
+/// The Raft log and vote, in memory. Clones share one store (a restart in tests keeps it, as a
+/// disk would).
+#[derive(Debug, Clone, Default)]
+pub struct MemLogStore {
+    inner: Arc<Mutex<LogInner>>,
+}
+
+#[derive(Debug, Default)]
+struct LogInner {
+    last_purged: Option<LogIdOf<C>>,
+    log: BTreeMap<u64, Entry>,
+    committed: Option<LogIdOf<C>>,
+    vote: Option<VoteOf<C>>,
+}
+
+impl RaftLogReader<C> for MemLogStore {
+    async fn try_get_log_entries<RB: RangeBounds<u64> + Clone + Debug>(
+        &mut self,
+        range: RB,
+    ) -> Result<Vec<Entry>, io::Error> {
+        let inner = self.inner.lock().await;
+        Ok(inner.log.range(range).map(|(_, e)| e.clone()).collect())
+    }
+
+    async fn read_vote(&mut self) -> Result<Option<VoteOf<C>>, io::Error> {
+        Ok(self.inner.lock().await.vote)
+    }
+}
+
+impl RaftLogStorage<C> for MemLogStore {
+    type LogReader = Self;
+
+    async fn get_log_state(&mut self) -> Result<LogState<C>, io::Error> {
+        let inner = self.inner.lock().await;
+        let last = inner.log.values().next_back().map(|e| e.log_id());
+        Ok(LogState {
+            last_purged_log_id: inner.last_purged,
+            last_log_id: last.or(inner.last_purged),
+        })
+    }
+
+    async fn save_committed(&mut self, committed: Option<LogIdOf<C>>) -> Result<(), io::Error> {
+        self.inner.lock().await.committed = committed;
+        Ok(())
+    }
+
+    async fn read_committed(&mut self) -> Result<Option<LogIdOf<C>>, io::Error> {
+        Ok(self.inner.lock().await.committed)
+    }
+
+    async fn save_vote(&mut self, vote: &VoteOf<C>) -> Result<(), io::Error> {
+        self.inner.lock().await.vote = Some(*vote);
+        Ok(())
+    }
+
+    async fn append<I>(&mut self, entries: I, callback: IOFlushed<C>) -> Result<(), io::Error>
+    where
+        I: IntoIterator<Item = Entry> + OptionalSend,
+    {
+        let mut inner = self.inner.lock().await;
+        for entry in entries {
+            inner.log.insert(entry.index(), entry);
+        }
+        callback.io_completed(Ok(()));
+        Ok(())
+    }
+
+    async fn truncate_after(&mut self, last: Option<LogIdOf<C>>) -> Result<(), io::Error> {
+        let start = last.map_or(0, |id| id.index() + 1);
+        self.inner.lock().await.log.split_off(&start);
+        Ok(())
+    }
+
+    async fn purge(&mut self, log_id: LogIdOf<C>) -> Result<(), io::Error> {
+        let mut inner = self.inner.lock().await;
+        let keep = inner.log.split_off(&(log_id.index() + 1));
+        inner.log = keep;
+        inner.last_purged = Some(log_id);
+        Ok(())
+    }
+
+    async fn get_log_reader(&mut self) -> Self::LogReader {
+        self.clone()
+    }
+}
+
+#[derive(Debug, Default)]
+struct SmInner {
+    last_applied: Option<LogIdOf<C>>,
+    membership: StoredMembershipOf<C>,
+    state: ControlState,
+    snapshot: Option<(SnapshotMetaOf<C>, Vec<u8>)>,
+}
+
+/// The applied [`ControlState`]. Clones share it; [`Self::read`] is how the host looks at it.
+#[derive(Debug, Clone, Default)]
+pub struct StateMachineStore {
+    inner: Arc<Mutex<SmInner>>,
+}
+
+impl StateMachineStore {
+    pub async fn read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> R {
+        f(&self.inner.lock().await.state)
+    }
+}
+
+impl RaftSnapshotBuilder<C> for StateMachineStore {
+    type SnapshotData = SnapshotData;
+
+    async fn build_snapshot(&mut self) -> Result<SnapshotOf<C, SnapshotData>, io::Error> {
+        let mut inner = self.inner.lock().await;
+        let data = encode_snapshot(&inner.state);
+        let meta = SnapshotMetaOf::<C> {
+            last_log_id: inner.last_applied,
+            last_membership: inner.membership.clone(),
+        };
+        inner.snapshot = Some((meta.clone(), data.clone()));
+        Ok(SnapshotOf::<C, SnapshotData> {
+            meta,
+            snapshot: Cursor::new(data),
+        })
+    }
+}
+
+impl RaftStateMachine<C> for StateMachineStore {
+    type SnapshotData = SnapshotData;
+    type SnapshotBuilder = Self;
+
+    async fn applied_state(
+        &mut self,
+    ) -> Result<(Option<LogIdOf<C>>, StoredMembershipOf<C>), io::Error> {
+        let inner = self.inner.lock().await;
+        Ok((inner.last_applied, inner.membership.clone()))
+    }
+
+    async fn apply<S>(&mut self, mut entries: S) -> Result<(), io::Error>
+    where
+        S: Stream<Item = Result<EntryResponder<C>, io::Error>> + Unpin + OptionalSend,
+    {
+        let mut inner = self.inner.lock().await;
+        while let Some((entry, responder)) = entries.try_next().await? {
+            let index = entry.log_id.index();
+            inner.last_applied = Some(entry.log_id);
+            let response = match &entry.payload {
+                EntryPayload::Blank => {
+                    inner.state.apply_blank();
+                    Response::None
+                }
+                EntryPayload::Normal(cmd) => inner.state.apply(index, cmd),
+                EntryPayload::Membership(m) => {
+                    inner.membership = StoredMembershipOf::<C>::new(Some(entry.log_id), m.clone());
+                    Response::None
+                }
+            };
+            if let Some(responder) = responder {
+                responder.send(response);
+            }
+        }
+        Ok(())
+    }
+
+    async fn install_snapshot(
+        &mut self,
+        meta: &SnapshotMetaOf<C>,
+        snapshot: SnapshotData,
+    ) -> Result<(), io::Error> {
+        let data = snapshot.into_inner();
+        let state = decode_snapshot(&data)?;
+        let mut inner = self.inner.lock().await;
+        inner.last_applied = meta.last_log_id;
+        inner.membership = meta.last_membership.clone();
+        inner.state = state;
+        inner.snapshot = Some((meta.clone(), data));
+        Ok(())
+    }
+
+    async fn get_current_snapshot(
+        &mut self,
+    ) -> Result<Option<SnapshotOf<C, SnapshotData>>, io::Error> {
+        let inner = self.inner.lock().await;
+        Ok(inner
+            .snapshot
+            .as_ref()
+            .map(|(meta, data)| SnapshotOf::<C, SnapshotData> {
+                meta: meta.clone(),
+                snapshot: Cursor::new(data.clone()),
+            }))
+    }
+
+    async fn get_snapshot_builder(&mut self) -> Self::SnapshotBuilder {
+        self.clone()
+    }
+}

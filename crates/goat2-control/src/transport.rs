@@ -1,0 +1,295 @@
+//! The control record's network seam.
+//!
+//! openraft talks to peers through [`RaftNetworkV2`]; this module implements it once, over a
+//! small [`ControlTransport`] that only moves [`RaftRpc`] / [`RaftReply`] messages. The host backs
+//! the transport with goat2-mesh (the Pen service stream `goat2.raft`, PRD home.md "전송");
+//! tests back it with turmoil. The receiving side hands each request to [`serve`].
+//!
+//! openraft's defaults would make `pre_vote` always grant (PreVote useless) and `transfer_leader`
+//! always fail (Home would wait out a lease to take over); both are carried here
+//! (PRD home.md "전송").
+
+use std::future::Future;
+use std::time::Duration;
+
+use openraft::errors::{
+    NetworkError, RPCError, RaftError, ReplicationClosed, StreamingError, Timeout, Unreachable,
+};
+use openraft::network::{RPCOption, RPCTypes, RaftNetworkFactory, v2::RaftNetworkV2};
+use openraft::raft::{
+    AppendEntriesRequest, AppendError, AppendResult, ConflictHint, SnapshotResponse,
+    TransferLeaderRequest, TransferLeaderResponse, VoteRequest, VoteResponse,
+};
+use openraft::type_config::alias::{SnapshotMetaOf, SnapshotOf, VoteOf};
+use openraft::{BasicNode, Snapshot};
+use serde::{Deserialize, Serialize};
+
+use crate::types::{NodeId, Raft, SnapshotData, TypeConfig};
+
+type C = TypeConfig;
+type LogId = openraft::type_config::alias::LogIdOf<C>;
+
+/// One request between voters. JSON on the wire (`goat2.raft` frames).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "body", rename_all = "camelCase")]
+pub enum RaftRpc {
+    Append(AppendEntriesRequest<C>),
+    Vote(VoteRequest<C>),
+    PreVote(VoteRequest<C>),
+    Snapshot {
+        vote: VoteOf<C>,
+        meta: SnapshotMetaOf<C>,
+        data: Vec<u8>,
+    },
+    TransferLeader(TransferLeaderRequest<C>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "body", rename_all = "camelCase")]
+pub enum RaftReply {
+    Append(Result<AppendReply, RaftError<C>>),
+    /// Answers both `vote` and `preVote`.
+    Vote(Result<VoteResponse<C>, RaftError<C>>),
+    Snapshot(Result<SnapshotResponse<C>, RaftError<C>>),
+    TransferLeader(Result<TransferLeaderResponse<C>, RaftError<C>>),
+}
+
+/// [`AppendResult`] as data (openraft 0.10.1 `examples/utils/append_reply.rs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AppendReply {
+    Accepted(Option<LogId>),
+    Conflict {
+        log_id: LogId,
+        hint: Option<Vec<LogId>>,
+    },
+    HigherVote(VoteOf<C>),
+}
+
+impl From<AppendResult<C>> for AppendReply {
+    fn from(r: AppendResult<C>) -> Self {
+        match r {
+            Ok(id) => Self::Accepted(id),
+            Err(AppendError::Conflict { log_id, hint }) => Self::Conflict {
+                log_id,
+                hint: hint.map(|h| h.log_ids),
+            },
+            Err(AppendError::HigherVote(v)) => Self::HigherVote(v),
+        }
+    }
+}
+
+impl From<AppendReply> for AppendResult<C> {
+    fn from(r: AppendReply) -> Self {
+        match r {
+            AppendReply::Accepted(id) => Ok(id),
+            AppendReply::Conflict { log_id, hint } => Err(AppendError::Conflict {
+                log_id,
+                hint: hint.map(ConflictHint::new),
+            }),
+            AppendReply::HigherVote(v) => Err(AppendError::HigherVote(v)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TransportError {
+    /// No path to the peer now (offline, refused, no route); openraft backs off.
+    #[error("unreachable: {0}")]
+    Unreachable(String),
+    /// The path broke mid-request; openraft retries soon.
+    #[error("network: {0}")]
+    Network(String),
+}
+
+/// Moves one request to a peer and brings back its reply. `addr` is the peer's machine id
+/// (`BasicNode.addr`); the mesh resolves it to a Pen node and path.
+pub trait ControlTransport: Send + Sync + 'static {
+    fn call(
+        &self,
+        target: NodeId,
+        addr: &str,
+        rpc: RaftRpc,
+    ) -> impl Future<Output = Result<RaftReply, TransportError>> + Send;
+}
+
+/// Answers one request from a peer on this node's [`Raft`].
+pub async fn serve(raft: &Raft, rpc: RaftRpc) -> RaftReply {
+    match rpc {
+        RaftRpc::Append(req) => {
+            RaftReply::Append(raft.append_entries(req).await.map(AppendReply::from))
+        }
+        RaftRpc::Vote(req) => RaftReply::Vote(raft.vote(req).await),
+        RaftRpc::PreVote(req) => RaftReply::Vote(raft.pre_vote(req).await),
+        RaftRpc::Snapshot { vote, meta, data } => {
+            let snapshot = Snapshot {
+                meta,
+                snapshot: SnapshotData::new(data),
+            };
+            RaftReply::Snapshot(
+                raft.install_full_snapshot(vote, snapshot)
+                    .await
+                    .map_err(RaftError::Fatal),
+            )
+        }
+        RaftRpc::TransferLeader(req) => RaftReply::TransferLeader(
+            raft.handle_transfer_leader(req)
+                .await
+                .map_err(RaftError::Fatal),
+        ),
+    }
+}
+
+pub struct ControlNetworkFactory<T> {
+    pub(crate) from: NodeId,
+    pub(crate) transport: std::sync::Arc<T>,
+}
+
+impl<T: ControlTransport> RaftNetworkFactory<C> for ControlNetworkFactory<T> {
+    type Network = ControlNetwork<T>;
+
+    async fn new_client(&mut self, target: NodeId, node: &BasicNode) -> Self::Network {
+        ControlNetwork {
+            from: self.from,
+            target,
+            addr: node.addr.clone(),
+            transport: self.transport.clone(),
+        }
+    }
+}
+
+pub struct ControlNetwork<T> {
+    from: NodeId,
+    target: NodeId,
+    addr: String,
+    transport: std::sync::Arc<T>,
+}
+
+impl<T: ControlTransport> ControlNetwork<T> {
+    /// Sends with openraft's soft deadline; the transport does not need its own timer.
+    async fn send(
+        &self,
+        action: RPCTypes,
+        rpc: RaftRpc,
+        ttl: Duration,
+    ) -> Result<RaftReply, RPCError<C>> {
+        let call = self.transport.call(self.target, &self.addr, rpc);
+        match tokio::time::timeout(ttl, call).await {
+            Err(_) => Err(RPCError::Timeout(Timeout {
+                action,
+                id: self.from,
+                target: self.target,
+                timeout: ttl,
+            })),
+            Ok(Err(TransportError::Unreachable(m))) => {
+                Err(RPCError::Unreachable(Unreachable::from_string(m)))
+            }
+            Ok(Err(TransportError::Network(m))) => {
+                Err(RPCError::Network(NetworkError::from_string(m)))
+            }
+            Ok(Ok(reply)) => Ok(reply),
+        }
+    }
+}
+
+fn mismatch(reply: &RaftReply) -> RPCError<C> {
+    RPCError::Network(NetworkError::from_string(format!(
+        "unexpected reply {reply:?}"
+    )))
+}
+
+/// A peer that answers with an error is shutting down or not ready: treat it as unreachable
+/// (openraft 0.10.1 `examples/network-v2-http/src/client.rs` does the same).
+fn remote(e: RaftError<C>) -> RPCError<C> {
+    RPCError::Unreachable(Unreachable::new(&e))
+}
+
+impl<T: ControlTransport> RaftNetworkV2<C> for ControlNetwork<T> {
+    type SnapshotData = SnapshotData;
+
+    async fn append_entries(
+        &mut self,
+        rpc: AppendEntriesRequest<C>,
+        option: RPCOption,
+    ) -> Result<AppendResult<C>, RPCError<C>> {
+        match self
+            .send(
+                RPCTypes::AppendEntries,
+                RaftRpc::Append(rpc),
+                option.soft_ttl(),
+            )
+            .await?
+        {
+            RaftReply::Append(r) => r.map(Into::into).map_err(remote),
+            other => Err(mismatch(&other)),
+        }
+    }
+
+    async fn vote(
+        &mut self,
+        rpc: VoteRequest<C>,
+        option: RPCOption,
+    ) -> Result<VoteResponse<C>, RPCError<C>> {
+        match self
+            .send(RPCTypes::Vote, RaftRpc::Vote(rpc), option.soft_ttl())
+            .await?
+        {
+            RaftReply::Vote(r) => r.map_err(remote),
+            other => Err(mismatch(&other)),
+        }
+    }
+
+    async fn pre_vote(
+        &mut self,
+        rpc: VoteRequest<C>,
+        option: RPCOption,
+    ) -> Result<VoteResponse<C>, RPCError<C>> {
+        match self
+            .send(RPCTypes::Vote, RaftRpc::PreVote(rpc), option.soft_ttl())
+            .await?
+        {
+            RaftReply::Vote(r) => r.map_err(remote),
+            other => Err(mismatch(&other)),
+        }
+    }
+
+    async fn full_snapshot(
+        &mut self,
+        vote: VoteOf<C>,
+        snapshot: SnapshotOf<C, SnapshotData>,
+        cancel: impl Future<Output = ReplicationClosed> + Send + 'static,
+        option: RPCOption,
+    ) -> Result<SnapshotResponse<C>, StreamingError<C>> {
+        let rpc = RaftRpc::Snapshot {
+            vote,
+            meta: snapshot.meta,
+            data: snapshot.snapshot.into_inner(),
+        };
+        let send = self.send(RPCTypes::InstallSnapshot, rpc, option.hard_ttl());
+        tokio::select! {
+            closed = cancel => Err(StreamingError::Closed(closed)),
+            reply = send => match reply? {
+                RaftReply::Snapshot(r) => r.map_err(|e| remote(e).into()),
+                other => Err(mismatch(&other).into()),
+            },
+        }
+    }
+
+    async fn transfer_leader(
+        &mut self,
+        req: TransferLeaderRequest<C>,
+        option: RPCOption,
+    ) -> Result<TransferLeaderResponse<C>, RPCError<C>> {
+        match self
+            .send(
+                RPCTypes::TransferLeader,
+                RaftRpc::TransferLeader(req),
+                option.soft_ttl(),
+            )
+            .await?
+        {
+            RaftReply::TransferLeader(r) => r.map_err(remote),
+            other => Err(mismatch(&other)),
+        }
+    }
+}
