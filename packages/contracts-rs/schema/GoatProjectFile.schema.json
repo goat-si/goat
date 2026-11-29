@@ -1,0 +1,143 @@
+{
+  "$defs": {
+    "GoatProjectFileScript": {
+      "description": "v1 GoatProjectFileScript (goatProjectFile.ts:25-87). Every field but name and command may be\nabsent; v1 refuses null.",
+      "properties": {
+        "async": {
+          "description": "Only for runOnWorktreeCreate scripts; v1 default true.",
+          "type": "boolean"
+        },
+        "autoOpenPreview": {
+          "type": "boolean"
+        },
+        "checkInSharedCheckout": {
+          "type": "boolean"
+        },
+        "command": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/ProjectScriptIcon",
+          "description": "Defaults to play."
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "previewUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "runAsCheck": {
+          "type": "boolean"
+        },
+        "runOnSettle": {
+          "type": "boolean"
+        },
+        "runOnWorktreeCreate": {
+          "type": "boolean"
+        },
+        "stopOnSettle": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "command"
+      ],
+      "type": "object"
+    },
+    "ProjectScriptIcon": {
+      "anyOf": [
+        {
+          "enum": [
+            "play",
+            "test",
+            "lint",
+            "configure",
+            "build",
+            "debug"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ThreadEnvMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "worktree"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorktreeSubmodules": {
+      "anyOf": [
+        {
+          "enum": [
+            "recursive",
+            "top-level",
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "v1 GoatProjectFile (goatProjectFile.ts:90-141): `goat.json` at the repository root. Read when a\nthread of that project starts (PRD). Unknown keys are ignored, as in v1.",
+  "properties": {
+    "$schema": {
+      "description": "Usually [GOAT_PROJECT_FILE_SCHEMA_URL].",
+      "type": "string"
+    },
+    "defaultThreadEnvMode": {
+      "$ref": "#/$defs/ThreadEnvMode"
+    },
+    "iconPath": {
+      "description": "Workspace-relative path to the project icon.",
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "scripts": {
+      "items": {
+        "$ref": "#/$defs/GoatProjectFileScript"
+      },
+      "maxItems": 50,
+      "type": "array"
+    },
+    "worktreeSparseExclude": {
+      "description": "Repository-relative directories new worktrees leave out (sparse checkout).",
+      "items": {
+        "maxLength": 512,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "maxItems": 32,
+      "type": "array"
+    },
+    "worktreeSubmodules": {
+      "$ref": "#/$defs/WorktreeSubmodules"
+    }
+  },
+  "title": "GoatProjectFile",
+  "type": "object"
+}

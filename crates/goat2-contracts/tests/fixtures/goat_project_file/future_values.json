@@ -1,0 +1,11 @@
+{
+  "defaultThreadEnvMode": "cloud",
+  "worktreeSubmodules": "shallow",
+  "scripts": [
+    {
+      "name": "Ship",
+      "command": "make ship",
+      "icon": "deploy"
+    }
+  ]
+}
