@@ -10,7 +10,8 @@
 // item becomes the in-progress v1 item of its stream kind, at the end, the way v1's server folds deltas into its
 // projection: assistant_text -> assistant_message, reasoning_text / reasoning_summary_text -> reasoning, plan_text ->
 // proposed_plan. command_output / file_change_output are not drawn here: v1 shows live output only in the expanded
-// item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on.
+// item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
+// host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
 import { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import * as Schema from "effect/Schema";

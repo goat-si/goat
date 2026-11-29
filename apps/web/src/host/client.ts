@@ -1,5 +1,5 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
-import { apply, botRows, emptyState, emptyThread, type HostState } from "./store.ts";
+import { apply, botRows, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW, TERMINAL_INPUT_STOPPED } from "./wire.ts";
@@ -36,6 +36,8 @@ export const newId = () => `${Date.now().toString(36)}-${(++seq).toString(36)}-$
 
 /** How many closed threads keep their transcript in memory (perf budget, PRD perf). */
 export const CLOSED_THREADS_KEPT = 5;
+/** Tool output (command_output / file_change_output deltas) wakes the UI at most this often (PRD part3 toolcalls 6.6). */
+export const TOOL_OUTPUT_BATCH_MS = 100;
 
 type TerminalGrid = { cols: number; rows: number };
 type TerminalWatch = {
@@ -101,6 +103,7 @@ export class HostClient {
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
 
   private notifyScheduled = false;
+  private toolOutputTimer: ReturnType<typeof setTimeout> | null = null;
   private set(patch: Partial<HostSnapshot>) {
     this.snapshot = { ...this.snapshot, ...patch };
     // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
@@ -112,7 +115,18 @@ export class HostClient {
     requestAnimationFrame(() => { this.notifyScheduled = false; this.notify(); });
   }
   private notify() {
+    // Listeners now see every tool-output delta received so far: a pending batch has nothing left to deliver.
+    if (this.toolOutputTimer !== null) { clearTimeout(this.toolOutputTimer); this.toolOutputTimer = null; }
     for (const cb of this.listeners) cb();
+  }
+  /**
+   * A tool-output delta (HostState.toolOutput): listeners wake at most once per TOOL_OUTPUT_BATCH_MS (PRD part3
+   * toolcalls.md 6.6: tool output refreshes at most 10 times a second), or sooner with any other change.
+   */
+  private setToolOutput(state: HostState) {
+    this.snapshot = { ...this.snapshot, state };
+    if (this.notifyScheduled || this.toolOutputTimer !== null) return;
+    this.toolOutputTimer = setTimeout(() => { this.toolOutputTimer = null; this.notify(); }, TOOL_OUTPUT_BATCH_MS);
   }
   private setState(state: HostState) { this.set({ state }); }
 
@@ -199,8 +213,12 @@ export class HostClient {
       this.set({ fromCache: false });
     }
     if (this.applyFullSync(frame)) return;
+    const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
     const { state, outgoing } = apply(this.snapshot.state, frame);
-    if (state !== this.snapshot.state) this.setState(state);
+    if (state !== this.snapshot.state) {
+      if (toolOutput) this.setToolOutput(state);
+      else this.setState(state);
+    }
     for (const f of outgoing) this.send(f);
     if (frame.type === "thread_event" && frame.line.type === "input.accepted") {
       this.outbox.onAccepted(new Set([(frame.line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId]));
@@ -317,11 +335,13 @@ export class HostClient {
       // Closed threads keep their lines (reopening is instant) for the CLOSED_THREADS_KEPT most recently closed only.
       this.closedThreads = [...this.closedThreads.filter((id) => id !== threadId), threadId];
       const threads = { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } };
+      // A closed thread receives no more output; reopening resubscribes and the host resends live text from offset 0.
+      let state = dropToolOutput(this.snapshot.state, threadId);
       while (this.closedThreads.length > CLOSED_THREADS_KEPT) {
         const evicted = this.closedThreads.shift()!;
-        if (!this.watched.has(evicted)) delete threads[evicted];
+        if (!this.watched.has(evicted)) { delete threads[evicted]; state = dropToolOutput(state, evicted); }
       }
-      this.setState({ ...this.snapshot.state, threads });
+      this.setState({ ...state, threads });
     };
   }
 

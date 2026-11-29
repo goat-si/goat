@@ -35,10 +35,25 @@ export interface HostState {
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
   threads: Record<string, ThreadView>;
+  /**
+   * Live output of unfinished tool items (text_append command_output / file_change_output), by threadId then itemId.
+   * Kept out of ThreadView on purpose: a delta never replaces the thread's view, so the timeline (which selects the
+   * view) does not re-project, and HostClient wakes listeners for these deltas at most every TOOL_OUTPUT_BATCH_MS
+   * (PRD part3/toolcalls.md 6.6). Cleared when the item completes, the thread resets or is closed.
+   */
+  toolOutput: Record<string, Record<string, ToolOutput>>;
+}
+
+export interface ToolOutput { kind: ToolOutputKind; text: string }
+export type ToolOutputKind = Extract<ContentStreamKind, "command_output" | "file_change_output">;
+
+/** Stream kinds that carry tool output (v1 RuntimeContentStreamKind, providerRuntime.ts:88-89). */
+export function isToolOutputKind(kind: ContentStreamKind | null | undefined): kind is ToolOutputKind {
+  return kind === "command_output" || kind === "file_change_output";
 }
 
 export const emptyState = (): HostState => ({
-  cardsSubId: null, cardsCaughtUp: false, cardCursor: null, cards: {}, bots: {}, threads: {},
+  cardsSubId: null, cardsCaughtUp: false, cardCursor: null, cards: {}, bots: {}, threads: {}, toolOutput: {},
 });
 
 export const emptyThread = (threadId: string, subId: string | null): ThreadView => ({
@@ -64,6 +79,22 @@ function withThread(state: HostState, threadId: string, f: (t: ThreadView) => Th
   const cur = state.threads[threadId];
   if (!cur) return state;
   return { ...state, threads: { ...state.threads, [threadId]: f(cur) } };
+}
+
+/** The state without one thread's tool output (or one item of it); the same object when there is none. */
+export function dropToolOutput(state: HostState, threadId: string, itemId?: string): HostState {
+  const outputs = state.toolOutput[threadId];
+  if (!outputs || (itemId !== undefined && outputs[itemId] === undefined)) return state;
+  const { [threadId]: _thread, ...rest } = state.toolOutput;
+  if (itemId === undefined) return { ...state, toolOutput: rest };
+  const { [itemId]: _item, ...items } = outputs;
+  return { ...state, toolOutput: Object.keys(items).length > 0 ? { ...rest, [threadId]: items } : rest };
+}
+
+/** True when the frame only changes HostState.toolOutput (HostClient batches its wake-up). */
+export function isToolOutputFrame(state: HostState, frame: HostFrame): boolean {
+  return frame.type === "text_append" &&
+    (isToolOutputKind(frame.streamKind) || state.toolOutput[frame.threadId]?.[frame.itemId] !== undefined);
 }
 
 /** Apply one host frame. Frames for a subscription that is not current are ignored. */
@@ -97,12 +128,12 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
-      return none(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId) })));
+      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId) })), frame.threadId));
     case "thread_event": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
       const line = frame.line;
-      return none(withThread(state, frame.threadId, (v) => {
+      const updated = withThread(state, frame.threadId, (v) => {
         const next: ThreadView = { ...v, lines: mergeLines(v.lines, [line]) };
         if (line.type === "checkpoint") {
           // Replay after a reset starts here; earlier lines are only reachable by read_page.
@@ -116,7 +147,8 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           next.streamKinds = kinds;
         }
         return next;
-      }));
+      });
+      return none(line.type === "item.completed" ? dropToolOutput(updated, frame.threadId, line.item.id) : updated);
     }
     case "thread_caught_up": {
       const t = state.threads[frame.threadId];
@@ -133,6 +165,17 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "text_append": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
+      const output = state.toolOutput[frame.threadId]?.[frame.itemId];
+      if (output !== undefined || isToolOutputKind(frame.streamKind)) {
+        // Tool output: same offset rules as streamed text, kept beside the thread view (see HostState.toolOutput).
+        const have = output?.text ?? "";
+        if (frame.offset !== 0 && frame.offset !== have.length) {
+          return { state, outgoing: [{ type: "resync_item", subId: frame.subId, itemId: frame.itemId }] };
+        }
+        const kind = output?.kind ?? (frame.streamKind as ToolOutputKind);
+        const text = frame.offset === 0 ? frame.text : have + frame.text;
+        return none({ ...state, toolOutput: { ...state.toolOutput, [frame.threadId]: { ...state.toolOutput[frame.threadId], [frame.itemId]: { kind, text } } } });
+      }
       const have = t.streaming[frame.itemId] ?? "";
       // The item's first delta fixes its kind; a resync snapshot (offset 0) keeps the kind already known.
       const kinds = (v: ThreadView) => ({ ...v.streamKinds, [frame.itemId]: v.streamKinds[frame.itemId] ?? frame.streamKind ?? "assistant_text" });

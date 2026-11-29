@@ -1,0 +1,2 @@
+# lane P3-R (goat2_timeline_render): timeline additions on lane F's lift (docs/lanes/PART3.md P3-R)
+apps/web/src/components/settings/ToolCallVisibilityRow.tsx

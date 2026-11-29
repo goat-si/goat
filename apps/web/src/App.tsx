@@ -16,10 +16,10 @@ import { BotFace, FaceGallery, faceFromId } from "@goat2/bot-face";
 import { NewBotDialog } from "./bot-home/NewBot.tsx";
 import { ThreadMode } from "./threads/ThreadMode.tsx";
 import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
-import { SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
+import { SETTINGS_GENERAL_PATH, SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
 import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
-import { installProviderPort, setV1Navigator } from "@v1/surfaces";
+import { GeneralSettingsScreen, installProviderPort, setV1Location, setV1Navigator, V1Boundary } from "@v1/surfaces";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider } from "./providers/context.tsx";
@@ -84,6 +84,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       if (thread) setUi({ mode: "threads", threadId: decodeURIComponent(thread[1]!) });
     });
   }, [setUi]);
+  // Where lifted v1 code reads it is (v1 useLocation): the open settings page, so v1 settings parts (page lead, search
+  // targets) follow the GOAT 2 frame instead of the seam's default /settings/providers.
+  const settingsPath = ui.mode === "settings" ? ui.settingsPath ?? SETTINGS_PROVIDERS_PATH : null;
+  const settingsSearch = ui.mode === "settings" ? ui.settingsSearch : undefined;
+  useEffect(() => {
+    if (settingsPath !== null) setV1Location({ pathname: settingsPath, search: settingsSearch ?? {} });
+  }, [settingsPath, settingsSearch]);
   const rows = useMemo(() => botRows(hostState), [hostState]);
   const main = rows.find((r) => r.role === "main") ?? null;
   const bot = rows.find((r) => r.botId === ui.botId) ?? main;
@@ -171,6 +178,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
         {ui.settingsPath === SETTINGS_GOAT_BOT_PATH
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<BotSettingsPage bot={settingsBot} />} />
+          : ui.settingsPath === SETTINGS_GENERAL_PATH
+          ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={
+              <V1Boundary data-settings-page="general" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: "1 1 0%", flexDirection: "column", minWidth: 0, overflow: "auto", paddingBlock: 28 }}>
+                <GeneralSettingsScreen />
+              </V1Boundary>} />
           : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
             ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
             : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}

@@ -98,10 +98,15 @@ const PROVIDER_ROWS = {
   "provider-health-interval": { id: "provider-health-interval", title: "Provider health checks" },
 } as const;
 
-export type SettingsSearchItemId = keyof typeof PROVIDER_ROWS | (string & {});
+// v1 settingsSearchBetaItems.ts:18-25: the tool-call visibility row's anchor id and title (P3-R).
+const TIMELINE_ROWS = {
+  "tool-call-visibility": { id: "tool-call-visibility", title: msg("Tool calls in chat") },
+} as const;
+
+export type SettingsSearchItemId = keyof typeof PROVIDER_ROWS | keyof typeof TIMELINE_ROWS | (string & {});
 
 export function searchableSetting(id: SettingsSearchItemId): { readonly id: string; readonly title: string } {
-  const row = (PROVIDER_ROWS as Record<string, { id: string; title: string }>)[id];
+  const row = ({ ...PROVIDER_ROWS, ...TIMELINE_ROWS } as Record<string, { id: string; title: string }>)[id];
   return row ?? { id, title: id };
 }
 

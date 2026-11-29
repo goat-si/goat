@@ -159,3 +159,25 @@ export function withInterruptedRun(w: FakeWorld): FakeWorld {
   t.card = { ...t.card, status: "idle" };
   return w;
 }
+
+/** Verification scene "v1-toolcalls" (P3-R): the billing thread's finished turn explores with Codex-shaped reads and a
+ * search (commandActions) in place of the demo's stand-in "Explored" tool row, so v1's "Explored" summary and the
+ * tool-call visibility modes are checked end to end (e2e/toolcalls.spec.ts). Not a Paper board. */
+export function withExploredReads(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const B = "t-billing";
+  const read = (path: string) => ({ type: "command_execution", input: "cat " + path, exitCode: 0, outputOmitted: true,
+    commandActions: [{ type: "read", command: "cat " + path, name: path, path }] });
+  const items = [
+    { id: "b1-r1", body: read("src/Sidebar.tsx") },
+    { id: "b1-r2", body: read("src/SidebarRow.tsx") },
+    { id: "b1-s1", body: { type: "command_execution", input: "rg useThreadKey", exitCode: 0, outputOmitted: true,
+      commandActions: [{ type: "search", command: "rg useThreadKey", query: "useThreadKey" }] } },
+  ];
+  const standIn = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-1");
+  const reads = items.map(({ id, body }, i) => line(0, at(15, 31, i * 10), { type: "item.completed", runId: "run-b1", engineLocator: null,
+    item: item(B, "run-b1", id, at(15, 31, i * 10), body as never) }));
+  t.lines.splice(standIn, 1, ...reads);
+  t.lines = t.lines.map((l, i) => ({ ...l, seq: i + 1 }));
+  return w;
+}
