@@ -27,6 +27,8 @@ const MAX_MESSAGE_CHARS: u64 = 1_200;
 const MAX_TRANSCRIPT_CHARS: u64 = 9_000;
 const MAX_PLAN_STEPS: usize = 20;
 const PAGE_SIZE: usize = 64;
+// The actor awaits this read. Sparse histories must not page back to the start of the log.
+const MAX_PARENT_PAGES: usize = 4;
 const TRUNCATED: &str = "… [truncated]";
 
 fn js_whitespace(c: char) -> bool {
@@ -34,21 +36,22 @@ fn js_whitespace(c: char) -> bool {
 }
 
 fn needs_note(input: &QueuedInput) -> bool {
-    input.source == InputSource::User
-        && !input
-            .text
-            .trim_start_matches(js_whitespace)
-            .starts_with('/')
+    !input
+        .text
+        .trim_start_matches(js_whitespace)
+        .starts_with('/')
 }
 
-/// Build the payload after the input is persisted. One parent read per dispatch, shared by
-/// collected inputs. A declined steer reads again when it is delivered as a follow-up.
+/// Build the payload after the input is persisted. Prefix the first non-command input per
+/// dispatch. A declined steer reads again when it is delivered as a follow-up.
 pub(super) async fn engine_inputs(
     store: &Arc<dyn ThreadStore>,
     parent: Option<&ThreadId>,
     inputs: &[QueuedInput],
 ) -> Vec<EngineInput> {
-    let prefix = if let Some(parent) = parent.filter(|_| inputs.iter().any(needs_note)) {
+    let prefix = if let Some(parent) = parent
+        && let Some(index) = inputs.iter().position(needs_note)
+    {
         let store = Arc::clone(store);
         let parent = parent.clone();
         let context =
@@ -67,16 +70,17 @@ pub(super) async fn engine_inputs(
                     UNREADABLE_PARENT.to_owned()
                 }
             };
-        Some(format!("{SIDE_CHAT_NOTE}\n\n{context}"))
+        Some((index, format!("{SIDE_CHAT_NOTE}\n\n{context}")))
     } else {
         None
     };
     inputs
         .iter()
-        .map(|input| EngineInput {
+        .enumerate()
+        .map(|(index, input)| EngineInput {
             input_id: input.input_id.clone(),
             text: match &prefix {
-                Some(prefix) if needs_note(input) => format!("{prefix}\n\n{}", input.text),
+                Some((first, prefix)) if index == *first => format!("{prefix}\n\n{}", input.text),
                 _ => input.text.clone(),
             },
             attachments: input.attachments.clone(),
@@ -104,7 +108,8 @@ fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String
     let mut plan = Vec::new();
     let mut failure = None;
     let mut need_failure = fold.last_run_outcome == Some(RunOutcome::Failed);
-    loop {
+    let mut history_limited = false;
+    for page in 1..=MAX_PARENT_PAGES {
         let (lines, more) = store.read_page(parent, before, PAGE_SIZE)?;
         let Some(first) = lines.first() else { break };
         before = first.seq;
@@ -133,13 +138,12 @@ fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String
                     if let Some((seq, edit)) = delivered.remove(&input.input_id)
                         && input.from == InputSource::User
                     {
-                        push_message(
-                            &mut messages,
+                        messages.push(Message {
                             seq,
-                            "user",
-                            line.at,
-                            edit.unwrap_or(input.text),
-                        );
+                            role: "user",
+                            at: line.at,
+                            text: edit.unwrap_or(input.text),
+                        });
                     }
                 }
                 LogEvent::ItemCompleted(item) => {
@@ -159,7 +163,12 @@ fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String
                             if messages.len() < MAX_MESSAGES =>
                         {
                             let text = item_text(store, parent, item.blob.as_ref(), text)?;
-                            push_message(&mut messages, line.seq, role, line.at, text);
+                            messages.push(Message {
+                                seq: line.seq,
+                                role,
+                                at: line.at,
+                                text,
+                            });
                         }
                         TurnItemBody::ProposedPlan {
                             markdown,
@@ -208,6 +217,7 @@ fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String
         {
             break;
         }
+        history_limited = page == MAX_PARENT_PAGES;
     }
     messages.sort_unstable_by_key(|message| message.seq);
     Ok(parent_context(
@@ -216,24 +226,8 @@ fn read_parent(store: &dyn ThreadStore, parent: &ThreadId) -> StoreResult<String
         failure.as_deref(),
         &plan,
         messages,
+        history_limited,
     ))
-}
-
-fn push_message(
-    messages: &mut Vec<Message>,
-    seq: u64,
-    role: &'static str,
-    at: String,
-    text: String,
-) {
-    if !text.trim_matches(js_whitespace).is_empty() {
-        messages.push(Message {
-            seq,
-            role,
-            at,
-            text,
-        });
-    }
 }
 
 fn item_text(
@@ -318,6 +312,7 @@ fn parent_context(
     failure: Option<&str>,
     plan: &[String],
     messages: Vec<Message>,
+    history_limited: bool,
 ) -> String {
     let mut context = format!(
         "<parent_thread>\nThe main thread's live state, read when the user sent this message. Use it to answer questions about what the main thread is doing; it is newer than any earlier conversation in this chat.\nTitle: {}\nStatus: {}\n",
@@ -342,9 +337,12 @@ fn parent_context(
     let mut budget = MAX_TRANSCRIPT_CHARS;
     let mut lines = Vec::new();
     for message in messages.into_iter().rev().take(MAX_MESSAGES) {
+        let body = message.text.trim_matches(js_whitespace);
+        if body.is_empty() {
+            continue;
+        }
         let label = format!("[{} {}] ", message.role, message.at);
         let overhead = utf16_len(&label) + 1; // newline
-        let body = message.text.trim_matches(js_whitespace);
         let Some(available) = budget.checked_sub(overhead) else {
             break;
         };
@@ -361,12 +359,19 @@ fn parent_context(
         lines.push(format!("{label}{body}"));
     }
     if lines.is_empty() {
-        context.push_str("Recent conversation: none yet.\n");
+        if history_limited {
+            context.push_str("Recent conversation: no messages in the scanned history.\n");
+        } else {
+            context.push_str("Recent conversation: none yet.\n");
+        }
     } else {
         context.push_str("Recent conversation (oldest first):\n");
         for line in lines.into_iter().rev() {
             let _ = writeln!(context, "{line}");
         }
+    }
+    if history_limited {
+        context.push_str("Parent history was limited to recent log entries.\n");
     }
     context.push_str("</parent_thread>");
     context
