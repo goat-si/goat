@@ -5,5 +5,7 @@ import type { ThreadId } from "./ThreadId.ts";
 
 /**
  * v1 `SecretRequestAnswerInput`: the person's answer, sent from the dock to the host.
+ * Closed (unknown fields refused); any read error is one fixed message, so neither a value nor
+ * an unknown key is quoted.
  */
 export type SecretRequestAnswerInput = { threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, };

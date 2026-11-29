@@ -2,5 +2,7 @@
 
 /**
  * v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.
+ * Reading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024
+ * UTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.
  */
 export type SecretReference = { provider: string, reference: string, };

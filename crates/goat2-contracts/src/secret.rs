@@ -79,11 +79,56 @@ pub struct SecretRequest {
 }
 
 /// v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+/// Reading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024
+/// UTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.
+#[derive(Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SecretReference {
     pub provider: String,
     pub reference: String,
+}
+
+impl std::fmt::Debug for SecretReference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SecretReference({}, <redacted>)", self.provider)
+    }
+}
+
+impl SecretReference {
+    fn checked(raw: RawReference) -> Result<Self, String> {
+        let provider = trimmed_non_empty(raw.provider, "provider")?;
+        let slug = provider.len() <= 64
+            && provider
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+            && provider
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if !slug {
+            return Err("provider is not a slug".into());
+        }
+        let reference = trimmed_non_empty(raw.reference, "reference")?;
+        // v1 `isMaxLength(1024)` counts UTF-16 code units (JavaScript `length`).
+        if reference.encode_utf16().count() > 1024 || reference.contains(['\r', '\n']) {
+            return Err("reference must be one line of at most 1024 characters".into());
+        }
+        Ok(Self {
+            provider,
+            reference,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretReference {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawReference::deserialize(deserializer).map_err(|_| {
+            serde::de::Error::custom(
+                "invalid secret reference: expected provider and reference strings",
+            )
+        })?;
+        Self::checked(raw).map_err(serde::de::Error::custom)
+    }
 }
 
 /// v1 `SecretRequestAnswerInput.answer`. A client command: closed, unknown tags and fields are
@@ -297,31 +342,9 @@ impl TryFrom<RawAnswer> for SecretRequestAnswer {
                 }
             }
             RawAnswer::Decline => Self::Decline,
-            RawAnswer::Reference { reference } => {
-                let provider = trimmed_non_empty(reference.provider, "provider")?;
-                let slug = provider.len() <= 64
-                    && provider
-                        .bytes()
-                        .next()
-                        .is_some_and(|b| b.is_ascii_alphanumeric())
-                    && provider
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-                if !slug {
-                    return Err("provider is not a slug".into());
-                }
-                let value = trimmed_non_empty(reference.reference, "reference")?;
-                // v1 `isMaxLength(1024)` counts UTF-16 code units (JavaScript `length`).
-                if value.encode_utf16().count() > 1024 || value.contains(['\r', '\n']) {
-                    return Err("reference must be one line of at most 1024 characters".into());
-                }
-                Self::Reference {
-                    reference: SecretReference {
-                        provider,
-                        reference: value,
-                    },
-                }
-            }
+            RawAnswer::Reference { reference } => Self::Reference {
+                reference: SecretReference::checked(reference)?,
+            },
         })
     }
 }
@@ -341,12 +364,36 @@ impl<'de> Deserialize<'de> for SecretRequestAnswer {
 }
 
 /// v1 `SecretRequestAnswerInput`: the person's answer, sent from the dock to the host.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+/// Closed (unknown fields refused); any read error is one fixed message, so neither a value nor
+/// an unknown key is quoted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SecretRequestAnswerInput {
     pub thread_id: ThreadId,
     pub request_id: RequestId,
     pub answer: SecretRequestAnswer,
+}
+
+impl<'de> Deserialize<'de> for SecretRequestAnswerInput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            thread_id: ThreadId,
+            request_id: RequestId,
+            answer: SecretRequestAnswer,
+        }
+        let raw = Raw::deserialize(deserializer).map_err(|_| {
+            serde::de::Error::custom(
+                "invalid secret answer input: expected threadId, requestId and a valid answer",
+            )
+        })?;
+        Ok(Self {
+            thread_id: raw.thread_id,
+            request_id: raw.request_id,
+            answer: raw.answer,
+        })
+    }
 }
 
 crate::open_enum! {
@@ -510,5 +557,51 @@ mod tests {
         assert!(reference("\u{1F600}".repeat(512)).is_ok());
         assert!(reference("\u{1F600}".repeat(513)).is_err());
         assert!(reference("\u{1F600}".repeat(600)).is_err());
+    }
+
+    #[test]
+    fn reference_debug_and_read_errors_never_show_the_reference() {
+        use serde_json::json;
+        let reference = SecretReference {
+            provider: "1password".into(),
+            reference: "op://V/ref-marker/f".into(),
+        };
+        let text = format!("{reference:?} {reference:#?}");
+        assert!(
+            !text.contains("ref-marker") && text.contains("1password"),
+            "{text}"
+        );
+        let answer = SecretRequestAnswer::Reference { reference };
+        assert!(!format!("{answer:?}").contains("ref-marker"));
+        for value in [
+            json!({"provider": 7, "reference": "op://V/ref-marker/f"}),
+            json!({"provider": "p", "reference": "op://V/ref-marker/f", "key-marker": 1}),
+            json!({"provider": "p", "reference": ["ref-marker"]}),
+            json!({"provider": "-bad", "reference": "op://V/ref-marker/f"}),
+            json!({"provider": "p", "reference": "ref-marker\nx"}),
+        ] {
+            let error = serde_json::from_value::<SecretReference>(value)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("marker"), "{error}");
+        }
+    }
+
+    #[test]
+    fn outer_input_errors_never_quote_keys_or_values() {
+        use serde_json::json;
+        for value in [
+            json!({"threadId": "t", "requestId": "r", "answer": {"type": "decline"}, "key-marker": "v"}),
+            json!({"threadId": "t", "requestId": "r", "answer": {"type": "save", "secret": "v"}, "x": "val-marker"}),
+            json!({"threadId": "t", "answer": {"type": "save", "secret": "val-marker"}}),
+            json!({"threadId": 5, "requestId": "r", "answer": {"type": "save", "secret": "val-marker"}}),
+        ] {
+            let error = serde_json::from_value::<SecretRequestAnswerInput>(value)
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("marker"), "{error}");
+        }
+        let ok = json!({"threadId": "t", "requestId": "r", "answer": {"type": "decline"}});
+        assert!(serde_json::from_value::<SecretRequestAnswerInput>(ok).is_ok());
     }
 }
