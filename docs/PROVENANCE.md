@@ -241,9 +241,9 @@ per-(thread, process generation) MCP tokens, stall recorder (stall.rs), engine g
 ## apps/web/src/v1: GOAT v1 lift (lanes F and P2-M, 2026-11-29)
 
 Source: goat-si/goat `origin/dev` 916b5ccc1b2. Layout: v1 `apps/web/src/<X>` -> `apps/web/src/v1/<X>`, v1 `packages/<pkg>/src/<Y>` -> `apps/web/src/v1/packages/<pkg>/src/<Y>`.
-Every lifted file is **verbatim** (byte-identical, imports included). The exact file list is `scripts/v1-lift.d/*.txt` (base.txt and providers.txt P2-M, timeline.txt, contracts.txt and sidebar.txt lane F) plus the pure modules `scripts/v1-lift.py` lifts transitively (AUTO_LIFT); `python3 scripts/v1-lift.py --check` fails if any lifted file differs from v1. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
+Every lifted file is **verbatim** (byte-identical, imports included). The exact file list is `scripts/v1-lift.d/*.txt` (base.txt and providers.txt P2-M, timeline.txt, contracts.txt and sidebar.txt lane F, terminal.txt P3-T) plus the pure modules `scripts/v1-lift.py` lifts transitively (AUTO_LIFT); `python3 scripts/v1-lift.py --check` fails if any lifted file differs from v1. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
 
-Lifted: 759 files.
+Lanes F and P2-M lift 758 files after the provider sign-in terminal moved to a seam. The 40 P3-T files are listed below.
 
 | GOAT 2 path (under apps/web/src/v1/) | v1 path @916b5ccc | files | How |
 |---|---|---|---|
@@ -255,7 +255,7 @@ Lifted: 759 files.
 | components/ | apps/web/src/components/ | 8 | verbatim |
 | components/chat/ | apps/web/src/components/chat/ | 63 | verbatim |
 | components/pullRequest/ | apps/web/src/components/pullRequest/ | 2 | verbatim |
-| components/settings/ | apps/web/src/components/settings/ | 44 | verbatim |
+| components/settings/ | apps/web/src/components/settings/ | 43 | verbatim |
 | components/solar/ | apps/web/src/components/solar/ | 4 | verbatim |
 | components/ui/ | apps/web/src/components/ui/ | 37 | verbatim |
 | desktop/ | apps/web/src/desktop/ | 1 | verbatim |
@@ -354,7 +354,8 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | components/settings/useSettingsSectionPrefetch.ts | apps/web/src/components/settings/useSettingsSectionPrefetch.ts | Seam for v1 apps/web/src/components/settings/useSettingsSectionPrefetch.ts (goat 916b5ccc1b2): GOAT 2 does not expose v1 route or environment prefetching. |
 | components/settings/useTranslatedSearchableSetting.ts | apps/web/src/components/settings/useTranslatedSearchableSetting.ts | Seam for v1 apps/web/src/components/settings/useTranslatedSearchableSetting.ts (goat 916b5ccc1b2): GOAT 2 is English first (owner rule), so titles are returned as registered. |
 | components/sidebar/SidebarChrome.tsx | apps/web/src/components/sidebar/SidebarChrome.tsx | Seam for v1 apps/web/src/components/sidebar/SidebarChrome.tsx (goat 916b5ccc1b2): GOAT 2's own rail replaces the utility menu. |
-| components/ThreadTerminalDrawer.tsx | apps/web/src/components/ThreadTerminalDrawer.tsx | Seam for v1 apps/web/src/components/ThreadTerminalDrawer.tsx (goat 916b5ccc1b2): only terminalThemeFromApp, used by the terminal sign-in surface, which GOAT 2 does not have (seam terminal/ghostty/surface.ts). |
+| components/settings/ProviderAuthTerminal.tsx | apps/web/src/components/settings/ProviderAuthTerminal.tsx | P3-T, adapted. A stable callback ref keeps the real Ghostty surface mounted when its state or the provider output changes. Async load errors belong to the mounted surface. |
+| components/ThreadTerminalDrawer.tsx | apps/web/src/components/ThreadTerminalDrawer.tsx:111-178,180-308 | P3-T, adapted. Extracts the pure terminal output helpers for the lifted tests and the theme for the provider sign-in terminal. The drawer UI and transport stay outside this lift. |
 | composerDraftStore.ts | apps/web/src/composerDraftStore.ts | Seam for v1 apps/web/src/composerDraftStore.ts (goat 916b5ccc1b2), shared by lanes F and P2-M. v1's 4,000-line draft store is not carried: GOAT 2 keeps drafts in its own composer. DraftId keeps v1's schema (composerDraftStore.ts:138). The lifted TraitsPicker is always given onModelOptionsChange in GOAT 2, so it never writes options into a draft. Lane F adds v1's ComposerImageAttachment / ComposerFileAttachment types (verbatim) for the lifted composer context records. |
 | composerHandleContext.ts | apps/web/src/composerHandleContext.ts | Seam for v1 apps/web/src/composerHandleContext.ts (goat 916b5ccc1b2). v1 hands menus the chat composer's handle so a closing menu can refocus the editor; GOAT 2's composer is not the v1 ChatComposer, so there is no handle and menus keep their own focus return (v1 composerEventScope.ts:20-21 handles a null handle). |
 | connection/desktopLocal.ts | apps/web/src/connection/desktopLocal.ts | Seam for v1 apps/web/src/connection/desktopLocal.ts (goat 916b5ccc1b2): GOAT 2's one environment is its own local host, never a v1 desktop-local backend or WSL distro. |
@@ -374,14 +375,19 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | goat2/timeline/projectThread.test.ts | - (new) | Lane F wp6. vitest for the projection rules above, and for v1's own deriveTimelineEntries / deriveMessagesTimelineRows on the result. |
 | goat2/timeline/projectThread.ts | - (new) | Lane F wp6. GOAT 2 log lines -> v1 OrchestrationV2ProjectedTurnItem, decoded with v1's JSON codec (Schema.toCodecJson). Inputs show once delivered (queued, cancelled stay out; inputs before the replay's checkpoint come from its fold), system inputs become a quiet system_notice, engine echoes are deduped in either order, late items stay with their origin run, a run that ends interrupted/unknown gets v1's run_interrupt_result item and a failed one an error item (unless the engine sent one), both with the host's reason, streams become v1's in-progress item of their kind, and each ask (request.opened, runless included) is one quiet system_notice, 'Asked: <summary> · waiting', that request.resolved turns into the answer (src/host/askAnswer.ts, shared with the bot transcript; structure/70). Undecodable items are returned, never dropped. |
 | goat2/timeline/V1ThreadTimeline.tsx | apps/web/src/components/chat/MessagesTimeline.tsx (TimelineRowContent, TurnFoldTimelineRow), TimelineAssistantRows.tsx (ProposedPlanTimelineRow) | Lane F wp6. Draws a GOAT 2 thread with v1's timeline logic and lifted rows inside v1's row contexts. Carries v1's row switch for work-log, fold, working, plan and compaction rows, and v1's event-row branches for run ends and notices (run_interrupt_result as V2LifecycleRow's TimelineSystemDivider "Run interrupted", error and generic branches of V2EventTimelineRow), same markup and classes, until wp7 lifts MessagesTimeline.tsx, TimelineV2EventRow.tsx and V2LifecycleRow.tsx; message rows come back through renderMessage. Kinds not drawn until wp7 are logged once and marked; undecodable items get a visible error line. |
+| hooks/FileMetadataThreadProvider.tsx | apps/web/src/hooks/FileMetadataThreadProvider.tsx | P3-T, adapted. Carries the React context used by the link-validation hook. |
+| hooks/useFileMetadata.ts | apps/web/src/hooks/useFileMetadata.ts | P3-T, adapted. GOAT 2 has no file-metadata query. The hook receives no query and leaves file paths inactive. URLs still work. |
 | hooks/useSettings.ts | apps/web/src/hooks/useSettings.ts | Seam for v1 apps/web/src/hooks/useSettings.ts (goat 916b5ccc1b2): the settings hooks the lifted provider screens use. Server settings live behind the GOAT 2 provider port (server.updateSettings); client settings stay in this browser (localStorage), as v1's browser client does. v1's multi-environment shared-settings sync, project overrides and legacy migrations are not carried: GOAT 2 has one environment. |
 | hooks/useThreadRouteTarget.ts | apps/web/src/hooks/useThreadRouteTarget.ts | Seam for v1 apps/web/src/hooks/useThreadRouteTarget.ts (goat 916b5ccc1b2): GOAT 2 does not use v1's router, so toasts never scope themselves to a v1 thread route. The type is v1's (threadRoutes.ts:8-20). |
+| i18n/locales.ts | apps/web/src/i18n/locales.ts | P3-T, adapted. Reads the English locale from the shared GOAT 2 i18n seam. |
+| i18n/runtime.ts | apps/web/src/i18n/runtime.ts | P3-T, adapted. Supplies a fixed English snapshot for the terminal accessibility labels. |
 | localApi.ts | apps/web/src/localApi.ts | Seam for v1 apps/web/src/localApi.ts (goat 916b5ccc1b2): the browser branch of v1 createBrowserLocalApi (localApi.ts:15-40). GOAT 2 (Dev) opens links in the system browser through the Electron window-open handler. |
 | npm-aliases.json | npm specifiers | Hand-written map of npm modules answered by the seam (@tanstack/react-router); merged into the alias map by vite-plugin-v1.ts and tsconfig.v1.paths.json. |
 | npm/tanstack-react-router.tsx | @tanstack/react-router | Seam for the npm module @tanstack/react-router, which lifted v1 files import (settingsLayout, ModelPickerProviderNotices, TimelineWorkEntryRow, lib/sentFromNavigation). Lane F added Link: the path is resolved with its params and handed to the GOAT 2 navigator. GOAT 2 has its own navigation (apps/web/src/ui-state), so this module answers v1's two hooks: useLocation reads the location the GOAT 2 frame sets, and useNavigate hands v1 paths to the GOAT 2 frame (setGoat2Navigator). |
 | packages/client-runtime/src/connection/index.ts | packages/client-runtime/src/connection | Seam for v1 packages/client-runtime/src/connection (goat 916b5ccc1b2). v1's connection catalog (SSH, relay, hub proxy routes, credential profiles) is not carried: GOAT 2 has one local host, which v1 calls the primary target, with no profile and no extra routes. Type shapes follow v1 model.ts/catalog.ts; connectionStatusTitle keeps v1's phase wording (presentation.ts:17-24). |
 | packages/client-runtime/src/environment/index.ts | @goat/client-runtime/environment | Bridge for v1 @goat/client-runtime/environment (packages/client-runtime/src/environment/index.ts, docs/PROVENANCE.md). Re-exports the three pure, byte-identical lifted modules. v1's descriptor.ts (environment descriptor fetch over the v1 HTTP RPC client) is left out: GOAT 2 has one local host and no v1 environment HTTP API. |
-| packages/client-runtime/src/state/runtime.ts | packages/client-runtime/src/state/runtime.ts | Seam for v1 packages/client-runtime/src/state/runtime.ts (goat 916b5ccc1b2): only the atom-command surface the lifted provider screens use. Bodies are copied from v1 (runtime.ts:136-156, 199-207, 352-383, 469-496). v1's RPC runtime, connection registry and schedulers are not carried: GOAT 2 commands run through seam/goat2/providerPort.ts. |
+| packages/client-runtime/src/state/runtime.ts | packages/client-runtime/src/state/runtime.ts | Adapted for the lifted provider commands and P3-T link-validation queries. Bodies are copied from v1 (runtime.ts:136-156, 199-207, 352-443, 469-496). GOAT 2 commands run through seam/goat2/providerPort.ts. |
+| packages/client-runtime/src/state/terminal.ts | packages/client-runtime/src/state/terminal.ts | P3-T, adapted. Re-exports the lifted pure terminal session and output helpers with no v1 terminal RPC runtime. |
 | packages/client-runtime/src/state/shell.ts | packages/client-runtime/src/state/shell.ts | Lane F. v1 shell.ts is the environment shell runtime (connections, snapshots, rpc reducers); lifted code reads only the shell model types, re-exported from the lifted models.ts (as v1 does). |
 | packages/client-runtime/src/state/threadRequests.ts | packages/client-runtime/src/state/threadRequests.ts | Lane F. v1 builds pending requests from thread atoms; lifted code imports only ThreadPendingApproval / ThreadUserInputQuestion / ThreadPendingUserInput and the full-access override explanation (FULL_ACCESS_OVERRIDE_QUESTION, fullAccessOverrideExplanation), copied verbatim. |
 | sidebarProjectGrouping.ts | apps/web/src/sidebarProjectGrouping.ts | Seam for v1 apps/web/src/sidebarProjectGrouping.ts (goat 916b5ccc1b2): settings scope needs only the project snapshot types, not v1's project store. |
@@ -392,7 +398,6 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | state/queries.ts | apps/web/src/state/queries.ts | Lane F. v1 environment query atoms; only the TurnItemDetailSource type, copied verbatim. |
 | state/server.ts | apps/web/src/state/server.ts | Seam for v1 apps/web/src/state/server.ts + packages/client-runtime/src/state/server.ts (goat 916b5ccc1b2): the serverEnvironment members the lifted provider screens use, answered by the GOAT 2 provider port. Each command keeps v1's label, input shape ({environmentId, input}) and result schema; results are decoded with the lifted v1 schemas. |
 | state/session.ts | apps/web/src/state/session.ts | Seam for v1 apps/web/src/state/session.ts (goat 916b5ccc1b2): session grants for the one GOAT 2 environment. |
-| terminal/ghostty/surface.ts | apps/web/src/terminal/ghostty/surface.ts | Seam for v1 apps/web/src/terminal/ghostty/surface.ts (goat 916b5ccc1b2). GOAT 2 has no in-app terminal in Part 2, so a terminal sign-in cannot be shown; creating the surface fails and v1's ProviderAuthTerminal says so ("Could not load the sign-in terminal. Cancel and retry sign-in."). |
 | v1-entry.css | - | Seam rules for the v1 CSS (devlog 070 audit-3 residual), loaded right after the byte-identical v1 index.css, which |
 | sidebarProjectGrouping.ts | apps/web/src/sidebarProjectGrouping.ts | Seam for v1 apps/web/src/sidebarProjectGrouping.ts (goat 916b5ccc1b2): settings scope needs only the project snapshot types, not v1's project store. |
 | goat2/BotModelSettings.tsx | - | Settings > GOAT Bot, Model row (Paper board 1QYE-2): v1's settings section and row (components/settings settingsLayout.tsx) with the GOAT 2 model picker. v1's goat-bot page has more rows (reply style, notes); those belong to the bot runtime (lane P2-E) and arrive with it. The choice is sent with change_thread on the bot's thread. |
@@ -404,6 +409,57 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | components/settings/useAvailableSettingsSearchItems.ts | apps/web/src/components/settings/useAvailableSettingsSearchItems.ts | Seam for v1 apps/web/src/components/settings/useAvailableSettingsSearchItems.ts (goat 916b5ccc1b2): GOAT 2 exposes only the provider settings rows. |
 | components/settings/useSettingsSectionPrefetch.ts | apps/web/src/components/settings/useSettingsSectionPrefetch.ts | Seam for v1 apps/web/src/components/settings/useSettingsSectionPrefetch.ts (goat 916b5ccc1b2): GOAT 2 does not expose v1 route or environment prefetching. |
 | components/clerk/GoatConnectSidebarSignIn.tsx | apps/web/src/components/clerk/GoatConnectSidebarSignIn.tsx | Seam for v1 apps/web/src/components/clerk/GoatConnectSidebarSignIn.tsx (goat 916b5ccc1b2): GOAT 2 has no cloud sign-in UI. |
+
+### Terminal rendering (lane P3-T)
+
+`scripts/v1-lift.d/terminal.txt` lists the Ghostty runtime, renderer, tests, bundled font, native ABI fixtures and pure drawer dependencies from the v1 pin. The provider sign-in terminal uses the real surface. The full drawer and `useThreadTerminalActions.ts` depend on v1 terminal lifecycle commands and state and are deferred to later terminal wiring.
+
+| GOAT 2 path | v1 path @916b5ccc1b2 | How |
+|---|---|---|
+| `apps/web/src/v1/appearanceFonts.ts` | `apps/web/src/appearanceFonts.ts` | verbatim |
+| `apps/web/src/v1/components/terminal/closingTerminals.test.ts` | `apps/web/src/components/terminal/closingTerminals.test.ts` | verbatim |
+| `apps/web/src/v1/components/terminal/closingTerminals.ts` | `apps/web/src/components/terminal/closingTerminals.ts` | verbatim |
+| `apps/web/src/v1/components/terminal/terminalFontOptions.ts` | `apps/web/src/components/terminal/terminalFontOptions.ts` | verbatim |
+| `apps/web/src/v1/components/terminal/terminalThemeColors.ts` | `apps/web/src/components/terminal/terminalThemeColors.ts` | verbatim |
+| `apps/web/src/v1/components/terminal/terminalViewportUtils.ts` | `apps/web/src/components/terminal/terminalViewportUtils.ts` | verbatim |
+| `apps/web/src/v1/components/terminal/useTerminalLinkValidation.ts` | `apps/web/src/components/terminal/useTerminalLinkValidation.ts` | verbatim |
+| `apps/web/src/v1/components/terminalDrawerLayout.ts` | `apps/web/src/components/terminalDrawerLayout.ts` | verbatim |
+| `apps/web/src/v1/lib/selectionActions.ts` | `apps/web/src/lib/selectionActions.ts` | verbatim |
+| `apps/web/src/v1/rpc/atomRegistry.ts` | `apps/web/src/rpc/atomRegistry.ts` | verbatim |
+| `apps/web/src/v1/terminal-links.ts` | `apps/web/src/terminal-links.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/README.md` | `apps/web/src/terminal/ghostty/README.md` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/core.test.ts` | `apps/web/src/terminal/ghostty/core.test.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/core.ts` | `apps/web/src/terminal/ghostty/core.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/fonts/LICENSE` | `apps/web/src/terminal/ghostty/fonts/LICENSE` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/fonts/SymbolsNerdFontMono-Regular.woff2` | `apps/web/src/terminal/ghostty/fonts/SymbolsNerdFontMono-Regular.woff2` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/keyCodes.test.ts` | `apps/web/src/terminal/ghostty/keyCodes.test.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/keyCodes.ts` | `apps/web/src/terminal/ghostty/keyCodes.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/renderData.ts` | `apps/web/src/terminal/ghostty/renderData.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/renderer.browser.test.ts` | `apps/web/src/terminal/ghostty/renderer.browser.test.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/renderer.test.ts` | `apps/web/src/terminal/ghostty/renderer.test.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/renderer.ts` | `apps/web/src/terminal/ghostty/renderer.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/runtime.ts` | `apps/web/src/terminal/ghostty/runtime.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/runtimeAbi.test.ts` | `apps/web/src/terminal/ghostty/runtimeAbi.test.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/surface.test.ts` | `apps/web/src/terminal/ghostty/surface.test.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/surface.ts` | `apps/web/src/terminal/ghostty/surface.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/surfaceFont.ts` | `apps/web/src/terminal/ghostty/surfaceFont.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/surfaceGeometry.ts` | `apps/web/src/terminal/ghostty/surfaceGeometry.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/surfaceLinks.test.ts` | `apps/web/src/terminal/ghostty/surfaceLinks.test.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/surfaceLinks.ts` | `apps/web/src/terminal/ghostty/surfaceLinks.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/surfaceShortcuts.ts` | `apps/web/src/terminal/ghostty/surfaceShortcuts.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/terminalColorBlend.ts` | `apps/web/src/terminal/ghostty/terminalColorBlend.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/terminalGridCellAt.ts` | `apps/web/src/terminal/ghostty/terminalGridCellAt.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/vendor/ghostty-vt.wasm` | `apps/web/src/terminal/ghostty/vendor/ghostty-vt.wasm` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/vendor/ghostty-write-pty.wasm` | `apps/web/src/terminal/ghostty/vendor/ghostty-write-pty.wasm` | verbatim |
+| `apps/web/src/v1/native/libghostty-vt/LICENSE` | `native/libghostty-vt/LICENSE` | verbatim |
+| `apps/web/src/v1/native/libghostty-vt/VERSION` | `native/libghostty-vt/VERSION` | verbatim |
+| `apps/web/src/v1/native/libghostty-vt/include/ghostty/vt/key/event.h` | `native/libghostty-vt/include/ghostty/vt/key/event.h` | verbatim |
+| `apps/web/src/v1/packages/client-runtime/src/state/terminalOutput.ts` | `packages/client-runtime/src/state/terminalOutput.ts` | verbatim |
+| `apps/web/src/v1/packages/client-runtime/src/state/terminalSession.ts` | `packages/client-runtime/src/state/terminalSession.ts` | verbatim |
+
+The bridge table records every adapted terminal seam. Vite's existing asset handling emits the two WASM files and the font as byte-identical assets from the lifted `?url` imports, including the sidecar's `?url&no-inline`. `scripts/v1-lift.py` resolves the source path before the query and skips import scanning for binary files. In `apps/web/vitest.config.ts`, unit tests map `vite-plus/test` to Vitest and map the v1 repo-relative raw fixture paths into `src/v1/native/`. The browser project runs the verbatim renderer test on Chromium.
+
+`apps/web/src/v1/seam/components/ProviderAuthTerminal.browser.test.tsx` adds a Chromium check for the GOAT 2 sign-in seam. It uses the component's provider callbacks and the real canvas, font and WASM assets.
 
 ### Build wiring for the lifted tree (P2-M for lanes F and P2-M; devlog 070 Revision A2 and audit-3 residuals)
 

@@ -91,6 +91,7 @@ def resolve_pkg(spec):
     return os.path.normpath(f"packages/{name}/{ent}")
 
 def resolve_local(base, spec):
+    spec = spec.partition("?")[0]  # Vite asset queries select a transform, not a different source file.
     cand = "apps/web/src/" + spec[2:] if spec.startswith("~/") else os.path.normpath(os.path.join(os.path.dirname(base), spec))
     for ext in ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]:
         if cand + ext in FILES: return cand + ext
@@ -113,7 +114,7 @@ def auto_lift(p):
 
 def lift_set():
     s = set(LIFT)
-    # "dir:" lifts carry runtime files only: v1 tests import v1's runner (vite-plus/test) and are not GOAT 2 tests.
+    # "dir:" lifts carry runtime files only. Tests that have a GOAT 2 runner are listed explicitly.
     for d in LIFT_DIRS: s |= {f for f in FILES if f.startswith(d + "/") and not re.search(r"\.(test|browser\.test)\.tsx?$", f)}
     for spec in LIFT_PKG:
         p = resolve_pkg(spec)
@@ -159,7 +160,8 @@ def main(check):
             if os.path.exists(dest) and not stale_bridge and open(dest, "rb").read() != src and "--force" not in sys.argv:
                 sys.exit(f"v1-lift: {f} was changed locally; lifted files stay byte-identical (use --force to re-copy)")
             open(dest, "wb").write(src)
-        text = src.decode(errors="replace")
+        if not f.endswith((".ts", ".tsx", ".css")): continue
+        text = src.decode()
         for m in IMPORT_RE.finditer(text):
             spec = m.group(1) or m.group(2) or m.group(3)
             if spec.startswith("~/") or spec.startswith("."):
