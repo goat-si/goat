@@ -25,7 +25,7 @@ export declare const ThreadTitlebarControls: ComponentType<{
  * row). Render `probe` (invisible) inside a V1Boundary. */
 export declare function useThreadSidebarWidth(input: {
   readonly insetLeft: number;
-  readonly availableWidth: number;
+  readonly railWidth: number;
   readonly bellCount: number;
 }): { readonly width: number; readonly collapsedInset: number; readonly probe: ReactNode };
 

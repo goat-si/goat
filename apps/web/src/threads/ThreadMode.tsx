@@ -37,7 +37,6 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
 // Thread frame geometry (ThreadFrame.tsx): the rail is 44px, the title bar controls start after the traffic lights, and
 // the sidebar column's width follows v1's rule (useThreadSidebarWidth: 256 by default, never narrower than that row).
 const RAIL = 44;
-const FRAME_WIDTH = 1440;
 const TITLEBAR_LEFT = 91;
 
 function useTicker(active: boolean) {
@@ -57,7 +56,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const rest = cards.filter((c) => !priority.includes(c) && !working.includes(c)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const selected = ui.threadId ? snap.state.cards[ui.threadId] ?? null : null;
   const bellCount = needsYouCount(Object.values(snap.state.cards));
-  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, availableWidth: FRAME_WIDTH - RAIL, bellCount: bellCount });
+  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
   const [workingOpen, setWorkingOpen] = useState(true);
   const open = (id: string) => setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
   useTicker(working.length > 0);

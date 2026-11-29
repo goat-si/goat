@@ -13,7 +13,7 @@
 // - logo: v1 SidebarChrome.tsx:221-236 SidebarBrandMark (verbatim) inside v1 SidebarBrand's link classes
 //   (SidebarChrome.tsx:146-168, "collapsed" placement); it opens the GOAT bot home.
 // Listed in docs/PROVENANCE.md.
-import { useLayoutEffect, useRef, useState, type ComponentProps, type HTMLAttributes, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps, type HTMLAttributes, type ReactNode } from "react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip.tsx";
 import { Button } from "../../components/ui/button.tsx";
 import { BellIcon, PanelLeftCloseIcon, PanelLeftIcon } from "../../components/solar/index.tsx";
@@ -71,6 +71,19 @@ function SidebarBrandMark({ wordmark }: { wordmark: boolean }) {
   );
 }
 
+function hasNavigationApi(): boolean {
+  return typeof window !== "undefined" && (window as { navigation?: unknown }).navigation != null;
+}
+
+// v1 AppSidebarLayout.tsx:85-92: the viewport width, so the maximum follows window resizes.
+function subscribeToViewportWidth(onChange: () => void): () => void {
+  window.addEventListener("resize", onChange);
+  return () => window.removeEventListener("resize", onChange);
+}
+function readViewportWidth(): number {
+  return window.innerWidth;
+}
+
 export function ThreadTitlebarControls(props: {
   readonly sidebarOpen: boolean;
   readonly onToggleSidebar: () => void;
@@ -95,7 +108,9 @@ export function ThreadTitlebarControls(props: {
         />
         <TooltipPopup side="bottom">Toggle main sidebar (⌘B)</TooltipPopup>
       </Tooltip>
-      <HistoryNavigationButtons />
+      {/* The lifted navigationHistory reads the Navigation API (Electron's Chromium has it); without it there is no
+          back / forward (v1: "Only for Electron"). */}
+      {hasNavigationApi() ? <HistoryNavigationButtons /> : null}
       <a
         href="#"
         aria-label="Open GOAT Bot"
@@ -147,14 +162,15 @@ function ThreadSidebarBell(props: { readonly count: number; readonly bell: HTMLA
 export function useThreadSidebarWidth(input: {
   /** Space before the row inside the sidebar column (the traffic-light inset). */
   readonly insetLeft: number;
-  /** Width available to the sidebar and main pane (window minus rail). */
-  readonly availableWidth: number;
+  /** The rail's width; the sidebar and main pane share the viewport minus the rail (v1 AppSidebarLayout.tsx:464). */
+  readonly railWidth: number;
   readonly bellCount: number;
 }): { readonly width: number; readonly collapsedInset: number; readonly probe: ReactNode } {
   const ref = useRef<HTMLDivElement>(null);
   const collapsedRef = useRef<HTMLDivElement>(null);
   const [rowWidth, setRowWidth] = useState(0);
   const [collapsedRowWidth, setCollapsedRowWidth] = useState(0);
+  const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
   useLayoutEffect(() => {
     const pairs = [
       [ref.current, setRowWidth],
@@ -172,7 +188,7 @@ export function useThreadSidebarWidth(input: {
     return () => observers.forEach((observer) => observer.disconnect());
   }, []);
   const minimum = resolveThreadSidebarMinimumWidth(rowWidth === 0 ? 0 : input.insetLeft + rowWidth);
-  const maximum = resolveThreadSidebarMaximumWidth(input.availableWidth, minimum);
+  const maximum = resolveThreadSidebarMaximumWidth(viewportWidth - input.railWidth, minimum);
   const width = clampThreadSidebarWidth(resolveInitialThreadSidebarWidth(null), minimum, maximum);
   const probeClass = "pointer-events-none invisible fixed top-0 left-0 flex w-max items-center pr-3";
   const probe = (
