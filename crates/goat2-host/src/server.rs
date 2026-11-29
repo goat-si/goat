@@ -607,8 +607,12 @@ fn own_pgid() -> i32 {
 /// it is not alive.
 #[cfg(unix)]
 pub(crate) fn process_identity(pid: i32) -> Option<String> {
+    // One fixed locale and time zone: `lstart` follows LANG and TZ, and the app compares this text
+    // from an environment that may differ (an app opened from Finder has no locale).
     let out = std::process::Command::new("ps")
         .args(["-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
         .output()
         .ok()?;
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();

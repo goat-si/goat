@@ -245,7 +245,11 @@ server.listen(port, "127.0.0.1", () => {
           // As goat2-host: its group leader's start time + executable.
           identity:
             process.env.FAKE_HOST_IDENTITY ??
-            execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(process.pid)], { encoding: "utf8" }).trim(),
+            // As goat2-host's process_identity: fixed locale and time zone, whatever this host's own.
+            execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(process.pid)], {
+              encoding: "utf8",
+              env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+            }).trim(),
         });
         if (process.env.FAKE_HOST_OWNER_LOG !== "skip") {
           appendFileSync(

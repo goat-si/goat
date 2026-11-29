@@ -655,7 +655,7 @@ export class HostSupervisor {
       while (processAlive(record.pid) && Date.now() < deadline) await sleep(100);
       // The host stops its engines (own groups) itself. Only if its leader is still running, with the
       // identity host.json recorded (never a reused pid), is its group signalled.
-      if (processAlive(record.pid) && processIdentity(record.pid) === record.identity) {
+      if (processAlive(record.pid) && (await processIdentity(record.pid)) === record.identity) {
         const empty = await (this.#opts.killGroup ?? killGroup)(record.pgid!, this.#opts.stopGraceMs ?? 5_000, this.#opts.killWaitMs);
         if (!empty) this.#log(`replaced host group ${record.pgid} still has processes after SIGKILL`);
       }

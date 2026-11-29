@@ -10,7 +10,7 @@
 //   startedAt), here host.json's instance, pid, ownerId, startedAtMs, dataDir;
 // - the listener check: apps/desktop/src/backend/DesktopHeadlessServer.ts:187-206 (the listener must
 //   report the record's own instance before anything is sent to it) and sameDirectory :117-132.
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -19,14 +19,22 @@ import { healthOf, processAlive, readHostRecordState, type HostRecord } from "./
 /**
  * `ps -o lstart= -o comm=` of a live process: its start time and executable, as goat2-host records
  * its own group leader in host.json (server.rs process_identity). Null when it cannot be read.
+ * Both sides run ps with LC_ALL=C and TZ=UTC: lstart follows the locale and time zone, which differ
+ * between the host (the login shell's) and an app opened from Finder (none). Async: never blocks
+ * Electron's main process.
  */
-export function processIdentity(pid: number): string | null {
-  try {
-    const line = execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).trim();
-    return line === "" ? null : line;
-  } catch {
-    return null;
-  }
+export function processIdentity(pid: number): Promise<string | null> {
+  return new Promise((resolveIdentity) => {
+    execFile(
+      "ps",
+      ["-o", "lstart=", "-o", "comm=", "-p", String(pid)],
+      { encoding: "utf8", timeout: 2_000, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } },
+      (error, stdout) => {
+        const line = error ? "" : stdout.trim();
+        resolveIdentity(line === "" ? null : line);
+      },
+    );
+  });
 }
 
 /** One line of <dataDir>/server-owner.log (crates/goat2-host/src/server.rs OwnerGeneration). */
@@ -113,7 +121,7 @@ export async function proveReplaceable(options: {
   }
   // The recorded process itself, by pid and identity (start time + executable), so a reused pid or a
   // listener replaying a dead host's /health is never taken for it.
-  if (!processAlive(record.pid) || record.identity === null || processIdentity(record.pid) !== record.identity) {
+  if (!processAlive(record.pid) || record.identity === null || (await processIdentity(record.pid)) !== record.identity) {
     return refused("the process its host.json names is not running as recorded.");
   }
   const last = lastOwnerGeneration(dataDir);

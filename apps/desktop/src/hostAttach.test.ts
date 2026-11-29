@@ -767,3 +767,31 @@ test("a queued Restart GOAT host ends quietly when its host is stopped meanwhile
   await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
   assert.equal(supervisor.state.replaceQueued, false);
 });
+
+// Final review 206415dfe1 finding 1: the host and the app read ps identity in different locales and
+// time zones (the host gets the login shell's LANG/TZ, an app opened from Finder none); the identity
+// is compared in one fixed form, so a host that is ours is still proven and replaced.
+test("Restart GOAT host proves its host across different locales and time zones", async () => {
+  const dir = tempDir();
+  const saved = { LANG: process.env.LANG, LC_ALL: process.env.LC_ALL, TZ: process.env.TZ };
+  process.env.LANG = "ko_KR.UTF-8";
+  delete process.env.LC_ALL;
+  process.env.TZ = "Asia/Seoul";
+  try {
+    const { old, supervisor, spawned } = await attachedToOld(dir, {
+      GOAT2_APP_OWNER_ID: "install-a",
+      LANG: "ja_JP.UTF-8",
+      TZ: "America/New_York",
+    });
+    const outcome = await supervisor.replaceAttached("install-a");
+    assert.equal(outcome.kind, "replaced", JSON.stringify(outcome));
+    await until(() => !alive(old.pid!));
+    await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+    assert.equal(spawned(), 1);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
