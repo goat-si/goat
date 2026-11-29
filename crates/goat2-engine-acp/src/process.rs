@@ -346,6 +346,9 @@ pub struct ChildProcess {
     kill_grace: Duration,
     group: Arc<Mutex<GroupState>>,
     kill_wake: Arc<tokio::sync::Notify>,
+    /// Test seam: called by a wait once it has seen the leader exit, before it reaps it.
+    #[cfg(test)]
+    exit_observed: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl ChildProcess {
@@ -452,6 +455,8 @@ impl ChildProcess {
             kill_grace: launch.kill_grace,
             group: Arc::default(),
             kill_wake: Arc::default(),
+            #[cfg(test)]
+            exit_observed: None,
         })
     }
 
@@ -517,6 +522,10 @@ impl ChildProcess {
                     biased;
                     exited = unix::exited(self.pid) => exited?,
                     () = &mut expired => return Ok(None),
+                }
+                #[cfg(test)]
+                if let Some(observed) = &self.exit_observed {
+                    observed();
                 }
                 // Reaped under the lock: a GroupKiller either signalled the group before (the
                 // zombie leader still reserved its id) or sees it reaped and sends nothing.
@@ -930,36 +939,42 @@ mod tests {
 
     /// Pool review of 1500c128bc (P2, finding 2): a kill asked while a wait was in flight, with
     /// the leader already exited, was dropped when that wait reaped the leader, and the
-    /// descendants survived. The leader exits (a zombie, not reaped), then the kill comes, then
-    /// the wait ends: the descendant must be dead.
+    /// descendants survived. The `exit_observed` seam fixes the order (lane-cc-01 review of
+    /// 002fa79609, P2: the earlier version of this test did not): the leader has exited, the
+    /// wait has seen it, then the kill is asked, then the wait reaps. The descendant must die.
     #[tokio::test]
     async fn a_kill_while_the_leader_exits_still_kills_the_group() {
+        use std::sync::atomic::{AtomicBool, Ordering};
         let (mut child, stdout) = group_with_descendant("read _; exit 0").await;
         let pid = child.pid();
         let killer = child.killer();
-        let stdin = child.take_stdin();
-        let wait = child.wait();
-        tokio::pin!(wait);
-        tokio::select! {
-            biased;
-            _ = &mut wait => panic!("the leader still runs"),
-            () = std::future::ready(()) => {}
-        }
-        drop(stdin); // the leader's read ends: it exits
-        // SAFETY: a blocking wait for the leader's exit that leaves it unreaped (WNOWAIT).
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let rc = unsafe {
-            libc::waitid(
-                libc::P_PID,
-                pid as libc::id_t,
-                &mut info,
-                libc::WEXITED | libc::WNOWAIT,
-            )
-        };
-        assert_eq!(rc, 0, "{}", io::Error::last_os_error());
-        killer.kill();
-        assert!(wait.await.unwrap().success());
+        let (killed, unreaped) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (seen, zombie) = (Arc::clone(&killed), Arc::clone(&unreaped));
+        child.exit_observed = Some(Box::new(move || {
+            // SAFETY: a zeroed siginfo is a valid output buffer; WNOWAIT leaves the leader
+            // unreaped, WNOHANG only reads its state.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let options = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+            let rc = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, options) };
+            // SAFETY: waitid filled `info` when it returned 0.
+            zombie.store(
+                rc == 0 && unsafe { info.si_pid() } as u32 == pid,
+                Ordering::SeqCst,
+            );
+            killer.kill();
+            seen.store(true, Ordering::SeqCst);
+        }));
+        drop(child.take_stdin()); // the leader's read ends: it exits
+        assert!(child.wait().await.unwrap().success());
+        assert!(killed.load(Ordering::SeqCst), "the seam did not run");
         assert!(group_dies(stdout).await, "the descendant survived the kill");
+        assert!(
+            unreaped.load(Ordering::SeqCst),
+            "the leader had exited and was not reaped yet when the kill came"
+        );
     }
 
     /// Pool review of 1500c128bc (P2, finding 3): a cancelled wait left the group marked as
