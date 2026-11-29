@@ -2703,8 +2703,7 @@
       "type": "object"
     },
     "TurnItem": {
-      "description": "A finished item, as `item.completed` stores it and the chat renderer draws it.",
-      "oneOf": [
+      "anyOf": [
         {
           "properties": {
             "attachments": {
@@ -3373,8 +3372,13 @@
             "prompt"
           ],
           "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TurnItemBodyUnknown",
+          "description": "An item from a newer host, preserved as the same JSON value (key order may change).\nRetained for replay, never admitted on append."
         }
       ],
+      "description": "A finished item, as `item.completed` stores it and the chat renderer draws it.",
       "properties": {
         "completedAt": {
           "type": [
@@ -3461,6 +3465,41 @@
         "ordinal",
         "status",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "TurnItemBodyUnknown": {
+      "additionalProperties": true,
+      "description": "Unrecognised item tag and its uninterpreted JSON fields.",
+      "properties": {
+        "type": {
+          "not": {
+            "enum": [
+              "user_message",
+              "assistant_message",
+              "reasoning",
+              "proposed_plan",
+              "todo_list",
+              "user_input_request",
+              "approval_request",
+              "file_change",
+              "command_execution",
+              "web_search",
+              "file_search",
+              "checkpoint",
+              "thread_created",
+              "dynamic_tool",
+              "compaction",
+              "system_notice",
+              "error",
+              "subagent"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
       ],
       "type": "object"
     },

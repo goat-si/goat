@@ -1058,6 +1058,10 @@ Project input model selections adapt v1 `packages/contracts/src/project.ts:194-2
 - `WorktreeMcpSetupScriptStatus` and `WorktreeMcpContinuationStatus` in `crates/goat2-contracts/src/mcp_ops.rs`: adapted from v1 `packages/contracts/src/worktreeMcp.ts:35-64` @ 916b5ccc1b2; known tags carry their required payloads, while future result tags preserve their full objects.
 - `OrchestratorMcpThreadSearchInput.query`: v1 `packages/contracts/src/orchestratorMcp.ts:606-608` and `threadSearch.ts:15-24` @ 916b5ccc1b2 trim then check 2–200 UTF-16 units. Rust enforces that rule; JSON Schema counts code points and cannot enforce the same limit exactly.
 
+## C5-2d future item fallback
+
+- `TurnItemBody::Unknown` is a GOAT 2 forward-compatibility addition to the v1 item union (`packages/contracts/src/orchestrationV2.ts` @ 916b5ccc1b2). Unknown items are preserved as the same JSON value (key order may change); new appends refuse them. The UI displays a generic item.
+
 ## R-0 relay measure (v1 pin `916b5ccc1b2`)
 
 | GOAT 2 path | Source path | How |

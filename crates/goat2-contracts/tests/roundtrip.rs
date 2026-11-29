@@ -273,17 +273,17 @@ fn canonical_and_derived_round_trip_and_validate() {
 }
 
 fn schema_tags(root: &str) -> BTreeSet<String> {
-    schema(root)["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| {
-            v["properties"]["type"]["const"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect()
+    let schema = schema(root);
+    schema[if root == "turn_item_body" {
+        "anyOf"
+    } else {
+        "oneOf"
+    }]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter_map(|v| v["properties"]["type"]["const"].as_str().map(str::to_owned))
+    .collect()
 }
 #[test]
 fn inventory_covers_all_tags() {

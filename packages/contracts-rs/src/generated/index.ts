@@ -293,6 +293,7 @@ export type * from "./TrueLiteral.ts";
 export type * from "./TurnCapabilities.ts";
 export type * from "./TurnItem.ts";
 export type * from "./TurnItemBody.ts";
+export type * from "./TurnItemBodyUnknown.ts";
 export type * from "./TurnItemStatus.ts";
 export type * from "./UsageWindowKind.ts";
 export type * from "./UserInputOption.ts";

@@ -3,6 +3,7 @@
 // (crates/goat2-contracts subscribe.rs) and implements the commands per structure/30_wire.md. It never
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
@@ -306,7 +307,7 @@ export class FakeHost implements Transport {
         const open = this.openRequestIds(t);
         if (!open.has(frame.requestId)) return this.fail("request_not_found", "That request is no longer open.");
         // Check the answer against the waiting item's choices, as the engine would.
-        const waiting = t.lines.flatMap((l) => (l.type === "item.completed" && (l.item.type === "approval_request" || l.item.type === "user_input_request") && l.item.requestId === frame.requestId ? [l.item] : []))[0];
+        const waiting = t.lines.flatMap((l) => (l.type === "item.completed" && isKnownTurnItem(l.item) && (l.item.type === "approval_request" || l.item.type === "user_input_request") && l.item.requestId === frame.requestId ? [l.item] : []))[0];
         if (waiting?.type === "approval_request") {
           const offered = waiting.options?.map((o) => o.decision) ?? ["accept", "decline"];
           if (!offered.includes(frame.outcome as never)) return this.fail("invalid_request", "That choice was not offered.");

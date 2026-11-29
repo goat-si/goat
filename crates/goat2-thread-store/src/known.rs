@@ -20,6 +20,7 @@ fn item(item: &TurnItem) -> Option<&'static str> {
         require_known!(native.strength, "item.nativeItemRef.strength");
     }
     match &item.body {
+        TurnItemBody::Unknown(_) => return Some("item.type"),
         TurnItemBody::UserMessage {
             created_by,
             creation_source,

@@ -24,6 +24,7 @@ import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
 import type { SubagentOrigin } from "./SubagentOrigin.ts";
 import type { ThreadId } from "./ThreadId.ts";
+import type { TurnItemBodyUnknown } from "./TurnItemBodyUnknown.ts";
 import type { UserInputQuestion } from "./UserInputQuestion.ts";
 import type { UserMessageInputIntent } from "./UserMessageInputIntent.ts";
 import type { WebSearchResult } from "./WebSearchResult.ts";
@@ -48,4 +49,4 @@ output?: JsonValue, outputOmitted?: boolean,
 /**
  * A muted one-line outcome for the row; display only.
  */
-toolSummary?: string, } | { "type": "compaction", driver: string | null, summary?: string, beforeTokenCount?: number, afterTokenCount?: number, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null, prompt: string, progress?: string, result: string | null, };
+toolSummary?: string, } | { "type": "compaction", driver: string | null, summary?: string, beforeTokenCount?: number, afterTokenCount?: number, } | { "type": "system_notice", message: string, severity?: NoticeSeverity, } | { "type": "error", failure: ProviderFailure, retry?: ProviderRetry, } | { "type": "subagent", subagentId: string, origin: SubagentOrigin, driver: string, providerInstanceId: string, childThreadId: ThreadId | null, prompt: string, progress?: string, result: string | null, } | TurnItemBodyUnknown;

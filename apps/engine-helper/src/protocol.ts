@@ -9,7 +9,7 @@ import type {
   RequestOutcome,
   RuntimeMode,
   ThreadTokenUsageSnapshot,
-  TurnItem,
+  TurnItemKnown,
 } from "@goat2/contracts-rs";
 
 export const PROTOCOL_VERSION = 1;
@@ -95,7 +95,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 
 /** A TurnItem as the helper emits it; the Rust driver fills the omitted fields. */
 export type HelperItem = DistributiveOmit<
-  TurnItem,
+  TurnItemKnown,
   "threadId" | "runId" | "ordinal" | "providerThreadId"
 >;
 

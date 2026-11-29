@@ -594,11 +594,72 @@ pub enum TurnItemBody {
         progress: Option<String>,
         result: Option<String>,
     },
+    /// An item from a newer host, preserved as the same JSON value (key order may change).
+    /// Retained for replay, never admitted on append.
+    #[serde(untagged)]
+    Unknown(TurnItemBodyUnknown),
+}
+
+/// Unrecognised item tag and its uninterpreted JSON fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[schemars(transform = unknown_item_schema)]
+pub struct TurnItemBodyUnknown {
+    #[serde(rename = "type")]
+    #[ts(
+        rename = "type",
+        type = "string & { readonly __unknownTurnItemBody: unique symbol }"
+    )]
+    pub kind: String,
+    #[serde(flatten)]
+    pub fields: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+fn unknown_item_schema(schema: &mut schemars::Schema) {
+    if let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
+        properties.insert("type".into(), serde_json::json!({"type":"string", "not":{"enum":["user_message", "assistant_message", "reasoning", "proposed_plan", "todo_list", "user_input_request", "approval_request", "file_change", "command_execution", "web_search", "file_search", "checkpoint", "thread_created", "dynamic_tool", "compaction", "system_notice", "error", "subagent"]}}));
+    }
+}
+
+impl<'de> Deserialize<'de> for TurnItemBodyUnknown {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut value = serde_json::Map::<String, serde_json::Value>::deserialize(d)?;
+        let kind = value
+            .remove("type")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .ok_or_else(|| serde::de::Error::custom("invalid item body"))?;
+        if matches!(
+            kind.as_str(),
+            "user_message"
+                | "assistant_message"
+                | "reasoning"
+                | "proposed_plan"
+                | "todo_list"
+                | "user_input_request"
+                | "approval_request"
+                | "file_change"
+                | "command_execution"
+                | "web_search"
+                | "file_search"
+                | "checkpoint"
+                | "thread_created"
+                | "dynamic_tool"
+                | "compaction"
+                | "system_notice"
+                | "error"
+                | "subagent"
+        ) {
+            return Err(serde::de::Error::custom("invalid item body"));
+        }
+        Ok(Self {
+            kind,
+            fields: value.into_iter().collect(),
+        })
+    }
 }
 
 impl TurnItemBody {
     /// The wire `type` tag.
-    pub fn type_tag(&self) -> &'static str {
+    pub fn type_tag(&self) -> &str {
         match self {
             Self::UserMessage { .. } => "user_message",
             Self::AssistantMessage { .. } => "assistant_message",
@@ -618,6 +679,7 @@ impl TurnItemBody {
             Self::SystemNotice { .. } => "system_notice",
             Self::Error { .. } => "error",
             Self::Subagent { .. } => "subagent",
+            Self::Unknown(value) => &value.kind,
         }
     }
 }
