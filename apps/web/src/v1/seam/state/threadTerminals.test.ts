@@ -2,7 +2,7 @@ import { ThreadId } from "@goat/contracts";
 import { expect, it } from "vitest";
 import { HostClient } from "../../../host/client.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
-import type { Transport } from "../../../host/transport.ts";
+import type { ConnectionState, Transport } from "../../../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../../../host/wire.ts";
 import { terminalOutputReplay } from "../../packages/client-runtime/src/state/terminalSession";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -15,6 +15,7 @@ import { threadTerminals } from "./threadTerminals";
 function host() {
   const sent: ClientFrame[] = [];
   const receivers = new Set<(frame: HostFrame) => void>();
+  const states = new Set<(state: ConnectionState) => void>();
   const transport: Transport = {
     state: "open",
     send: (frame) => { sent.push(frame); },
@@ -22,12 +23,19 @@ function host() {
       receivers.add(receive);
       return () => { receivers.delete(receive); };
     },
-    onState: () => () => {},
+    onState(listener) {
+      states.add(listener);
+      return () => { states.delete(listener); };
+    },
     close: () => {},
   };
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const emit = (frame: HostFrame) => { for (const receive of receivers) receive(frame); };
-  return { client, sent, emit, removeHost: installTerminalHost(client) };
+  const setState = (state: ConnectionState) => {
+    (transport as { state: ConnectionState }).state = state;
+    for (const listener of states) listener(state);
+  };
+  return { client, sent, emit, setState, removeHost: installTerminalHost(client) };
 }
 
 const microtasks = () => new Promise<void>((resolve) => queueMicrotask(() => queueMicrotask(resolve)));
@@ -96,6 +104,78 @@ it("keeps a listed terminal's host watch through a release and acquire in the sa
     await idleTurn();
     expect(unsubscribes().map((frame) => frame.subId)).toEqual([subscriptions()[0]!.subId]);
   } finally {
+    removeHost();
+  }
+});
+
+const reqIdOf = (frame: ClientFrame | undefined) => (frame as { reqId: string }).reqId;
+const summary = (threadId: ThreadId, terminalId: string) =>
+  ({ terminalId, threadId, cwd: "/repo", argv: [], title: "zsh", cols: 80, rows: 24, live: true });
+
+it("keeps a terminal opened while a release and re-acquire restarted the list, and applies that list", async () => {
+  const { client, sent, emit, removeHost } = host();
+  const threadId = ThreadId.make("t-relist-open");
+  const registry = threadTerminals(client, threadId);
+  const answer = (frame: ClientFrame | undefined, value: unknown) =>
+    emit({ type: "command_result", reqId: reqIdOf(frame), ok: true, value } as HostFrame);
+  const lists = () => sent.filter((frame) => frame.type === "terminal_list");
+  let release = registry.acquire();
+  try {
+    answer(lists()[0], { terminals: [summary(threadId, "t1")] });
+    await microtasks();
+    expect(registry.getState().listRevision).toBe(1);
+    const placed: string[] = [];
+    const launched = registry.launch("/repo", "panel", ({ terminalId }) => placed.push(terminalId));
+    const open = sent.find((frame) => frame.type === "terminal_open");
+    // Every user lets go and one comes back while terminal_open is pending: the registry restarts with a new list.
+    release();
+    await microtasks();
+    release = registry.acquire();
+    expect(lists()).toHaveLength(2);
+    answer(open, { threadId, terminal: summary(threadId, "t2") });
+    await launched;
+    expect(placed).toEqual(["t2"]);
+    // The list was taken before the host had t2; the registry still lists both and counts the list result.
+    answer(lists()[1], { terminals: [summary(threadId, "t1")] });
+    await microtasks();
+    expect(registry.getState().summaries?.map(({ terminalId }) => terminalId)).toEqual(["t1", "t2"]);
+    expect(registry.getState().listRevision).toBe(1);
+  } finally {
+    release();
+    await microtasks();
+    removeHost();
+  }
+});
+
+it("drops a terminal this client closed while a list was in flight, and scopes failures to the place that asked", async () => {
+  const { client, sent, emit, setState, removeHost } = host();
+  const threadId = ThreadId.make("t-relist-close");
+  const registry = threadTerminals(client, threadId);
+  const lists = () => sent.filter((frame) => frame.type === "terminal_list");
+  const release = registry.acquire();
+  try {
+    emit({ type: "command_result", reqId: lists()[0]!.reqId!, ok: true, value: { terminals: [summary(threadId, "t1"), summary(threadId, "t2")] } });
+    await microtasks();
+    // A failed close is reported to the drawer only.
+    const failed = registry.close("t1", "drawer", () => {});
+    emit({ type: "command_result", reqId: reqIdOf(sent.at(-1)), ok: false, error: { code: "internal", message: "nope" } } as HostFrame);
+    await failed;
+    expect(registry.getState().errors).toEqual({ drawer: "nope", panel: null });
+    // Reconnect: a new list goes out, then the panel closes t2 before that list answers with it.
+    setState("closed");
+    setState("open");
+    expect(lists()).toHaveLength(2);
+    const closed = registry.close("t2", "panel", () => {});
+    emit({ type: "command_result", reqId: reqIdOf(sent.at(-1)), ok: true, value: { accepted: true } });
+    await closed;
+    emit({ type: "command_result", reqId: lists()[1]!.reqId!, ok: true, value: { terminals: [summary(threadId, "t1"), summary(threadId, "t2")] } });
+    await microtasks();
+    expect(registry.getState().summaries?.map(({ terminalId }) => terminalId)).toEqual(["t1"]);
+    expect(registry.getState().listRevision).toBe(2);
+    expect(registry.getState().errors).toEqual({ drawer: "nope", panel: null });
+  } finally {
+    release();
+    await microtasks();
     removeHost();
   }
 });
