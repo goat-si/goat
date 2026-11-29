@@ -43,10 +43,14 @@ pub fn instructions_fit(text: Option<&str>) -> bool {
     text.is_none_or(|t| t.len() <= goat2_contracts::limits::BOT_INSTRUCTIONS_MAX_BYTES)
 }
 
+/// One profile change at a time per process (read, change, save and broadcast together), so
+/// update_bot, change_thread and the catalog reconcile never write over each other.
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) fn save_bot(host: &Host, profile: &BotProfile) -> Result<(), StoreError> {
     let dir = bots_dir(host);
     std::fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!("{}.json.tmp", profile.bot_id));
+    let tmp = dir.join(format!("{}.{}.json.tmp", profile.bot_id, new_id("w")));
     std::fs::write(
         &tmp,
         serde_json::to_vec_pretty(profile).map_err(std::io::Error::other)?,
@@ -86,6 +90,7 @@ pub(crate) fn create_bot(
         },
     )?;
     let face = face_for(&role, face);
+    let _write = WRITES.lock().expect("bot writes");
     let profile = BotProfile {
         bot_id,
         name,
@@ -112,10 +117,26 @@ pub(crate) fn update_bot(
     bot_id: &BotId,
     change: impl FnOnce(&mut BotProfile),
 ) -> Result<Option<BotProfile>, StoreError> {
+    update_bot_if(host, bot_id, |b| {
+        change(b);
+        true
+    })
+}
+
+/// [update_bot] when `change` returns true on the current profile (decided under the write
+/// lock); false leaves the profile as it is (returned unchanged).
+pub(crate) fn update_bot_if(
+    host: &Host,
+    bot_id: &BotId,
+    change: impl FnOnce(&mut BotProfile) -> bool,
+) -> Result<Option<BotProfile>, StoreError> {
+    let _write = WRITES.lock().expect("bot writes");
     let Some(mut profile) = host.bot(bot_id) else {
         return Ok(None);
     };
-    change(&mut profile);
+    if !change(&mut profile) {
+        return Ok(Some(profile));
+    }
     profile.face = face_for(&profile.role, profile.face.clone());
     save_bot(host, &profile)?;
     {
@@ -153,7 +174,14 @@ pub(crate) fn load_bots(host: &Host) -> Result<(), StoreError> {
                 && let Ok(bytes) = std::fs::read(&path)
                 && let Ok(mut profile) = serde_json::from_slice::<BotProfile>(&bytes)
             {
-                profile.face = face_for(&profile.role, profile.face.clone());
+                let face = face_for(&profile.role, profile.face.clone());
+                if face != profile.face {
+                    // Older data with the flag set: stored false from now on (owner b794ff3).
+                    profile.face = face;
+                    if let Err(err) = save_bot(host, &profile) {
+                        tracing::warn!(bot = %profile.bot_id, %err, "bot face not rewritten");
+                    }
+                }
                 bots.push(profile);
             }
         }

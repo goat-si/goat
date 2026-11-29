@@ -37,7 +37,27 @@ pub(crate) fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -> Comm
     if change.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(command_error(Reason::InvalidRequest, "a bot needs a name"));
     }
-    let model = change.default_model_selection.clone();
+    let bot = host
+        .bot(bot_id)
+        .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
+    // A new default model moves the bot's own thread first, with change_thread's provider
+    // checks (a started thread cannot change provider); the profile follows only once the
+    // thread took it, so a refusal or a failed write changes neither.
+    if let Some(selection) = &change.default_model_selection {
+        let provider_instance_id =
+            crate::core::commands::provider_change(host, &bot.session_thread_id, selection)?;
+        host.append(
+            &bot.session_thread_id,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    model_selection: Some(selection.clone()),
+                    provider_instance_id,
+                    ..Default::default()
+                },
+            ))],
+        )
+        .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    }
     let updated = registry::update_bot(host, bot_id, |b| {
         if let Some(name) = change.name {
             b.name = name;
@@ -57,19 +77,6 @@ pub(crate) fn update_bot(host: &Host, bot_id: &BotId, change: BotChange) -> Comm
     })
     .map_err(|e| command_error(Reason::Internal, e.to_string()))?
     .ok_or_else(|| command_error(Reason::BotNotFound, "bot not found"))?;
-    // The bot's own thread runs the new default model from its next run.
-    if let Some(selection) = model {
-        host.append(
-            &updated.session_thread_id,
-            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
-                goat2_contracts::ThreadChanged {
-                    model_selection: Some(selection),
-                    ..Default::default()
-                },
-            ))],
-        )
-        .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
-    }
     Ok(CommandValue {
         bot_id: Some(updated.bot_id.clone()),
         thread_id: Some(updated.session_thread_id.clone()),

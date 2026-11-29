@@ -14,18 +14,24 @@ use goat2_contracts::ServerProviderModel;
 
 use crate::core::Host;
 
-/// v1 MODEL_SLUG_ALIASES_BY_PROVIDER (Codex; other drivers have none or only Cursor names).
+/// v1 MODEL_SLUG_ALIASES_BY_PROVIDER (Codex and Cursor rows; Claude and OpenCode have none).
 fn static_alias(driver: &str, slug: &str) -> Option<&'static str> {
-    if driver != "codex" {
-        return None;
-    }
-    Some(match slug {
-        "gpt-5-codex" => "gpt-5.4",
-        "5.4" => "gpt-5.4",
-        "5.3" => "gpt-5.3-codex",
-        "gpt-5.3" => "gpt-5.3-codex",
-        "5.3-spark" => "gpt-5.3-codex-spark",
-        "gpt-5.3-spark" => "gpt-5.3-codex-spark",
+    Some(match (driver, slug) {
+        ("codex", "gpt-5-codex") => "gpt-5.4",
+        ("codex", "5.4") => "gpt-5.4",
+        ("codex", "5.3") => "gpt-5.3-codex",
+        ("codex", "gpt-5.3") => "gpt-5.3-codex",
+        ("codex", "5.3-spark") => "gpt-5.3-codex-spark",
+        ("codex", "gpt-5.3-spark") => "gpt-5.3-codex-spark",
+        ("cursor", "composer") => "composer-2",
+        ("cursor", "composer-1.5") => "composer-1.5",
+        ("cursor", "composer-1") => "composer-1.5",
+        ("cursor", "opus-4.6-thinking") => "claude-opus-4-6",
+        ("cursor", "opus-4.6") => "claude-opus-4-6",
+        ("cursor", "sonnet-4.6-thinking") => "claude-sonnet-4-6",
+        ("cursor", "sonnet-4.6") => "claude-sonnet-4-6",
+        ("cursor", "opus-4.5-thinking") => "claude-opus-4-5",
+        ("cursor", "opus-4.5") => "claude-opus-4-5",
         _ => return None,
     })
 }
@@ -118,41 +124,52 @@ pub(crate) fn reconcile(host: &Host) {
         if model == selection.model {
             continue;
         }
-        let old = selection.model.clone();
-        let updated = super::registry::update_bot(host, &bot.bot_id, |b| {
-            b.default_model_selection.model = model.clone();
+        let old = selection.clone();
+        let mut next = old.clone();
+        next.model = model.clone();
+        // The bot thread first, decided on its current card: only while it still runs exactly
+        // the old default (a model or options a person picked since stay).
+        let thread = &bot.session_thread_id;
+        let moved = host.append_decided(thread, |card| {
+            if card.engine.model_selection == old {
+                vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                    goat2_contracts::ThreadChanged {
+                        model_selection: Some(next.clone()),
+                        ..Default::default()
+                    },
+                ))]
+            } else {
+                Vec::new()
+            }
+        });
+        if let Err(err) = moved {
+            // The profile keeps the old default, so the next catalog change tries again.
+            tracing::warn!(%thread, %err, "bot thread model not updated");
+            continue;
+        }
+        // Then the profile, only while it still holds the same old default.
+        let updated = super::registry::update_bot_if(host, &bot.bot_id, |b| {
+            if b.default_model_selection != old {
+                return false;
+            }
+            b.default_model_selection = next.clone();
+            true
         });
         if let Err(err) = updated {
             tracing::warn!(bot = %bot.bot_id, %err, "bot default model not updated");
             continue;
         }
-        let thread = &bot.session_thread_id;
-        if let Some(card) = host.store().card(thread)
-            && card.engine.model_selection.model == old
-        {
-            let mut next = card.engine.model_selection.clone();
-            next.model = model.clone();
-            if let Err(err) = host.append(
-                thread,
-                vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
-                    goat2_contracts::ThreadChanged {
-                        model_selection: Some(next),
-                        ..Default::default()
-                    },
-                ))],
-            ) {
-                tracing::warn!(%thread, %err, "bot thread model not updated");
-            }
-        }
+        let old = old.model;
         tracing::info!(bot = %bot.bot_id, from = %old, to = %model, "bot default model resolved against the catalog");
     }
 }
 
 /// Reconcile now and whenever the provider list changes.
 pub(crate) fn start(host: &Host) {
+    // Subscribed first, so a list published during the first pass is not missed.
+    let mut rx = host.inner.providers.subscribe();
     reconcile(host);
     let h = host.clone();
-    let mut rx = host.inner.providers.subscribe();
     let task = tokio::spawn(async move {
         while rx.changed().await.is_ok() {
             reconcile(&h);
@@ -202,6 +219,12 @@ mod tests {
             resolve(&[], "codex", "gpt-6-astra"),
             None,
             "no catalog: keep, shown unavailable"
+        );
+        let cursor = vec![m("composer-2", false), m("claude-opus-4-6", true)];
+        assert_eq!(
+            resolve(&cursor, "cursor", "composer").as_deref(),
+            Some("composer-2"),
+            "v1 Cursor alias"
         );
         let aliased = vec![m("gpt-5.4", false)];
         assert_eq!(

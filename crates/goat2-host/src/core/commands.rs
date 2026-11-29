@@ -1332,7 +1332,7 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
 /// card.engine.providerInstanceId and would run the new model's name on the old driver.
 /// Same-instance model and effort changes stay allowed. Ok(Some(instance)) = write the move.
 #[allow(clippy::result_large_err)]
-fn provider_change(
+pub(crate) fn provider_change(
     host: &Host,
     thread_id: &ThreadId,
     selection: &goat2_contracts::ModelSelection,

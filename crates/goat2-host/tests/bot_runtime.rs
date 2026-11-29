@@ -167,6 +167,29 @@ async fn update_bot_checks_the_byte_cap_saves_and_moves_the_bot_thread_model() {
     .await
     .unwrap_err();
     assert_eq!(missing.reason, "bot_not_found");
+    // A model on a provider the thread cannot move to is refused, and nothing changes.
+    let before = t.host.store().card(&id).unwrap().engine.model_selection;
+    let refused = command(
+        &t,
+        serde_json::json!({
+            "type": "update_bot", "reqId": "r", "clientRequestId": "ub-5",
+            "botId": b.bot_id, "defaultModelSelection": {"instanceId": "nowhere", "model": "m"},
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_ne!(refused.reason, "internal", "{refused:?}");
+    assert_eq!(
+        t.host.store().card(&id).unwrap().engine.model_selection,
+        before
+    );
+    let now = t
+        .host
+        .bots()
+        .into_iter()
+        .find(|x| x.bot_id == b.bot_id)
+        .unwrap();
+    assert_eq!(now.default_model_selection, before);
 }
 
 #[tokio::test]
@@ -256,6 +279,9 @@ async fn the_goat_face_flag_is_ignored_and_the_main_face_is_not_editable() {
     std::fs::write(&file, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
     let t = reopen(t).await;
     assert!(t.host.bots().iter().all(|b| !b.face.goat));
+    let on_disk: goat2_contracts::BotProfile =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(!on_disk.face.goat, "the old flag is stored false on load");
 }
 
 #[tokio::test]
