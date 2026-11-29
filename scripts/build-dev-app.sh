@@ -23,19 +23,6 @@
 #   is never installed. --locked also refuses a Cargo.lock that is out of date.
 set -euo pipefail
 
-# GOAT2_TEST_SKIP=<test path>[,<test path>...]: temporary owner waivers only (e.g. 2026-11-29: two macOS
-# files:: tests until P3-F's fix lands). cargo test --workspace then skips each listed test (--skip <path>);
-# the build says which it skipped and passes the list to the build host. Names are test paths ([A-Za-z0-9_:]); empty by default.
-GOAT2_TEST_SKIP="${GOAT2_TEST_SKIP:-}"
-[[ "$GOAT2_TEST_SKIP" =~ ^[A-Za-z0-9_:,\ ]*$ ]] || { echo "GOAT2_TEST_SKIP: only test paths, commas and spaces" >&2; exit 2; }
-TEST_SKIP_ARGS=()
-TEST_SKIP_LIST=""
-for skip_name in ${GOAT2_TEST_SKIP//,/ }; do
-  [[ "$skip_name" =~ ^[A-Za-z0-9_:]+$ ]] || { echo "GOAT2_TEST_SKIP: '$skip_name' is not a test path" >&2; exit 2; }
-  TEST_SKIP_ARGS+=(--skip "$skip_name")
-  TEST_SKIP_LIST="${TEST_SKIP_LIST:+$TEST_SKIP_LIST,}$skip_name"
-done
-
 APP_NAME="GOAT 2 (Dev)"
 BUNDLE_ID="si.goat.goat2.dev"
 INSTALL_DIR="/Applications"
@@ -280,7 +267,7 @@ if [[ $INSTALL == 1 ]]; then
     # can read from this ssh session. The build host serialises its own builds with its build lock and
     # hands the app over in a folder only this run uses.
     ssh -o BatchMode=yes "$BUILD_HOST" \
-      "zsh -l -c 'GOAT2_TEST_SKIP=$TEST_SKIP_LIST bash \$HOME/$REMOTE_SCRIPT --build-sha $SHA --out-tag $OUT_TAG' < /dev/null; rc=\$?; rm -f \$HOME/$REMOTE_SCRIPT; exit \$rc"
+      "zsh -l -c 'bash \$HOME/$REMOTE_SCRIPT --build-sha $SHA --out-tag $OUT_TAG' < /dev/null; rc=\$?; rm -f \$HOME/$REMOTE_SCRIPT; exit \$rc"
     STAGE="$(mktemp -d "${TMPDIR:-/tmp}/goat2-devbuild-fetch.XXXXXX")"
     echo "==> copying the app back from $BUILD_HOST"
     rsync -a --delete "$BUILD_HOST:$OUT_ROOT/$OUT_TAG/" "$STAGE/"
@@ -358,8 +345,7 @@ if ! pnpm -r typecheck; then
   exit 1
 fi
 echo "==> checks: cargo test --workspace --locked"
-[[ -z "$TEST_SKIP_LIST" ]] || echo "==> owner waiver (GOAT2_TEST_SKIP): skipping $TEST_SKIP_LIST"
-if ! cargo test --workspace --locked ${TEST_SKIP_ARGS[@]+-- "${TEST_SKIP_ARGS[@]}"}; then
+if ! cargo test --workspace --locked; then
   echo "cargo test failed on $BRANCH $COMMIT: not building $APP_NAME" >&2
   exit 1
 fi
