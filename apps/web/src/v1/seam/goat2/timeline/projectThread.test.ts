@@ -166,4 +166,40 @@ describe("projectGoat2Thread", () => {
     expect(shape).toContain("message");
     expect(shape.some((k) => k === "work" || k === "turn-fold")).toBe(true);
   });
+  it("shows a failed workspace preparation as v1's preparation error; only the latest failure retries, a replaced one is cancelled and hidden (P5-W, host lines)", () => {
+    // The host files a preparation failure under its own run (prep-*), with no run.started / run.finished, and reports
+    // the retry and the ready workspace through thread.changed (crates/goat2-host worktree wiring).
+    const prep = (seq: number, runId: string, canRetry: boolean, itemRunId: string | null = runId): LogLine =>
+      line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: { ...item("t", itemRunId as string, "prep-" + seq, at(seq), { type: "workspace_preparation", error: "Git made no progress for 2m 0s.", canRetry, log: "Fetching dev from its remote." }), runId: itemRunId, status: "failed" } as unknown as import("../../../../host/wire.ts").TurnItem });
+    const workspace = (seq: number, preparation: string): LogLine =>
+      line(seq, at(seq), { type: "thread.changed", workspace: { mode: "worktree", root: "/r", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation } } as unknown as Parameters<typeof line>[2]);
+    const errors = (p: ReturnType<typeof project>) => p.visibleTurnItems.filter((r) => r.item.type === "error").map((r) => [r.sourceItemId, r.item.status]);
+    const shownErrors = (p: ReturnType<typeof project>) => deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: p.visibleTurnItems, optimisticMessages: [] }).filter((e) => JSON.stringify(e).includes("workspace_preparation_failed")).length;
+
+    const failed = project([prep(1, "prep-a", true)]);
+    expect(failed.undecodable).toEqual([]);
+    expect(failed.visibleTurnItems[0]?.item).toMatchObject({ type: "error", status: "failed", runId: "prep-a", failure: { class: "unknown", code: "workspace_preparation_failed", message: "Git made no progress for 2m 0s.", retryable: true, log: "Fetching dev from its remote." } });
+    expect([...failed.retryablePreparationRunIds]).toEqual(["prep-a"]);
+    expect(shownErrors(failed)).toBe(1);
+
+    // Retry: the host reports preparing; the old failure is cancelled (v1 hides it) and offers no Retry.
+    const retrying = project([prep(1, "prep-a", true), workspace(2, "preparing")]);
+    expect(errors(retrying)).toEqual([["prep-1", "cancelled"]]);
+    expect([...retrying.retryablePreparationRunIds]).toEqual([]);
+    expect(shownErrors(retrying)).toBe(0);
+
+    // It fails again: only the new failure is shown and retries.
+    const again = project([prep(1, "prep-a", true), workspace(2, "preparing"), prep(3, "prep-b", true)]);
+    expect(errors(again)).toEqual([["prep-1", "cancelled"], ["prep-3", "failed"]]);
+    expect([...again.retryablePreparationRunIds]).toEqual(["prep-b"]);
+
+    // Ready, then the first run starts: nothing left to retry.
+    const ready = project([prep(1, "prep-a", true), workspace(2, "ready"), started(3, "r1", [])]);
+    expect([...ready.retryablePreparationRunIds]).toEqual([]);
+    expect(project([prep(1, "prep-a", true), started(2, "r1", [])]).retryablePreparationRunIds.size).toBe(0);
+
+    // An item without a runId takes the line's (contract fixture item_workspace_preparation.json); canRetry false never retries.
+    expect([...project([prep(1, "example", true, null)]).retryablePreparationRunIds]).toEqual(["example"]);
+    expect([...project([prep(1, "prep-a", false)]).retryablePreparationRunIds]).toEqual([]);
+  });
 });

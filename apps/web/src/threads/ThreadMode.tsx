@@ -351,6 +351,14 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
     if (!r.ok) setError(r.error?.message ?? "The host did not take this.");
     return r;
   };
+  // P5-W Retry: one retry_thread per failed preparation run until the host answers (v1 retryingWorkspacePreparationRunIds,
+  // useWorktreeSetup.ts:142-148); a second click while it is in flight sends nothing.
+  const retryingPreparation = useRef(new Set<string>());
+  const retryPreparation = (runId: string) => {
+    if (!card || retryingPreparation.current.has(runId)) return;
+    retryingPreparation.current.add(runId);
+    void run({ type: "retry_thread", threadId: card.id }).finally(() => retryingPreparation.current.delete(runId));
+  };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection);
   // Gap G9: once the thread has started, its provider is locked (v1 deriveLockedProvider); a new thread picks freely.
   const providerLock = useProviderLock(card);
@@ -542,6 +550,8 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(card.id) }}
             pending={pending}
             starting={thread.starting.length > 0}
+            // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
+            onRetryWorkspacePreparation={retryPreparation}
             // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
             footer={outbox.length > 0 ? <div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
               <div key={o.clientRequestId} data-outbox={o.status} className="flex justify-end gap-2 text-muted-foreground text-xs">

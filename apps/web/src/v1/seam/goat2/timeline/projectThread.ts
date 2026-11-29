@@ -13,7 +13,7 @@
 // item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
-import { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
@@ -40,6 +40,8 @@ export interface ProjectedThread {
   readonly activeRunId: string | null;
   readonly activeRunStartedAt: string | null;
   readonly undecodable: ReadonlyArray<{ readonly itemId: string; readonly message: string }>;
+  /** Lane F (P5-W workspace preparation): failed runs whose preparation can be retried (v1 workspacePreparationRetryRunIds). */
+  readonly retryablePreparationRunIds: ReadonlySet<string>;
 }
 
 type Encoded = Record<string, unknown> & { readonly id: string; readonly runId: string | null };
@@ -55,8 +57,19 @@ function base(threadId: string, id: string, runId: string | null, at: string, st
   };
 }
 
-function fromTurnItem(item: TurnItem): Encoded {
+function fromTurnItem(item: TurnItem, lineRunId: string | null = null): Encoded {
   if (!isKnownTurnItem(item)) return { ...item, nodeId: null, type: "system_notice", message: item.title ?? `Item: ${item.type}` } as unknown as Encoded;
+  // A workspace preparation failure (P5-W) is v1's failed error item with the preparation code (v1's server writes it
+  // so; TimelineWorkEntryRow.tsx:270-345 draws its message, log and Retry): class unknown, retryable = canRetry.
+  // The host files it under its own preparation run (no run.started / run.finished); an item without a runId takes the
+  // line's, as v1's row reads failureItem.runId for Retry.
+  if (item.type === "workspace_preparation") {
+    const { error, canRetry, log, reason: _reason, ...rest } = item;
+    return {
+      ...rest, runId: item.runId ?? lineRunId, nodeId: null, type: "error", status: "failed",
+      failure: { class: "unknown", code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, message: error, retryable: canRetry, ...(log ? { log } : {}) },
+    } as unknown as Encoded;
+  }
   return { ...item, nodeId: null } as unknown as Encoded;
 }
 
@@ -81,6 +94,15 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
   const shown = new Set<string>();
   // Engine echoes of a person's message (user_message items), by messageId, in case the echo comes first.
   const echoed = new Set<string>();
+  // P5-W: the latest workspace preparation failure. v1 retries a preparation by cancelling its failure item
+  // (PreparedRunRetry.ts) and hides a cancelled one (turnItemPresentation.ts:11-18, sessionTimelineVisibility.ts:6);
+  // GOAT 2's log items never change, so a failure replaced by a newer one, a started run or a thread.changed whose
+  // preparation is preparing / ready is shown as cancelled here, and only the latest failure offers Retry.
+  let latestPreparation: { enc: Encoded; runId: string | null; canRetry: boolean } | null = null;
+  const replacePreparation = () => {
+    if (latestPreparation) (latestPreparation.enc as Record<string, unknown>).status = "cancelled";
+    latestPreparation = null;
+  };
   const runs = new Map<string, { runId: string; startedAt: string; finishedAt: string | null; outcome: string | null }>();
   let activeRunId: string | null = null;
   let activeRunStartedAt: string | null = null;
@@ -163,6 +185,7 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         if (line.cancelled) accepted.delete(line.inputId);
         break;
       case "run.started":
+        replacePreparation();
         activeRunId = line.runId;
         activeRunStartedAt = line.at;
         runs.set(line.runId, { runId: line.runId, startedAt: line.at, finishedAt: null, outcome: null });
@@ -196,6 +219,13 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
           if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
           echoed.add(item.messageId);
         }
+        if (isKnownTurnItem(item) && item.type === "workspace_preparation") {
+          replacePreparation();
+          const enc = fromTurnItem(item, line.runId);
+          latestPreparation = { enc, runId: enc.runId, canRetry: item.canRetry };
+          place(enc);
+          break;
+        }
         place(fromTurnItem(item));
         break;
       }
@@ -211,6 +241,12 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         }
         break;
       }
+      case "thread.changed": {
+        // A retry (preparing) or a ready workspace replaces the failure.
+        const preparation = line.workspace?.preparation;
+        if (preparation === "preparing" || preparation === "ready") replacePreparation();
+        break;
+      }
       default:
         break;
     }
@@ -218,7 +254,10 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
   const undecodable: { itemId: string; message: string }[] = [];
   decodeInto(threadId, order, 0, visibleTurnItems, undecodable);
-  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, nextOrdinal: ordinal };
+  // Only the latest preparation failure, when the host says it can be retried (v1 workspacePreparationRetryRunIds,
+  // turnItemPresentation.ts:20-44, keyed by the failure's run).
+  const retryablePreparationRunIds = new Set(latestPreparation?.canRetry && latestPreparation.runId ? [latestPreparation.runId] : []);
+  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, nextOrdinal: ordinal };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
