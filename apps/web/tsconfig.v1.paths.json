@@ -484,6 +484,9 @@
       ],
       "@tanstack/react-router": [
         "./src/v1/seam/npm/tanstack-react-router.tsx"
+      ],
+      "vite-plus/test": [
+        "./src/v1/seam/npm/vite-plus-test.ts"
       ]
     }
   }
