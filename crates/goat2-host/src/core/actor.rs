@@ -1298,7 +1298,7 @@ impl Actor {
                     outcome: RunOutcome::Failed,
                     reason: Some(reason),
                 }));
-                self.end_unstarted_run(&run_id_for_report, events).await;
+                self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1325,7 +1325,7 @@ impl Actor {
                         position: None,
                     })
                 }));
-                self.end_unstarted_run(&run_id_for_report, events).await;
+                self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1338,17 +1338,40 @@ impl Actor {
                 // Written like a start that failed (no input.delivered declined): a declined
                 // delivery takes the input off the run, and the store holds only the inputs still
                 // on the run when it finishes. The run's reason records the engine's answer.
+                // If an agent already acted for this run in the start window (its request counts
+                // as reaching the engine for the store), the start-failure request would hold
+                // nothing and the inputs would be lost: they are held as maybe delivered instead,
+                // behind the same resend:<runId> request.
                 let run_id_for_report = run_id.clone();
-                let events = vec![
-                    start_failed_hold(&run_id),
-                    LogEvent::RunFinished(RunFinished {
+                self.end_unstarted_run(&run_id_for_report, |actor| {
+                    let fold = actor.host.inner.store.fold(&actor.id).unwrap_or_default();
+                    let reached = fold.active_run_id.as_ref() == Some(&run_id)
+                        && fold.active_run_reached_engine;
+                    let mut events = if reached {
+                        fold.active_run_input_ids
+                            .iter()
+                            .filter(|id| fold.queued_inputs.iter().any(|q| &q.input_id == *id))
+                            .map(|id| {
+                                LogEvent::InputDelivered(InputDelivered {
+                                    input_id: id.clone(),
+                                    run_id: run_id.clone(),
+                                    delivered_as: DeliveredAs::Turn,
+                                    outcome: DeliveryOutcome::KnownUnknown,
+                                })
+                            })
+                            .collect()
+                    } else {
+                        vec![start_failed_hold(&run_id)]
+                    };
+                    events.push(LogEvent::RunFinished(RunFinished {
                         token_usage: None,
                         run_id,
                         outcome: RunOutcome::Failed,
                         reason: Some(reason),
-                    }),
-                ];
-                self.end_unstarted_run(&run_id_for_report, events).await;
+                    }));
+                    events
+                })
+                .await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1935,14 +1958,19 @@ impl Actor {
         events
     }
 
-    /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
     /// Ends a run whose turn never started (the engine declined or refused the start) the way
     /// [Actor::finish_run] ends a running one. The run was published for MCP before the start
     /// was answered, so an agent may have acted for it: a write in progress commits first under
     /// the fence, later ones see the run ended, and wait-mode children it started stop.
-    async fn end_unstarted_run(&mut self, run_id: &RunId, events: Vec<LogEvent>) {
+    async fn end_unstarted_run(
+        &mut self,
+        run_id: &RunId,
+        events: impl FnOnce(&Self) -> Vec<LogEvent>,
+    ) {
         let fence = self.host.fence_lock(&self.id);
         let fenced = fence.lock_owned().await;
+        // Built under the fence: MCP writes for the run in the start window are all in by now.
+        let events = events(self);
         self.append(events);
         self.host.runtime_update(&self.id, |rt| {
             if rt.active_run.as_ref() == Some(run_id) {
@@ -1955,6 +1983,7 @@ impl Actor {
         self.host.forget_wait_mode(run_id);
     }
 
+    /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
     async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
         if !matches!(self.phase, Phase::Running(_)) {
             return;

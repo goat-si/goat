@@ -6512,3 +6512,53 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
+    // An agent's request in the start window counts as reaching the engine for the store; the
+    // declined start must still hold the person's input for resend or drop, never drop it.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &bot, "asked-window", "work", InputMode::Followup).await;
+    eventually("the engine process started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let me = caller(&t, &bot).await;
+    let asked = t
+        .host
+        .request_ask(
+            &me,
+            goat2_host::api::RequestAskArgs {
+                kind: goat2_host::api::AskKind::Question,
+                summary: "Which branch?".into(),
+                detail: None,
+                options: Vec::new(),
+                client_request_id: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    eventually("the start was declined", || resend_open(&t, &bot).is_some()).await;
+    assert_eq!(
+        held_texts(&t, &bot),
+        vec!["work".to_owned()],
+        "held for resend or drop"
+    );
+}
