@@ -150,19 +150,21 @@ pub fn write(
 }
 
 /// Call `f` for every line of a segment, oldest first, until it returns false. Data that does not
-/// decompress (a broken frame, a checksum mismatch) goes to `corrupt`; other I/O errors (the file
-/// cannot be opened or read) stay I/O errors.
+/// decompress (a broken frame, a checksum mismatch, a frame cut short or an empty file) goes to
+/// `corrupt`; other I/O errors (the file cannot be opened or read) stay I/O errors. zstd reports
+/// its own errors as `Other` and an early end of frame as `UnexpectedEof`; no OS errno maps to
+/// either, and `read_until` on a file returns `Ok(0)` at a real end of file.
 pub fn for_each_line<E: From<io::Error>>(
     seg: &Segment,
     corrupt: impl Fn(String) -> E,
     mut f: impl FnMut(&[u8]) -> Result<bool, E>,
 ) -> Result<(), E> {
     let classify = |e: io::Error| -> E {
-        if matches!(e.kind(), io::ErrorKind::Other | io::ErrorKind::InvalidData) {
-            corrupt(format!(
-                "segment {}-{} does not decompress: {e}",
-                seg.first, seg.last
-            ))
+        if matches!(
+            e.kind(),
+            io::ErrorKind::Other | io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        ) {
+            corrupt(format!("does not decompress: {e}"))
         } else {
             e.into()
         }
