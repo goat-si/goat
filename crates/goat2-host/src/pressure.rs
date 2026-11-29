@@ -629,7 +629,7 @@ impl Sampler for SystemSampler {
         let now = std::time::Instant::now();
         let since = self.last.lock().expect("sampler").replace(now);
         let event_loop_delay_ms = match (&self.stall, since) {
-            (Some(stall), Some(since)) => Some(stall.longest_stall_ms_since(since)),
+            (Some(stall), Some(since)) => Some(stall.longest_event_loop_stall_ms_since(since)),
             _ => None,
         };
         Sample {
@@ -685,7 +685,7 @@ mod sys {
         #[allow(deprecated)]
         let kr = unsafe {
             libc::host_statistics(
-                libc::mach_host_self(),
+                host_port(),
                 libc::HOST_CPU_LOAD_INFO,
                 &mut info as *mut _ as libc::host_info_t,
                 &mut count,
@@ -722,7 +722,7 @@ mod sys {
         // SAFETY: vm is a vm_statistics64 and count its size in integer_t units.
         let kr = unsafe {
             libc::host_statistics64(
-                libc::mach_host_self(),
+                host_port(),
                 libc::HOST_VM_INFO64,
                 &mut vm as *mut _ as libc::host_info64_t,
                 &mut count,
@@ -757,7 +757,15 @@ mod sys {
         }
         // user nice system idle iowait irq softirq; v1 (Node os.cpus) sums user, nice, sys,
         // idle and irq.
-        Some((v[3], v[0] + v[1] + v[2] + v[3] + v[5] + v[6]))
+        Some((v[3], v[0] + v[1] + v[2] + v[3] + v[5]))
+    }
+
+    /// The host port, taken once: every mach_host_self() call adds a send right.
+    #[cfg(target_os = "macos")]
+    fn host_port() -> libc::mach_port_t {
+        static PORT: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+        // SAFETY: mach_host_self has no preconditions.
+        *PORT.get_or_init(|| unsafe { libc::mach_host_self() })
     }
 
     #[cfg(target_os = "linux")]

@@ -30,7 +30,8 @@ pub struct StallRecorder {
 
 struct Inner {
     path: PathBuf,
-    recent: Mutex<VecDeque<(Instant, u64)>>,
+    /// (when, ms, from the event-loop ticker).
+    recent: Mutex<VecDeque<(Instant, u64, bool)>>,
     max_bytes: u64,
     /// The open log and how many bytes it holds.
     file: Mutex<Option<(fs::File, u64)>>,
@@ -70,7 +71,7 @@ impl StallRecorder {
         }
         if ms > 0 {
             let mut recent = self.inner.recent.lock().expect("stall");
-            recent.push_back((Instant::now(), ms));
+            recent.push_back((Instant::now(), ms, kind == "event_loop"));
             while recent.len() > KEEP {
                 recent.pop_front();
             }
@@ -116,21 +117,23 @@ impl StallRecorder {
             .lock()
             .expect("stall")
             .iter()
-            .filter(|(at, _)| *at >= since)
-            .map(|(_, ms)| ms)
+            .filter(|(at, _, _)| *at >= since)
+            .map(|(_, ms, _)| ms)
             .sum()
     }
 
-    /// The longest recorded stall that ended after `since`, in ms (0 without one): host
-    /// pressure's event-loop signal.
-    pub fn longest_stall_ms_since(&self, since: Instant) -> u64 {
+    /// The longest event-loop stall (the ticker woke late: the runtime itself was blocked) that
+    /// ended after `since`, in ms, 0 without one: host pressure's event-loop signal. Slow actor
+    /// handlers are left out: they include time spent awaiting the engine (a slow start_turn),
+    /// which blocks nothing (admission review P1).
+    pub fn longest_event_loop_stall_ms_since(&self, since: Instant) -> u64 {
         self.inner
             .recent
             .lock()
             .expect("stall")
             .iter()
-            .filter(|(at, _)| *at >= since)
-            .map(|(_, ms)| *ms)
+            .filter(|(at, _, event_loop)| *event_loop && *at >= since)
+            .map(|(_, ms, _)| *ms)
             .max()
             .unwrap_or(0)
     }
@@ -200,6 +203,18 @@ mod tests {
         assert_eq!(line["kind"], "event_loop");
         assert!(line["ms"].as_u64().unwrap() >= 150, "{line}");
         assert!(rec.stalled_ms_since(start) >= 150);
+    }
+
+    #[test]
+    fn only_event_loop_stalls_count_for_host_pressure() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open(dir.path()).unwrap();
+        let start = Instant::now();
+        // An actor handler that awaited a 16 s engine start blocked nothing.
+        rec.record("actor", 16_000, json!({"msg": "started"}));
+        assert_eq!(rec.longest_event_loop_stall_ms_since(start), 0);
+        rec.record("event_loop", 250, json!({}));
+        assert_eq!(rec.longest_event_loop_stall_ms_since(start), 250);
     }
 
     #[test]
