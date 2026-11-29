@@ -2250,3 +2250,9 @@ Sources read from GOAT v1 (`goat-si/goat` at `/Users/jun/Developer/goat`, MIT).
 | `crates/goat2-host/src/mcp/key_domains/operation_cancel.rs` | `packages/contracts/src/agentSurface/entries/operation.ts` | GOAT 2 durable domain fingerprints bind caller, key and normalized request; repeats reauthorize and observe current state rather than replay an old cancel response. |
 | `crates/goat2-host/src/api/envelope.rs` | `packages/contracts/src/agentSurface/envelope.ts:40-88` | Ported optional success metadata, including `meta.operation`, through serialization and keyed outcome replay. Error and human-handoff shapes remain unchanged. |
 | `crates/goat2-host/src/mcp/tests/operation.rs`, `tests.rs`, `tests/registry_contract.rs` | `apps/server/src/mcp/operations/OperationTokens.ts`, `apps/server/src/mcp/toolkits/agentSurface/operations.ts`, `packages/contracts/src/agentSurface/operation.ts` | New Rust service/HTTP and SQLite tests for token identity, expiry, replay, timeout, cancellation and registry admission. |
+
+Operation review repair: `crates/goat2-host/src/core/mcp_ops.rs` ports the caller-thread handoff
+read semantics of v1 `apps/server/src/mcp/operations/handoffReads.ts` at `916b5ccc1b2` to the
+GOAT 2 request store. Open requests come from the fold; closed requests are read from the log
+without the actor. GOAT 2 maps a rejected or withdrawn request to cancelled and an approval
+without a persisted execution result to unknown. No existing request-id history index was found.

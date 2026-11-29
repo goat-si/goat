@@ -8971,3 +8971,89 @@ async fn a_person_stop_after_an_interrupt_keeps_the_interrupts_record() {
         "the agent's interrupt came first"
     );
 }
+
+#[tokio::test]
+async fn operation_handoff_reads_store_without_an_active_run() {
+    use goat2_host::api::HandoffObservation;
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "operation-handoff-read", None).await;
+    let opened = |id: &str| {
+        LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+            opened_at: None,
+            request_id: id.into(),
+            run_id: None,
+            item_id: None,
+            kind: RequestKind::Approval,
+            summary: "Approve".into(),
+            context: None,
+            options: None,
+            recommended: None,
+            item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
+            handoff: None,
+        })
+    };
+    let closed = |id: &str, outcome| {
+        LogEvent::RequestResolved(goat2_contracts::RequestResolved {
+            request_id: id.into(),
+            outcome,
+            option_id: None,
+            text: None,
+            answers: None,
+        })
+    };
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![
+                opened("r-pending"),
+                opened("r-denied"),
+                opened("r-approved"),
+                closed("r-denied", RequestOutcome::Decline),
+                closed("r-approved", RequestOutcome::Accept),
+            ],
+        )
+        .unwrap();
+    assert!(!running(&t, &id), "handoff is read with no active run");
+    assert_eq!(
+        t.host.handoff_read(&id, "r-pending").await.unwrap(),
+        HandoffObservation::Pending
+    );
+    assert_eq!(
+        t.host.handoff_read(&id, "r-denied").await.unwrap(),
+        HandoffObservation::Cancelled
+    );
+    assert_eq!(
+        t.host.handoff_read(&id, "r-approved").await.unwrap(),
+        HandoffObservation::Unknown
+    );
+    let missing = t
+        .host
+        .handoff_read(&id, "does-not-exist")
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "not_found");
+    let busy = start_user_thread(&t, "operation-handoff-busy", Some("work")).await;
+    eventually("busy run", || running(&t, &busy)).await;
+    t.host
+        .store()
+        .append(&busy, vec![opened("r-busy")])
+        .unwrap();
+    let observed =
+        tokio::time::timeout(Duration::from_secs(1), t.host.handoff_read(&busy, "r-busy"))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(observed, HandoffObservation::Pending);
+    assert_eq!(
+        t.host
+            .handoff_read(&busy, "r-pending")
+            .await
+            .unwrap_err()
+            .reason,
+        "not_found"
+    );
+}
