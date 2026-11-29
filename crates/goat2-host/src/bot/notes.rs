@@ -559,7 +559,8 @@ pub fn select(text: &str, query: &str, budget: usize) -> NotesSnapshot {
     let recent_budget = budget * NOTES_RECENT_CHARS / NOTES_SECTION_CHARS;
     let parsed = parse_lines(text);
     let live: Vec<&NoteLine> = parsed.iter().filter(|l| l.replaced_by.is_none()).collect();
-    let chars = |s: &str| s.chars().count();
+    // Lengths as v1 counts them (JavaScript string length: UTF-16 units).
+    let chars = |s: &str| s.encode_utf16().count();
     let joined: usize = live
         .iter()
         .enumerate()
@@ -707,7 +708,16 @@ pub fn note_line(
     source: Option<&str>,
     replaces: Option<&str>,
 ) -> Option<String> {
-    let text: String = collapse(note).chars().take(NOTE_MAX_CHARS).collect();
+    // v1 slices by JavaScript length (UTF-16 units), never splitting a character.
+    let mut text = String::new();
+    let mut units = 0;
+    for c in collapse(note).chars() {
+        if units + c.len_utf16() > NOTE_MAX_CHARS {
+            break;
+        }
+        units += c.len_utf16();
+        text.push(c);
+    }
     if text.is_empty() {
         return None;
     }
@@ -906,9 +916,10 @@ pub fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), Writ
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(WriteError::Io(e)),
     };
-    if let Some(expected) = expected
-        && current.as_deref().map(revision_of).as_deref() != Some(expected)
-    {
+    // The edit must start from the file as it is now: a revision names that file, and no
+    // revision means the person edited while there was no file (list gave revision null), so a
+    // note saved since then is never overwritten silently.
+    if current.as_deref().map(revision_of).as_deref() != expected {
         return Err(WriteError::Changed);
     }
     if let Some(dir) = path.parent() {
@@ -925,6 +936,29 @@ pub fn write(path: &Path, text: &str, expected: Option<&str>) -> Result<(), Writ
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_note_cap_counts_utf16_units_like_v1() {
+        let line = note_line(&"😀".repeat(500), "2026-11-30", None, None).unwrap();
+        let text = line.strip_prefix("- 2026-11-30: ").unwrap();
+        assert_eq!(text.encode_utf16().count(), 500);
+        assert_eq!(text.chars().count(), 250);
+    }
+
+    #[test]
+    fn an_edit_from_a_missing_file_never_overwrites_a_note_saved_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = notes_path(dir.path(), "goat");
+        assert_eq!(list(&path).unwrap().revision, None);
+        append(&path, "Use tabs", "2026-11-28", Some("s1"), None).unwrap();
+        assert!(matches!(
+            write(&path, "my edit", None),
+            Err(WriteError::Changed)
+        ));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Use tabs"));
+        let rev = list(&path).unwrap().revision.unwrap();
+        write(&path, "my edit", Some(&rev)).unwrap();
+    }
 
     #[test]
     fn recall_terms_follow_v1() {

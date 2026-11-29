@@ -112,12 +112,11 @@ pub(crate) async fn write_bot_notes(
     expected_revision: Option<String>,
 ) -> CommandReply {
     let path = notes_path(host, bot_id)?;
-    let _writer = NOTES_LOCK.lock().await;
-    let p = path.clone();
-    let written =
-        tokio::task::spawn_blocking(move || notes::write(&p, &text, expected_revision.as_deref()))
-            .await
-            .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+    // Synchronous under the lock: a dropped request cannot leave the write running unlocked.
+    let written = {
+        let _writer = NOTES_LOCK.lock().expect("notes lock");
+        notes::write(&path, &text, expected_revision.as_deref())
+    };
     match written {
         Ok(()) => {}
         Err(notes::WriteError::Changed) => {

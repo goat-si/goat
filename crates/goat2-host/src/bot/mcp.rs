@@ -7,15 +7,17 @@
 //! the same clientRequestId saves nothing twice (v1 keys a note by its input id).
 
 use serde_json::json;
-use tokio::sync::Mutex;
+use std::sync::Mutex;
 
 use super::notes::{self, Saved};
 use super::registry::bot_of_thread;
 use crate::api::{BotNotesChangeArgs, BotNotesReadArgs, Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
 
-/// One writer at a time per host for notes files (notes::append's caller lock).
-pub(crate) static NOTES_LOCK: Mutex<()> = Mutex::const_new(());
+/// One writer at a time per process for notes files. Writes run synchronously while it is held
+/// (no await in between), so a cancelled request can never leave a write going on after it
+/// released this lock or its run fence.
+pub(crate) static NOTES_LOCK: Mutex<()> = Mutex::new(());
 
 fn not_a_bot() -> SurfaceResult {
     SurfaceResult::err(
@@ -71,8 +73,8 @@ pub(crate) async fn notes_change(
         Some(k) => crate::util::stable_id(&[caller.thread_id.as_str(), "bot.notes_change", k]),
         None => crate::util::new_id("note"),
     });
-    let _writer = NOTES_LOCK.lock().await;
-    let saved = tokio::task::spawn_blocking(move || {
+    let saved = {
+        let _writer = NOTES_LOCK.lock().expect("notes lock");
         notes::append(
             &path,
             &args.note,
@@ -80,26 +82,24 @@ pub(crate) async fn notes_change(
             source.as_deref(),
             args.replaces.as_deref(),
         )
-    })
-    .await;
+    };
     match saved {
-        Ok(Ok(Saved::Wrote { line, correction })) => SurfaceResult::ok(json!({
+        Ok(Saved::Wrote { line, correction }) => SurfaceResult::ok(json!({
             "saved": true,
             "line": line,
             "correction": correction,
             "next": "Saved. It is in your notes from your next session on.",
         })),
-        Ok(Ok(Saved::Unchanged { reason, alike })) => SurfaceResult::ok(json!({
+        Ok(Saved::Unchanged { reason, alike }) => SurfaceResult::ok(json!({
             "saved": false,
             "reason": reason,
             "alike": alike,
         })),
-        Ok(Err(e)) => SurfaceResult::err(
+        Err(e) => SurfaceResult::err(
             ErrorCode::Unavailable,
             "notes_unwritable",
             e.to_string(),
             true,
         ),
-        Err(e) => SurfaceResult::err(ErrorCode::Internal, "internal", e.to_string(), false),
     }
 }
