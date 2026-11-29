@@ -153,7 +153,7 @@ func runForward(ctx context.Context, ln net.Listener, st *state.Store, p *peer, 
 					tc.SetLinger(0)
 				}
 				if !wasRevoked.Load() && !clientGone(err) && ctx.Err() == nil {
-					fmt.Fprintln(stderr, "goat2-pen forward:", openErr(err, m, port, true))
+					fmt.Fprintln(stderr, "goat2-pen forward:", onPath(used, openErr(err, m, port, true)))
 				}
 			}
 			// The local client sees its end before the last report goes out.

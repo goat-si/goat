@@ -106,15 +106,20 @@ func (d *Daemon) push(ctx context.Context, m mesh.Member, limit time.Duration) s
 	}
 	defer sec.Close(wire.CodeNormal)
 	if err := mesh.SyncInitiateAs(ctx, sec, d.mesh(), d.onMerged, d.helloFrom(noise), d.announce()); err != nil {
-		if used == relay.DirectLabel {
-			// Close codes travel outside Noise, and a direct socket is plain ws: a 4401 on it may come from anyone on
-			// the path, so it is never the member's refusal (leave counts a refusal as taken).
-			return res(fmt.Errorf("direct path: %v", err))
-		}
-		return res(err)
+		return res(directClose(used, err))
 	}
 	d.markSeen(noise, true, used)
 	return "taken"
+}
+
+// directClose strips the close code from err when the session ran on a direct path: close codes travel outside Noise
+// and a direct socket is plain ws, so a 4401 on it may come from anyone on the path and is never the member's refusal
+// (leave counts a refusal as taken; a join fails on one).
+func directClose(used string, err error) error {
+	if err != nil && used == relay.DirectLabel {
+		return fmt.Errorf("direct path: %v", err)
+	}
+	return err
 }
 
 // DialRetries is how often a join retries a relay 4404 (the inviter's uplink may be registering).

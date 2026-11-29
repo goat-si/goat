@@ -462,10 +462,10 @@ func syncWith(ctx context.Context, relays []string, id *ident.Identity, s *mesh.
 			defer wg.Done()
 			pctx, cancel := context.WithTimeout(ctx, pushTimeout)
 			defer cancel()
-			sec, err := openMember(pctx, relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
+			sec, used, err := openMemberPathsVia(pctx, directURLs(m), relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
 			if err == nil {
 				defer sec.Close(wire.CodeNormal)
-				err = mesh.SyncInitiate(pctx, sec, s, nil, nil)
+				err = directClose(used, mesh.SyncInitiate(pctx, sec, s, nil, nil))
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -537,10 +537,10 @@ func refusedByListed(ctx context.Context, relays []string, id *ident.Identity, s
 			defer wg.Done()
 			pctx, cancel := context.WithTimeout(ctx, pushTimeout)
 			defer cancel()
-			sec, err := openMember(pctx, relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
+			sec, used, err := openMemberPathsVia(pctx, nil, relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
 			if err == nil {
 				defer sec.Close(wire.CodeNormal)
-				err = mesh.SyncInitiate(pctx, sec, s, nil, nil)
+				err = directClose(used, mesh.SyncInitiate(pctx, sec, s, nil, nil))
 			}
 			// A refusal stands unless the check completes: a member that times out, is older than
 			// the check or breaks the session leaves it in place.

@@ -778,3 +778,50 @@ func TestTheSignedAddrsAreWrittenOnceTheFileCanBe(t *testing.T) {
 		t.Fatalf("addrs.json %+v (%v, %v) after the retry, want mesh %s and [%s]", f, ok, err, found.MeshID, a.d.DirectAddr())
 	}
 }
+
+// The view is what a node published: a saved list that is older than the view (a restart after a failed recording)
+// cannot keep a node from publishing an address it moved back to.
+func TestAddrsFollowTheViewWhenTheSavedListIsStale(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	found, err := mesh.Found(st, id, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tsAddr atomic.Pointer[netip.Addr]
+	x, y := netip.MustParseAddr("100.64.0.7"), netip.MustParseAddr("100.64.0.8")
+	tsAddr.Store(&x)
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "[::]:0"
+		o.InterfaceAddrs = func() []IfaceAddr { return []IfaceAddr{{Name: "tailscale0", MTU: 1280, Addr: *tsAddr.Load()}} }
+	})
+	_, port, _ := net.SplitHostPort(a.d.DirectAddr())
+	published := func() []string { return memberNamed(t, a, "a").Addrs }
+	waitFor := func(want string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !slices.Equal(published(), []string{want}); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("published %v, want [%s]", published(), want)
+			}
+		}
+	}
+	waitFor("100.64.0.7:" + port)
+	tsAddr.Store(&y)
+	a.d.checkAddrs(ctx)
+	waitFor("100.64.0.8:" + port)
+	// A restart after the recording of Y failed: the file still says X and nothing is in memory.
+	a.d.addrsMu.Lock()
+	a.d.addrsSigned, a.d.addrsOnFile = nil, false
+	err = st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"100.64.0.7:" + port}}, 0o600)
+	a.d.addrsMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsAddr.Store(&x)
+	a.d.checkAddrs(ctx)
+	waitFor("100.64.0.7:" + port)
+}

@@ -160,38 +160,52 @@ func (d *Daemon) noteSignedAddrs(meshID string, addrs []string) {
 
 func sameAddrs(a, b []string) bool { return slices.Equal(a, b) || len(a) == 0 && len(b) == 0 }
 
-// checkAddrs signs an addrs record when this node's stable addresses differ both from the list it recorded as signed
-// in this mesh (a record the lineage's share evicted is not signed again) and from its latest record in the view (a
-// record whose file write failed is not signed again either), and pushes it. An empty record withdraws them.
+// checkAddrs signs an addrs record when this node's stable addresses differ from what it published in this mesh, and
+// pushes it. What it published is its latest addrs record in the view; when the view shows none (the lineage's share
+// evicted it, or there never was one), the list recorded as signed in this mesh stands for it, so an evicted record is
+// not signed again. A list is recorded only once mesh.json saved it (a record lost with an unsaved set is signed
+// again after a restart), and a recording that failed is retried here. An empty record withdraws the addresses.
 func (d *Daemon) checkAddrs(ctx context.Context) {
+	if d.signAddrs() {
+		d.viewChanged()
+		d.pushAll(ctx)
+	}
+}
+
+// signAddrs is checkAddrs' decision and signature, under addrsMu (the push runs after it, outside the lock).
+func (d *Daemon) signAddrs() bool {
 	d.addrsMu.Lock()
 	defer d.addrsMu.Unlock()
 	st := d.mesh() // one store: a join that swaps it meanwhile gets its own check
 	self, member := st.View().Members[d.selfKey()]
 	if !member {
-		return
+		return false
 	}
 	meshID := st.MeshID
 	want := d.stableAddrs()
 	recorded, ok, onFile := d.recordedAddrs(meshID)
-	if ok && sameAddrs(want, recorded) || sameAddrs(want, self.Addrs) {
-		if len(want) > 0 && (!ok || !onFile || !sameAddrs(want, recorded)) {
-			d.noteSignedAddrs(meshID, want)
-		}
-		return
+	if ok && !onFile {
+		d.noteSignedAddrs(meshID, recorded) // retry the recording that failed
+	}
+	published := self.Addrs
+	if len(published) == 0 && ok {
+		published = recorded
+	}
+	if sameAddrs(want, published) {
+		return false
 	}
 	r, err := st.Append(d.id, mesh.TypeAddrs, d.now().UnixMilli(), mesh.Fields{Addrs: want})
 	if r == nil {
 		d.opt.Logf("addrs: %v", err)
-		return
+		return false
 	}
 	if err != nil {
-		// Signed and kept in memory, but mesh.json was not saved: it is signed all the same.
+		// Signed and in the view, but mesh.json did not save it: not recorded, so a restart that lost it signs again.
 		d.opt.Logf("addrs: %v", err)
+		return true
 	}
 	d.noteSignedAddrs(meshID, want)
-	d.viewChanged()
-	d.pushAll(ctx)
+	return true
 }
 
 // dialLoopback lets direct candidates on loopback be dialed (tests only: a member's record never sends this node to
