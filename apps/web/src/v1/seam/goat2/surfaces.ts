@@ -26,6 +26,8 @@ import { InboxScreen, useInboxSummary } from "./inbox/InboxScreen.tsx";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
 import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
+import { messageWithReviewComments, removeReviewComments, ReviewCommentChips, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
+import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { v1Notifications as notificationKit } from "./notifications.ts";
 import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
@@ -53,6 +55,13 @@ export const V1SideChatSurface: typeof Api.V1SideChatSurface = SideChatSurface;
 export const V1SideChatToggle: typeof Api.V1SideChatToggle = SideChatToggle;
 export const V1SideChatCloseConfirm: typeof Api.V1SideChatCloseConfirm = SideChatCloseConfirm;
 export const sideChat: typeof Api.sideChat = SideChat;
+// The comments GOAT 2 code hands back are the ones useThreadComments gave it.
+export const reviewComments: typeof Api.reviewComments = {
+  useThreadComments: useThreadReviewComments,
+  messageWith: (text, comments) => messageWithReviewComments(text, comments as ReadonlyArray<ReviewCommentContext>),
+  remove: removeReviewComments,
+  Chips: ReviewCommentChips as unknown as typeof Api.reviewComments.Chips,
+};
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
 export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
 

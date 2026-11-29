@@ -35,3 +35,5 @@ apps/web/src/diffFileActions.ts
 apps/web/src/pierre-tree-theme.ts
 packages/client-runtime/src/diffFileOrder.ts
 apps/web/src/state/revisionedQuery.ts
+# P3-D slice 4: line comments go to the bot in the message text (v1 legacy send for servers without context records).
+packages/shared/src/composerContextLegacySend.ts

@@ -446,3 +446,19 @@ export declare const NotificationSettingsScreen: ComponentType<{
   readonly botAlertsStatus: string | null;
   readonly botAlertsSaving: boolean;
 }>;
+/** P3-D: one diff line comment from the Changes tab, waiting for its thread's next message (opaque to GOAT 2 code). */
+export interface V1ReviewComment {
+  readonly id: string;
+}
+/** P3-D (PRD part3/diff.md section 4): a main thread's line comments go above its composer's input and out with the
+ * next message, after the typed text (v1's legacy send: one <review_comment> block per comment). */
+export declare const reviewComments: {
+  /** The thread's comments, the same array until they change; none for null. */
+  readonly useThreadComments: (threadId: string | null) => ReadonlyArray<V1ReviewComment>;
+  /** The message text with the comments after it (the text alone without comments). */
+  readonly messageWith: (text: string, comments: ReadonlyArray<V1ReviewComment>) => string;
+  /** Drops comments that went out (one saved meanwhile stays). */
+  readonly remove: (threadId: string, commentIds: ReadonlyArray<string>) => void;
+  /** The comments as chips above the input, each removable. */
+  readonly Chips: ComponentType<{ readonly threadId: string; readonly comments: ReadonlyArray<V1ReviewComment> }>;
+};
