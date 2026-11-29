@@ -79,14 +79,19 @@ export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey:
   const next = { ...state, projectId: projectRef.projectId, logicalProjectKey };
   set(newThreadProject(next).id === before ? next : { ...next, workspace: LOCAL_WORKSPACE });
 }
+/** The host's newWorktreesStartFromOrigin setting (HostSettings, lane C b48ce06; v1 default on, settings.ts:1307), kept
+ * current by NewThreadCanvas through HostClient.watchSettings. A host that has not answered, refuses the feed or predates
+ * the field leaves it at v1's default, true. */
+let newWorktreesStartFromOrigin = true;
+export function setNewWorktreesStartFromOrigin(value: boolean | undefined): void {
+  newWorktreesStartFromOrigin = value ?? true;
+}
 /** v1's env mode change for a draft (useComposerSelection.ts:251-263): New worktree takes startFromOrigin from the
- * newWorktreesStartFromOrigin setting (v1 default on, settings.ts:1307; GOAT 2 serves no such setting yet) and drops a
- * worktree path. */
-export const NEW_WORKTREES_START_FROM_ORIGIN = true;
+ * newWorktreesStartFromOrigin setting and drops a worktree path. */
 export function chooseNewThreadEnvMode(envMode: "local" | "worktree") {
   setNewThreadWorkspace({
     envMode,
-    startFromOrigin: resolveNewDraftStartFromOrigin({ envMode, newWorktreesStartFromOrigin: NEW_WORKTREES_START_FROM_ORIGIN }),
+    startFromOrigin: resolveNewDraftStartFromOrigin({ envMode, newWorktreesStartFromOrigin }),
     ...(envMode === "worktree" ? { worktreePath: null } : {}),
   });
 }

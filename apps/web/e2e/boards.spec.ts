@@ -1430,6 +1430,47 @@ test("New worktree takes its base from the host's refs (list_refs, lane R-REF): 
   expect((await received(page, "start_thread"))[0]).toMatchObject({ workspaceStrategy: { type: "worktree", baseRef: "feature/billing", startFromOrigin: true } });
 });
 
+test("New worktree follows the host's newWorktreesStartFromOrigin setting (lane C b48ce06): off sends startFromOrigin false", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const at = "2026-11-29T00:00:00Z";
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [{ id: "api-server", title: "api-server", workspaceRoot: "/Users/you/api-server", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] });
+  });
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  const toolbar = page.locator("[data-new-thread-toolbar]");
+  await expect(toolbar).toContainText("Local");
+  const settings = (value: boolean | undefined) => page.evaluate((v) => {
+    const fake = (window as unknown as { __goat2Fake: { settingsSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    // An older host omits the field (v === undefined).
+    for (const subId of fake.settingsSubs) fake.emit({ type: "settings", subId, settings: { goatBotAlerts: "needs_you", ...(v === undefined ? {} : { newWorktreesStartFromOrigin: v }) } });
+  }, value);
+  // The person turned the setting off: the host's settings feed now says false.
+  await settings(false);
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "Local" }).first().click();
+  await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+  await expect(toolbar).toContainText("New worktree");
+  // Like v1, the value is read when New worktree is picked: turning the setting on now leaves this draft as it is.
+  await settings(true);
+  await page.getByLabel("Message", { exact: true }).fill("from local HEAD");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
+  expect((await received(page, "start_thread"))[0]).toMatchObject({ workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: false } });
+  // A host that omits the field (older than C5-11) means v1's default, on, even after an earlier false. The demo host
+  // refuses worktree starts, so the draft is still in New worktree: pick Local, then New worktree again.
+  await settings(false);
+  await settings(undefined);
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "New worktree" }).first().click();
+  await page.getByRole("menuitemradio", { name: "Local" }).click();
+  await expect(toolbar).toContainText("Local");
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "Local" }).first().click();
+  await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+  await page.getByLabel("Message", { exact: true }).fill("older host");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
+  expect((await received(page, "start_thread"))[1]).toMatchObject({ workspaceStrategy: { type: "worktree", startFromOrigin: true } });
+});
+
 test("a refused message's row stays on one line in a narrow chat column: Resend and Delete never wrap (P3-T S13 report)", async ({ page }) => {
   await open(page, "1NEM-1");
   const reason = "This session is open in the terminal. Close it or send from there.";
