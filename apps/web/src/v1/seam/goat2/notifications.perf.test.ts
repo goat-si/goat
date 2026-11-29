@@ -2,7 +2,8 @@
 // cards_caught_up frame through the real HostClient and the coordinator, fed by a model of goat2-host's cards feed with
 // bots replayed) stays within 16 ms. Sampling rule: 1 warm-up round of each kind, then 10 resumes (from the client's
 // cursor), 3 resets after an index rebuild that renumbers every cardSeq, 3 resets after a thread was deleted
-// (thread_missing) and 1 reset after 2,000 threads were deleted in one outage. Every sample is wall-clock time and must
+// (thread_missing), 1 reset after 2,000 threads were deleted in one outage, and 1 resume carrying a real new ask with
+// all 10,000 cards (it notifies once). Every sample is wall-clock time and must
 // be at most 16 ms (review P1 on 673bb0e: no retakes); all samples are printed. A run that lands on a long scheduler
 // pause on a busy shared machine fails and is looked into, never retried away. Runs in its own vitest project
 // (pnpm --filter @goat2/web test:perf, node --expose-gc: setup garbage is collected before each timed step), never in
@@ -37,15 +38,20 @@ describe("notification re-check after a reconnect, 10,000 cards (PRD perf.md #14
     const kept: Array<[string, number]> = [];
     for (let i = 0; i < 10; i++) kept.push(["resume", sample("resume")]);
     for (let i = 0; i < 3; i++) kept.push(["reset", sample("reset")]);
-    for (let i = 0; i < 3; i++) kept.push(["deletion", sample("deletion")]);
-    kept.push(["bulk", sample("bulk")]);
-    console.info("P5-N reconnect re-check, 10,000 cards: " + log.join("; "));
     expect(d.shown).toEqual([]);
-    for (const [kind, ms] of kept) expect([kind, ms <= BUDGET_MS]).toEqual([kind, true]);
+    // A real ask opened during the outage, with all 10,000 cards (review P2 on e19738c): notifies once, timed and logged.
     d.drop();
     d.change("t31", { status: "needs_you", openAsks: 1, needsYou: { kind: "question", summary: "Which branch?" } as ThreadCard["needsYou"], needsYouAt: at(29) });
     const withAsk = d.connect();
+    expect([withAsk.reset, withAsk.sent]).toEqual([null, 1]);
+    expect(d.client.getSnapshot().state.cards ? Object.keys(d.client.getSnapshot().state.cards).length : 0).toBe(10_000);
+    log.push("new ask " + withAsk.ms.toFixed(2) + "ms");
+    kept.push(["new ask", withAsk.ms]);
     expect(d.shown.map((n) => n.title)).toEqual(["Input needed"]);
-    expect(withAsk.ms).toBeLessThanOrEqual(BUDGET_MS);
+    for (let i = 0; i < 3; i++) kept.push(["deletion", sample("deletion")]);
+    kept.push(["bulk", sample("bulk")]);
+    console.info("P5-N reconnect re-check, 10,000 cards: " + log.join("; "));
+    expect(d.shown).toHaveLength(1);
+    for (const [kind, ms] of kept) expect([kind, ms <= BUDGET_MS]).toEqual([kind, true]);
   }, 600_000);
 });
