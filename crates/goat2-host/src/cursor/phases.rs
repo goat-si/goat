@@ -25,6 +25,10 @@ pub enum ScreenTargetKind {
 /// v1 `ScreenTargetRef`: one tab or app window a turn acts on, at a target generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenTargetRef {
+    /// GOAT 2: the thread whose surfaces draw this cursor (v1 passed it beside the event,
+    /// `ScreenCursorPublisher.ts:10-14` ScreenCursorRoute.threadId); the `agent_cursor` frame
+    /// goes to that thread's subscribers.
+    pub thread_id: goat2_contracts::ThreadId,
     pub id: String,
     pub kind: ScreenTargetKind,
     pub environment_id: String,
@@ -72,6 +76,8 @@ pub enum CursorHideReason {
 /// What the host publishes: the wire snapshot, plus why it hides (v1 `AgentCursorEvent` show/hide).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CursorPhaseEvent {
+    /// The thread whose surfaces draw it (from the target ref).
+    pub thread_id: goat2_contracts::ThreadId,
     pub snapshot: AgentCursorSnapshot,
     pub hide_reason: Option<CursorHideReason>,
 }
@@ -79,6 +85,7 @@ pub struct CursorPhaseEvent {
 /// The owner without its sequence (v1 `Omit<AgentCursorOwner, "sequence">`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Owner {
+    thread_id: goat2_contracts::ThreadId,
     environment_id: String,
     run_id: String,
     turn_id: String,
@@ -127,6 +134,7 @@ fn turn_key(r: &ScreenTargetRef) -> TurnKey {
 
 fn owner_of(r: &ScreenTargetRef) -> Owner {
     Owner {
+        thread_id: r.thread_id.clone(),
         environment_id: r.environment_id.clone(),
         run_id: r.run_id.clone(),
         turn_id: r.turn_id.clone(),
@@ -217,6 +225,7 @@ fn next_event(
     state.last_phase = Some(phase.clone());
     let o = &state.owner;
     CursorPhaseEvent {
+        thread_id: o.thread_id.clone(),
         snapshot: AgentCursorSnapshot {
             identity: AgentCursorOwner {
                 environment_id: o.environment_id.clone(),
@@ -788,6 +797,7 @@ mod tests {
 
     fn target(id: &str, generation: u64) -> ScreenTargetRef {
         ScreenTargetRef {
+            thread_id: goat2_contracts::ThreadId::new("thread"),
             id: id.into(),
             kind: ScreenTargetKind::App,
             environment_id: "environment".into(),
