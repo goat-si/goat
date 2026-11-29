@@ -38,3 +38,4 @@ flowchart BT
 - `crates/goat2-mesh` -> `goat2-contracts` only; Pen 2 (`pen/`, Go) is reached over its control socket, no Go/Rust link (R-D).
 - `crates/goat2-control` -> `goat2-contracts` only (none yet), `openraft` =0.10.1 (serde feature; PRD home.md stack), `serde`/`serde_json`/`thiserror`/`tokio`, `zstd` 0.13 (snapshot files, PRD home.md raft/snapshots/*.bin); dev: `turmoil` 0.7 (PRD part4/plan.md 4.5 tests), `tempfile` 3; `goat2-host` -> `goat2-control` (wires mesh as transport) (R-I).
 - `crates/goat2-host` -> `apps/forge-helper` over a JSON line protocol (process boundary, no Rust/Node link); `apps/forge-helper` -> v1 `packages/source-control-*` lifted (P3-G).
+- `apps/desktop` (dev only) -> `@electron/fuses` 2.1.3: build-time only, `scripts/build-dev-app.sh` flips the Electron fuses for GOAT 2 (Dev) (Node inspector off unless `GOAT2_DEV_INSPECT=1`); not shipped in the app (lane G).
