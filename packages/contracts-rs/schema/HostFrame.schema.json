@@ -579,6 +579,73 @@
       ],
       "type": "object"
     },
+    "CheckpointFileSummary": {
+      "description": "v1 `OrchestrationV2CheckpointFileSummary`.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "CheckpointFileTotals": {
+      "description": "v1 `OrchestrationV2CheckpointFileTotals`: sent only when `files` is a prefix of the full list.",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "count": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "count",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "CheckpointId": {
+      "description": "A turn checkpoint (v1 `CheckpointId`).",
+      "type": "string"
+    },
+    "CheckpointScopeId": {
+      "description": "The scope a checkpoint chain belongs to (v1 `CheckpointScopeId`).",
+      "type": "string"
+    },
     "ChildCounts": {
       "description": "Child counts for a parent card.",
       "properties": {
@@ -1203,6 +1270,42 @@
       "required": [
         "operation",
         "path"
+      ],
+      "type": "object"
+    },
+    "FileSearchResult": {
+      "description": "v1 `OrchestrationV2FileSearchResult` (Part 3).",
+      "properties": {
+        "column": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fileName": {
+          "type": "string"
+        },
+        "line": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "preview": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "fileName"
       ],
       "type": "object"
     },
@@ -5051,6 +5154,107 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Part 3: a file search by the engine (v1 `file_search`).",
+          "properties": {
+            "pattern": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "results": {
+              "items": {
+                "$ref": "#/$defs/FileSearchResult"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "file_search",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Part 3: a turn checkpoint and the files it changed (v1 `checkpoint`).",
+          "properties": {
+            "checkpointId": {
+              "$ref": "#/$defs/CheckpointId"
+            },
+            "files": {
+              "items": {
+                "$ref": "#/$defs/CheckpointFileSummary"
+              },
+              "type": "array"
+            },
+            "filesTotal": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CheckpointFileTotals"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "scopeId": {
+              "$ref": "#/$defs/CheckpointScopeId"
+            },
+            "type": {
+              "const": "checkpoint",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "checkpointId",
+            "scopeId",
+            "files"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Part 3: this thread started another thread (v1 `thread_created`).",
+          "properties": {
+            "targetModel": {
+              "type": "string"
+            },
+            "targetProviderInstanceId": {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            "targetRunId": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/RunId"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "targetThreadId": {
+              "$ref": "#/$defs/ThreadId"
+            },
+            "type": {
+              "const": "thread_created",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "targetThreadId",
+            "targetProviderInstanceId",
+            "targetModel"
           ],
           "type": "object"
         },

@@ -227,7 +227,8 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             DeliveryOutcome::Declined => {
                 fold.active_run_input_ids.retain(|id| id != &e.input_id);
                 // Declined in its send window: back to the FRONT of the queue with its original
-                // mode, where it was before input.steering took it out.
+                // mode (the agreed contract: it was the input being delivered, so it goes next). Its
+                // old queue position is not kept; with [a, b] and b steered, a declined b gives [b, a].
                 let pending = if e.delivered_as == DeliveredAs::Steer {
                     take_pending_steer(fold, &e.input_id)
                 } else {

@@ -52,6 +52,25 @@ fn persisted_string_enums_preserve_future_values() {
         ThreadEnvMode,
         WorktreePreparation,
         TitleSource,
-        SettledOverride
+        SettledOverride,
+        RightPanelKind,
+        AgentCursorPhase,
+        ScreenRunStatus,
+        ScreenSurfaceKind,
+        ScreenSurfaceUnavailableReason,
+        ScreenRunErrorCode,
+        BrowserEngine,
+        EngineDiagnosisState,
+        SecretRequestKind,
+        SecretRequestStatus,
+        SecretDelivery,
+        SecretRequestFailureReason,
+        UsageWindowKind,
+        DiffScope,
+        PullRequestState,
+        PullRequestReviewDecision,
+        PullRequestChecksState,
+        PullRequestMergeability,
+        PullRequestDetailTab
     );
 }

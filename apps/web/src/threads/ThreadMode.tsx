@@ -2,16 +2,19 @@
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
+import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHost, useHostContext, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { GoatWordmark, ProjectAvatar, V1Boundary, V1ThreadTimeline } from "@v1/surfaces";
+import { ProjectAvatar, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
+import { replaceNextPlace } from "../ui-state/history.ts";
+import { needsYouCount } from "../requests/needsYouCount.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
@@ -31,6 +34,11 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
   return <span data-provider-icon={driver} style={{ display: "inline-flex", flexShrink: 0, opacity }}><ProviderGlyph driver={driver} size={size} /></span>;
 }
 
+// Thread frame geometry (ThreadFrame.tsx): the rail is 44px, the title bar controls start after the traffic lights, and
+// the sidebar column's width follows v1's rule (useThreadSidebarWidth: 256 by default, never narrower than that row).
+const RAIL = 44;
+const TITLEBAR_LEFT = 91;
+
 function useTicker(active: boolean) {
   const [, setN] = useState(0);
   useEffect(() => { if (!active) return; const t = setInterval(() => setN((n) => n + 1), 1000); return () => clearInterval(t); }, [active]);
@@ -47,6 +55,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const working = cards.filter((c) => (c.status === "running" || c.status === "queued") && c.id !== ui.threadId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const rest = cards.filter((c) => !priority.includes(c) && !working.includes(c)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const selected = ui.threadId ? snap.state.cards[ui.threadId] ?? null : null;
+  const bellCount = needsYouCount(Object.values(snap.state.cards));
+  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
   const [workingOpen, setWorkingOpen] = useState(true);
   const open = (id: string) => setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
   useTicker(working.length > 0);
@@ -69,8 +79,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const sidebar = ui.sidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
-        <P.ThreadSidebarTop mark={<GoatWordmark data-goat-mark="" width={16} height={16} color="#0D0D0D" style={{ flexShrink: 0 }} aria-hidden />} toggle={btn("GOAT", () => setUi({ mode: "bots" }))} back={btn("Back", () => history.back())} forward={btn("Forward", () => history.forward())}
-          bell={plannedProps("notifications")} count={null} />
+        <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
         {(!snap.state.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
       </>}
       search={<P.ThreadSidebarSearch search={plannedProps("search")} compose={btn("New thread", () => setUi({ threadId: null }), { title: "New thread" })} />}
@@ -89,10 +98,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     />
   ) : null;
   return (
-    <P.ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp}
-      toggle={btn("Toggle main sidebar (⌘B)", toggleSidebar, { title: "Toggle main sidebar (⌘B)" })}
+    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp} sidebarWidth={ui.sidebarOpen ? sidebarWidth.width : 0} headerInset={ui.sidebarOpen ? undefined : sidebarWidth.collapsedInset}
+      toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
+        {sidebarWidth.probe}
+        <ThreadTitlebarControls sidebarOpen={ui.sidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
+          {...(ui.sidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: bellCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
+      </V1Boundary>}
       menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")} panel={plannedProps("multiplexer")}
-      header={selected ? <P.ThreadHeader icon={<ThreadProviderIcon card={selected} size={12} />} project={project(selected)} title={selected.title} /> : null}
+      header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
       main={<ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={(id) => open(id)} />} />
   );
 }
@@ -194,7 +207,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     }
     const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: "full-access", text });
     // The person may have opened another thread while this one was being created.
-    if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); onStarted(r.value.threadId); }
+    if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
   };
   const queued = card ? thread.queued : [];
   const banner = queued.length > 0 ? (

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "enum": [
+        "diff",
+        "files",
+        "file",
+        "preview",
+        "device",
+        "terminal",
+        "pull-request",
+        "pull-requests",
+        "side-chat",
+        "work-thread",
+        "agents"
+      ],
+      "type": "string"
+    },
+    {
+      "type": "string"
+    }
+  ],
+  "title": "RightPanelKind"
+}

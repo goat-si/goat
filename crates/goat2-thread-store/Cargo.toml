@@ -15,6 +15,7 @@ thiserror.workspace = true
 rusqlite = { version = "0.40", features = ["bundled"] }
 time = { version = "0.3", features = ["formatting"] }
 uuid = { version = "1", features = ["v4"] }
+zstd = "0.13"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
