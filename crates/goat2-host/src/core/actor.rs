@@ -1209,7 +1209,7 @@ impl Actor {
             InputSource::System => Priority::Background,
         };
         self.phase = Phase::WaitingPermit;
-        let rx = self.host.inner.sched.acquire(priority);
+        let rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();
         tokio::spawn(async move {
             if let Ok(permit) = rx.await {
