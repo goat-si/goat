@@ -124,6 +124,15 @@ impl Tx {
             ..self.clone()
         }
     }
+    /// The same queue without the drop: a reset's replay and snapshot, a full card list and a
+    /// providers list always go out whole (a replay larger than the cap would otherwise drop its
+    /// own frames and reset forever). The queue then holds at most the cap plus one of them.
+    fn unbounded(&self) -> Self {
+        Self {
+            dropped: None,
+            ..self.clone()
+        }
+    }
     /// A frame of this subscription was dropped over the cap.
     fn behind(&self) -> bool {
         self.dropped
@@ -304,17 +313,12 @@ async fn providers(
         let list = rx.borrow_and_update().clone();
         if let Some(providers) = list {
             send(
-                &tx,
+                &tx.unbounded(),
                 HostFrame::Providers {
                     sub_id: sub_id.clone(),
                     providers,
                 },
             );
-        }
-        if tx.behind() {
-            // Dropped over the cap: the whole current list again once the client caught up.
-            tx.wait_drained().await;
-            continue;
         }
         if rx.changed().await.is_err() {
             return;
@@ -360,6 +364,7 @@ impl CardsSeen {
 }
 
 async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<CardCursor>) {
+    let full = tx.unbounded();
     let mut rx = host.watch_cards();
     let store = host.store();
     // The store's cursor contract: other epoch, past the end, or before a deletion (no
@@ -372,7 +377,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
     });
     if let (Some(reason), Some(_)) = (read.reset, &after) {
         send(
-            &tx,
+            &full,
             HostFrame::CardsReset {
                 sub_id: sub_id.clone(),
                 reason,
@@ -383,7 +388,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
     for card in read.cards {
         if seen.fresh(&card.id, card.card_seq) {
             send(
-                &tx,
+                &full,
                 HostFrame::CardChanged {
                     sub_id: sub_id.clone(),
                     card: Box::new(card),
@@ -393,7 +398,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
     }
     for bot in host.bots() {
         send(
-            &tx,
+            &full,
             HostFrame::BotChanged {
                 sub_id: sub_id.clone(),
                 bot: Box::new(bot),
@@ -414,7 +419,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
         if tx.behind() {
             // Dropped over the cap: every card again once the client caught up.
             tx.wait_drained().await;
-            seen = cards_reset(&host, &tx, &sub_id);
+            seen = cards_reset(&host, &tx.unbounded(), &sub_id);
             continue;
         }
         match rx.recv().await {
@@ -455,7 +460,9 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                 },
             ),
             Ok(_) => {}
-            Err(broadcast::error::RecvError::Lagged(_)) => seen = cards_reset(&host, &tx, &sub_id),
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                seen = cards_reset(&host, &tx.unbounded(), &sub_id)
+            }
             Err(broadcast::error::RecvError::Closed) => break,
         }
     }
@@ -658,12 +665,13 @@ async fn thread(
     mut resync: mpsc::UnboundedReceiver<ItemId>,
     coalesce: Coalesce,
 ) {
+    let full = tx.unbounded();
     let (mut rx, snapshot) = host.watch_thread(&id);
-    let Some(mut last) = do_replay(&host, &tx, &sub, &id, after, None).await else {
+    let Some(mut last) = do_replay(&host, &full, &sub, &id, after, None).await else {
         return;
     };
     let mut streams = Streams::default();
-    streams.load(&tx, &sub, &id, snapshot);
+    streams.load(&full, &sub, &id, snapshot);
     let mut tick = tokio::time::interval(coalesce.every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -737,11 +745,11 @@ async fn thread(
             let (new_rx, items) = host.watch_thread(&id);
             rx = new_rx;
             streams = Streams::default();
-            let Some(seq) = do_replay(&host, &tx, &sub, &id, None, Some(reason)).await else {
+            let Some(seq) = do_replay(&host, &full, &sub, &id, None, Some(reason)).await else {
                 return;
             };
             last = seq;
-            streams.load(&tx, &sub, &id, items);
+            streams.load(&full, &sub, &id, items);
         }
     }
 }
@@ -1939,5 +1947,45 @@ mod tests {
                 break;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_replay_larger_than_the_cap_still_catches_up() {
+        // A thread whose replay alone is over the queue cap: the reset's replay goes out whole
+        // instead of dropping its own frames and resetting forever.
+        let (_dir, host, url) = setup_with(WsOptions {
+            queue_cap_bytes: 4 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let id = ThreadId::from("t");
+        for _ in 0..400 {
+            host.store
+                .append(&id, vec![LogEvent::ThreadChanged(Box::default())])
+                .unwrap();
+        }
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        let (mut resets, mut events) = (0, 0);
+        // Bounded: on the old behaviour this loops on resets and never catches up.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let v = read(&mut ws).await;
+                match v["type"].as_str() {
+                    Some("thread_reset") => resets += 1,
+                    Some("thread_event") => events += 1,
+                    Some("thread_caught_up") => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("caught up");
+        assert_eq!(resets, 0);
+        assert!(events >= 400, "{events} lines replayed");
     }
 }

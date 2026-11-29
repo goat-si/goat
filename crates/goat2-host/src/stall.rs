@@ -82,15 +82,17 @@ impl StallRecorder {
                 *len += text.len() as u64;
             }
             if *len > self.inner.max_bytes {
-                // Keep one older file; a failed rotation keeps writing to the current one.
+                // Keep one older file. A failed rename keeps writing to the current file; a
+                // reopen that fails after the rename stops the log (the open handle now points
+                // at the older file, which must not grow without bound).
                 let older = self.inner.path.with_extension("ndjson.1");
-                if fs::rename(&self.inner.path, &older).is_ok()
-                    && let Ok(fresh) = OpenOptions::new()
+                if fs::rename(&self.inner.path, &older).is_ok() {
+                    *slot = OpenOptions::new()
                         .create(true)
                         .append(true)
                         .open(&self.inner.path)
-                {
-                    *slot = Some((fresh, 0));
+                        .ok()
+                        .map(|fresh| (fresh, 0));
                 }
             }
         }
