@@ -244,6 +244,8 @@ pub(crate) struct Inner {
     pub providers: crate::providers::Providers,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
+    /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
+    pub search: OnceLock<Arc<crate::search::SearchIndex>>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -366,6 +368,7 @@ impl Host {
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 acp_registry: OnceLock::new(),
+                search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 publish_order: Mutex::new(HashMap::new()),
@@ -635,6 +638,11 @@ impl Host {
             task.abort();
         }
         self.inner.actors.lock().expect("actors").clear();
+        // The search backfill holds the store one thread at a time; stop and join it so it never
+        // keeps the store (and its lock) past this host.
+        if let Some(index) = self.search_index().cloned() {
+            let _ = tokio::task::spawn_blocking(move || index.stop_backfill()).await;
+        }
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
     }

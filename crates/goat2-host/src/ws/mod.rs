@@ -102,6 +102,11 @@ async fn upgrade(
 /// results, errors, pings) never drops a frame; a subscription's sender ([Tx::for_subscription])
 /// drops its frames once the queue is over the cap and remembers it, so the subscription can
 /// start over when the client has caught up.
+/// Not a frame: put on a connection's queue after the first cards frames, it tells the socket
+/// writer to call [WsHost::cards_caught_up] once every frame before it was written (a failed
+/// write ends the connection first, so it never fires for frames that did not go out). Frames
+/// are JSON objects, so this text never collides with one.
+const AFTER_CARDS_SENT: &str = "\u{0}goat2:after-cards-caught-up";
 #[derive(Clone)]
 struct Tx {
     inner: mpsc::UnboundedSender<String>,
@@ -324,7 +329,12 @@ async fn connection(socket: WebSocket, app: App) {
                     _ => {}
                 }
             }
-            text = rx.recv() => { let Some(text)=text else { break }; let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; } }
+            text = rx.recv() => {
+                let Some(text)=text else { break };
+                // Not a frame (never counted in the queue): every frame before it is written.
+                if text == AFTER_CARDS_SENT { app.host.cards_caught_up(); continue; }
+                let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
+            }
             Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             Some(value) = terminal_ctrl_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             _ = timer.tick() => {
@@ -451,6 +461,8 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             },
         },
     );
+    // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill).
+    let _ = full.inner.send(AFTER_CARDS_SENT.to_owned());
     tx.burst_done();
     loop {
         if tx.behind() {
@@ -1045,9 +1057,17 @@ mod tests {
         stalled_ms: std::sync::atomic::AtomicU64,
         terminals: Option<Arc<crate::terminal::TerminalService>>,
         cursor: Arc<crate::cursor::CursorHub>,
+        /// Calls of [WsHost::cards_caught_up].
+        caught_up: std::sync::atomic::AtomicUsize,
+        caught_up_signal: tokio::sync::Notify,
     }
     #[async_trait]
     impl WsHost for Fake {
+        fn cards_caught_up(&self) {
+            self.caught_up
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.caught_up_signal.notify_one();
+        }
         fn watch_cursor(
             &self,
             thread_id: &ThreadId,
@@ -1150,6 +1170,8 @@ mod tests {
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals,
             cursor: crate::cursor::CursorHub::new(),
+            caught_up: std::sync::atomic::AtomicUsize::new(0),
+            caught_up_signal: tokio::sync::Notify::new(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1306,6 +1328,24 @@ mod tests {
         assert_eq!(reset["type"], "cards_reset");
         // The store's reason for a cursor older than a deletion (lane A DESIGN.md cursor table).
         assert_eq!(reset["reason"], "thread_missing");
+    }
+
+    /// P5-S: background work held back from start-up (the search backfill) starts only once the
+    /// socket writer has written a cards subscription's first frames (every card, then
+    /// `cards_caught_up`); queueing them is not enough.
+    #[tokio::test]
+    async fn cards_caught_up_is_signalled_after_the_first_cards_frames() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        assert_eq!(host.caught_up.load(SeqCst), 0);
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        assert_eq!(read(&mut ws).await["type"], "card_changed");
+        assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
+        tokio::time::timeout(Duration::from_secs(2), host.caught_up_signal.notified())
+            .await
+            .expect("signalled once the frames were written");
+        assert_eq!(host.caught_up.load(SeqCst), 1);
     }
 
     /// Lane D, Part 1 demo criterion 2: cards are published after the store append, outside any
@@ -2066,6 +2106,8 @@ mod tests {
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals: None,
             cursor: crate::cursor::CursorHub::new(),
+            caught_up: std::sync::atomic::AtomicUsize::new(0),
+            caught_up_signal: tokio::sync::Notify::new(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

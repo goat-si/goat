@@ -9,7 +9,7 @@
 //   overlays the window controls (ChatRightPanel.tsx drops layoutControls inline; WorkspaceTitlebarControls).
 // - A surface whose page has not landed yet shows a Planned shell naming what it will do (structure/60_planned.md);
 //   each lane (P3-T terminal, P3-F files, P3-D diff, P3-G pull requests) replaces its shell. The side chat
-//   tab draws P3-T's V1SideChatSurface, passed in by the thread view (sideChat).
+//   tabs draw P3-T's V1SideChatSurface, passed in by the thread view (sideChat).
 // - Browser tabs (P3-B slice 1) draw seam goat2/browser/V1BrowserTab.tsx (v1 PreviewView's role); their titles and
 //   favicons come from GOAT 2's local Browser tab registry (seam previewStateStore.ts) as v1's previewSessions /
 //   desktopByTabId, and the tab's mute item reaches the desktop through v1's previewRuntimeTabId with no server epoch.
@@ -18,15 +18,26 @@
 //   browser/device need nothing more. The two pull request surfaces are not offered until GOAT 2 threads carry pull
 //   requests (P3-G adds them back): v1's disabled reasons ("This thread's branch has no pull request yet") would state
 //   something GOAT 2 does not know (review finding on 34b31a17), so they use v1's offeredSurfaces filter instead.
+// - P3-T side chat tabs (PRD part3/side-chat.md): a "side-chat:<threadId>" surface draws sideChat(threadId), and
+//   closing one (its x, the tab menu's close others / to the right / all) goes through onCloseSideChats, which archives
+//   the side chat (asking first when it has a conversation) before its tab goes; other tabs close as in v1.
+//   onOpenSideChatThread opens a side chat as a full thread (for P3-W's tab menu item "Open as a full thread").
+// - P3-T: a terminal tab draws the thread's terminals (PersistentThreadTerminalPanel, v1 ChatRightPanel terminal
+//   surface); "+" -> Terminal opens a host terminal into a new tab (v1 usePanelTerminalActions addTerminalSurface).
+//   Closing terminal tabs closes their host terminals, a single terminal tab after v1's confirmation
+//   (terminal/terminalSurfaceClose.ts, v1 useRightPanelSurfaceClose.ts).
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
-import { nextTerminalId } from "@goat/shared/terminalLabels";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { useMemo, type ReactNode } from "react";
 import type { PreviewSessionSnapshot } from "@goat/contracts";
+import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { RightPanelTabs } from "../../../components/RightPanelTabs";
 import { RightPanelSheet } from "../../../components/RightPanelSheet";
-import type { RightPanelLauncherSurface } from "../../../components/rightPanelSurfaceAvailability";
+import {
+  SURFACE_DISABLED_REASONS,
+  type RightPanelLauncherSurface,
+} from "../../../components/rightPanelSurfaceAvailability";
 import { PanelLayoutControls } from "../../../components/chat/PanelLayoutControls";
 import { usePreviewPanelInlineSize } from "../../../hooks/usePreviewPanelInlineSize";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
@@ -39,6 +50,8 @@ import {
   type RightPanelSurface,
 } from "../../../rightPanelStore";
 import type { ShortcutMatchContext } from "../../../keybindings";
+import { shortcutLabelForCommand } from "../../../keybindings";
+import { focusTerminal, getTerminalFocusOwner } from "../../../lib/terminalFocus";
 import { isElectron } from "../../../env";
 import { Planned } from "../../../../planned/Planned.tsx";
 import { PLANNED, type PlannedId } from "../../../../planned/registry.ts";
@@ -46,6 +59,11 @@ import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { goat2PreviewSnapshot, useGoat2ThreadBrowser } from "../../previewStateStore";
 import { V1BrowserTab, type Goat2BrowserAskPage } from "../browser/V1BrowserTab";
 import { goat2RuntimeTabId } from "../browser/Goat2BrowserHost";
+import { PersistentThreadTerminalPanel } from "../../components/PersistentThreadTerminals";
+import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminals";
+import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
+import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
+import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -55,11 +73,9 @@ export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
 const NO_PENDING: ReadonlySet<string> = new Set();
 /** Every v1 launcher surface except the pull request pair (see the header). */
 const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff", "device"]);
-const NO_TERMINAL_LABELS: ReadonlyMap<string, string> = new Map();
 
-type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview">;
+type PlannedKind = Exclude<RightPanelSurface["kind"], "side-chat" | "preview" | "terminal">;
 const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
-  terminal: "panel-terminal",
   files: "panel-files",
   file: "panel-files",
   diff: "panel-diff",
@@ -68,7 +84,11 @@ const PLANNED_BY_KIND: Record<PlannedKind, PlannedId> = {
   device: "panel-device",
 };
 
-function PlannedSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: PlannedKind }> }) {
+function PlannedSurface({ surface }: { surface: Extract<RightPanelSurface, { kind: PlannedKind | "terminal" }> }) {
+  // P3-T: a terminal tab is live; one kept from a thread that has no workspace folder now shows v1's reason.
+  if (surface.kind === "terminal") {
+    return <p data-unavailable-surface="terminal" className="m-auto max-w-xs px-6 text-center text-muted-foreground text-sm">{SURFACE_DISABLED_REASONS.terminal}</p>;
+  }
   const id = PLANNED_BY_KIND[surface.kind];
   return (
     <div data-planned-surface={surface.kind} className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
@@ -78,9 +98,14 @@ function PlannedSurface({ surface }: { surface: Extract<RightPanelSurface, { kin
   );
 }
 
-/** v1 terminal ids (terminalLabels.ts nextTerminalId: "term-<n>", labelled "Terminal <n>"), unique within the panel. */
-const newTerminalId = (surfaces: readonly RightPanelSurface[]) =>
-  nextTerminalId(surfaces.flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : [])));
+const label = (command: Parameters<typeof shortcutLabelForCommand>[1]) =>
+  shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, command) ?? undefined;
+const TERMINAL_LABELS = {
+  split: label("terminal.split"),
+  splitVertical: label("terminal.splitVertical"),
+  create: label("terminal.new"),
+  close: label("terminal.close"),
+};
 
 export interface V1ThreadRightPanelProps {
   readonly threadId: string | null;
@@ -88,11 +113,18 @@ export interface V1ThreadRightPanelProps {
   readonly cwd: string | null;
   /** The row the panel shares with the chat column (v1 workspaceLayoutElement): caps the panel's width. */
   readonly container: HTMLElement | null;
-  /** The side chat tab's page (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
-  readonly sideChat?: ReactNode;
+  /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
+  readonly sideChat?: ((threadId: string) => ReactNode) | null;
+  /** P3-T: closes side chat tabs (archives their side chats); without it they close as any tab. */
+  readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
+  /** P3-T: opens a side chat as a full thread (the tab menu's "Open as a full thread", P3-W). */
+  readonly onOpenSideChatThread?: (threadId: string) => void;
   /** Ask in a Browser tab: puts the page into this thread's composer. Absent when there is no composer (Ask hidden). */
   readonly onAsk?: ((page: Goat2BrowserAskPage) => void) | undefined;
 }
+
+const sideChatThreadId = (surface: RightPanelSurface): string | null =>
+  surface.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
 
 export function useThreadRightPanel(threadId: string | null) {
   const ref = useMemo(() => rightPanelThreadRef(threadId), [threadId]);
@@ -144,6 +176,12 @@ function PresentRightPanel(
   });
   const store = useRightPanelStore.getState;
   const hasWorkspace = props.cwd !== null && props.cwd !== "";
+  const client = useOptionalHostClient();
+  // The thread's terminal registry, for "+" -> Terminal: a new tab gets a host terminal, never a made-up id.
+  // Its summaries also name the terminal tabs, as the drawer names its rows (v1 ChatView.tsx:902-910, 4138).
+  const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
+  const terminalLabels = useMemo(() => terminalLabelsOf(terminalState.summaries), [terminalState.summaries]);
+  const terminalDrawer = useThreadTerminalDrawer(props.threadId, props.cwd);
   const activeSurface = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
   // v1 ChatView feeds the tab frame its preview sessions and desktop overlays; GOAT 2's come from the local registry.
   const browser = useGoat2ThreadBrowser(ref);
@@ -162,8 +200,8 @@ function PresentRightPanel(
   const previewRuntimeTabId = useStableCallback((tabId: string) => goat2RuntimeTabId(ref, tabId));
   const getShortcutContext = useStableCallback(
     (): ShortcutMatchContext => ({
-      terminalFocus: false,
-      terminalOpen: false,
+      terminalFocus: getTerminalFocusOwner() === "right-panel",
+      terminalOpen: terminalDrawer.open,
       previewFocus: false,
       previewOpen: activeSurface?.kind === "preview",
       isWeb: !isElectron,
@@ -175,9 +213,9 @@ function PresentRightPanel(
       <PanelLayoutControls
         showThreadPanelControl={false}
         showTerminalControl={false}
-        terminalAvailable={false}
-        terminalOpen={false}
-        terminalShortcutLabel={null}
+        terminalAvailable={terminalDrawer.available}
+        terminalOpen={terminalDrawer.open}
+        terminalShortcutLabel={terminalDrawer.shortcutLabel}
         threadPanelOpen={false}
         threadPanelPresentation="popover"
         threadPanelShortcutLabel={null}
@@ -186,14 +224,33 @@ function PresentRightPanel(
         rightPanelShortcutLabel={null}
         rightPanelMaximized={maximized}
         onToggleMaximized={panel.toggleMaximized}
-        onToggleTerminal={() => {}}
+        onToggleTerminal={terminalDrawer.toggle}
         onToggleThreadPanel={() => {}}
         onToggleRightPanel={panel.toggle}
       />
     </div>
   ) : null;
+  const activeSideChat = activeSurface ? sideChatThreadId(activeSurface) : null;
+  // v1's singleton side-chat surface never shows here: useSideChats reconciles it away (P3-T).
+  // The terminal tab runs the drawer's atom commands (write, resize) in the app registry, as V1ThreadTerminal does.
   const content = activeSurface === null ? null : activeSurface.kind === "side-chat" ? (
-    props.sideChat ? <div data-right-panel="side-chat" className="flex min-h-0 flex-1 flex-col">{props.sideChat}</div> : null
+    props.sideChat && activeSideChat !== null
+      ? <div data-right-panel="side-chat" className="flex min-h-0 flex-1 flex-col">{props.sideChat(activeSideChat)}</div>
+      : null
+  ) : activeSurface.kind === "terminal" && hasWorkspace && props.threadId !== null && client !== null ? (
+    <AppAtomRegistryProvider><PersistentThreadTerminalPanel
+      key={activeSurface.id}
+      threadRef={ref}
+      threadId={ref.threadId}
+      surface={activeSurface}
+      cwd={props.cwd!}
+      visible={open}
+      keybindings={DEFAULT_RESOLVED_KEYBINDINGS}
+      splitShortcutLabel={TERMINAL_LABELS.split}
+      splitVerticalShortcutLabel={TERMINAL_LABELS.splitVertical}
+      newShortcutLabel={TERMINAL_LABELS.create}
+      closeShortcutLabel={TERMINAL_LABELS.close}
+    /></AppAtomRegistryProvider>
   ) : activeSurface.kind === "preview" ? (
     <V1BrowserTab
       key={activeSurface.id}
@@ -206,6 +263,27 @@ function PresentRightPanel(
   ) : (
     <PlannedSurface surface={activeSurface} />
   );
+  // P3-T: side chat tabs among the closed ones are archived (onCloseSideChats removes each tab once its side chat is);
+  // the others close through terminalSurfaceCloses (terminal tabs close their host terminals; other kinds use v1's own
+  // store closes). Without a side chat among them, closeOthers is the whole close (a single terminal tab asks first).
+  const closeSurfaces = (closed: readonly RightPanelSurface[], closeOthers: () => void) => {
+    const sideChats = props.onCloseSideChats ? closed.flatMap((surface) => sideChatThreadId(surface) ?? []) : [];
+    if (sideChats.length === 0) {
+      closeOthers();
+      return;
+    }
+    closes.closeListed(closed.filter((surface) => sideChatThreadId(surface) === null));
+    props.onCloseSideChats?.(sideChats);
+  };
+  const indexOf = (surface: RightPanelSurface) => state.surfaces.findIndex((entry) => entry.id === surface.id);
+  const addTerminal = () => {
+    if (!terminals || !props.cwd) return;
+    void terminals.launch(props.cwd, "panel", ({ terminalId }) => {
+      store().openTerminal(ref, terminalId);
+      focusTerminal(ref, terminalId);
+    });
+  };
+  const closes = terminalSurfaceCloses(ref, terminals);
   const tabs = (mode: "inline" | "sheet") => (
     <RightPanelTabs
       mode={mode}
@@ -222,25 +300,27 @@ function PresentRightPanel(
       previewSessions={previewSessions}
       desktopByTabId={browser.desktopByTabId}
       previewRuntimeTabId={previewRuntimeTabId}
-      terminalLabelsById={NO_TERMINAL_LABELS}
+      terminalLabelsById={terminalLabels}
       onActivate={(surface) => store().activateSurface(ref, surface.id)}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
-      onCloseSurface={(surface) => store().closeSurface(ref, surface.id)}
-      onCloseOtherSurfaces={(surface) => store().closeOtherSurfaces(ref, surface.id)}
-      onCloseSurfacesToRight={(surface) => store().closeSurfacesToRight(ref, surface.id)}
-      onCloseAllSurfaces={() => store().closeAllSurfaces(ref)}
+      onCloseSurface={(surface) => closeSurfaces([surface], () => closes.closeSurface(surface))}
+      onCloseOtherSurfaces={(surface) =>
+        closeSurfaces(state.surfaces.filter((entry) => entry.id !== surface.id), () => closes.closeOtherSurfaces(surface))}
+      onCloseSurfacesToRight={(surface) =>
+        closeSurfaces(state.surfaces.slice(indexOf(surface) + 1), () => closes.closeSurfacesToRight(surface))}
+      onCloseAllSurfaces={() => closeSurfaces(state.surfaces, () => closes.closeAllSurfaces())}
       onMoveSurface={(surfaceId, toIndex) => store().moveSurface(ref, surfaceId, toIndex)}
       onCopyFilePath={(relativePath) => void navigator.clipboard?.writeText(relativePath)}
       onAddBrowser={() => store().openBrowser(ref, null)}
       onAddBrowserInProfile={() => store().openBrowser(ref, null)}
-      onAddTerminal={() => store().openTerminal(ref, newTerminalId(state.surfaces))}
+      onAddTerminal={addTerminal}
       onAddDiff={() => store().open(ref, "diff")}
       onAddFiles={() => store().open(ref, "files")}
       onAddPullRequest={() => {}}
       onAddPullRequests={() => store().open(ref, "pull-requests")}
       onAddDevice={() => store().open(ref, "device")}
       browserAvailable
-      terminalAvailable={hasWorkspace}
+      terminalAvailable={hasWorkspace && terminals !== null}
       diffAvailable={hasWorkspace}
       filesAvailable={hasWorkspace}
       pullRequestAvailable={false}

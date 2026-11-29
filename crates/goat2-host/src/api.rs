@@ -111,6 +111,9 @@ pub trait WsHost: Send + Sync + 'static {
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         None
     }
+    /// A cards subscription's first frames (every card, then `cards_caught_up`) went out. Work
+    /// that must not touch the start-up budget starts here (the search backfill, P5-S).
+    fn cards_caught_up(&self) {}
 }
 
 // ---------------------------------------------------------------- MCP

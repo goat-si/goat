@@ -30,6 +30,7 @@ export function v1Aliases(webRoot: string): Plugin {
         include: [
           "@legendapp/list/react",
           "zustand/traditional",
+          "zustand/react/shallow",
           "use-sync-external-store/shim",
           "use-sync-external-store/shim/with-selector",
         ],
