@@ -11,6 +11,13 @@ test.use({ timezoneId: "Asia/Seoul", locale: "en-US", viewport: { width: 1440, h
 const list = (page: Page) => page.locator("[data-goat2-thread-list]");
 const row = (page: Page, title: string) => list(page).locator("[data-sidebar-row]").filter({ hasText: title }).first();
 const menu = (page: Page) => page.locator('[role="menu"]').first();
+// A row's render for the side-by-side: its box from the page (the row holds running spinners, so Playwright's element
+// stability wait can stall).
+async function shootRow(page: Page, locator: ReturnType<Page["locator"]>, name: string) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error("row not shown: " + name);
+  await page.screenshot({ path: OUT + name, clip: box });
+}
 
 async function open(page: Page) {
   await page.clock.setFixedTime(new Date("2026-11-28T15:41:00+09:00"));
@@ -42,7 +49,7 @@ test("a row's context menu is v1's thread action menu", async ({ page }) => {
   await list(page).locator('[data-sidebar-row="settled-header"], [data-testid="sidebar-settled-header"]').first().click();
   const snoozed = row(page, "Fix empty list fallback");
   await expect(snoozed).toBeVisible();
-  await snoozed.screenshot({ path: OUT + "goat2-snoozed-row.png" });
+  await shootRow(page, snoozed, "goat2-snoozed-row.png");
   // v1's menu offers Wake thread for a snoozed thread; it brings the row back to Priority.
   await snoozed.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Wake thread" }).click();
@@ -52,10 +59,10 @@ test("a row's context menu is v1's thread action menu", async ({ page }) => {
 test("the clock menu and the custom snooze dialog are v1's", async ({ page }) => {
   await open(page);
   const target = row(page, "Investigate memory leak in worker");
-  await target.screenshot({ path: OUT + "goat2-row.png" });
+  await shootRow(page, target, "goat2-row.png");
   await target.hover();
   await expect(target.getByRole("button", { name: "Snooze thread" })).toBeVisible();
-  await target.screenshot({ path: OUT + "goat2-row-hover.png" });
+  await shootRow(page, target, "goat2-row-hover.png");
   await target.getByRole("button", { name: "Snooze thread" }).click();
   await expect(page.getByRole("menuitem", { name: "Custom…" })).toBeVisible();
   await page.screenshot({ path: OUT + "goat2-snooze-menu.png" });
@@ -97,7 +104,7 @@ test("a snooze that runs out brings the thread back to Priority with the fold cl
   // v1 threadWokeAt: the wake ranks the thread in Priority (rank 2) though the fold is closed.
   await expect(priority).toContainText("Priority (7)");
   await expect(row(page, "Migrate cron jobs to queue")).toBeVisible();
-  await row(page, "Migrate cron jobs to queue").screenshot({ path: OUT + "goat2-woke-row.png" });
+  await shootRow(page, row(page, "Migrate cron jobs to queue"), "goat2-woke-row.png");
   // Opening it sees the wake; v1's hold keeps the row in Priority while the list stays up, and a reload drops it.
   await row(page, "Migrate cron jobs to queue").click();
   await expect(list(page).locator('[aria-current="page"]')).toContainText("Migrate cron jobs to queue");

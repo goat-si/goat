@@ -1,6 +1,8 @@
 //! Host core behaviour on the fake engine: caps, follow-up modes, Stop, child wake, restart
 //! settlement, MCP caller rules, memory limit, command dedupe.
 
+#[path = "core_behaviour/send_idle.rs"]
+mod send_idle;
 #[path = "core_behaviour/side_chat.rs"]
 mod side_chat;
 
@@ -33,6 +35,9 @@ fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
         memory_limit_bytes: 1_000,
         memory_sample: Duration::from_secs(3600),
         max_wait: Duration::from_secs(5),
+        // These tests pin the old fixed cap (the GOAT2_MAX_RUNS override); dynamic admission is
+        // tests/admission.rs.
+        max_runs: Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS),
         ..HostOptions::new(
             dir.to_path_buf(),
             generation,
@@ -189,6 +194,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     let value = t
         .host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             kind: ThreadKind::User,
@@ -201,6 +207,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
             cwd: Some("/tmp".into()),
             text: text.map(str::to_owned),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -222,6 +229,7 @@ async fn send(
             text: text.into(),
             mode,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()
@@ -729,6 +737,7 @@ async fn commands_are_deduped_by_client_request_id() {
             text: "different".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap_err();
@@ -865,6 +874,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                         text: "maybe sent".into(),
                         attachments: vec![],
                         client_request_id: "held-1".into(),
+                        starts_run: false,
                     })],
                 )
                 .unwrap();
@@ -1153,6 +1163,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
             text: "x".into(),
             mode: InputMode::Steer,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap_err();
@@ -1607,6 +1618,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                             text: "second result".into(),
                             attachments: vec![],
                             client_request_id: format!("child:{child}:run_b"),
+                            starts_run: false,
                         }),
                     ],
                 )
@@ -1678,6 +1690,8 @@ async fn a_keyed_wait_mode_retry_still_waits() {
     assert_eq!(value["wait"]["result"]["summary"], "done now");
 }
 
+// Unix: the log is made unreadable with a file mode.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unreadable_log_refuses_a_keyed_write() {
     let t = setup(manual()).await;
@@ -1696,8 +1710,12 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
             )
             .await,
     );
+    eventually("child running", || running(&t, &child)).await;
     let before = count(&t, &child, "input.accepted");
-    // The child's log cannot be read: the host cannot tell whether the key was used.
+    // The child's log cannot be read: the host cannot tell whether the key was used. Made
+    // unreadable in place (mode 0): removing and rewriting it raced the store's open append fd
+    // (the child's run start could append to the removed file, leaving the restored log
+    // shorter than the store wrote, so a later read failed with UnexpectedEof under load).
     let log = t
         ._dir
         .as_ref()
@@ -1706,8 +1724,9 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
         .join("threads")
         .join(child.as_str())
         .join("goat.jsonl");
-    let saved = std::fs::read(&log).unwrap();
-    std::fs::remove_file(&log).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&log).unwrap().permissions().mode();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
     let sent = t
         .host
         .thread_send(
@@ -1727,7 +1746,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
         }
         other => panic!("expected log_unreadable, got {other:?}"),
     }
-    std::fs::write(&log, saved).unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(mode)).unwrap();
     assert_eq!(
         count(&t, &child, "input.accepted"),
         before,
@@ -3071,6 +3090,7 @@ async fn a_thread_starts_on_its_provider_instance_driver() {
 async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             kind: ThreadKind::User,
@@ -3087,6 +3107,7 @@ async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()
@@ -3100,15 +3121,11 @@ async fn a_slow_probe_never_holds_other_commands() {
     eventually_provider(&t, |_| true).await;
     t.fake.set_probe(Ok(ready_probe("0.167.0")));
     t.fake.set_probe_delay(Duration::from_secs(2));
-    let started = Instant::now();
-    t.host
-        .command(refresh("slow-1", Some("codex")))
-        .await
-        .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "refresh answers at once"
-    );
+    // The refresh answers once the list is refreshed (within its bound), unlocked.
+    let host = t.host.clone();
+    let refreshing =
+        tokio::spawn(async move { host.command(refresh("slow-1", Some("codex"))).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
     // Another command completes while the probe still runs.
     let other = Instant::now();
     start_user_thread(&t, "slow-other", None).await;
@@ -3116,7 +3133,185 @@ async fn a_slow_probe_never_holds_other_commands() {
         other.elapsed() < Duration::from_millis(500),
         "not held behind the probe"
     );
-    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+    assert!(!refreshing.is_finished());
+    refreshing.await.unwrap().unwrap();
+    // Published before the answer.
+    let list = t.host.watch_providers().borrow().clone().unwrap();
+    let codex = list
+        .iter()
+        .find(|e| e.instance_id.as_str() == "codex")
+        .unwrap();
+    assert_eq!(codex.probe.version.as_deref(), Some("0.167.0"));
+}
+
+/// Owner (Jun's Dev report: "The host did not send its provider list for the refresh."): a
+/// provider whose check hangs must not hold the refresh reply; the list goes out on time with
+/// that row timed out, and the late result replaces it.
+#[tokio::test]
+async fn a_hanging_probe_still_yields_the_list_before_the_refresh_answers() {
+    let t = setup_with(manual(), |o| {
+        o.refresh_answer_within = Duration::from_millis(300)
+    })
+    .await;
+    eventually_provider(&t, |_| true).await;
+    t.fake.set_probe(Ok(ready_probe("0.168.0")));
+    t.fake.set_probe_delay(Duration::from_secs(2));
+    let started = Instant::now();
+    t.host
+        .command(refresh("hang-1", None))
+        .await
+        .expect("answered on time");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    let list = t.host.watch_providers().borrow().clone().expect("a list");
+    let codex = list
+        .iter()
+        .find(|e| e.instance_id.as_str() == "codex")
+        .unwrap();
+    assert_eq!(
+        codex.probe.message.as_deref(),
+        Some("The status check timed out."),
+        "{:?}",
+        codex.probe
+    );
+    // The probe goes on and its result replaces the timed-out row.
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.168.0")).await;
+}
+
+/// Item 3 review P1: a refresh of one instance while another instance's first probe still
+/// hangs answered with no list (the first list waits for a row of every instance), so the web
+/// port reported "The host did not send its provider list for the refresh." again. The
+/// instance with no row shows the timed-out marker; its probe still replaces it.
+#[tokio::test]
+async fn a_targeted_refresh_during_the_first_probes_still_yields_the_list() {
+    // A second instance saved by an earlier host: after a restart it has no row until its
+    // first probe finishes.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    {
+        let first = open_at(&path, None, FakeEngine::new(manual()), 1).await;
+        first
+            .host
+            .command(set_instance("second", "codex-2", "codex", true))
+            .await
+            .unwrap();
+        first.host.shutdown().await;
+    }
+    let fake = FakeEngine::new(manual());
+    fake.set_probe(Ok(ready_probe("0.169.0")));
+    fake.set_probe_delay(Duration::from_secs(2));
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let mut options = opts(&path, 2);
+    options.refresh_answer_within = Duration::from_millis(300);
+    let stall = StallRecorder::open(&path).unwrap();
+    let host = Host::open(options, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let t = T {
+        host,
+        fake,
+        _dir: Some(dir),
+    };
+    // The first subscription starts the first probes; both hang.
+    let rx = t.host.watch_providers();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(rx.borrow().is_none(), "no list while the first probes run");
+    t.fake.set_probe_delay(Duration::ZERO);
+    t.host
+        .command(refresh("only-codex", Some("codex")))
+        .await
+        .expect("answered");
+    let list = t
+        .host
+        .current_providers()
+        .expect("a list before the refresh answers");
+    let row = |id: &str| list.iter().find(|e| e.instance_id.as_str() == id).unwrap();
+    assert_eq!(row("codex").probe.version.as_deref(), Some("0.169.0"));
+    assert_eq!(
+        row("codex-2").probe.message.as_deref(),
+        Some("The status check timed out."),
+        "{:?}",
+        row("codex-2").probe
+    );
+    // The hanging first probe still lands and replaces the marker.
+    let start = Instant::now();
+    loop {
+        let list = t.host.current_providers().unwrap();
+        let second = list
+            .iter()
+            .find(|e| e.instance_id.as_str() == "codex-2")
+            .unwrap();
+        if second.probe.version.as_deref() == Some("0.169.0") {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            second.probe
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Item 3 review r4 P2: two refreshes overlap while the provider's probes hang; the older one
+/// answers first and must show the marker, not the provider's old healthy row (a newer refresh
+/// moving the generation used to skip the marker). The late result still replaces it.
+#[tokio::test]
+async fn overlapping_refreshes_still_mark_a_hanging_probe() {
+    let t = setup_with(manual(), |o| {
+        o.refresh_answer_within = Duration::from_millis(400)
+    })
+    .await;
+    t.fake.set_probe(Ok(ready_probe("0.170.0")));
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.170.0")).await;
+    t.fake.set_probe(Ok(ready_probe("0.171.0")));
+    t.fake.set_probe_delay(Duration::from_secs(2));
+    let host = t.host.clone();
+    let older = tokio::spawn(async move { host.command(refresh("overlap-1", None)).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let host = t.host.clone();
+    let newer = tokio::spawn(async move { host.command(refresh("overlap-2", None)).await });
+    older.await.unwrap().expect("older answered");
+    let codex = |t: &T| {
+        t.host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.instance_id.as_str() == "codex")
+            .unwrap()
+    };
+    assert_eq!(
+        codex(&t).probe.message.as_deref(),
+        Some("The status check timed out."),
+        "older answer: {:?}",
+        codex(&t).probe
+    );
+    newer.await.unwrap().expect("newer answered");
+    assert_eq!(
+        codex(&t).probe.message.as_deref(),
+        Some("The status check timed out.")
+    );
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.171.0")).await;
+}
+
+/// Item 3 review r5 P2 / lane E: refresh_providers runs off the command lock but keeps the
+/// dedupe rules: a repeat answers from the cache, the same key with other arguments conflicts.
+#[tokio::test]
+async fn a_refresh_keeps_the_dedupe_rules() {
+    let t = setup(manual()).await;
+    eventually_provider(&t, |_| true).await;
+    t.host.command(refresh("same-key", None)).await.unwrap();
+    let again = t.host.command(refresh("same-key", None)).await.unwrap();
+    assert_eq!(again.deduped, Some(true));
+    let conflict = t
+        .host
+        .command(refresh("same-key", Some("codex")))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.reason, "idempotency_conflict");
 }
 
 #[tokio::test]
@@ -3314,6 +3509,110 @@ async fn providers_are_probed_on_demand_and_once() {
     );
 }
 
+/// refresh_providers as the web sends it (`refreshModels` only when set).
+fn refresh_models(key: &str, instance: Option<&str>, refresh_models: Option<bool>) -> ClientFrame {
+    let mut v = serde_json::json!({"type":"refresh_providers","reqId":"r","clientRequestId":key});
+    if let Some(instance) = instance {
+        v["instanceId"] = instance.into();
+    }
+    if let Some(refresh_models) = refresh_models {
+        v["refreshModels"] = refresh_models.into();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+/// The (instance id, refresh_models) of each probe the host ran, in order.
+fn probe_options(t: &T) -> Vec<(String, bool)> {
+    t.fake
+        .probe_options()
+        .into_iter()
+        .map(|(id, options)| (id, options.refresh_models))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_named_refresh_with_refresh_models_asks_only_that_instance_to_reload_its_catalog() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host
+        .command(set_instance("models-1", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    t.host.command(refresh("models-full", None)).await.unwrap();
+    eventually("both instances probed", || {
+        let seen = probe_options(&t);
+        seen.iter().any(|(id, _)| id == "codex") && seen.iter().any(|(id, _)| id == "codex-2")
+    })
+    .await;
+    t.host
+        .command(refresh_models("models-named", Some("codex-2"), Some(true)))
+        .await
+        .unwrap();
+    eventually("codex-2 asked to reload", || {
+        probe_options(&t)
+            .iter()
+            .any(|(id, reload)| id == "codex-2" && *reload)
+    })
+    .await;
+    let seen = probe_options(&t);
+    assert_eq!(
+        seen.iter().filter(|(_, reload)| *reload).count(),
+        1,
+        "only the named refresh reloads: {seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .filter(|(id, _)| id == "codex")
+            .all(|(_, reload)| !reload),
+        "the other instance is never asked to reload: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_full_refresh_with_refresh_models_reaches_every_instance_and_no_other_probe_reloads() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host
+        .command(set_instance("reload-1", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    // The initial probe (first subscription) and the probe after the setting are background.
+    let _rx = t.host.watch_providers();
+    eventually("initial and setting probes", || {
+        let seen = probe_options(&t);
+        seen.iter().filter(|(id, _)| id == "codex").count() >= 1
+            && seen.iter().filter(|(id, _)| id == "codex-2").count() >= 2
+    })
+    .await;
+    let seen = probe_options(&t);
+    assert!(seen.iter().all(|(_, reload)| !reload), "{seen:?}");
+    // A refresh without refreshModels, or with it false, never asks for a reload.
+    for (key, flag) in [("reload-none", None), ("reload-false", Some(false))] {
+        let before = probe_options(&t).len();
+        t.host
+            .command(refresh_models(key, None, flag))
+            .await
+            .unwrap();
+        eventually("both probed", || probe_options(&t).len() >= before + 2).await;
+        let new = probe_options(&t).split_off(before);
+        assert_eq!(new.len(), 2, "{key}: {new:?}");
+        assert!(new.iter().all(|(_, reload)| !reload), "{key}: {new:?}");
+    }
+    // With refreshModels and no instance, every listed instance is asked to reload.
+    let before = probe_options(&t).len();
+    t.host
+        .command(refresh_models("reload-all", None, Some(true)))
+        .await
+        .unwrap();
+    eventually("both probed", || probe_options(&t).len() >= before + 2).await;
+    let mut new = probe_options(&t).split_off(before);
+    new.sort();
+    assert_eq!(
+        new,
+        vec![("codex".to_string(), true), ("codex-2".to_string(), true)]
+    );
+}
+
 #[tokio::test]
 async fn an_unsafe_instance_id_is_refused_before_any_folder_exists() {
     let t = setup(manual()).await;
@@ -3390,6 +3689,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
     // A thread on the second instance starts with that instance and its home.
     t.host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: "r-home-thread".into(),
             client_request_id: "home-thread".into(),
             kind: ThreadKind::User,
@@ -3406,6 +3706,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -3479,6 +3780,7 @@ async fn a_linked_provider_home_is_never_used() {
     // A thread on it never starts (no fallback to the shared home).
     t.host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: "r-link-thread".into(),
             client_request_id: "link-thread".into(),
             kind: ThreadKind::User,
@@ -3495,6 +3797,7 @@ async fn a_linked_provider_home_is_never_used() {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -4273,6 +4576,12 @@ impl goat2_host::store::ThreadStore for FlakyStore {
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> goat2_host::store::StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
     }
+    fn latest_run_started(
+        &self,
+        id: &ThreadId,
+    ) -> goat2_host::store::StoreResult<Option<goat2_contracts::RunId>> {
+        self.inner.latest_run_started(id)
+    }
     fn flush(&self) -> goat2_host::store::StoreResult<()> {
         self.inner.flush()
     }
@@ -4326,6 +4635,7 @@ fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
         text: key.into(),
         mode,
         attachments: None,
+        workspace_strategy: None,
     }
 }
 
@@ -4494,6 +4804,7 @@ async fn a_failed_log_write_fences_the_thread() {
             text: "more".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -4532,6 +4843,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
             text: "hello again".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await;
     eventually("stale sign-in closed", || {
@@ -6026,6 +6338,7 @@ fn start_frame(
     parent: Option<&ThreadId>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        machine: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         kind,
@@ -6038,6 +6351,7 @@ fn start_frame(
         cwd: Some("/tmp".into()),
         text: None,
         mode: None,
+        workspace_strategy: None,
     }
 }
 
@@ -6396,6 +6710,8 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
     // turn/started). One call, no retry.
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6461,6 +6777,8 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
     // child the agent started in wait mode during that window must stop with the run.
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6519,6 +6837,8 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     // declined start must still hold the person's input for resend or drop, never drop it.
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6567,6 +6887,8 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
 async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6624,6 +6946,8 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
         Box::pin(async move {
             t.fake.set_script(FakeScript {
                 turn_start_ms: 5000,
+                // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+                reports_turn_started: false,
                 ..manual()
             });
             let bot = main_bot(&t);
@@ -6671,4 +6995,473 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
             .any(|r| r.kind == RequestKind::Question && r.run_id.is_none()),
         "the agent's question is still open"
     );
+}
+
+/// Lane P3-V stage 0: handoff_take_over is checked against the open request, then refused as
+/// not available until a screen owner (P3-B tab, P3-U desktop) is in the host.
+#[tokio::test]
+async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff", None).await;
+    let open =
+        |request_id: &str, kind: RequestKind, handoff: Option<goat2_contracts::RequestHandoff>| {
+            LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                opened_at: None,
+                request_id: request_id.into(),
+                run_id: None,
+                item_id: None,
+                kind,
+                summary: "Finish a step in Sign in".into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: Some(goat2_contracts::RequestOrigin::Agent),
+                expires_at: None,
+                secret: None,
+                handoff,
+            })
+        };
+    let card: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
+        "target": {"kind": "browser", "tabId": "tab-1"},
+        "title": "Finish a step in Sign in",
+        "location": "The agent's browser tab on this environment.",
+    }))
+    .unwrap();
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![
+                open("handoff:1", RequestKind::Handoff, Some(card)),
+                open("question:1", RequestKind::Question, None),
+            ],
+        )
+        .unwrap();
+    let take = |thread_id: ThreadId, request_id: &str, key: &str| ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id,
+        request_id: request_id.into(),
+    };
+    let reason = |frame| async { t.host.command(frame).await.unwrap_err().reason };
+    assert_eq!(
+        reason(take("missing".into(), "handoff:1", "k1")).await,
+        "thread_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:9", "k2")).await,
+        "request_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "question:1", "k3")).await,
+        "invalid_request"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    // Nothing was written for any of them.
+    assert_eq!(count(&t, &id, "request.resolved"), 0);
+    // Not deduped: the same clientRequestId is checked again, before and after the request closes.
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![LogEvent::RequestResolved(
+                goat2_contracts::RequestResolved {
+                    request_id: "handoff:1".into(),
+                    outcome: RequestOutcome::Accept,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                },
+            )],
+        )
+        .unwrap();
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "request_not_found"
+    );
+    // The key is still reserved with the take over's arguments: another command reusing it is a
+    // conflict, in either order.
+    let other = |key: &str| ClientFrame::UnsettleThread {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+    };
+    assert_eq!(reason(other("k4")).await, "idempotency_conflict");
+    // unsettle_thread runs since P5-T wired the C5-2c frames to Host::organize (it was
+    // not_available when this test was written); either way it records k5 with its own arguments.
+    assert!(t.host.command(other("k5")).await.is_ok());
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k5")).await,
+        "idempotency_conflict"
+    );
+}
+
+/// Lane C round 3: repeating a take over at the dedupe cache's capacity (4,096) never evicts it,
+/// so an unrelated command's retry still gets its cached reply.
+#[tokio::test]
+async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff-cap", None).await;
+    let pin: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "pin_thread", "reqId": "r", "clientRequestId": "keep", "threadId": id, "orderKey": "a0"
+    }))
+    .unwrap();
+    assert!(t.host.command(pin.clone()).await.unwrap().deduped.is_none());
+    let take = ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: "take".into(),
+        thread_id: id.clone(),
+        request_id: "handoff:none".into(),
+    };
+    let _ = t.host.command(take.clone()).await;
+    // The start, the pin and the take over hold three entries; fill to exactly 4,096.
+    for n in 0..4093 {
+        let _ = t
+            .host
+            .command(ClientFrame::UnsettleThread {
+                req_id: "r".into(),
+                client_request_id: format!("fill-{n}"),
+                thread_id: id.clone(),
+            })
+            .await;
+    }
+    let _ = t.host.command(take).await;
+    assert_eq!(
+        t.host.command(pin).await.unwrap().deduped,
+        Some(true),
+        "the pin's cached reply survived the repeat"
+    );
+}
+/// The engine-process MCP token of the thread's latest start (fake engine).
+fn latest_token(t: &T, id: &ThreadId) -> String {
+    t.fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if &thread_id == id => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap()
+}
+
+async fn turn_recorded(t: &T, id: &ThreadId) {
+    eventually("the engine recorded the turn", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == id))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_call_ahead_of_turn_started_waits_and_is_bound_to_the_run() {
+    // E-RACE: on an engine that reports TurnStarted, a GOAT call that races ahead of the event
+    // waits for it and then counts for the run the event names.
+    let t = setup(FakeScript {
+        turn_started_ms: 300,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "bind", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!call.is_finished(), "held until TurnStarted");
+    let me = call.await.unwrap().expect("bound once TurnStarted arrives");
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_call_waiting_for_a_start_the_engine_declines_is_refused() {
+    let t = setup(FakeScript {
+        turn_start_ms: 300,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &bot, "declined", "work", InputMode::Followup).await;
+    eventually("the engine started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    // Give begin_run a moment to open the gate (start_turn then takes 300 ms to decline).
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let started = Instant::now();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!call.is_finished(), "held while the start is in flight");
+    let refused = call.await.unwrap().unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "refused at the decline, not at the hold bound"
+    );
+}
+
+#[tokio::test]
+async fn a_call_early_in_a_long_start_guard_is_refused_and_a_later_one_is_bound() {
+    // A call from an older turn the driver is still waiting out (here: TurnStarted 3 s late,
+    // past the 2 s hold) does not count for the new run.
+    let t = setup(FakeScript {
+        turn_started_ms: 3000,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "guard", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let refused = t.host.caller(&grant).await.unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+    // The refusal took the 2 s hold; TurnStarted comes at 3 s.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let me = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("bound after TurnStarted");
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_turn_that_finishes_without_turn_started_refuses_the_waiting_call() {
+    let t = setup(FakeScript {
+        skip_turn_started: true,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "never-ran", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!call.is_finished());
+    assert!(t.fake.finish_turn(&bot, "stopped before it ran"));
+    let refused = call.await.unwrap().unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+}
+
+#[tokio::test]
+async fn turn_started_before_the_answer_binds_a_call_while_start_turn_is_in_flight() {
+    // Codex's usual order: TurnStarted arrives while start_turn has not answered yet.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "in-flight", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let started = Instant::now();
+    let me = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("bound by the early TurnStarted");
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "bound before the answer"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let again = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("still bound after Accepted");
+    assert_eq!(me.run_id, again.run_id);
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_turn_started_for_another_run_binds_nothing() {
+    let t = setup(FakeScript {
+        turn_started_ms: 1000,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "stray", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    assert!(t.fake.emit(
+        &bot,
+        goat2_host::engine::EngineEvent::TurnStarted {
+            run_id: goat2_contracts::RunId::new("run_not_this_one"),
+            turn: goat2_contracts::EngineTurnRef {
+                driver: goat2_contracts::EngineDriver::Codex,
+                id: "native".into(),
+            },
+        }
+    ));
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !call.is_finished(),
+        "a stray TurnStarted does not bind the run"
+    );
+    let me = call.await.unwrap().expect("the real TurnStarted binds it");
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_continuation_start_on_an_engine_that_reports_turn_started_binds_at_once() {
+    // The TurnStarted promise covers start_turn only: a continuation run publishes early.
+    let t = setup(FakeScript {
+        turn_start_ms: 300,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "first", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    assert!(t.fake.finish_turn(&bot, "done"));
+    eventually("idle", || !running(&t, &bot)).await;
+    assert!(t.fake.emit(
+        &bot,
+        goat2_host::engine::EngineEvent::ContinuationRequested {
+            key: "wake-1".into(),
+            text: "background work finished".into(),
+        }
+    ));
+    eventually("the continuation started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Continuation { .. }))
+    })
+    .await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let started = Instant::now();
+    t.host
+        .caller(&grant)
+        .await
+        .expect("published when the continuation starts");
+    assert!(started.elapsed() < Duration::from_millis(1000));
+}
+
+/// Lane D parity P1: an engine approval carries its card with status Waiting; the host logs the
+/// card before request.opened, so the store must take it (lane A dfef1d9) or the thread is
+/// fenced and the turn can never finish.
+#[tokio::test]
+async fn an_engine_approval_with_a_waiting_card_opens_a_request_and_the_run_finishes() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "approval", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let card = goat2_contracts::TurnItem {
+        id: goat2_contracts::ItemId::new("approval:codex:1:0"),
+        thread_id: id.clone(),
+        run_id: None,
+        provider_thread_id: None,
+        provider_turn_id: Some(turn_id.clone()),
+        native_item_ref: None,
+        parent_item_id: None,
+        ordinal: 0,
+        status: goat2_contracts::TurnItemStatus::Waiting,
+        title: Some("Run a command".into()),
+        started_at: None,
+        completed_at: None,
+        updated_at: "2026-11-29T00:00:00.000Z".into(),
+        body: goat2_contracts::TurnItemBody::ApprovalRequest {
+            request_id: goat2_contracts::RequestId::new("approval-1"),
+            request_kind: goat2_contracts::ProviderRequestKind::Command,
+            prompt: Some("ls".into()),
+            reason: None,
+            options: None,
+        },
+    };
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: turn_id.clone(),
+            key: "approval-key".into(),
+            item_id: Some(card.id.clone()),
+            kind: RequestKind::Approval,
+            summary: "Run ls?".into(),
+            item: Some(Box::new(card)),
+        },
+    ));
+    eventually("request open", || {
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Approval)
+    })
+    .await;
+    assert!(running(&t, &id), "the thread was not fenced");
+    let request_id = t.host.store().fold(&id).unwrap().open_requests[0]
+        .request_id
+        .clone();
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "approve".into(),
+            thread_id: id.clone(),
+            request_id,
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("the engine got the answer", || {
+        t.fake.calls().iter().any(|c| {
+            matches!(c, FakeCall::Answer { thread_id, key, .. } if thread_id == &id && key == "approval-key")
+        })
+    })
+    .await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("the run finished", || {
+        t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+    assert_eq!(count(&t, &id, "run.finished"), 1);
 }

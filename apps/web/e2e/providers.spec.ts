@@ -164,17 +164,18 @@ test("catalog: Add an installed provider, Install and add a missing one, install
   await item("muse").getByRole("button", { name: "Install and add" }).click();
   await expect(row(page, "muse")).toContainText("Installing");
   expect(await sent(page, "provider_install_start")).toEqual([expect.objectContaining({ instanceId: "muse" })]);
-  for (const [id, name] of [["kiro", "Kiro CLI"], ["qwen-code", "Qwen Code"]] as const) {
+  // Instance ids follow v1's rule (acpRegistry_<slug of the name>), never the raw agent id.
+  for (const [id, name, instanceId] of [["kiro", "Kiro CLI", "acpRegistry_kiro_cli"], ["qwen-code", "Qwen Code", "acpRegistry_qwen_code"]] as const) {
     await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
     await main(page).getByLabel("Search providers and agents").fill(name.split(" ")[0]!);
     await item(`acp:${id}`).getByRole("button", { name: "Install and add" }).click();
-    await expect(row(page, `acp-${id}`)).toContainText(name);
+    await expect(row(page, instanceId)).toContainText(name);
   }
   expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro", "qwen-code"]);
   expect(await sent(page, "set_provider_instance")).toEqual([
     expect.objectContaining({ instanceId: "grok", enabled: true }), expect.objectContaining({ instanceId: "muse", enabled: true }),
-    expect.objectContaining({ instanceId: "acp-kiro", driver: "acpRegistry", acpAgentId: "kiro", enabled: true }),
-    expect.objectContaining({ instanceId: "acp-qwen-code", driver: "acpRegistry", acpAgentId: "qwen-code", enabled: true }),
+    expect.objectContaining({ instanceId: "acpRegistry_kiro_cli", driver: "acpRegistry", acpAgentId: "kiro", enabled: true }),
+    expect.objectContaining({ instanceId: "acpRegistry_qwen_code", driver: "acpRegistry", acpAgentId: "qwen-code", enabled: true }),
   ]);
   await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
   await main(page).getByRole("button", { name: "Cloud", exact: true }).click();
@@ -248,7 +249,7 @@ test("composer: model control picks the model, effort control sets reasoning and
   await effort.getByRole("button", { name: "Fast", exact: true }).click();
   await expect.poll(async () => (await sent(page, "change_thread")).at(-1)).toEqual(expect.objectContaining({
     modelSelection: { instanceId: "codex", model: "gpt-6.1-terra", options: [{ id: "reasoningEffort", value: "medium" }, { id: "serviceTier", value: "fast" }] } }));
-  await expect(page.getByRole("button", { name: /^Reviewer reasoning:/ })).toHaveText("Medium · Fast");
+  await expect(page.getByRole("button", { name: /^Reviewer reasoning:/ })).toHaveText("Medium Fast");
   // "model ›" closes the effort popover and opens the model list (v1 onOpenModelPicker).
   await effort.getByRole("button", { name: /^Change model, current GPT-6.1 Terra/ }).click();
   await expect(effort).toHaveCount(0);
@@ -268,6 +269,9 @@ test("model list: a red-dot provider offers its sign-in in place of its list, it
   const picker = page.getByRole("dialog", { name: "Choose a model" });
   await picker.getByRole("button", { name: "Claude (needs you)" }).click();
   await expect(picker).toContainText("Claude needs sign-in");
+  // The panel's sentence wraps inside the picker (the chip's one-line rule stops at its trigger, gap G10 review).
+  const body = picker.locator("[data-needs-you] > div").nth(1);
+  expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth && getComputedStyle(el).whiteSpace !== "nowrap")).toBe(true);
   await expect(picker.getByRole("button", { name: "Claude Opus 5.5", exact: true })).toBeDisabled();
   await picker.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect.poll(() => sent(page, "provider_auth_start")).toEqual([expect.objectContaining({ instanceId: "claudeAgent" })]);
@@ -430,4 +434,89 @@ test("Details: a path the host refuses stays in the field with the reason", asyn
   await main(page).getByRole("button", { name: "Set", exact: true }).first().click();
   await expect(main(page).getByRole("alert")).toContainText("not available in the demo host");
   await expect(main(page).getByLabel("Program path")).toHaveValue("~/bin/codex-dev");
+});
+
+test("catalog: one add at a time, so two registry agents never pick the same instance id", async ({ page }) => {
+  await page.goto("/?fake=1QAN-2&latency=800");
+  const item = (key: string) => main(page).locator(`[data-catalog-item="${key}"]`);
+  await item("acp:kiro").getByRole("button", { name: "Install and add" }).click();
+  await expect(item("acp:kiro").getByRole("button", { name: "Installing\u2026" })).toBeDisabled();
+  await expect(item("acp:qwen-code").getByRole("button", { name: "Install and add" })).toBeDisabled(); // before the host answered
+  await expect(row(page, "acpRegistry_kiro_cli")).toContainText("Kiro CLI");
+  expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro"]);
+});
+
+test("catalog: closing and reopening it while an add runs keeps every action locked", async ({ page }) => {
+  await page.goto("/?fake=1QAN-2&latency=1500");
+  const item = (key: string) => main(page).locator(`[data-catalog-item="${key}"]`);
+  await item("acp:kiro").getByRole("button", { name: "Install and add" }).click();
+  await row(page, "codex").click(); // leave the catalog before the host answered
+  await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
+  await expect(item("acp:kiro").getByRole("button", { name: "Installing\u2026" })).toBeDisabled();
+  await expect(item("acp:qwen-code").getByRole("button", { name: "Install and add" })).toBeDisabled();
+  await expect(row(page, "acpRegistry_kiro_cli")).toContainText("Kiro CLI");
+  expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro"]);
+});
+
+test("catalog: a refusal that arrives after the catalog was reopened still shows there", async ({ page }) => {
+  await page.goto("/?fake=1QAN-2&latency=1200");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Record<string, unknown> }).__goat2Fake as unknown as {
+      command: (f: { type: string; reqId: string; acpAgentId?: string }) => unknown; emit: (f: unknown) => void;
+    };
+    const original = fake.command.bind(fake);
+    fake.command = (f) => f.type === "set_provider_instance" && f.acpAgentId === "kiro"
+      ? fake.emit({ type: "command_result", reqId: f.reqId, ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "acpRegistry_kiro_cli already runs agent other; it cannot become kiro", retryable: false } })
+      : original(f);
+  });
+  const item = (key: string) => main(page).locator(`[data-catalog-item="${key}"]`);
+  await item("acp:kiro").getByRole("button", { name: "Install and add" }).click();
+  await row(page, "codex").click(); // leave before the host answered
+  await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
+  await expect(main(page).getByText("acpRegistry_kiro_cli already runs agent other; it cannot become kiro")).toBeVisible();
+  await expect(item("acp:qwen-code").getByRole("button", { name: "Install and add" })).toBeEnabled();
+});
+
+test("composer: a model with v1's Fast switch shows Normal, the switch sits last, and Fast goes out with the thread", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  // A new thread picks across providers (a started one keeps its provider, gap G9).
+  await page.getByRole("button", { name: "New thread" }).first().click();
+  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
+  const picker = page.getByRole("dialog", { name: "Choose a model" });
+  await picker.getByRole("button", { name: "Cursor", exact: true }).click();
+  await picker.getByRole("button", { name: "Composer 2", exact: true }).click();
+  // Cursor reports Fast on as its default; v1 shows it off until chosen (withImplicitFastModeDefault).
+  const control = page.getByRole("button", { name: /^New thread reasoning:/ });
+  await expect(control).toHaveText("Normal");
+  await control.click();
+  const effort = page.getByRole("dialog", { name: "Reasoning" });
+  await expect(effort).toContainText("Normal");
+  await expect(effort.getByRole("slider")).toHaveCount(0);
+  const fast = effort.getByRole("switch", { name: "Fast Mode" });
+  await expect(fast).not.toBeChecked();
+  await fast.click();
+  await expect(control).toHaveText("Fast");
+  await fast.click();
+  await expect(control).toHaveText("Normal");
+  await fast.click();
+  await expect(control).toHaveText("Fast");
+  await page.keyboard.press("Escape");
+  await page.getByRole("textbox", { name: "Message" }).fill("hello");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sent(page, "start_thread")).toEqual([expect.objectContaining({
+    modelSelection: { instanceId: "cursor", model: "composer-2", options: [{ id: "fastMode", value: true }] } })]);
+});
+
+test("composer: Fast shown off goes out as off, also when the switch was never touched", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  await page.getByRole("button", { name: "New thread" }).first().click();
+  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
+  const picker = page.getByRole("dialog", { name: "Choose a model" });
+  await picker.getByRole("button", { name: "Cursor", exact: true }).click();
+  await picker.getByRole("button", { name: "Composer 2", exact: true }).click();
+  await expect(page.getByRole("button", { name: /^New thread reasoning:/ })).toHaveText("Normal");
+  await page.getByRole("textbox", { name: "Message" }).fill("hello");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sent(page, "start_thread")).toEqual([expect.objectContaining({
+    modelSelection: { instanceId: "cursor", model: "composer-2", options: [{ id: "fastMode", value: false }] } })]);
 });

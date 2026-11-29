@@ -55,3 +55,5 @@ Engines' own transcripts are pointed at, never copied: Codex by thread id + `(tu
 v1 names on persisted shapes (lane C `c276326`, owner-approved R1–R8): card `latestAnswerExcerpt`, `archivedAt: string|null`,
 `engine {providerInstanceId, modelSelection (v1 ModelSelection), runtimeMode, cwd}`; approval answers `accept | acceptForSession |
 acceptAlways | decline | cancel`; decision option `consequence` required; `input.delivered` outcome adds `refused`.
+
+- `<dataDir>/search.sqlite` (P5-S, 2026-11-29): thread search index. Cache only (FTS5 trigram), rebuildable from the thread folders; per-thread `indexedSeq` compared with the card's `appliedSeq`. Rebuilt in the background after the first cards frame, most recently updated threads first, paused under host pressure, resumable.

@@ -1,0 +1,11 @@
+{
+  "directories": [
+    "",
+    "apps"
+  ],
+  "failed": [
+    "apps/gone"
+  ],
+  "subId": "example",
+  "type": "workspace_watching"
+}

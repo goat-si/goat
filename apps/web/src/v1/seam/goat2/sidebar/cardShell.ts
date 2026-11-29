@@ -29,6 +29,7 @@
 import * as Schema from "effect/Schema";
 import { OrchestrationV2ThreadShell, ThreadId } from "@goat/contracts";
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { threadWokeAt } from "@goat/client-runtime/state/thread-settled";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 
 /** The card fields the shell is built from (GOAT 2 ThreadCard, structurally). */
@@ -59,6 +60,8 @@ export interface Goat2SidebarCard {
   readonly openAsks?: number | undefined;
   readonly latestRunCompletedAt?: string | null | undefined;
   readonly lastActivityAt?: string | null | undefined;
+  /** The host's last snooze wake (timer, Wake or pin; C5-2c); read by the list when the host retired the snooze. */
+  readonly lastSnoozeWakeAt?: string | null | undefined;
   /** Client side (ThreadMode, ui-state wokeAcks): the latest snooze wake this person has seen. */
   readonly wokeAckAt?: string | undefined;
 }
@@ -183,3 +186,12 @@ export function cardShell(card: Goat2SidebarCard, cards: Readonly<Record<string,
 }
 
 export const goat2ThreadId = (id: string) => ThreadId.make(id);
+
+/**
+ * When the thread woke from a snooze, for v1's Priority rank and Woke pill (before the person's seen wake is applied):
+ * v1 threadWokeAt (a snooze that ran out, or a hand raised while snoozed); once GOAT 2's host has retired the snooze
+ * (P5-T timer: snoozedUntil cleared, lastSnoozeWakeAt = the expired snoozedUntil) the card's lastSnoozeWakeAt.
+ */
+export function snoozeWakeOf(shell: EnvironmentThreadShell, card: Pick<Goat2SidebarCard, "lastSnoozeWakeAt"> | undefined, now: string): string | null {
+  return threadWokeAt(shell, { now }) ?? (shell.snoozedUntil == null ? (card?.lastSnoozeWakeAt ?? null) : null);
+}

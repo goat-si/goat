@@ -1,6 +1,7 @@
 // "Send to main thread" (owner, P3-T wp5b) goes out through the main thread's own composer path: the open main thread's
 // composer publishes here how it sends a follow-up (its dock first, then the thread's follow-up rule) and why it could
 // not send one now; the side chat's button uses both. A main thread whose composer is not on screen publishes nothing.
+// P3-B: the published composer also takes text into its draft (insert): a Browser tab's Ask puts "<title> <url>" there.
 import { useSyncExternalStore } from "react";
 
 export interface MainComposerSend {
@@ -8,7 +9,24 @@ export interface MainComposerSend {
   readonly blocked: string | null;
   /** Sends text as the main composer would; resolves false when it did not go out (the text stays where it is). */
   readonly send: (text: string) => Promise<boolean>;
+  /** Appends text to the composer's draft (after a space when the draft has text) and focuses the composer. */
+  readonly insert: (text: string) => void;
 }
+
+/** The draft after insert(text): text appended, separated by one space from what is already there. */
+export function draftWithInsert(draft: string, text: string): string {
+  if (draft === "") return text;
+  return /\s$/.test(draft) ? draft + text : draft + " " + text;
+}
+
+/** What a Browser tab's Ask inserts: the page title and its URL ("<title> <url>"; the URL alone without a title). */
+export function askText(page: { readonly url: string; readonly title: string }): string {
+  const title = page.title.trim();
+  return title === "" || title === page.url ? page.url : title + " " + page.url;
+}
+
+/** The key the new-thread page's composer publishes under (it has no thread id yet). */
+export const NEW_THREAD_COMPOSER = "goat2-new-thread";
 
 const byThread = new Map<string, MainComposerSend>();
 const listeners = new Set<() => void>();

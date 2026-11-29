@@ -17,6 +17,7 @@
 // launch.env GOAT2_FAKE_STEERS_CANCELLED_ON_EXIT=1 declares unreadSteersCancelledOnExit.
 // session.set_config is supported unless launch.env GOAT2_FAKE_NO_SET_CONFIG=1; after it, echoes
 // end with " [model: <model>, mode: <runtimeMode>]".
+// "inspect-mode" answers "mode: <runtimeMode>" with the runtime mode initialize received.
 import { readFile } from "node:fs/promises";
 import type { EngineHost, EngineModule, EngineSession } from "../engine.ts";
 import { assistantMessage, item, reasoning } from "../items.ts";
@@ -55,9 +56,11 @@ class FakeSession implements EngineSession {
   readonly setConfig?: (settings: TurnSettings) => Promise<void>;
 
   readonly unreadSteersCancelledOnExit: boolean;
+  readonly #initialMode: string;
 
-  constructor(engineRef: string, host: EngineHost, allowSetConfig: boolean, unreadSteersCancelledOnExit = false) {
+  constructor(engineRef: string, host: EngineHost, allowSetConfig: boolean, unreadSteersCancelledOnExit = false, initialMode = "") {
     this.engineRef = engineRef;
+    this.#initialMode = initialMode;
     this.unreadSteersCancelledOnExit = unreadSteersCancelledOnExit;
     this.#host = host;
     if (allowSetConfig) {
@@ -240,7 +243,7 @@ class FakeSession implements EngineSession {
       }
       default: {
         const config = this.#config;
-        reply =
+        reply = text === "inspect-mode" ? `mode: ${this.#initialMode}` :
           `echo: ${text}` +
           (config === undefined ? "" : ` [model: ${config.modelSelection.model}, mode: ${config.runtimeMode}]`);
         const half = Math.ceil(reply.length / 2);
@@ -292,6 +295,6 @@ export const fakeEngine: EngineModule = {
     }
     const allowSetConfig = params.launch?.env?.["GOAT2_FAKE_NO_SET_CONFIG"] !== "1";
     const cancelledOnExit = params.launch?.env?.["GOAT2_FAKE_STEERS_CANCELLED_ON_EXIT"] === "1";
-    return new FakeSession(params.resume ?? `fake-${params.threadId}`, host, allowSetConfig, cancelledOnExit);
+    return new FakeSession(params.resume ?? `fake-${params.threadId}`, host, allowSetConfig, cancelledOnExit, params.runtimeMode);
   },
 };

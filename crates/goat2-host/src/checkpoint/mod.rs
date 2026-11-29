@@ -1,0 +1,1652 @@
+//! Turn checkpoints and the Changes tab's diffs (lane P3-D, host module `checkpoint`).
+//!
+//! Before a thread's run starts, the working folder is captured as `turn/<n-1>` if that checkpoint
+//! is missing (turn 0 before the first run); when the run ends, as `turn/<n>` (GOAT v1
+//! `RunExecutionBaseline.ts`, `CheckpointService.ts:340-377` `captureBaseline`,
+//! `CheckpointCaptureService.ts:97-133`). Checkpoints are git refs
+//! `refs/goat/checkpoints/<base64url(threadId)>/turn/<n>` (v1 `checkpointing/Utils.ts:7-9`) in the
+//! thread's own repository; the thread folder keeps a rebuildable index (`checkpoints/index.json`:
+//! turn, run, commit, file list) so the Changes tab's first list needs no git call (PRD
+//! part3/diff.md section 2 and 5).
+//!
+//! Lists come first (`vcs_diff`: paths, change types and counts), patches per opened file
+//! (`vcs_patch`), cut at v1's 10,000,000 bytes.
+
+pub mod authored;
+mod branch_base;
+pub mod capture;
+pub mod diff;
+pub mod git;
+pub mod turn_start;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use goat2_contracts::{
+    CheckpointFileTotals, DiffFileStat, DiffList, DiffListState, DiffPatch, DiffScope, RunId,
+    ThreadId, TurnCheckpoint,
+};
+use serde::{Deserialize, Serialize};
+
+use capture::{CaptureError, CaptureInput, RUN_TRAILER, START_TRAILER};
+use diff::{
+    CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, DiffFormat, TurnDiffFile, batch_file_paths, checkpoint_ref,
+    diff_checkpoints, is_git_import, parse_raw_numstat, thread_refs_prefix,
+};
+use git::{Git, GitError};
+
+/// v1 `CheckpointService.ts:36` (`BASELINE_CAPTURE_BUDGET`).
+pub const BASELINE_CAPTURE_BUDGET: Duration = Duration::from_secs(5);
+/// v1 `CheckpointService.ts:351-356`: baselines are skipped after this many timeouts in a row.
+const BASELINE_TIMEOUTS_BEFORE_SKIP: u32 = 2;
+/// The index keeps a turn's whole file list up to this many files, else totals only (v1 sends a
+/// prefix with `OrchestrationV2CheckpointFileTotals`).
+const INDEX_FILES_MAX: usize = 2_000;
+/// Most paths one `vcs_patch` may ask for (schema bound too).
+pub const PATCH_PATHS_MAX: usize = 2_000;
+
+const INDEX_VERSION: u32 = 1;
+
+/// `threads/<id>/checkpoints/index.json`: a cache of the thread's refs (rebuilt from them).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadIndex {
+    v: u32,
+    turns: Vec<IndexTurn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IndexTurn {
+    turn: u32,
+    run_id: Option<RunId>,
+    /// `ready`, `missing`, `error` (v1 checkpoint status).
+    status: String,
+    commit: Option<String>,
+    captured_at: String,
+    /// When the run's turn was reserved (its run order; refs alone carry only commit times).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reserved_at: Option<String>,
+    /// The turn whose checkpoint is the folder this run started from (the previous run's own
+    /// checkpoint, or a baseline taken at its start); `None`: unknown, so the turn has no list
+    /// (final review r5). Also a `GOAT-Start-Turn` trailer on the run's checkpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<DiffFileStat>>,
+    /// The same list with whitespace ignored (the WebSocket default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files_ws: Option<Vec<DiffFileStat>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    totals: Option<CheckpointFileTotals>,
+}
+
+impl ThreadIndex {
+    fn last_turn(&self) -> Option<u32> {
+        self.turns.iter().map(|t| t.turn).max()
+    }
+
+    fn upsert(&mut self, entry: IndexTurn) {
+        self.turns.retain(|t| t.turn != entry.turn);
+        self.turns.push(entry);
+        self.turns.sort_by_key(|t| t.turn);
+    }
+}
+
+/// An entry's place in run order: when its run's turn was reserved, else when its checkpoint was
+/// committed (milliseconds since the epoch; 0 when unknown).
+fn run_order(entry: &IndexTurn) -> i64 {
+    let at = entry.reserved_at.as_deref().unwrap_or(&entry.captured_at);
+    chrono::DateTime::parse_from_rfc3339(at)
+        .map(|t| t.timestamp_millis())
+        .unwrap_or(0)
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn totals(files: &[DiffFileStat]) -> CheckpointFileTotals {
+    CheckpointFileTotals {
+        count: files.len() as u32,
+        additions: files
+            .iter()
+            .map(|f| f.additions)
+            .fold(0, u32::saturating_add),
+        deletions: files
+            .iter()
+            .map(|f| f.deletions)
+            .fold(0, u32::saturating_add),
+    }
+}
+
+fn is_oid(s: &str) -> bool {
+    (s.len() == 40 || s.len() == 64)
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Errors `vcs_patch` answers with (the WebSocket sends them as `error` frames).
+#[derive(Debug, thiserror::Error)]
+pub enum PatchError {
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("the thread's folder is not a git repository")]
+    NotRepository,
+    #[error(transparent)]
+    Git(#[from] GitError),
+}
+
+/// The checkpoint service: one per host.
+pub struct CheckpointService {
+    data_dir: PathBuf,
+    locks: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    /// One index writer per thread (lock order: thread, then folder).
+    thread_locks: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
+    baseline_timeouts: Mutex<HashMap<PathBuf, u32>>,
+    /// The run whose end capture is queued or running, per thread, and its done flag.
+    pending: Mutex<HashMap<ThreadId, Pending>>,
+    /// One writer at a time per thread index file (read, change, save).
+    index_locks: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// Folders seen not to be git work trees: their runs reserve no turn (no index file appears in
+    /// the threads of a bot folder).
+    not_repositories: Mutex<std::collections::HashSet<PathBuf>>,
+    /// Bumped whenever a seal ends: a list read that saw it move reads again (review r2).
+    seal_seq: std::sync::atomic::AtomicU64,
+    /// Commit pairs a list answered with, per thread, and the paths it listed (newest last).
+    issued: Mutex<HashMap<ThreadId, std::collections::VecDeque<IssuedRange>>>,
+    /// v1 review.ts:48 (`patchReads`, 4 at once).
+    patch_permits: tokio::sync::Semaphore,
+    /// v1's 5 s; tests shorten it only around a start they hold up on purpose.
+    baseline_budget: std::sync::Mutex<Duration>,
+}
+
+/// A run's end capture whose seal has not finished.
+struct Pending {
+    run_id: RunId,
+    sealed: tokio::sync::watch::Sender<bool>,
+    abort: tokio::task::AbortHandle,
+}
+
+struct Sealed {
+    commit: String,
+    start: Option<u32>,
+}
+
+/// The run before this one in the thread's durable log (`run.started` lines).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviousRun {
+    /// This is the thread's first run.
+    None,
+    Run(RunId),
+    /// The log could not be read: no checkpoint is trusted as this run's start.
+    Unreadable,
+}
+
+impl IndexTurn {
+    fn unavailable(turn: u32, run_id: &RunId, status: &str) -> Self {
+        Self {
+            turn,
+            run_id: Some(run_id.clone()),
+            status: status.into(),
+            commit: None,
+            captured_at: now(),
+            reserved_at: None,
+            start: None,
+            files: None,
+            files_ws: None,
+            totals: None,
+        }
+    }
+}
+
+struct IssuedRange {
+    from: String,
+    to: String,
+    paths: std::collections::HashSet<String>,
+}
+
+/// Ranges remembered per thread for `vcs_patch`.
+const ISSUED_RANGES_KEPT: usize = 32;
+/// Longest path one `vcs_patch` accepts, in bytes.
+const PATCH_PATH_MAX_BYTES: usize = 4_096;
+
+impl CheckpointService {
+    pub fn new(data_dir: impl Into<PathBuf>) -> Arc<Self> {
+        Arc::new(Self {
+            data_dir: data_dir.into(),
+            locks: Mutex::new(HashMap::new()),
+            thread_locks: Mutex::new(HashMap::new()),
+            baseline_timeouts: Mutex::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
+            seal_seq: std::sync::atomic::AtomicU64::new(0),
+            index_locks: Mutex::new(HashMap::new()),
+            not_repositories: Mutex::new(std::collections::HashSet::new()),
+            issued: Mutex::new(HashMap::new()),
+            patch_permits: tokio::sync::Semaphore::new(4),
+            baseline_budget: std::sync::Mutex::new(BASELINE_CAPTURE_BUDGET),
+        })
+    }
+
+    #[cfg(test)]
+    fn with_baseline_budget(data_dir: impl Into<PathBuf>, budget: Duration) -> Arc<Self> {
+        let svc = Self::new(data_dir);
+        svc.set_baseline_budget(budget);
+        svc
+    }
+
+    /// Tests: a start the test holds up (a held lock) times out after 'budget'; a start that must
+    /// succeed keeps v1's 5 s, so a loaded machine never turns it into a timeout.
+    #[cfg(test)]
+    fn set_baseline_budget(&self, budget: Duration) {
+        *self.baseline_budget.lock().unwrap() = budget;
+    }
+
+    /// Waits until this thread's queued end capture is done (tests).
+    #[cfg(test)]
+    async fn settled(&self, thread: &ThreadId) {
+        let done = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .map(|p| p.sealed.subscribe());
+        if let Some(mut done) = done {
+            let _ = done.wait_for(|d| *d).await;
+        }
+        // The file lists follow the seal under the thread lock.
+        let lock = self.thread_lock(thread);
+        drop(lock.lock().await);
+    }
+
+    /// One capture at a time per working folder (v1 `withWorkspaceLock`).
+    fn lock_for(&self, cwd: &Path) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks.entry(cwd.to_path_buf()).or_default().clone()
+    }
+
+    fn thread_lock(&self, thread: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.thread_locks.lock().unwrap_or_else(|e| e.into_inner());
+        locks.entry(thread.clone()).or_default().clone()
+    }
+
+    fn thread_dir(&self, thread: &ThreadId) -> PathBuf {
+        self.data_dir.join("threads").join(thread.as_str())
+    }
+
+    fn index_path(&self, thread: &ThreadId) -> PathBuf {
+        self.thread_dir(thread)
+            .join("checkpoints")
+            .join("index.json")
+    }
+
+    fn read_index_file(&self, thread: &ThreadId) -> Option<ThreadIndex> {
+        let text = std::fs::read(self.index_path(thread)).ok()?;
+        let index: ThreadIndex = serde_json::from_slice(&text).ok()?;
+        (index.v == INDEX_VERSION).then_some(index)
+    }
+
+    /// Read, change and save the thread's index file under its file lock (synchronous, no git), so
+    /// writers never lose each other's entries. The file is written atomically (temp file and
+    /// rename); nothing is written once the thread folder is gone. Returns what `change` returned.
+    fn update_index<R>(&self, thread: &ThreadId, change: impl FnOnce(&mut ThreadIndex) -> R) -> R {
+        let lock = {
+            let mut locks = self.index_locks.lock().unwrap_or_else(|e| e.into_inner());
+            locks.entry(thread.clone()).or_default().clone()
+        };
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = self.read_index_file(thread).unwrap_or(ThreadIndex {
+            v: INDEX_VERSION,
+            turns: Vec::new(),
+        });
+        let result = change(&mut index);
+        if !self.thread_dir(thread).is_dir() {
+            return result;
+        }
+        let path = self.index_path(thread);
+        let write = || -> std::io::Result<()> {
+            let dir = path.parent().expect("index has a parent");
+            std::fs::create_dir_all(dir)?;
+            let tmp = dir.join(format!(".index-{}.json", uuid::Uuid::new_v4()));
+            std::fs::write(
+                &tmp,
+                serde_json::to_vec(&index).map_err(std::io::Error::other)?,
+            )?;
+            std::fs::rename(&tmp, &path).inspect_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+            })
+        };
+        if let Err(e) = write() {
+            tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint index write failed");
+        }
+        result
+    }
+
+    /// The thread's index reconciled with its refs (refs are the truth for commits). A ref updates
+    /// its own run's entry wherever that entry stands, else takes its turn number from an entry
+    /// that is not another run's reservation; a reservation (`pending` / `cancelled`, no commit) of
+    /// another run that shares the number stays beside it, so every run keeps its own entry
+    /// (reviews r1, r4, r5). Readers never write the result; the seal persists it.
+    async fn index(&self, thread: &ThreadId, cwd: &Path) -> ThreadIndex {
+        let mut index = self.read_index_file(thread).unwrap_or(ThreadIndex {
+            v: INDEX_VERSION,
+            turns: Vec::new(),
+        });
+        for from_ref in rebuild_index(thread, cwd).await.turns {
+            let own = from_ref.run_id.as_ref().and_then(|run| {
+                index
+                    .turns
+                    .iter()
+                    .position(|t| t.run_id.as_ref() == Some(run))
+            });
+            let same_turn = || {
+                index.turns.iter().position(|t| {
+                    t.turn == from_ref.turn
+                        && !(t.commit.is_none()
+                            && t.run_id.is_some()
+                            && t.run_id != from_ref.run_id)
+                })
+            };
+            match own.or_else(same_turn) {
+                Some(at) => {
+                    let known = index.turns[at].clone();
+                    if known.commit == from_ref.commit && known.turn == from_ref.turn {
+                        continue;
+                    }
+                    let same_commit = known.commit == from_ref.commit;
+                    index.turns[at] = IndexTurn {
+                        run_id: from_ref.run_id.clone().or(known.run_id),
+                        reserved_at: known.reserved_at,
+                        start: from_ref.start.or(known.start),
+                        files: known.files.filter(|_| same_commit),
+                        files_ws: known.files_ws.filter(|_| same_commit),
+                        totals: known.totals.filter(|_| same_commit),
+                        ..from_ref
+                    };
+                }
+                None => index.turns.push(from_ref),
+            }
+        }
+        index.turns.sort_by_key(|t| t.turn);
+        index
+    }
+
+    /// The run whose seal is alive in this host and not finished, if any.
+    fn pending_run(&self, thread: &ThreadId) -> Option<RunId> {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        pending
+            .get(thread)
+            .filter(|p| !*p.sealed.borrow())
+            .map(|p| p.run_id.clone())
+    }
+
+    /// Writes a reconciled index (from `index`) into the thread's file; the caller holds the
+    /// thread lock. An entry written to the file since the merge (a run's reservation takes no
+    /// thread lock) is kept when the merge has no entry of its run (or, for a baseline, its turn).
+    fn persist_merged(&self, thread: &ThreadId, merged: &ThreadIndex) {
+        self.update_index(thread, |index| {
+            let mut turns = merged.turns.clone();
+            for entry in &index.turns {
+                let known = turns.iter().any(|t| match &entry.run_id {
+                    Some(run) => t.run_id.as_ref() == Some(run),
+                    None => t.run_id.is_none() && t.turn == entry.turn,
+                });
+                if !known {
+                    turns.push(entry.clone());
+                }
+            }
+            turns.sort_by_key(|t| t.turn);
+            index.turns = turns;
+        });
+    }
+
+    /// Before a run starts. First this thread's previous end capture is sealed or, past v1's 5 s
+    /// budget, cancelled: the seal task is aborted and its reservation marked 'cancelled' (a file
+    /// write, no git) before the run starts, so a checkpoint never holds this run's edits (reviews
+    /// r2-r4). Then, within what is left of the same budget, the folder this run starts from: the
+    /// previous run's own checkpoint when it has one, else a baseline taken now (turn 0 before the
+    /// first run); two timeouts in a row on a folder skip this optional baseline (v1
+    /// 'captureRunBaseline', CheckpointService.ts:340-377). The run's reservation records that start;
+    /// without one its turn has no list. Never fails the run.
+    ///
+    /// Tests: a run log beside the thread's data (it survives a restart, as the thread log does)
+    /// gives the previous run.
+    #[cfg(test)]
+    pub async fn before_run(&self, thread: &ThreadId, cwd: &str, run_id: &RunId) {
+        let log = self.thread_dir(thread).join("test-runs.log");
+        let runs = std::fs::read_to_string(&log).unwrap_or_default();
+        let previous = runs
+            .lines()
+            .last()
+            .map_or(PreviousRun::None, |id| PreviousRun::Run(RunId::new(id)));
+        std::fs::write(&log, format!("{runs}{}\n", run_id.as_str())).expect("test run log");
+        self.before_run_with(thread, cwd, run_id, previous).await;
+    }
+
+    /// 'previous': the run before this one by the thread's durable log (the actor reads it before
+    /// it writes this run's 'run.started'). Only the previous run's own sealed checkpoint, or a
+    /// baseline taken at this start, is this run's start: an index that is missing, older than the
+    /// refs, or never got the previous run (a host that stopped, a folder misread as no repository)
+    /// can never make another run's checkpoint stand in for it (final reviews r3-r5). Only before
+    /// the first run may the folder be taken as turn 0, the base of the Thread scope (final
+    /// review r2).
+    pub async fn before_run_with(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        run_id: &RunId,
+        previous: PreviousRun,
+    ) {
+        let start = self.settle_and_baseline(thread, cwd, &previous).await;
+        // The run's turn is reserved as it starts (a file write, no git): a run that never reaches
+        // its end capture (a host restart settles it, the engine refuses its start) still owns its
+        // turn and reads unavailable, never an earlier run's (final review r1).
+        if self
+            .not_repositories
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(Path::new(cwd))
+        {
+            return;
+        }
+        self.update_index(thread, |index| {
+            if index
+                .turns
+                .iter()
+                .any(|t| t.run_id.as_ref() == Some(run_id))
+            {
+                return;
+            }
+            let turn = index.last_turn().map_or(1, |t| t + 1);
+            index.upsert(IndexTurn {
+                reserved_at: Some(now()),
+                start,
+                ..IndexTurn::unavailable(turn, run_id, "running")
+            });
+        });
+    }
+
+    /// Settles the previous seal, then finds or takes this run's start; its turn number, if any.
+    async fn settle_and_baseline(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        previous: &PreviousRun,
+    ) -> Option<u32> {
+        let cwd = PathBuf::from(cwd);
+        let budget = *self
+            .baseline_budget
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let deadline = tokio::time::Instant::now() + budget;
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(thread)
+            .map(|p| (p.run_id.clone(), p.sealed.subscribe(), p.abort.clone()));
+        if let Some((run_id, mut sealed, abort)) = pending
+            && tokio::time::timeout_at(deadline, sealed.wait_for(|d| *d))
+                .await
+                .is_err()
+        {
+            tracing::warn!(thread = %thread.as_str(), "checkpoint capture still running at the next run's start; cancelled");
+            abort.abort();
+            self.update_index(thread, |index| {
+                for entry in &mut index.turns {
+                    if entry.run_id.as_ref() == Some(&run_id) && entry.status == "pending" {
+                        entry.status = "cancelled".into();
+                    }
+                }
+            });
+            self.finish_seal(thread, &run_id);
+            self.count_baseline_timeout(&cwd, true);
+            return None;
+        }
+        let timeouts = *self
+            .baseline_timeouts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&cwd)
+            .unwrap_or(&0);
+        // Repeated timeouts skip only a new baseline capture; the previous run's own checkpoint is
+        // still found and reused (v1 looks for the existing checkpoint before its skip check,
+        // CheckpointService.ts:304-321; final review r6).
+        let fresh = timeouts < BASELINE_TIMEOUTS_BEFORE_SKIP;
+        let (captured, start) = match tokio::time::timeout_at(
+            deadline,
+            self.baseline(thread, &cwd, previous, fresh),
+        )
+        .await
+        {
+            Err(_) => {
+                tracing::warn!(thread = %thread.as_str(), "checkpoint baseline timed out; starting without a baseline");
+                (Some(true), None)
+            }
+            Ok(done) => done,
+        };
+        if let Some(timed_out) = captured {
+            self.count_baseline_timeout(&cwd, timed_out);
+        }
+        start
+    }
+
+    fn count_baseline_timeout(&self, cwd: &Path, timed_out: bool) {
+        let mut map = self
+            .baseline_timeouts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if timed_out {
+            *map.entry(cwd.to_path_buf()).or_default() += 1;
+        } else {
+            map.remove(cwd);
+        }
+    }
+
+    /// The seal of 'run_id' is over in this host: readers stop waiting for it, and a list read it
+    /// crossed reads again. What it left (a ref, or a reservation marked as not taken) is on disk
+    /// before this runs.
+    fn finish_seal(&self, thread: &ThreadId, run_id: &RunId) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = pending.get(thread).filter(|p| p.run_id == *run_id) {
+            p.sealed.send_replace(true);
+            pending.remove(thread);
+        }
+        self.seal_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The start of the coming run: (whether a capture ran and git timed out in it, the start's
+    /// turn number). 'fresh': whether a new baseline may be captured.
+    async fn baseline(
+        &self,
+        thread: &ThreadId,
+        cwd: &Path,
+        previous: &PreviousRun,
+        fresh: bool,
+    ) -> (Option<bool>, Option<u32>) {
+        if !self.note_work_tree(cwd).await {
+            return (None, None);
+        }
+        let thread_lock = self.thread_lock(thread);
+        let _thread_guard = thread_lock.lock().await;
+        let lock = self.lock_for(cwd);
+        let _guard = lock.lock().await;
+        // The refs are written into the file first (under the thread lock, as the seal does), so the
+        // reservation this run takes next comes after every turn another run holds: a stale index
+        // never gives a new run a number an older run's ref already has (final review r3).
+        let index = self.index(thread, cwd).await;
+        self.persist_merged(thread, &index);
+        let reusable = match previous {
+            // The previous run's own checkpoint (found by its run trailer, so also after the index
+            // was lost) is the folder it left; a run without one (cancelled, failed, stopped, never
+            // reserved) leaves the folder unknown and a baseline is taken now.
+            PreviousRun::Run(prev) => index
+                .turns
+                .iter()
+                .find(|t| t.run_id.as_ref() == Some(prev) && t.commit.is_some())
+                .map(|t| t.turn),
+            // Before the first run: the thread's own turn 0, when an earlier start already took it.
+            PreviousRun::None => index
+                .turns
+                .iter()
+                .find(|t| t.turn == 0 && t.run_id.is_none() && t.commit.is_some())
+                .map(|t| t.turn),
+            PreviousRun::Unreadable => None,
+        };
+        if let Some(turn) = reusable
+            && matches!(
+                capture::resolve_commit(cwd, &checkpoint_ref(thread.as_str(), turn)).await,
+                Ok(Some(_))
+            )
+        {
+            return (None, Some(turn));
+        }
+        if !fresh {
+            tracing::warn!(thread = %thread.as_str(), "checkpoint baseline skipped after repeated capture timeouts");
+            return (None, None);
+        }
+        // A fresh number past every turn (a reserved turn is never filled in later; a ref already
+        // there is another start). Turn 0 is the folder before the thread's first run only; a later
+        // run's baseline in a thread that has none (its folder became a repository later, or the
+        // first baseline failed) takes a later number, so the Thread scope stays unavailable instead
+        // of starting late.
+        let first = *previous == PreviousRun::None;
+        let target = match index.last_turn() {
+            None if first => 0,
+            None => 1,
+            Some(last) => last + 1,
+        };
+        let name = checkpoint_ref(thread.as_str(), target);
+        let captured = capture::capture(CaptureInput {
+            cwd,
+            publish_ref: Some(&name),
+            message_ref: &name,
+            previous_checkpoint_ref: None,
+            run_id: None,
+            start_turn: None,
+        })
+        .await;
+        let timed_out = matches!(&captured, Err(e) if e.is_timeout());
+        let (status, commit) = match captured {
+            Ok(c) => ("ready", Some(c.commit)),
+            Err(CaptureError::Unsupported(_)) => ("missing", None),
+            Err(e) => {
+                tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint baseline capture failed; starting without a baseline");
+                ("error", None)
+            }
+        };
+        let start = commit.is_some().then_some(target);
+        self.update_index(thread, |file| {
+            // Never over a run's reservation: the baseline only fills a number no run holds.
+            if file
+                .turns
+                .iter()
+                .any(|t| t.turn == target && t.run_id.is_some())
+            {
+                return;
+            }
+            file.upsert(IndexTurn {
+                turn: target,
+                run_id: None,
+                status: status.into(),
+                commit,
+                captured_at: now(),
+                reserved_at: None,
+                start: None,
+                files: None,
+                files_ws: None,
+                totals: None,
+            })
+        });
+        (Some(timed_out), start)
+    }
+
+    /// When a run that reached the engine ends: reserve its turn number in the thread's index
+    /// (a `pending` entry, written before this returns: the number and the run's identity survive
+    /// a restart, review r4), then seal the folder as that turn on its own task and return (the
+    /// actor, the run permit and a child's report never wait for git or a folder lock; review r1).
+    /// The seal (private index, tree, commit, create-only ref) is followed by the file lists.
+    pub fn after_run(self: &Arc<Self>, thread: &ThreadId, cwd: &str, run_id: &RunId) {
+        if self
+            .not_repositories
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(Path::new(cwd))
+        {
+            return;
+        }
+        // A run without a reservation (none was written at its start) has no known start.
+        let (turn, start) = self.update_index(thread, |index| {
+            if let Some(entry) = index
+                .turns
+                .iter_mut()
+                .find(|t| t.run_id.as_ref() == Some(run_id) && t.commit.is_none())
+            {
+                entry.status = "pending".into();
+                return (entry.turn, entry.start);
+            }
+            let turn = index.last_turn().map_or(1, |t| t + 1);
+            index.upsert(IndexTurn {
+                reserved_at: Some(now()),
+                ..IndexTurn::unavailable(turn, run_id, "pending")
+            });
+            (turn, None)
+        });
+        let (sealed_tx, _) = tokio::sync::watch::channel(false);
+        let cwd = PathBuf::from(cwd);
+        // The seal waits until its pending entry is in place, so its end is always seen (review r6).
+        let (registered_tx, registered) = tokio::sync::oneshot::channel::<()>();
+        let seal = {
+            let this = self.clone();
+            let (thread, cwd, run_id) = (thread.clone(), cwd.clone(), run_id.clone());
+            tokio::spawn(async move {
+                let _ = registered.await;
+                let thread_lock = this.thread_lock(&thread);
+                let _thread_guard = thread_lock.lock().await;
+                let lock = this.lock_for(&cwd);
+                let _guard = lock.lock().await;
+                this.seal_turn_end(&thread, &cwd, &run_id, turn, start)
+                    .await
+            })
+        };
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                thread.clone(),
+                Pending {
+                    run_id: run_id.clone(),
+                    sealed: sealed_tx,
+                    abort: seal.abort_handle(),
+                },
+            );
+        let _ = registered_tx.send(());
+        let this = self.clone();
+        let (thread, run_id) = (thread.clone(), run_id.clone());
+        tokio::spawn(async move {
+            let sealed = seal.await;
+            // A cancelled seal is finished by before_run, which marks its reservation.
+            if matches!(&sealed, Err(e) if e.is_cancelled()) {
+                return;
+            }
+            if sealed.is_err() {
+                this.mark_reservation(&thread, &run_id, "error");
+            }
+            this.finish_seal(&thread, &run_id);
+            if let Ok(Some(sealed)) = sealed {
+                let thread_lock = this.thread_lock(&thread);
+                let _thread_guard = thread_lock.lock().await;
+                this.list_turn_files(&thread, &cwd, &run_id, sealed).await;
+            }
+        });
+    }
+
+    /// Whether the folder is a git work tree, remembered for after_run. Only git's own answer is
+    /// remembered: a git that failed to run says nothing about the folder (final review r5).
+    async fn note_work_tree(&self, cwd: &Path) -> bool {
+        self.work_tree_answer(cwd).await.unwrap_or(false)
+    }
+
+    /// Git's answer to whether the folder is a work tree, remembered; 'None' when git did not
+    /// answer (nothing is remembered then).
+    async fn work_tree_answer(&self, cwd: &Path) -> Option<bool> {
+        let repo = capture::work_tree_answer(cwd).await?;
+        let mut set = self
+            .not_repositories
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if repo {
+            set.remove(cwd);
+        } else {
+            set.insert(cwd.to_path_buf());
+        }
+        Some(repo)
+    }
+
+    fn mark_reservation(&self, thread: &ThreadId, run_id: &RunId, status: &str) {
+        self.update_index(thread, |index| {
+            for entry in &mut index.turns {
+                if entry.run_id.as_ref() == Some(run_id) && entry.status == "pending" {
+                    entry.status = status.into();
+                }
+            }
+        });
+    }
+
+    /// The seal: the folder as the reserved turn with a create-only ref; if another run's ref
+    /// holds that number (an index older than the refs), the next free number is reserved instead.
+    async fn seal_turn_end(
+        &self,
+        thread: &ThreadId,
+        cwd: &Path,
+        run_id: &RunId,
+        reserved: u32,
+        start: Option<u32>,
+    ) -> Option<Sealed> {
+        match self.work_tree_answer(cwd).await {
+            Some(true) => {}
+            // Git's own answer: the folder is no repository, so the run has no turn.
+            Some(false) => {
+                self.update_index(thread, |index| {
+                    index
+                        .turns
+                        .retain(|t| !(t.run_id.as_ref() == Some(run_id) && t.status == "pending"))
+                });
+                return None;
+            }
+            // Git did not answer: the run keeps its turn, which reads unavailable (review r6).
+            None => {
+                self.mark_reservation(thread, run_id, "error");
+                return None;
+            }
+        }
+        // Persist the refs into the file and take a number past every turn another run holds, before
+        // anything is captured: an index older than the refs (a host that died between a ref and its
+        // file write) never puts this run below or beside an older one (review r5).
+        let merged = self.index(thread, cwd).await;
+        let highest_other = merged
+            .turns
+            .iter()
+            .filter(|t| t.run_id.as_ref() != Some(run_id))
+            .map(|t| t.turn)
+            .max()
+            .unwrap_or(0);
+        let mut turn = reserved.max(highest_other + 1);
+        self.update_index(thread, |index| {
+            let reserved_at = index
+                .turns
+                .iter()
+                .find(|t| t.run_id.as_ref() == Some(run_id))
+                .and_then(|t| t.reserved_at.clone())
+                .or_else(|| Some(now()));
+            let mut turns: Vec<IndexTurn> = merged
+                .turns
+                .iter()
+                .filter(|t| t.run_id.as_ref() != Some(run_id))
+                .cloned()
+                .collect();
+            // Entries written to the file since the merge (none while this seal holds the thread
+            // lock and the run order holds) are kept.
+            for entry in &index.turns {
+                if entry.run_id.as_ref() != Some(run_id)
+                    && !turns
+                        .iter()
+                        .any(|t| t.turn == entry.turn && t.run_id == entry.run_id)
+                {
+                    turns.push(entry.clone());
+                }
+            }
+            turns.push(IndexTurn {
+                reserved_at,
+                start,
+                ..IndexTurn::unavailable(turn, run_id, "pending")
+            });
+            turns.sort_by_key(|t| t.turn);
+            index.turns = turns;
+        });
+        let mut captured = None;
+        // The turn is compared with the folder it started from, wherever its number moves.
+        let previous = start.map(|s| checkpoint_ref(thread.as_str(), s));
+        for _ in 0..3 {
+            let name = checkpoint_ref(thread.as_str(), turn);
+            let result = capture::capture(CaptureInput {
+                cwd,
+                publish_ref: Some(&name),
+                message_ref: &name,
+                previous_checkpoint_ref: previous.as_deref(),
+                run_id: Some(run_id.as_str()),
+                start_turn: start,
+            })
+            .await;
+            if let Err(CaptureError::RefExists(..)) = &result
+                && matches!(capture::resolve_commit(cwd, &name).await, Ok(Some(_)))
+            {
+                let merged = self.index(thread, cwd).await;
+                let next = merged
+                    .turns
+                    .iter()
+                    .filter(|t| t.run_id.as_ref() != Some(run_id))
+                    .map(|t| t.turn)
+                    .max()
+                    .map_or(1, |t| t + 1)
+                    .max(turn + 1);
+                self.update_index(thread, |index| {
+                    let reserved_at = index
+                        .turns
+                        .iter()
+                        .find(|t| t.run_id.as_ref() == Some(run_id))
+                        .and_then(|t| t.reserved_at.clone());
+                    index.turns.retain(|t| t.run_id.as_ref() != Some(run_id));
+                    index.upsert(IndexTurn {
+                        reserved_at,
+                        start,
+                        ..IndexTurn::unavailable(next, run_id, "pending")
+                    });
+                });
+                turn = next;
+                continue;
+            }
+            captured = Some(result);
+            break;
+        }
+        let (status, sealed) = match captured {
+            Some(Ok(c)) => (
+                "ready",
+                Some(Sealed {
+                    commit: c.commit,
+                    start,
+                }),
+            ),
+            Some(Err(CaptureError::Unsupported(_))) => ("missing", None),
+            Some(Err(e)) => {
+                tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint capture failed");
+                ("error", None)
+            }
+            None => {
+                tracing::warn!(thread = %thread.as_str(), "checkpoint refs kept moving; capture given up");
+                ("error", None)
+            }
+        };
+        // A capture that worked ends the folder's timeout streak (v1 CheckpointService.ts:340-363).
+        if sealed.is_some() {
+            self.count_baseline_timeout(cwd, false);
+        }
+        let commit = sealed.as_ref().map(|s| s.commit.clone());
+        self.update_index(thread, |index| {
+            let reserved_at = index
+                .turns
+                .iter()
+                .find(|t| t.run_id.as_ref() == Some(run_id))
+                .and_then(|t| t.reserved_at.clone());
+            index.turns.retain(|t| t.run_id.as_ref() != Some(run_id));
+            index.upsert(IndexTurn {
+                commit,
+                reserved_at,
+                start,
+                ..IndexTurn::unavailable(turn, run_id, status)
+            });
+        });
+        sealed
+    }
+
+    /// The sealed turn's file lists (both whitespace settings) into the index.
+    async fn list_turn_files(&self, thread: &ThreadId, cwd: &Path, run_id: &RunId, sealed: Sealed) {
+        let mut files = None;
+        let mut files_ws = None;
+        let mut totals_all = None;
+        // A pull or rebase can change thousands of files the turn did not write. Both whitespace
+        // settings are kept, so the default list (whitespace ignored) needs no diff. A turn whose
+        // start is unknown keeps no list.
+        if let Some(start) = sealed.start
+            && let previous = checkpoint_ref(thread.as_str(), start)
+            && matches!(capture::resolve_commit(cwd, &previous).await, Ok(Some(_)))
+        {
+            for ignore_whitespace in [false, true] {
+                match turn_files(cwd, &previous, &sealed.commit, ignore_whitespace).await {
+                    Ok(list) => {
+                        if !ignore_whitespace {
+                            totals_all = Some(totals(&list));
+                        }
+                        if list.len() <= INDEX_FILES_MAX {
+                            if ignore_whitespace {
+                                files_ws = Some(list);
+                            } else {
+                                files = Some(list);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(thread = %thread.as_str(), error = %e, "checkpoint file list failed")
+                    }
+                }
+            }
+        }
+        self.update_index(thread, |index| {
+            if let Some(entry) = index.turns.iter_mut().find(|t| {
+                t.run_id.as_ref() == Some(run_id) && t.commit.as_deref() == Some(&sealed.commit)
+            }) {
+                entry.files = files;
+                entry.files_ws = files_ws;
+                entry.totals = totals_all;
+            }
+        });
+    }
+
+    fn issue(&self, thread: &ThreadId, list: &DiffList) {
+        let (Some(from), Some(to)) = (&list.from, &list.to) else {
+            return;
+        };
+        let paths = list
+            .files
+            .iter()
+            .flat_map(|f| std::iter::once(f.path.clone()).chain(f.previous_path.clone()))
+            .collect();
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        let ranges = issued.entry(thread.clone()).or_default();
+        ranges.retain(|r| !(r.from == *from && r.to == *to));
+        ranges.push_back(IssuedRange {
+            from: from.clone(),
+            to: to.clone(),
+            paths,
+        });
+        while ranges.len() > ISSUED_RANGES_KEPT {
+            ranges.pop_front();
+        }
+    }
+
+    fn is_issued(&self, thread: &ThreadId, from: &str, to: &str, paths: &[String]) -> bool {
+        let issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        issued.get(thread).is_some_and(|ranges| {
+            ranges
+                .iter()
+                .any(|r| r.from == from && r.to == to && paths.iter().all(|p| r.paths.contains(p)))
+        })
+    }
+
+    /// The Changes tab list for one scope. `active_run` is the thread's running run, if any.
+    pub async fn diff_list(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        scope: &DiffScope,
+        run_id: Option<&RunId>,
+        ignore_whitespace: bool,
+        active_run: Option<&RunId>,
+    ) -> DiffList {
+        self.diff_list_with(
+            thread,
+            cwd,
+            scope,
+            run_id,
+            ignore_whitespace,
+            active_run,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// `latest_run`: the thread's latest `run.started` from its durable log; a run there with no
+    /// turn entry (the host stopped before reserving it) reads unavailable as itself (final review r2).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn diff_list_with(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        scope: &DiffScope,
+        run_id: Option<&RunId>,
+        ignore_whitespace: bool,
+        active_run: Option<&RunId>,
+        latest_run: Option<&RunId>,
+        base_ref: Option<&str>,
+    ) -> DiffList {
+        // A seal that ends while the list is read can leave it with the refs before the seal and
+        // the pending run after it; such a read is done again (review r2).
+        let mut attempt = 0;
+        loop {
+            let before = self.seal_seq.load(std::sync::atomic::Ordering::SeqCst);
+            let list = self
+                .diff_list_once(
+                    thread,
+                    cwd,
+                    scope,
+                    run_id,
+                    ignore_whitespace,
+                    (active_run, latest_run),
+                    base_ref,
+                )
+                .await;
+            attempt += 1;
+            if attempt >= 3 || self.seal_seq.load(std::sync::atomic::Ordering::SeqCst) == before {
+                return list;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn diff_list_once(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        scope: &DiffScope,
+        run_id: Option<&RunId>,
+        ignore_whitespace: bool,
+        runs: (Option<&RunId>, Option<&RunId>),
+        base_ref: Option<&str>,
+    ) -> DiffList {
+        let cwd = PathBuf::from(cwd);
+        let mut list = DiffList {
+            scope: scope.clone(),
+            state: DiffListState::Ready,
+            run_id: None,
+            turn: None,
+            from: None,
+            to: None,
+            files: Vec::new(),
+            totals: CheckpointFileTotals {
+                count: 0,
+                additions: 0,
+                deletions: 0,
+            },
+            base_ref: None,
+            head_ref: None,
+            turns: Vec::new(),
+            message: None,
+        };
+        if !capture::is_work_tree(&cwd).await {
+            list.state = DiffListState::NotRepository;
+            list.message = Some("This thread's folder is not a git repository.".into());
+            return list;
+        }
+        let index = self.index(thread, &cwd).await;
+        list.turns = index
+            .turns
+            .iter()
+            .map(|t| TurnCheckpoint {
+                turn: t.turn,
+                run_id: t.run_id.clone(),
+                status: t.status.clone(),
+                captured_at: t.captured_at.clone(),
+                files: t.totals,
+            })
+            .collect();
+        let result = match scope {
+            DiffScope::Turn => {
+                self.turn_list(
+                    thread,
+                    &cwd,
+                    &index,
+                    run_id,
+                    ignore_whitespace,
+                    runs,
+                    &mut list,
+                )
+                .await
+            }
+            DiffScope::Thread => {
+                thread_list(thread, &cwd, &index, ignore_whitespace, &mut list).await
+            }
+            DiffScope::Uncommitted => uncommitted_list(&cwd, ignore_whitespace, &mut list).await,
+            DiffScope::Branch => branch_list(&cwd, base_ref, ignore_whitespace, &mut list).await,
+            _ => {
+                list.state = DiffListState::Unavailable;
+                list.message = Some(format!(
+                    "The {} scope is not available yet.",
+                    scope.as_str()
+                ));
+                Ok(())
+            }
+        };
+        if let Err(e) = result {
+            list.state = DiffListState::Unavailable;
+            list.message = Some(e.to_string());
+            list.files.clear();
+            list.from = None;
+            list.to = None;
+        }
+        list.totals = totals(&list.files);
+        self.issue(thread, &list);
+        list
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn turn_list(
+        &self,
+        thread: &ThreadId,
+        cwd: &Path,
+        index: &ThreadIndex,
+        run_id: Option<&RunId>,
+        ignore_whitespace: bool,
+        (active_run, latest_run): (Option<&RunId>, Option<&RunId>),
+        list: &mut DiffList,
+    ) -> Result<(), GitError> {
+        // Every run that ended has an entry (its reservation is written before run.finished), so a
+        // turn is found by its run and never stands in for another (v1 resolveDiffPanelTurn,
+        // DiffPanel.logic.ts:6-34; reviews r1-r4).
+        let ended: Vec<&IndexTurn> = index
+            .turns
+            .iter()
+            .filter(|t| t.turn > 0 && t.run_id.is_some())
+            .collect();
+        let find = |id: &RunId| {
+            ended
+                .iter()
+                .find(|t| t.run_id.as_ref() == Some(id))
+                .copied()
+        };
+        // The latest run by the durable log; with no entry of its own it reads unavailable as
+        // itself, never as an earlier turn (final review r2).
+        let unindexed_latest =
+            latest_run.filter(|id| find(id).is_none() && active_run != Some(*id));
+        if let Some(id) = unindexed_latest
+            && ((run_id.is_none() && active_run.is_none()) || run_id == Some(id))
+        {
+            list.state = DiffListState::Unavailable;
+            list.run_id = Some(id.clone());
+            list.message = Some("This turn has no checkpoint.".into());
+            return Ok(());
+        }
+        let entry = match run_id {
+            Some(id) => match find(id) {
+                Some(t) => Some(t),
+                None if active_run == Some(id) || ended.is_empty() => None,
+                // A run this thread never checkpointed (v1 falls back to the newest summary).
+                None => ended.last().copied(),
+            },
+            None if active_run.is_some() => None,
+            None => match latest_run.and_then(find) {
+                Some(t) => Some(t),
+                // The newest run by its reservation (durable run order), else by turn (review r5).
+                None => ended.iter().copied().max_by_key(|t| (run_order(t), t.turn)),
+            },
+        };
+        let Some(entry) = entry else {
+            if active_run.is_some() && (run_id.is_none() || run_id == active_run) {
+                list.state = DiffListState::WaitingForCheckpoint;
+                list.run_id = active_run.cloned();
+                list.message = Some("This turn's changes appear here when it finishes.".into());
+            } else {
+                list.state = DiffListState::NoCheckpoint;
+                list.message = Some("No turn has a checkpoint yet.".into());
+            }
+            return Ok(());
+        };
+        list.run_id = entry.run_id.clone();
+        list.turn = Some(entry.turn);
+        if (entry.status == "pending" || entry.status == "running") && entry.commit.is_none() {
+            // Waiting while its run runs or its seal runs in this host; a reservation whose run and
+            // seal are gone (cancelled, refused, or a host that stopped) never gets a checkpoint.
+            let live = entry.run_id.is_some()
+                && (self.pending_run(thread) == entry.run_id
+                    || (entry.status == "running" && entry.run_id.as_ref() == active_run));
+            if live {
+                list.state = DiffListState::WaitingForCheckpoint;
+                list.message = Some("This turn's changes appear here when it finishes.".into());
+            } else {
+                list.state = DiffListState::Unavailable;
+                list.message = Some("This turn's checkpoint could not be taken.".into());
+            }
+            return Ok(());
+        }
+        let Some(to) = entry.commit.clone() else {
+            list.state = DiffListState::Unavailable;
+            list.message = Some("This turn's checkpoint could not be taken.".into());
+            return Ok(());
+        };
+        // The folder the run started from (its recorded start), never just the number before it:
+        // a run whose start is unknown has no list (final review r5).
+        let from = match entry.start {
+            Some(start) => {
+                capture::resolve_commit(cwd, &checkpoint_ref(thread.as_str(), start)).await?
+            }
+            None => None,
+        };
+        let Some(from) = from else {
+            list.state = DiffListState::Unavailable;
+            list.message = Some("The checkpoint before this turn is missing.".into());
+            return Ok(());
+        };
+        list.files = match (&entry.files, &entry.files_ws, ignore_whitespace) {
+            (Some(files), _, false) | (_, Some(files), true) => files.clone(),
+            _ => turn_files(cwd, &from, &to, ignore_whitespace).await?,
+        };
+        list.from = Some(from);
+        list.to = Some(to);
+        Ok(())
+    }
+
+    /// The unified patch of `paths` between two commits a list named (v1 `getTurnDiff` patch loop).
+    pub async fn patch(
+        &self,
+        thread: &ThreadId,
+        cwd: &str,
+        from: &str,
+        to: &str,
+        paths: &[String],
+        ignore_whitespace: bool,
+    ) -> Result<DiffPatch, PatchError> {
+        if !is_oid(from) || !is_oid(to) {
+            return Err(PatchError::Invalid("from and to must be commit ids"));
+        }
+        if paths.is_empty()
+            || paths.len() > PATCH_PATHS_MAX
+            || paths
+                .iter()
+                .any(|p| p.is_empty() || p.len() > PATCH_PATH_MAX_BYTES || p.contains('\0'))
+        {
+            return Err(PatchError::Invalid(
+                "paths must hold 1 to 2000 non-empty paths of at most 4096 bytes",
+            ));
+        }
+        // Only a range a list of this thread answered with, and only the paths it listed (review r1).
+        if !self.is_issued(thread, from, to, paths) {
+            return Err(PatchError::Invalid(
+                "ask vcs_diff first: this range or path was not listed for the thread",
+            ));
+        }
+        let _permit = self.patch_permits.acquire().await.ok();
+        let cwd = PathBuf::from(cwd);
+        if !capture::is_work_tree(&cwd).await {
+            return Err(PatchError::NotRepository);
+        }
+        let files: Vec<TurnDiffFile> = paths
+            .iter()
+            .map(|p| TurnDiffFile {
+                path: p.clone(),
+                previous_path: None,
+                additions: 0,
+                deletions: 0,
+            })
+            .collect();
+        let batches: Vec<Option<Vec<String>>> =
+            batch_file_paths(&files).into_iter().map(Some).collect();
+        let (patch, truncated) = diff::capped_patch(
+            &cwd,
+            from,
+            to,
+            ignore_whitespace,
+            &batches,
+            CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        )
+        .await?;
+        Ok(DiffPatch { patch, truncated })
+    }
+}
+
+/// `vcs_diff` for the WebSocket: the thread's folder and running run from the store. `None`: no
+/// such thread.
+pub async fn serve_diff(
+    store: &dyn crate::store::ThreadStore,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    scope: &DiffScope,
+    run_id: Option<&RunId>,
+    ignore_whitespace: bool,
+    base_ref: Option<&str>,
+) -> Option<DiffList> {
+    let card = store.card(thread_id)?;
+    // The latest run from the durable log first, then the active one: a run starting in between
+    // reads as active (waiting), never as missing.
+    let latest = store.latest_run_started(thread_id).ok().flatten();
+    let active = store.fold(thread_id).and_then(|f| f.active_run_id);
+    Some(
+        svc.diff_list_with(
+            thread_id,
+            &card.engine.cwd,
+            scope,
+            run_id,
+            ignore_whitespace,
+            active.as_ref(),
+            latest.as_ref(),
+            base_ref,
+        )
+        .await,
+    )
+}
+
+/// `vcs_patch` for the WebSocket; errors are (`error` frame code, message).
+pub async fn serve_patch(
+    store: &dyn crate::store::ThreadStore,
+    svc: &CheckpointService,
+    thread_id: &ThreadId,
+    from: &str,
+    to: &str,
+    paths: &[String],
+    ignore_whitespace: bool,
+) -> Result<DiffPatch, (&'static str, String)> {
+    let Some(card) = store.card(thread_id) else {
+        return Err(("thread_not_found", "no such thread".to_owned()));
+    };
+    svc.patch(
+        thread_id,
+        &card.engine.cwd,
+        from,
+        to,
+        paths,
+        ignore_whitespace,
+    )
+    .await
+    .map_err(|e| match e {
+        PatchError::Invalid(m) => ("bad_frame", m.to_owned()),
+        PatchError::NotRepository => ("not_repository", e.to_string()),
+        PatchError::Git(e) => ("git_error", e.to_string()),
+    })
+}
+
+/// The files a range changed, without git imports (v1 `CheckpointService.ts:534-566` and
+/// `CheckpointDiffQuery.ts:225-235`).
+async fn turn_files(
+    cwd: &Path,
+    from: &str,
+    to: &str,
+    ignore_whitespace: bool,
+) -> Result<Vec<DiffFileStat>, GitError> {
+    let authored = authored::list_authored_paths(cwd, from, to)
+        .await
+        .unwrap_or(None);
+    let (out, _) = diff_checkpoints(
+        cwd,
+        from,
+        to,
+        ignore_whitespace,
+        DiffFormat::RawNumstat,
+        CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        None,
+    )
+    .await?;
+    Ok(parse_raw_numstat(&out)
+        .into_iter()
+        .filter(|f| {
+            let file = TurnDiffFile {
+                path: f.path.clone(),
+                previous_path: f.previous_path.clone(),
+                additions: 0,
+                deletions: 0,
+            };
+            !is_git_import(&file, authored.as_ref())
+        })
+        .collect())
+}
+
+/// `thread` scope (PRD part3/diff.md decision 2): the first turn's start checkpoint to the folder
+/// now, one diff (turn diffs are not added up).
+async fn thread_list(
+    thread: &ThreadId,
+    cwd: &Path,
+    index: &ThreadIndex,
+    ignore_whitespace: bool,
+    list: &mut DiffList,
+) -> Result<(), GitError> {
+    // Turn 0 is the folder before the first run; without it the first run's changes would be lost
+    // (final review r1), so the scope is unavailable rather than starting later.
+    let Some(first) = index
+        .turns
+        .iter()
+        .find(|t| t.turn == 0 && t.commit.is_some())
+    else {
+        if index.turns.iter().any(|t| t.run_id.is_some()) {
+            list.state = DiffListState::Unavailable;
+            list.message =
+                Some("The folder before this thread's first run was not checkpointed.".into());
+        } else {
+            list.state = DiffListState::NoCheckpoint;
+            list.message = Some("No turn has a checkpoint yet.".into());
+        }
+        return Ok(());
+    };
+    let from = first.commit.clone().unwrap_or_default();
+    let latest = index
+        .last_turn()
+        .map(|t| checkpoint_ref(thread.as_str(), t));
+    let now_ref = format!("{}/now", thread_refs_prefix(thread.as_str()));
+    let snapshot = capture::capture(CaptureInput {
+        cwd,
+        publish_ref: None,
+        message_ref: &now_ref,
+        previous_checkpoint_ref: latest.as_deref(),
+        run_id: None,
+        start_turn: None,
+    })
+    .await
+    .map_err(capture_to_git)?;
+    list.files = turn_files(cwd, &from, &snapshot.commit, ignore_whitespace).await?;
+    list.from = Some(from);
+    list.to = Some(snapshot.commit);
+    Ok(())
+}
+
+/// `uncommitted` scope: HEAD to the folder now, untracked files included (v1 `working-tree`
+/// review source), as a snapshot commit so the list and its patches read the same state.
+async fn uncommitted_list(
+    cwd: &Path,
+    ignore_whitespace: bool,
+    list: &mut DiffList,
+) -> Result<(), GitError> {
+    let snapshot = capture::capture(CaptureInput {
+        cwd,
+        publish_ref: None,
+        message_ref: "uncommitted",
+        previous_checkpoint_ref: None,
+        run_id: None,
+        start_turn: None,
+    })
+    .await
+    .map_err(capture_to_git)?;
+    let from = match &snapshot.head {
+        Some(head) => head.clone(),
+        None => empty_commit(cwd).await?,
+    };
+    let (out, _) = diff_checkpoints(
+        cwd,
+        &from,
+        &snapshot.commit,
+        ignore_whitespace,
+        DiffFormat::RawNumstat,
+        CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        None,
+    )
+    .await?;
+    list.files = parse_raw_numstat(&out);
+    list.from = Some(from);
+    list.to = Some(snapshot.commit);
+    Ok(())
+}
+
+/// `branch` scope ("Branch vs base", PRD part3/diff.md section 3; v1 `branch` review source): the merge
+/// base of the branch and its base to the folder now, untracked files included, as v1's branch review
+/// diff (readBranchChangeTotals: `diff-index <mergeBase>` over the working tree). No base: HEAD, as v1.
+async fn branch_list(
+    cwd: &Path,
+    explicit_base: Option<&str>,
+    ignore_whitespace: bool,
+    list: &mut DiffList,
+) -> Result<(), GitError> {
+    let branch = branch_base::head_branch(cwd).await;
+    let base = match branch_base::review_merge_base(cwd, branch.as_deref(), explicit_base).await {
+        Ok(base) => base,
+        Err(message) => {
+            list.state = DiffListState::Unavailable;
+            list.message = Some(message);
+            list.head_ref = branch;
+            return Ok(());
+        }
+    };
+    let snapshot = capture::capture(CaptureInput {
+        cwd,
+        publish_ref: None,
+        message_ref: "branch",
+        previous_checkpoint_ref: None,
+        run_id: None,
+        start_turn: None,
+    })
+    .await
+    .map_err(capture_to_git)?;
+    let from = match (base.merge_base, &snapshot.head) {
+        (Some(merge_base), _) => merge_base,
+        (None, Some(head)) => head.clone(),
+        (None, None) => empty_commit(cwd).await?,
+    };
+    let (out, _) = diff_checkpoints(
+        cwd,
+        &from,
+        &snapshot.commit,
+        ignore_whitespace,
+        DiffFormat::RawNumstat,
+        CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        None,
+    )
+    .await?;
+    list.files = parse_raw_numstat(&out);
+    list.from = Some(from);
+    list.to = Some(snapshot.commit);
+    list.base_ref = base.base_ref;
+    list.head_ref = branch;
+    Ok(())
+}
+
+/// A commit of the empty tree (in the repository's hash), the base of an unborn branch.
+async fn empty_commit(cwd: &Path) -> Result<String, GitError> {
+    let tree = Git::new(cwd, ["mktree"])
+        .stdin(Vec::new())
+        .run()
+        .await?
+        .line();
+    Ok(
+        Git::new(cwd, ["commit-tree", tree.as_str(), "-m", "goat empty tree"])
+            .env("GIT_AUTHOR_NAME", "GOAT")
+            .env("GIT_AUTHOR_EMAIL", "checkpoint@goat.invalid")
+            .env("GIT_COMMITTER_NAME", "GOAT")
+            .env("GIT_COMMITTER_EMAIL", "checkpoint@goat.invalid")
+            .env("GIT_AUTHOR_DATE", "@0 +0000")
+            .env("GIT_COMMITTER_DATE", "@0 +0000")
+            .run()
+            .await?
+            .line(),
+    )
+}
+
+fn capture_to_git(e: CaptureError) -> GitError {
+    match e {
+        CaptureError::Git(e) => e,
+        CaptureError::Unsupported(m) => GitError::Exit {
+            command: "checkpoint".into(),
+            code: 1,
+            detail: m,
+        },
+        CaptureError::Io(e) => GitError::Io(e),
+        CaptureError::RefExists(_, detail) => GitError::Exit {
+            command: "update-ref".into(),
+            code: 1,
+            detail,
+        },
+    }
+}
+
+/// The index from the thread's refs: turn numbers, commits and the run trailer.
+async fn rebuild_index(thread: &ThreadId, cwd: &Path) -> ThreadIndex {
+    let prefix = format!("{}/turn/", thread_refs_prefix(thread.as_str()));
+    let mut index = ThreadIndex {
+        v: INDEX_VERSION,
+        turns: Vec::new(),
+    };
+    let Ok(out) = Git::new(
+        cwd,
+        [
+            "for-each-ref".to_owned(),
+            "--format=%(refname)%00%(objectname)%00%(committerdate:iso-strict)%00%(contents)%00%00"
+                .to_owned(),
+            prefix.clone(),
+        ],
+    )
+    .max_output(CHECKPOINT_DIFF_MAX_OUTPUT_BYTES, git::Overflow::Truncate)
+    .run()
+    .await
+    else {
+        return index;
+    };
+    let text = out.text();
+    for record in text.split("\0\0") {
+        let record = record.trim_start_matches('\n');
+        let mut fields = record.splitn(4, '\0');
+        let (Some(name), Some(commit), Some(date), Some(body)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Some(turn) = name
+            .strip_prefix(&prefix)
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let run_id = body.lines().find_map(|l| {
+            l.strip_prefix(RUN_TRAILER)?
+                .strip_prefix(": ")
+                .map(|id| RunId::new(id.trim()))
+        });
+        let start = body.lines().find_map(|l| {
+            l.strip_prefix(START_TRAILER)?
+                .strip_prefix(": ")
+                .and_then(|n| n.trim().parse::<u32>().ok())
+        });
+        index.upsert(IndexTurn {
+            turn,
+            run_id,
+            status: "ready".into(),
+            commit: Some(commit.to_owned()),
+            captured_at: date.to_owned(),
+            reserved_at: None,
+            start,
+            files: None,
+            files_ws: None,
+            totals: None,
+        });
+    }
+    index
+}

@@ -971,6 +971,102 @@ test("thread composer is v1's footer: one model control, one effort control, att
   await expect.poll(() => received(page, "start_thread")).toEqual([expect.objectContaining({ runtimeMode: "auto" })]);
 });
 
+test("an open thread whose card is not there yet shows a blank pane, never the new-thread hero (cards_reset, cold start)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const hero = page.locator("[data-new-thread-hero]");
+  await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
+  // The host drops every card (cards_reset): the open thread is still the one chosen, its card follows.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { epoch: string }; emit: (f: unknown) => void } }).__goat2Fake;
+    for (const subId of fake.cardSubs) fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: fake.world.epoch });
+  });
+  // The reset has landed once the sidebar's "Updating" line shows (cards not caught up); the pane is blank, no hero.
+  await expect(page.getByText("Updating", { exact: true }).first()).toBeVisible();
+  await expect(hero).toHaveCount(0);
+  await expect(page.locator("[data-thread-opening]")).toHaveText("Updating");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { epoch: string; threads: Record<string, { card: { cardSeq: number } }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    for (const subId of fake.cardSubs) {
+      let max = 0;
+      for (const t of Object.values(fake.world.threads)) { max = Math.max(max, t.card.cardSeq); fake.emit({ type: "card_changed", subId, card: t.card }); }
+      fake.emit({ type: "cards_caught_up", subId, cursor: { epoch: fake.world.epoch, cardSeq: max } });
+    }
+  });
+  await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
+  await expect(hero).toHaveCount(0);
+  await expect(page.locator("[data-chat-column] [data-goat2-composer]")).toHaveCount(1);
+});
+
+test("a thread id that already shows the new-thread draft keeps it through a cards_reset (draft hero review)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  type Fake = { cardSubs: Set<string>; world: { epoch: string; threads: Record<string, { card: { id: string } }> }; emit: (f: unknown) => void };
+  // The open thread's card goes away while the cards are caught up (it was deleted): its id now shows the new-thread draft.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Fake }).__goat2Fake;
+    for (const subId of fake.cardSubs) for (const t of Object.values(fake.world.threads)) fake.emit({ type: "card_removed", subId, threadId: t.card.id });
+  });
+  const hero = page.locator("[data-new-thread-hero]");
+  await expect(hero).toHaveCount(1);
+  await page.getByLabel("Message", { exact: true }).fill("keep this draft");
+  // A reset (reconnect, epoch change) must not blank the pane and drop what the person typed.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Fake }).__goat2Fake;
+    for (const subId of fake.cardSubs) fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: fake.world.epoch });
+  });
+  await expect(page.getByText("Updating", { exact: true }).first()).toBeVisible();
+  await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
+  await expect(hero).toHaveCount(1);
+  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("keep this draft");
+});
+
+test("a started thread whose card came after its start_thread result is blank, not a draft, after a cards_reset (G10 review)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  type Fake = { cardSubs: Set<string>; world: { epoch: string }; opts: { runStepMs: number }; emit: (f: { type: string }) => void };
+  // The real host sends command_result and card_changed from separate tasks: hold the new card back 500 ms. The demo
+  // run is kept from finishing during the test, so no late idle card puts the thread back after the reset.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Fake }).__goat2Fake;
+    fake.opts.runStepMs = 60_000;
+    const emit = fake.emit.bind(fake);
+    fake.emit = (f) => { if (f.type === "card_changed") setTimeout(() => emit(f), 500); else emit(f); };
+  });
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await page.getByLabel("Message", { exact: true }).fill("start me");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
+  // The thread's own view once its card is in (no hero), then the host resets the cards.
+  await expect(page.locator("[data-new-thread-hero]")).toHaveCount(0, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector("[data-new-thread-hero]") === null && document.querySelector("[data-thread-opening]") === null);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Fake }).__goat2Fake;
+    for (const subId of fake.cardSubs) fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: fake.world.epoch } as { type: string });
+  });
+  await expect(page.getByText("Updating", { exact: true }).first()).toBeVisible();
+  await expect(page.locator("[data-new-thread-hero]")).toHaveCount(0);
+  await expect(page.locator("[data-thread-opening]")).toHaveText("Updating");
+});
+
+test("a narrow composer keeps the model name on one line and truncates it (gap G10, v1 ProviderModelPicker.tsx:284/:340)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const composer = page.locator("[data-goat2-composer]");
+  // The name is the model button's last span (after the provider mark), found the same way with or without the fix.
+  const label = composer.getByRole("button", { name: / model: / }).locator("span").last();
+  const oneLine = async () => (await label.boundingBox())!.height;
+  const wide = await oneLine();
+  const effortWidth = (await composer.getByRole("button", { name: / reasoning:/ }).boundingBox())!.width;
+  // The right panel (Browser) squeezes the composer like this: the footer gets narrower than its controls.
+  await page.addStyleTag({ content: "[data-chat-composer-form] { max-width: 250px !important; }" });
+  await expect.poll(async () => (await composer.locator("[data-chat-composer-form]").boundingBox())!.width).toBeLessThanOrEqual(250);
+  expect(await oneLine()).toBe(wide);
+  expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === "ellipsis")).toBe(true);
+  // The chip and the effort control stay inside the footer, and the effort label keeps its width.
+  const footer = (await composer.locator("[data-chat-composer-footer]").boundingBox())!;
+  const effort = (await composer.getByRole("button", { name: / reasoning:/ }).boundingBox())!;
+  expect(effort.x + effort.width).toBeLessThanOrEqual(footer.x + footer.width);
+  expect(effort.height).toBeLessThanOrEqual(30);
+  expect(effort.width).toBe(effortWidth);
+});
+
 test("rail Inbox lists what waits on the person, counted per request; an item opens its thread, where the dock answers it (gap G6)", async ({ page }) => {
   await open(page, "1NEM-1");
   const railInbox = page.locator("[data-rail-inbox]");
@@ -998,10 +1094,9 @@ test("rail Inbox lists what waits on the person, counted per request; an item op
   await expect.poll(() => received(page, "resolve_request")).toEqual([expect.objectContaining({ threadId: "t-auth", requestId: "req-e2e", outcome: "accept" })]);
   await expect(railInbox).toContainText("2");
   expect({ csv: await subscribes("t-csv"), reviewer: await subscribes("t-reviewer") }).toEqual(before);
-  // The thread sidebar's row (v1 DecisionInboxSidebarRow) says how many wait and opens the inbox.
-  const row = page.locator("[data-thread-sidebar-list]").getByRole("link", { name: "2 decisions waiting" });
-  await expect(row).toBeVisible();
-  await row.click();
+  // Decisions are listed only in the rail Inbox (owner 2026-11-29): the thread sidebar has no decision row.
+  await expect(page.locator("[data-thread-sidebar-list]").getByRole("link", { name: /decisions? waiting/ })).toHaveCount(0);
+  await railInbox.click();
   await expect(items).toHaveCount(2);
   // A bot's own ask opens in bot home, where its chat docks it.
   await items.first().click();
@@ -1021,4 +1116,206 @@ test("an archived thread's open request stays in the inbox until it is answered 
   await page.locator("[data-rail-inbox]").getByRole("button").click();
   await expect(page.locator("[data-goat2-inbox]").getByRole("button", { name: /^Add CSV export to reports: Question/ })).toBeVisible();
   await expect(page.locator("[data-rail-inbox]")).toContainText("3");
+});
+test("thread sidebar top from v1: search, project filter and new thread; title search with v1's keys; Priority above Pinned (owner brief 2026-11-29)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const search = page.getByRole("combobox", { name: "Search threads" });
+  await expect(search).toBeVisible();
+  await expect(page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" })).toBeVisible();
+  // The row spans the sidebar (v1 stacks it full width in SidebarGroup): its width is the wrapper's.
+  const widths = await page.locator("[data-thread-sidebar-header] [data-slot=sidebar-wrapper]").evaluate((wrapper) =>
+    [wrapper.getBoundingClientRect().width, (wrapper.firstElementChild as HTMLElement).getBoundingClientRect().width]);
+  expect(widths[1]).toBeCloseTo(widths[0]!, 0);
+  // No projects from the host yet: v1 shows no project filter.
+  await expect(page.getByLabel("Filter threads by project", { exact: true })).toHaveCount(0);
+  // Search lists v1's title matches in place of the list; Enter opens the highlighted one and clears the search.
+  await search.fill("memory");
+  const results = page.getByRole("listbox", { name: "Thread search results" });
+  await expect(results.getByText("Investigate memory leak in worker")).toBeVisible();
+  await expect(page.getByTestId("sidebar-priority-header")).toHaveCount(0);
+  await search.press("Enter");
+  await expect(search).toHaveValue("");
+  await expect.poll(async () => (await received(page, "subscribe_thread")).map((f) => f.threadId)).toContain("t-mem");
+  await search.fill("no such thread");
+  await expect(page.getByRole("status").filter({ hasText: "No threads found" })).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  // v1's keys: the arrows move the highlight (aria-activedescendant names the result) and wrap.
+  await search.fill("i");
+  await expect(search).toHaveAttribute("aria-activedescendant", "sidebar-thread-search-result-0");
+  await search.press("ArrowDown");
+  await expect(search).toHaveAttribute("aria-activedescendant", "sidebar-thread-search-result-1");
+  await search.press("ArrowUp");
+  await search.press("ArrowUp");
+  const count = await results.getByRole("option").count();
+  await expect(search).toHaveAttribute("aria-activedescendant", `sidebar-thread-search-result-${count - 1}`);
+  await search.press("Escape");
+  await expect(page.getByTestId("sidebar-priority-header")).toBeVisible();
+  // With projects, the project filter appears and scopes finished threads (active work stays listed).
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const at = "2026-11-29T00:00:00Z";
+    const p = (id: string, title: string) => ({ id, title, workspaceRoot: "/Users/you/" + title, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null });
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "api-server"), p("web-dashboard", "web-dashboard")] });
+  });
+  // Open a finished api-server thread, then scope to web-dashboard: the person's own choice hides it (v1 widens only on a
+  // route change), finished api-server work leaves, web-dashboard's stays, and active work stays under any filter
+  // (v1 isInSidebarProjectScope): a running api-server thread remains.
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-cron"]').first().click();
+  await page.getByLabel("Filter threads by project", { exact: true }).click();
+  await page.getByRole("option", { name: "web-dashboard" }).click();
+  await expect(page.getByLabel("Filter threads by project: web-dashboard", { exact: true })).toBeVisible();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toBeVisible();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-cron"]')).toHaveCount(0);
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-mem"]').first()).toBeVisible();
+  // A route change back to the hidden thread widens the scope so the open thread is listed (v1 resolveSidebarRouteReveal).
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click();
+  await page.locator("[data-thread-titlebar]").getByLabel("Go back").click();
+  await expect(page.getByLabel("Filter threads by project", { exact: true })).toBeVisible();
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-cron"]').first()).toBeVisible();
+  // Pinned comes after Priority (v1 Sidebar.tsx:3131-3208).
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"]').first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
+  await expect(page.getByTestId("sidebar-pinned-header")).toBeVisible();
+  const order = await page.locator("[data-testid=sidebar-priority-header], [data-testid=sidebar-pinned-header]").evaluateAll((els) => els.map((el) => el.getAttribute("data-testid")));
+  expect(order).toEqual(["sidebar-priority-header", "sidebar-pinned-header"]);
+});
+test("while the host refuses projects, the project filter shows v1's disabled state with the host's reason", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    for (const subId of fake.projectSubs) fake.emit({ type: "error", subId, code: "not_available", message: "the projects module is not on this host yet" });
+  });
+  const filter = page.getByRole("button", { name: "Filter threads by project (unavailable: the projects module is not on this host yet)", exact: true });
+  await expect(filter).toBeVisible();
+  // The folder button itself is v1's disabled state; the reason shows on hover.
+  await expect(filter.locator("button")).toBeDisabled();
+  // The new thread's Add project gives the same reason.
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await page.locator("[data-draft-project-trigger]").click();
+  await page.getByRole("option", { name: "Add project" }).click();
+  await expect(page.locator("[data-new-thread-notice]")).toHaveText("Projects are not available yet: the projects module is not on this host yet");
+  await filter.hover();
+  await expect(page.getByText("Projects are not available yet: the projects module is not on this host yet")).toBeVisible();
+});
+test("new thread is v1's draft hero: no project, a chosen project as start_thread's folder, or start without a project (owner brief 2026-11-29)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  const hero = page.locator("[data-new-thread-hero]");
+  // No projects from the host: v1's no-project draft.
+  await expect(hero.getByRole("heading")).toHaveText("What should we work on?");
+  await page.getByLabel("Message", { exact: true }).fill("first");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
+  expect((await received(page, "start_thread"))[0]!.cwd).toBeUndefined();
+  // With projects: the newest is the default ("What should we build in <project>?"); choosing one makes its folder the
+  // thread's cwd and applies its default model.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const at = "2026-11-29T00:00:00Z";
+    const p = (id: string, updatedAt: string, defaultModelSelection: unknown) => ({ id, title: id, workspaceRoot: "/Users/you/" + id, defaultModelSelection, scripts: [], createdAt: at, updatedAt, deletedAt: null });
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "2026-11-29T01:00:00Z", { instanceId: "codex", model: "gpt-6.1-terra" }), p("web-dashboard", "2026-11-29T00:30:00Z", { instanceId: "codex", model: "gpt-6-luna" })] });
+  });
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await expect(hero.getByRole("heading")).toContainText("What should we build in");
+  await expect(hero.locator("[data-draft-project-trigger]")).toContainText("api-server");
+  // The default project's own default model applies to the fresh draft (v1 useHandleNewThread.ts:507-513).
+  await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
+  await hero.locator("[data-draft-project-trigger]").click();
+  await page.getByRole("option", { name: "web-dashboard" }).click();
+  await expect(hero.locator("[data-draft-project-trigger]")).toContainText("web-dashboard");
+  await expect(page.getByRole("button", { name: "New thread model: gpt-6-luna" })).toBeVisible();
+  // The person's own pick survives the host re-sending the same projects (a reconnect sends them again).
+  await page.getByRole("button", { name: "New thread model: gpt-6-luna" }).click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
+  await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
+  // Re-send the same projects with only the chosen project's title changed, so the re-send is observable on screen.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const at = "2026-11-29T00:00:00Z";
+    const p = (id: string, title: string, updatedAt: string, defaultModelSelection: unknown) => ({ id, title, workspaceRoot: "/Users/you/" + id, defaultModelSelection, scripts: [], createdAt: at, updatedAt, deletedAt: null });
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "api-server", "2026-11-29T01:00:00Z", { instanceId: "codex", model: "gpt-6.1-terra" }), p("web-dashboard", "web-dashboard (renamed)", "2026-11-29T00:30:00Z", { instanceId: "codex", model: "gpt-6-luna" })] });
+  });
+  await expect(hero.locator("[data-draft-project-trigger]")).toContainText("web-dashboard (renamed)");
+  await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
+  await page.getByRole("button", { name: "New thread model: gpt-6.1-terra" }).click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: "GPT-6 Luna", exact: true }).click();
+  await page.getByLabel("Message", { exact: true }).fill("second");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
+  expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/web-dashboard", modelSelection: { instanceId: "codex", model: "gpt-6-luna" } });
+  // "Add project" (v1 opens its command palette) answers with the reason: GOAT 2 has no client add-project command yet.
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await hero.locator("[data-draft-project-trigger]").click();
+  await page.getByRole("option", { name: "Add project" }).click();
+  await expect(hero.locator("[data-new-thread-notice]")).toHaveText("Adding a project from the app is not available yet.");
+  // "or start without a project" returns to the no-project draft: no cwd.
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await hero.getByRole("button", { name: "or start without a project" }).click();
+  await expect(hero.getByRole("heading")).toHaveText("What should we work on?");
+  await page.getByLabel("Message", { exact: true }).fill("third");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(3);
+  expect((await received(page, "start_thread"))[2]!.cwd).toBeUndefined();
+});
+
+test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy, refs and scripts say the host cannot yet (owner brief 2026-11-29)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const at = "2026-11-29T00:00:00Z";
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [{ id: "api-server", title: "api-server", workspaceRoot: "/Users/you/api-server", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] });
+  });
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  const toolbar = page.locator("[data-new-thread-toolbar]");
+  const card = page.locator("[data-thread-panel-run-context]").locator("xpath=ancestor::*[@data-workspace-area='details'][1]");
+  await expect(toolbar).toContainText("Local");
+  await expect(toolbar).toContainText("Select ref");
+  await expect(card).toContainText("Add project script");
+  await expect(card).toContainText("Select ref");
+  // The header's thread panel control (v1 PanelLayoutControls) hides and shows the inline card.
+  const detailsToggle = page.getByRole("button", { name: "Toggle thread details panel" });
+  await detailsToggle.click();
+  await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(0);
+  await detailsToggle.click();
+  await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(1);
+  // The default (Local, no ref) leaves the workspace to the host: no workspaceStrategy.
+  await page.getByLabel("Message", { exact: true }).fill("on the checkout");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
+  expect((await received(page, "start_thread"))[0]!.workspaceStrategy).toBeUndefined();
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  // Select ref: the host lists no refs yet (lane C list_refs); v1's picker shows its empty state (BranchPicker.tsx:194).
+  await toolbar.getByText("Select ref").click();
+  await expect(page.getByRole("status").filter({ hasText: "No refs found." })).toBeVisible();
+  await page.keyboard.press("Escape");
+  // New worktree (v1's workspace menu), then a send: start_thread carries the worktree strategy and the host's answer shows.
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "Local" }).first().click();
+  await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+  await expect(toolbar).toContainText("New worktree");
+  await page.getByLabel("Message", { exact: true }).fill("in a worktree");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
+  // v1: New worktree starts from the remote by default (newWorktreesStartFromOrigin, useComposerSelection.ts:251-263).
+  expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/api-server", workspaceStrategy: { type: "worktree", baseRef: "HEAD", startFromOrigin: true } });
+  await expect(page.getByRole("alert").filter({ hasText: "Workspace strategy is not available." })).toBeVisible();
+  // Add project script: v1's editor; saving answers with the projects module's reason.
+  await card.getByRole("button", { name: "Add project script" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add Action" });
+  await dialog.getByPlaceholder("Test", { exact: true }).fill("Test");
+  await dialog.getByPlaceholder("bun test", { exact: true }).fill("pnpm test");
+  await dialog.getByRole("button", { name: "Save action" }).click();
+  await expect(page.getByText("Project scripts are not available yet: the projects module is not on this host yet").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  // A narrow window: the canvas cannot fit the card beside the chat, so the header control opens it as a popover.
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(0);
+  await page.getByRole("button", { name: "Toggle thread details panel" }).click();
+  await expect(page.getByRole("dialog").filter({ hasText: "Add project script" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  // No project: v1 offers no workspace modes, refs or scripts for the scratch folder.
+  await page.locator("[data-new-thread-hero]").getByRole("button", { name: "or start without a project" }).click();
+  await expect(toolbar).not.toContainText("Select ref");
+  await expect(page.getByText("Add project script")).toHaveCount(0);
 });

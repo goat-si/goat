@@ -1,0 +1,586 @@
+// Ports of the slice-1 cases of GOAT v1 apps/desktop/src/preview/Manager.test.ts @ 916b5ccc1b2 (test names kept;
+// line of each v1 case in brackets) on node:test with the fakes of test-fixtures/previewTestkit.ts. Cases for
+// recording, screenshots, picture-in-picture, annotation and the server relay belong to later slices.
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import type { PreviewTabState } from "./Manager.ts";
+import type { KeybindingShortcut } from "./previewContracts.ts";
+import {
+  calls,
+  flush,
+  makeAttachingGuest,
+  makeChangeSignal,
+  makeFaviconWebContents,
+  makeListenedWebContents,
+  makeSourcePng,
+  makeTestManager,
+  makeTestPreviewWebContents,
+} from "../test-fixtures/previewTestkit.ts";
+
+const shortcut = (key: string, modifiers: Partial<Omit<KeybindingShortcut, "key">> = {}): KeybindingShortcut => ({
+  key,
+  metaKey: false,
+  ctrlKey: false,
+  shiftKey: false,
+  altKey: false,
+  modKey: false,
+  ...modifiers,
+});
+
+const recordStates = (manager: ReturnType<typeof makeTestManager>["manager"], notify?: () => void) => {
+  const states: PreviewTabState[] = [];
+  manager.subscribeStateChanges((_tabId, state) => {
+    states.push(state);
+    notify?.();
+  });
+  return states;
+};
+
+describe("PreviewManager", () => {
+  // v1 :358 (parseKeybindingShortcut(chord) written out). v1's row ["win32", "ctrl+alt+k", "K", "KeyK", false] is
+  // left out: v1's own matcher at 916b5ccc1b2 (lifted verbatim in keybindings.ts) forwards that chord, so the row
+  // contradicts the code it tests; reported to the lane coordinator.
+  for (const [platform, chord, eventKey, code, expected] of [
+    ["linux", shortcut("[", { ctrlKey: true, altKey: true }), "[", "BracketLeft", false],
+    ["win32", shortcut("8", { ctrlKey: true, altKey: true }), "[", "Digit8", false],
+    ["linux", shortcut("`", { ctrlKey: true, altKey: true }), "Dead", "Backquote", false],
+    ["darwin", shortcut("[", { ctrlKey: true, altKey: true }), "[", "BracketLeft", true],
+    ["linux", shortcut("f7", { ctrlKey: true, altKey: true }), "F7", "F7", true],
+  ] as const) {
+    it(`handles ambiguous preview chords on ${platform}: ctrl+alt+${chord.key}`, async () => {
+      const { manager, setFromId } = makeTestManager(platform);
+      const preview = makeFaviconWebContents();
+      const send = mock.fn();
+      Object.assign(preview.webContents, { hostWebContents: { isDestroyed: () => false, send } });
+      setFromId(() => preview.webContents);
+      await manager.createTab("tab_alt_graph");
+      await manager.registerWebview("tab_alt_graph", 42);
+      manager.setForwardedShortcuts([{ command: "view.reopenClosed", shortcut: chord }]);
+      const preventDefault = mock.fn();
+      preview.listeners.get("before-input-event")!(
+        { preventDefault } as never,
+        { type: "keyDown", key: eventKey, code, meta: false, control: true, shift: false, alt: true } as never,
+      );
+      assert.equal(preventDefault.mock.callCount(), expected ? 1 : 0);
+      assert.equal(send.mock.callCount(), expected ? 1 : 0);
+    });
+  }
+
+  // v1 :402.
+  it("keeps editing and forwarded shortcuts in whichever tab holds focus", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const send = mock.fn();
+    const focus = mock.fn();
+    const host = { isDestroyed: () => false, send, focus };
+    const older = makeFaviconWebContents({ id: 42, host });
+    const newer = makeFaviconWebContents({ id: 43, host });
+    setFromId(() => older.webContents);
+    await manager.createTab("tab_older");
+    await manager.registerWebview("tab_older", 42);
+    setFromId(() => newer.webContents);
+    await manager.createTab("tab_newer");
+    await manager.registerWebview("tab_newer", 43);
+    const reopen = shortcut("t", { shiftKey: true, modKey: true });
+    manager.setForwardedShortcuts([{ command: "view.reopenClosed", shortcut: reopen }]);
+
+    const beforeInput = older.listeners.get("before-input-event")!;
+    const key = { type: "keyDown", meta: true, control: false, alt: false };
+    beforeInput({ preventDefault: mock.fn() } as never, { ...key, key: "v", shift: false } as never);
+    assert.deepEqual(calls(older.webContents.setIgnoreMenuShortcuts).at(-1), [false]);
+
+    const preventDefault = mock.fn();
+    beforeInput({ preventDefault } as never, { ...key, key: "T", shift: true } as never);
+    assert.equal(preventDefault.mock.callCount(), 1);
+    assert.deepEqual(calls(send), [["desktop:menu-action", "view.reopenClosed"]]);
+
+    manager.setForwardedShortcuts([{ command: "preview.focusUrl", shortcut: shortcut("l", { modKey: true }) }]);
+    beforeInput({ preventDefault } as never, { ...key, key: "l", shift: false } as never);
+    assert.equal(focus.mock.callCount(), 1);
+    assert.deepEqual(calls(send).at(-1), ["desktop:menu-action", "preview.focusUrl"]);
+    manager.setForwardedShortcuts([{ command: "view.reopenClosed", shortcut: reopen }]);
+    send.mock.resetCalls();
+    Object.assign(newer.webContents, { focusedFrame: null });
+    const agentInput = newer.listeners.get("before-input-event")!;
+    const agentPreventDefault = mock.fn();
+    agentInput({ preventDefault: agentPreventDefault } as never, { ...key, key: "v", shift: false } as never);
+    assert.deepEqual(calls(newer.webContents.setIgnoreMenuShortcuts).at(-1), [true]);
+    agentInput({ preventDefault: agentPreventDefault } as never, { ...key, key: "T", shift: true } as never);
+    assert.equal(agentPreventDefault.mock.callCount(), 0);
+    assert.equal(send.mock.callCount(), 0);
+  });
+
+  // GOAT 2: v1 pageFirstShortcuts (Manager.ts:149-154) and the page-unhandled path (:1346-1361).
+  it("leaves page-first shortcuts to the page and forwards them only when it did not handle them", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const send = mock.fn();
+    const guest = makeListenedWebContents();
+    Object.assign(guest.webContents, { hostWebContents: { isDestroyed: () => false, send, focus: mock.fn() } });
+    setFromId(() => guest.webContents);
+    await manager.createTab("tab_page_first");
+    await manager.registerWebview("tab_page_first", 42);
+    manager.setForwardedShortcuts([{ command: "preview.zoomIn", shortcut: shortcut("=", { modKey: true }) }]);
+    const preventDefault = mock.fn();
+    const keys = { key: "=", code: "Equal", meta: true, control: false, shift: false, alt: false };
+    guest.listeners.get("before-input-event")!({ preventDefault } as never, { type: "keyDown", ...keys } as never);
+    assert.equal(preventDefault.mock.callCount(), 0);
+    assert.equal(send.mock.callCount(), 0);
+
+    const unhandled = guest.ipcListeners.get("preview:page-unhandled-shortcut")!;
+    const page = { key: "=", code: "Equal", ctrlKey: false, metaKey: true, altKey: false, shiftKey: false };
+    // A subframe's report is ignored; the main frame's is forwarded.
+    unhandled({ senderFrame: {} } as never, page as never);
+    assert.equal(send.mock.callCount(), 0);
+    unhandled({ senderFrame: guest.webContents.mainFrame } as never, page as never);
+    assert.deepEqual(calls(send), [["desktop:menu-action", "preview.zoomIn"]]);
+    unhandled({ senderFrame: guest.webContents.mainFrame } as never, { key: 1 } as never);
+    assert.equal(send.mock.callCount(), 1);
+  });
+
+  // GOAT 2: v1 isPreviewRefreshShortcut branch (Manager.ts:1336-1344).
+  it("reloads the guest on the platform refresh chord instead of the app", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = makeListenedWebContents();
+    setFromId(() => guest.webContents);
+    await manager.createTab("tab_refresh");
+    await manager.registerWebview("tab_refresh", 42);
+    const preventDefault = mock.fn();
+    guest.listeners.get("before-input-event")!(
+      { preventDefault } as never,
+      { type: "keyDown", key: "r", meta: true, control: false, shift: false, alt: false } as never,
+    );
+    assert.equal(preventDefault.mock.callCount(), 1);
+    assert.equal(guest.webContents.reload.mock.callCount(), 1);
+  });
+
+  // v1 :464 (listeners are plain functions here; a throwing one is logged).
+  it("isolates failed state listeners and continues delivery", async () => {
+    const { manager, logs } = makeTestManager();
+    const delivered: Array<[string, PreviewTabState]> = [];
+    manager.subscribeStateChanges(() => {
+      throw new Error("renderer unavailable");
+    });
+    manager.subscribeStateChanges((tabId, state) => delivered.push([tabId, state]));
+
+    const state = await manager.createTab("tab_listener_failure");
+
+    assert.deepEqual(delivered, [["tab_listener_failure", state]]);
+    assert.equal(logs.length, 1);
+    assert.match(logs[0]!, /state-change.*tab_listener_failure.*renderer unavailable/u);
+  });
+
+  // v1 :530.
+  it("queues navigation until the webview registers", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = Object.assign(makeTestPreviewWebContents(42), { getURL: () => "about:blank", getTitle: () => "" });
+    setFromId(() => guest);
+
+    await manager.navigate("tab_pending", "localhost:3200");
+    assert.equal(guest.loadURL.mock.callCount(), 0);
+
+    await manager.registerWebview("tab_pending", 42);
+    await flush();
+
+    assert.deepEqual(calls(guest.loadURL), [["http://localhost:3200/"]]);
+  });
+
+  // v1 :576 (v1 forced the attach with setColorScheme; registration attaches it on its own).
+  it("detaches through the pinned debugger after the webview is destroyed", async () => {
+    const { manager, setFromId } = makeTestManager();
+    let destroyed = false;
+    let attached = false;
+    const debuggerOff = mock.fn();
+    const debuggerDetach = mock.fn(() => {
+      attached = false;
+    });
+    const wcDebugger = {
+      isAttached: () => attached,
+      attach: mock.fn(() => {
+        attached = true;
+      }),
+      detach: debuggerDetach,
+      sendCommand: mock.fn(async () => undefined),
+      on: mock.fn(),
+      off: debuggerOff,
+    };
+    const guest = Object.defineProperties(makeTestPreviewWebContents(42), {
+      isDestroyed: { value: () => destroyed },
+      debugger: {
+        get: () => {
+          if (destroyed) throw new Error("Object has been destroyed");
+          return wcDebugger;
+        },
+      },
+    });
+    setFromId(() => guest);
+    await manager.createTab("tab_pinned_debugger");
+    await manager.registerWebview("tab_pinned_debugger", 42);
+    await flush();
+    assert.equal(attached, true);
+    destroyed = true;
+
+    await manager.navigate("tab_pinned_debugger", "https://example.com/");
+
+    assert.ok(calls(debuggerOff).some(([event]) => event === "message"));
+    assert.equal(debuggerDetach.mock.callCount(), 1);
+  });
+
+  // v1 :653.
+  it("does not let destroyed-webview cleanup detach a same-id replacement", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const previous = makeFaviconWebContents();
+    const replacement = makeFaviconWebContents({ url: "https://example.com/" });
+    let current: unknown = previous.webContents;
+    let startReplacementRegistration: () => void = () => undefined;
+    const replacementReady = new Promise<void>((resolve) => {
+      startReplacementRegistration = resolve;
+    });
+    setFromId(() => current);
+    await manager.createTab("tab_destroyed_replacement_race");
+    await manager.registerWebview("tab_destroyed_replacement_race", 42);
+    await flush();
+    const replacementRegistration = replacementReady.then(() =>
+      manager.registerWebview("tab_destroyed_replacement_race", 42),
+    );
+    previous.setDestroyed(true);
+    previous.debuggerOff.mock.mockImplementationOnce(() => {
+      current = replacement.webContents;
+      startReplacementRegistration();
+    });
+    const states = recordStates(manager);
+
+    await manager.navigate("tab_destroyed_replacement_race", "https://example.com/");
+    await replacementRegistration;
+
+    assert.ok(previous.off.mock.callCount() > 0);
+    assert.equal(replacement.off.mock.callCount(), 0);
+    assert.equal(states.at(-1)?.webContentsId, 42);
+    assert.deepEqual(states.at(-1)?.navStatus, { kind: "Loading", url: "https://example.com/", title: "Preview" });
+  });
+
+  // v1 :697.
+  it("shares an identical in-flight event and lets a changed event win", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const changes = makeChangeSignal();
+    let resolveFirst!: (response: Response) => void;
+    const firstResponse = new Promise<Response>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const preview = makeFaviconWebContents({
+      changes,
+      fetch: (url) =>
+        url.endsWith("first.png")
+          ? firstResponse
+          : Promise.resolve(new Response(new Uint8Array(makeSourcePng()), { headers: { "content-type": "image/png" } })),
+    });
+    setFromId(() => preview.webContents);
+    const states = recordStates(manager, changes.notify);
+    await manager.createTab("tab_favicon_latest");
+    await manager.registerWebview("tab_favicon_latest", 42);
+
+    const faviconUpdated = preview.listeners.get("page-favicon-updated")!;
+    faviconUpdated({} as never, ["http://localhost:3200/first.png"] as never);
+    faviconUpdated({} as never, ["http://localhost:3200/first.png"] as never);
+    await changes.until(() => preview.fetch.mock.callCount() === 1);
+    faviconUpdated({} as never, ["http://localhost:3200/second.png"] as never);
+    await changes.until(() => states.at(-1)?.favicon !== undefined);
+    resolveFirst(new Response(new Uint8Array(makeSourcePng()), { headers: { "content-type": "image/png" } }));
+    await flush();
+
+    assert.equal(preview.fetch.mock.callCount(), 2);
+    assert.equal(states.filter((state) => state.favicon !== undefined).length, 1);
+  });
+
+  // v1 :746.
+  it("does not publish a capture invalidated by navigation", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const changes = makeChangeSignal();
+    let resolveFetch!: (response: Response) => void;
+    const preview = makeFaviconWebContents({
+      changes,
+      fetch: () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    });
+    setFromId(() => preview.webContents);
+    const states = recordStates(manager, changes.notify);
+    await manager.createTab("tab_favicon_navigation");
+    await manager.registerWebview("tab_favicon_navigation", 42);
+    preview.listeners.get("page-favicon-updated")?.({} as never, ["http://localhost:3200/favicon.png"] as never);
+    await changes.until(() => preview.fetch.mock.callCount() === 1);
+    preview.listeners.get("did-start-navigation")?.({ isMainFrame: true, isSameDocument: false } as never);
+    preview.setUrl("https://example.com/");
+    resolveFetch(new Response(new Uint8Array(makeSourcePng()), { headers: { "content-type": "image/png" } }));
+    await flush();
+
+    assert.equal(states.some((state) => state.favicon !== undefined), false);
+  });
+
+  // v1 :790.
+  it("ignores an old capture that completes after webview replacement", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const changes = makeChangeSignal();
+    let resolveFetch!: (response: Response) => void;
+    const initial = makeFaviconWebContents({
+      changes,
+      id: 42,
+      fetch: () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        }),
+    });
+    const replacement = makeFaviconWebContents({ changes, id: 43 });
+    setFromId((id) => (id === 42 ? initial.webContents : id === 43 ? replacement.webContents : null));
+    const states = recordStates(manager, changes.notify);
+    await manager.createTab("tab_favicon_late_replace");
+    await manager.registerWebview("tab_favicon_late_replace", 42);
+    initial.listeners.get("page-favicon-updated")?.({} as never, ["http://localhost:3200/favicon.png"] as never);
+    await changes.until(() => initial.fetch.mock.callCount() === 1);
+
+    await manager.registerWebview("tab_favicon_late_replace", 43);
+    resolveFetch(new Response(new Uint8Array(makeSourcePng()), { headers: { "content-type": "image/png" } }));
+    await flush();
+
+    assert.equal(states.at(-1)?.webContentsId, 43);
+    assert.equal(states.some((state) => state.webContentsId === 43 && state.favicon !== undefined), false);
+  });
+
+  // v1 :838.
+  it("treats a reused WebContents id as a new attachment", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const changes = makeChangeSignal();
+    const initial = makeFaviconWebContents({ changes, id: 42 });
+    const replacement = makeFaviconWebContents({ changes, id: 42 });
+    let active: unknown = initial.webContents;
+    setFromId(() => active);
+    const states = recordStates(manager, changes.notify);
+    await manager.createTab("tab_favicon_reused_id");
+    await manager.registerWebview("tab_favicon_reused_id", 42);
+    initial.listeners.get("page-favicon-updated")?.({} as never, ["http://localhost:3200/favicon.png"] as never);
+    await changes.until(() => states.at(-1)?.favicon !== undefined);
+
+    active = replacement.webContents;
+    await manager.registerWebview("tab_favicon_reused_id", 42);
+
+    assert.equal(states.at(-1)?.favicon, undefined);
+    assert.ok(initial.off.mock.callCount() > 0);
+    assert.equal(replacement.listeners.has("page-favicon-updated"), true);
+  });
+
+  // v1 :871.
+  it("reattaches a debugger that Chromium dropped on its own", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = makeAttachingGuest(48);
+    setFromId(() => guest.wc);
+    await manager.createTab("tab_detached");
+    await manager.registerWebview("tab_detached", 48);
+    await flush();
+    assert.equal(guest.attach.mock.callCount(), 1);
+
+    guest.chromiumDetach();
+    await flush();
+    assert.equal(guest.attach.mock.callCount(), 2);
+    assert.equal(guest.detach.mock.callCount(), 0);
+  });
+
+  // v1 :919.
+  it("skips a guest destroyed while another guest's session opens", async () => {
+    const { manager } = makeTestManager();
+    const slow = makeAttachingGuest(46);
+    let releaseSlow = () => {};
+    const slowCommand = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    slow.sendCommand.mock.mockImplementation(() => slowCommand);
+    const queued = makeAttachingGuest(47);
+
+    const slowPrepare = manager.prepareWebview(slow.wc as never);
+    const queuedPrepare = manager.prepareWebview(queued.wc as never);
+    queued.destroy();
+    releaseSlow();
+
+    await slowPrepare;
+    await queuedPrepare;
+    assert.equal(slow.attach.mock.callCount(), 1);
+    assert.equal(queued.attach.mock.callCount(), 0);
+  });
+
+  const makeAudioWebContents = (id: number) => {
+    const listeners = new Map<string, (...args: never[]) => void>();
+    let audible = false;
+    let audibleAfterFirstRead = false;
+    let audibleReads = 0;
+    const wc = Object.assign(makeTestPreviewWebContents(id), {
+      isCurrentlyAudible: () => {
+        audibleReads += 1;
+        if (audibleAfterFirstRead && audibleReads > 1) return true;
+        return audible;
+      },
+      on: mock.fn((event: string, listener: (...args: never[]) => void) => {
+        listeners.set(event, listener);
+      }),
+      off: mock.fn((event: string) => {
+        listeners.delete(event);
+      }),
+    });
+    return {
+      emitAudioState: (next: boolean) => {
+        audible = next;
+        listeners.get("audio-state-changed")?.({ audible: next } as never);
+      },
+      /** Simulate playback starting during attach before the tab owns the guest and can receive its events. */
+      startPlayingAfterFirstRead: () => {
+        audibleAfterFirstRead = true;
+      },
+      wc,
+    };
+  };
+
+  // v1 :1002.
+  it("reconciles audibility that changed while the guest attached", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = makeAudioWebContents(42);
+    guest.startPlayingAfterFirstRead();
+    setFromId(() => guest.wc);
+    const states = recordStates(manager);
+    await manager.createTab("tab_audio_window");
+    await manager.registerWebview("tab_audio_window", 42);
+
+    assert.equal(states.at(-1)?.audible, true);
+  });
+
+  // v1 :1024.
+  it("ignores audio state from a replaced guest", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const first = makeAudioWebContents(42);
+    setFromId(() => first.wc);
+    const states = recordStates(manager);
+    await manager.createTab("tab_audio_stale");
+    await manager.registerWebview("tab_audio_stale", 42);
+
+    const replacement = makeAudioWebContents(43);
+    setFromId(() => replacement.wc);
+    await manager.registerWebview("tab_audio_stale", 43);
+
+    const publishedBefore = states.length;
+    first.emitAudioState(true);
+
+    assert.equal(states.length, publishedBefore);
+    assert.equal(states.at(-1)?.audible, false);
+  });
+
+  // v1 :1055, without the picture-in-picture and recording halves (slice 2): the close is held on the guest's
+  // debugger session instead of on a picture-in-picture state listener.
+  it("blocks late webview starts during tab close", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const firstWebContents = makeTestPreviewWebContents(42);
+    let releaseBackground = () => {};
+    firstWebContents.debugger.sendCommand.mock.mockImplementation(async (method: string) => {
+      if (method === "Emulation.setDefaultBackgroundColorOverride")
+        await new Promise<void>((resolve) => {
+          releaseBackground = resolve;
+        });
+      return undefined;
+    });
+    const replacementWebContents = makeTestPreviewWebContents(43);
+    setFromId((id) => (id === 42 ? firstWebContents : id === 43 ? replacementWebContents : null));
+
+    await manager.createTab("tab_close_register_race");
+    await manager.registerWebview("tab_close_register_race", 42);
+    const closed = manager.closeTab("tab_close_register_race");
+    const recreated = manager.createTab("tab_close_register_race");
+    const registration = manager.registerWebview("tab_close_register_race", 43).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await flush();
+    assert.equal(replacementWebContents.on.mock.callCount(), 0);
+    await manager.closeTab("tab_close_register_race");
+    releaseBackground();
+    await closed;
+    const recreatedState = await recreated;
+    const registrationError = await registration;
+
+    assert.ok(registrationError instanceof Error);
+    assert.equal((registrationError as { _tag?: string })._tag, "PreviewTabNotFoundError");
+    assert.equal((registrationError as { tabId?: string }).tabId, "tab_close_register_race");
+    assert.equal(replacementWebContents.on.mock.callCount(), 0);
+    assert.equal(replacementWebContents.off.mock.callCount(), 0);
+    assert.equal(replacementWebContents.ipc.off.mock.callCount(), 0);
+    assert.equal(recreatedState.webContentsId, null);
+  });
+
+  // GOAT 2: the generation guard (v1 tabLifecycleGenerations :344, :1621-1631) on its own.
+  it("refuses a registration for a tab that was closed and created again", async () => {
+    const { manager, setFromId } = makeTestManager();
+    const guest = makeTestPreviewWebContents(42);
+    setFromId(() => guest);
+    const closedStates = recordStates(manager);
+    await manager.createTab("tab_generation");
+    await manager.registerWebview("tab_generation", 42);
+    await manager.closeTab("tab_generation");
+    assert.deepEqual(
+      { webContentsId: closedStates.at(-1)?.webContentsId, navStatus: closedStates.at(-1)?.navStatus },
+      { webContentsId: null, navStatus: { kind: "Idle" } },
+    );
+    await assert.rejects(manager.registerWebview("tab_generation", 42), { _tag: "PreviewTabNotFoundError" });
+    await manager.createTab("tab_generation");
+    await manager.registerWebview("tab_generation", 42);
+    await assert.rejects(manager.goBack("missing"), { _tag: "PreviewTabNotFoundError" });
+  });
+
+  // v1 :1830, without the recording-controller sends (recording is slice 2).
+  it("publishes human ownership only on transitions", async () => {
+    const { manager, setFromId, clock } = makeTestManager();
+    const guest = makeListenedWebContents();
+    setFromId(() => guest.webContents);
+    await manager.createTab("tab_human");
+    await manager.registerWebview("tab_human", 42);
+    const controllers: string[] = [];
+    manager.subscribeStateChanges((_tabId, state) => controllers.push(state.controller));
+    const humanInput = guest.ipcListeners.get("preview:human-input")!;
+    for (const press of [
+      { kind: "pointer", x: 10, y: 20, button: 0 },
+      { kind: "pointer", x: 30, y: 40, button: 0 },
+      { kind: "key", key: "a", code: "KeyA" },
+    ]) {
+      humanInput({} as never, press as never);
+    }
+    assert.deepEqual(controllers, ["human"]);
+    clock.advance(750);
+    assert.deepEqual(controllers, ["human", "none"]);
+  });
+
+  // v1 :1886.
+  it("keeps human ownership until the last input's idle deadline", async () => {
+    const { manager, setFromId, clock } = makeTestManager();
+    const contents = makeListenedWebContents(42);
+    setFromId(() => contents.webContents);
+    await manager.createTab("tab_idle");
+    await manager.registerWebview("tab_idle", 42);
+    const controllers: string[] = [];
+    manager.subscribeStateChanges((_tabId, state) => controllers.push(state.controller));
+    const humanInput = () => contents.ipcListeners.get("preview:human-input")!;
+    const press = () => humanInput()({} as never, { kind: "key", key: "a", code: "KeyA" } as never);
+    press();
+    clock.advance(500);
+    press();
+    clock.advance(749);
+    assert.deepEqual(controllers, ["human"]);
+    clock.advance(1);
+    assert.deepEqual(controllers, ["human", "none"]);
+
+    press();
+    clock.advance(500);
+    const staleInput = humanInput();
+    const replacement = makeListenedWebContents(43);
+    Object.assign(contents.webContents, { isDestroyed: () => true });
+    setFromId((id) => (id === 43 ? replacement.webContents : null));
+    await manager.registerWebview("tab_idle", 43);
+    assert.equal(controllers.at(-1), "none");
+    const count = controllers.length;
+    staleInput({} as never, { kind: "key", key: "b", code: "KeyB" } as never);
+    clock.advance(750);
+    assert.equal(controllers.length, count);
+  });
+});

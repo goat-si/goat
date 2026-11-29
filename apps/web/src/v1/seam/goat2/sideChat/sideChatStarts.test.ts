@@ -1,6 +1,6 @@
-// sideChatStarts.ts: one start per main thread at a time, kept outside the tab, and when a start stops holding.
+// sideChatStarts.ts: one start per main thread at a time, and a started side chat holds the next one until its card arrives.
 import { afterEach, expect, it } from "vitest";
-import { clearSideChatStart, currentSideChatStart, startSideChat, useSideChatStarts, type SideChatCreated } from "./sideChatStarts";
+import { clearSideChatStart, sideChatStartPending, startSideChat, useSideChatStarts, type SideChatCreated } from "./sideChatStarts";
 
 afterEach(() => useSideChatStarts.setState({ byParent: {} }));
 
@@ -14,8 +14,8 @@ it("sends one start per main thread while it is in flight and records the side c
   const answer = deferred();
   let calls = 0;
   const create = () => { calls += 1; return answer.promise; };
-  startSideChat("t-main", create, () => null);
-  startSideChat("t-main", create, () => null);
+  expect(startSideChat("t-main", create)).toBe(true);
+  expect(startSideChat("t-main", create)).toBe(false);
   expect(calls).toBe(1);
   expect(useSideChatStarts.getState().byParent["t-main"]).toEqual({ state: "starting" });
   answer.resolve({ ok: true, threadId: "t-side" });
@@ -25,36 +25,21 @@ it("sends one start per main thread while it is in flight and records the side c
   expect(useSideChatStarts.getState().byParent["t-main"]).toBeUndefined();
 });
 
-it("records a refusal with the main thread's archive stamp at answer time", async () => {
-  const answer = deferred();
-  let archivedAt: string | null = null;
-  startSideChat("t-main", () => answer.promise, () => archivedAt);
-  archivedAt = "2026-11-29T10:00:00Z";
-  answer.resolve({ ok: false, message: "Unarchive the main thread before opening a new side chat." });
-  await answer.promise;
-  expect(useSideChatStarts.getState().byParent["t-main"]).toEqual({
-    state: "failed", message: "Unarchive the main thread before opening a new side chat.", parentArchivedAt: "2026-11-29T10:00:00Z",
-  });
+it("records a refusal, and a later start replaces it", async () => {
+  const refused = deferred();
+  startSideChat("t-main", () => refused.promise);
+  refused.resolve({ ok: false, message: "Unarchive the main thread before opening a new side chat." });
+  await refused.promise;
+  expect(useSideChatStarts.getState().byParent["t-main"]).toEqual({ state: "failed", message: "Unarchive the main thread before opening a new side chat." });
+  const again = deferred();
+  expect(startSideChat("t-main", () => again.promise)).toBe(true);
+  expect(useSideChatStarts.getState().byParent["t-main"]).toEqual({ state: "starting" });
 });
 
-it("a started side chat stops holding once it is archived", () => {
-  const started = { state: "started", threadId: "t-side" } as const;
-  const parent = { id: "t-main", archivedAt: null };
-  expect(currentSideChatStart(started, parent, {})).toBe(started);
-  expect(currentSideChatStart(started, parent, { "t-side": { sideChatOf: "t-main", archivedAt: null } })).toBe(started);
-  expect(currentSideChatStart(started, parent, { "t-side": { sideChatOf: "t-main", archivedAt: "x" } })).toBeNull();
-});
-
-it("a refusal holds under the archive it was refused under, and waits for side chats the unarchive releases", () => {
-  const stamp = "2026-11-29T10:00:00Z";
-  const refused = { state: "failed", message: "refused", parentArchivedAt: stamp } as const;
-  expect(currentSideChatStart(refused, { id: "t-main", archivedAt: stamp }, {})).toBe(refused);
-  // Unarchived, a side chat archived with the main thread has not come back yet: wait for it.
-  expect(currentSideChatStart(refused, { id: "t-main", archivedAt: null }, { "t-side": { sideChatOf: "t-main", archivedAt: stamp } }))
-    .toEqual({ state: "starting" });
-  // Unarchived with nothing coming back: start again.
-  expect(currentSideChatStart(refused, { id: "t-main", archivedAt: null }, { "t-side": { sideChatOf: "t-main", archivedAt: "other" } })).toBeNull();
-  // Any other refusal holds until Try again.
-  const other = { state: "failed", message: "boom", parentArchivedAt: null } as const;
-  expect(currentSideChatStart(other, { id: "t-main", archivedAt: null }, {})).toBe(other);
+it("holds the next side chat while one is starting or its card has not arrived", () => {
+  expect(sideChatStartPending(undefined, {})).toBe(false);
+  expect(sideChatStartPending({ state: "starting" }, {})).toBe(true);
+  expect(sideChatStartPending({ state: "started", threadId: "t-side" }, {})).toBe(true);
+  expect(sideChatStartPending({ state: "started", threadId: "t-side" }, { "t-side": { id: "t-side" } })).toBe(false);
+  expect(sideChatStartPending({ state: "failed", message: "no" }, {})).toBe(false);
 });

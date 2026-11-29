@@ -6,8 +6,8 @@
 // v1's resolveThreadPriorityRank with its read holds (holdThreadPriorityRank, "Clear read"); the Threads fold is v1's
 // settled shelf (projectSettledLaunchShelf: newest 10, "Show 25 more", the open thread always listed) under v1's
 // SidebarSectionHeader; motion is v1's createSidebarListMotion. Cards become v1 shells in cardShell.ts.
-// Recorded GOAT 2 deltas (structure/72): three blocks only, in the order Pinned, Priority, Threads (v1 lists Priority,
-// Pinned, Active and the Working / Snoozed / Settled shelves); the Pinned label uses v1's "Threads" header markup
+// Recorded GOAT 2 deltas (structure/72): three blocks only, Priority, Pinned, Threads in v1's order (v1 also lists
+// Active and the Working / Snoozed / Settled shelves); the Pinned label uses v1's "Threads" header markup
 // (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; no drag or
 // multi-select yet; launch summary dots in GOAT 2 colours (sidebar.css). Rename (double click) sends rename_thread.
 // Row actions (P5-U): the row's Settle / Un-settle / Wake buttons and snooze clock menu, and its context menu, are v1's
@@ -26,7 +26,7 @@ import * as Schema from "effect/Schema";
 import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, isSideChatThread, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { threadRuntimeCanArchive, type EnvironmentProject, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { canSnooze, effectiveSnoozed, snoozeWakeLabel, threadWokeAt, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
+import { canSnooze, effectiveSnoozed, snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import {
   foldLaunchedThreads,
   foldedUnseenUnder,
@@ -46,14 +46,27 @@ import {
   type ThreadPriorityRank,
   type ThreadPriorityReadPlan,
 } from "@goat/client-runtime/state/thread-list-priority";
-import { SortableThreadRow, type SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
+import { SidebarSearchResultRow, SortableThreadRow, type SidebarProviderEntry } from "../../../components/sidebar/SidebarThreadRow.tsx";
 import { SidebarLaunchGroup } from "../../../components/sidebar/SidebarLaunchGroup.tsx";
 import { useLaunchGroups } from "../../../components/sidebar/useLaunchGroups.ts";
 import { pinOrderKeyBetween, sortPinnedThreadsByOrderKey } from "@goat/client-runtime/state/thread-sort";
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
-import { resolveSidebarThreadPresentation, shouldNavigateAfterThreadPark, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { resolveSidebarThreadPresentation, searchSidebarThreads, shouldNavigateAfterThreadPark, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { isInSidebarProjectScope } from "../../../components/sidebar/projectScope.ts";
+import { completeSidebarRouteReveal, resolveSidebarRouteReveal } from "../../../components/sidebar/routeReveal.ts";
+import type { Project as WireProject } from "@goat2/contracts-rs";
+import {
+  activeResultIndex,
+  clearThreadSidebarScope,
+  clearThreadSidebarSearch,
+  publishThreadSidebarResults,
+  setThreadSidebarHighlight,
+  threadSidebarRouteReveal,
+  useThreadSidebarSearch,
+} from "./ThreadSidebarHeader.tsx";
+import { environmentProjectsOf, scopedProjectKeysOf, sidebarProjectGroupsOf } from "./sidebarProjects.ts";
 import { buildThreadActionMenuItems, canMarkLatestRunUnread, type ThreadActionMenuId } from "../../../components/threadActionMenu.logic.ts";
 import { useSidebarSnooze } from "../../../components/Sidebar.snooze.ts";
 import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
@@ -66,7 +79,7 @@ import { threadChipCopyTarget } from "@goat/client-runtime/thread-reference";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardShell, projectFolderOf, snoozeWakeOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
 import "./sidebar.css";
 
@@ -104,6 +117,8 @@ export interface ThreadSidebarListProps {
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   /** GOAT 2's provider list (providers frame), for each row's provider mark; null before it arrives. */
   readonly providers: ReadonlyArray<Goat2SidebarProvider> | null;
+  /** The host's projects (subscribe_projects), for the header's project scope; empty until the host serves them. */
+  readonly projects?: ReadonlyArray<WireProject>;
 }
 
 /** The provider fields the row reads (GOAT 2 ServerProviderEntry, structurally). */
@@ -171,6 +186,7 @@ export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undef
 }
 
 const noop = () => {};
+const NO_PROJECTS: ReadonlyArray<WireProject> = [];
 
 /** v1 menu items GOAT 2 has no host frame for yet: shown in v1's disabled state (P5-T delete / mark unread, P5-P
  * project settings). */
@@ -202,13 +218,44 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const activeKey = activeThreadId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, activeThreadId as never)) : null;
   // v1 threadWokeAt: a snooze that ran out (or a hand raised while snoozed) ranks the thread in Priority until a visit
   // after the wake (isThreadWoke against the shell's lastVisitedAt, which carries the person's seen wake: cardShell.ts).
+  // GOAT 2's host retires a snooze that ran out (P5-T timer: snoozedUntil cleared, lastSnoozeWakeAt = the expired
+  // snoozedUntil), where v1 kept the past snoozedUntil, so a retired snooze wakes at lastSnoozeWakeAt. The host stamps
+  // that field too when the person wakes or pins a snoozed thread; those wakes are acknowledged below.
+  const rawWokeAt = (thread: EnvironmentThreadShell): string | null => snoozeWakeOf(thread, cardByKey.get(keyOf(thread)), now);
   const ownRank = (thread: EnvironmentThreadShell): ThreadPriorityRank | null =>
-    resolveThreadPriorityRank({ thread, wokeAt: threadWokeAt(thread, { now }), hasChildAttention: false });
+    resolveThreadPriorityRank({ thread, wokeAt: rawWokeAt(thread), hasChildAttention: false });
   const wokeAtOf = (thread: EnvironmentThreadShell): string | null => {
-    const wokeAt = threadWokeAt(thread, { now });
+    const wokeAt = rawWokeAt(thread);
     return isThreadWoke(wokeAt, thread.lastVisitedAt ?? undefined) ? wokeAt : null;
   };
-  const fold = foldLaunchedThreads({ visible: shells, all: shells, now, unseen: (thread) => ownRank(thread) === 2 });
+  // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
+  // (v1 isInSidebarProjectScope). Search lists v1's title matches over the same rows (Sidebar.tsx:1125-1126).
+  const search = useThreadSidebarSearch();
+  const isSearching = search.query.trim().length > 0;
+  const chosenKeys = scopedProjectKeysOf(sidebarProjectGroupsOf(environmentProjectsOf(props.projects ?? NO_PROJECTS)), search.scopeKeys);
+  // History, links and the inbox can open a thread the scope hides: a route change widens the scope so the open
+  // thread is listed (v1 Sidebar.tsx:936-955 resolveSidebarRouteReveal), and the widening is written back.
+  const { widensScope } = resolveSidebarRouteReveal({
+    reveal: threadSidebarRouteReveal,
+    routeKey: activeKey,
+    isSearching,
+    scopedProjectKeys: chosenKeys,
+    findThread: (key) => shells.find((thread) => keyOf(thread) === key),
+  });
+  const scopedKeys = widensScope ? null : chosenKeys;
+  useEffect(() => { if (widensScope) clearThreadSidebarScope(); }, [widensScope]);
+  // The reveal is spent once the open thread is listed (v1 completes it when the open row mounts), so a scope the person
+  // chooses afterwards is never widened again by the same route; a route whose card has not arrived yet keeps it pending.
+  useEffect(() => {
+    if (isSearching || threadSidebarRouteReveal.pendingKey !== activeKey) return;
+    if (activeKey !== null && shells.some((thread) => keyOf(thread) === activeKey)) completeSidebarRouteReveal(threadSidebarRouteReveal);
+  });
+  const visible = scopedKeys === null ? shells : shells.filter((thread) => isInSidebarProjectScope(thread, scopedKeys));
+  const searchResults = isSearching ? searchSidebarThreads(visible, search.query).titleMatches : [];
+  const searchResultIds = searchResults.map((thread) => thread.id as string);
+  const searchResultsKey = searchResultIds.join("\n");
+  useEffect(() => { publishThreadSidebarResults(searchResultsKey ? searchResultsKey.split("\n") : []); }, [searchResultsKey]);
+  const fold = foldLaunchedThreads({ visible, all: shells, now, unseen: (thread) => ownRank(thread) === 2 });
 
   const activeRootKey = launchRootKey(fold, activeKey);
   // Reading a Priority row keeps it there while the list stays mounted (v1 holds); Mark all read and Clear read
@@ -269,12 +316,12 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const snooze = useSidebarSnooze("locale");
 
   // v1 Sidebar.tsx:1320-1343 planForwardNavigation: parking the open thread moves to the next row that stays in the
-  // list (Pinned and Priority here; the Threads fold is v1's settled shelf), else to a new thread draft.
+  // list (Priority and Pinned here; the Threads fold is v1's settled shelf), else to a new thread draft.
   const latest = useRef({ activeKey, shellByKey: new Map<string, EnvironmentThreadShell>(), stayingKeys: [] as string[] });
   latest.current = {
     activeKey,
     shellByKey: new Map(shells.map((thread) => [keyOf(thread), thread])),
-    stayingKeys: [...pinnedRows, ...priorityRows].map(keyOf),
+    stayingKeys: [...priorityRows, ...pinnedRows].map(keyOf),
   };
   const planForwardNavigation = (threadKey: string): (() => void) | null => {
     const { activeKey: routeKey, shellByKey, stayingKeys } = latest.current;
@@ -338,6 +385,31 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const attempt = (send: () => Promise<string | null>, failureTitle: string) => {
     void send().then((refusal) => { if (refusal !== null) failureToast(failureTitle, refusal); });
   };
+  // The person's own wake (Wake thread, or pinning a snoozed thread) stamps lastSnoozeWakeAt on the host: once that
+  // card arrives the wake counts as seen, so it never shows as Woke (v1 cleared snoozedUntil and had no such field).
+  const manualWakes = useRef(new Map<string, { before: string | null; until: number }>());
+  const rememberManualWake = (thread: EnvironmentThreadShell) => {
+    if (thread.snoozedUntil == null) return;
+    const id = thread.id as string;
+    manualWakes.current.set(id, { before: cardByKey.get(keyOf(thread))?.lastSnoozeWakeAt ?? null, until: performance.now() + PARK_WAIT_MS });
+  };
+  useLayoutEffect(() => {
+    for (const [id, wake] of manualWakes.current) {
+      const stamped = props.cards[id]?.lastSnoozeWakeAt ?? null;
+      if (stamped !== null && stamped !== wake.before) {
+        manualWakes.current.delete(id);
+        acknowledgeWoke.current(id, stamped);
+      } else if (performance.now() > wake.until) manualWakes.current.delete(id);
+    }
+  });
+  const attemptUnsnooze = (thread: EnvironmentThreadShell) => {
+    rememberManualWake(thread);
+    attempt(() => props.onUnsnooze(thread.id as string), "Failed to wake thread");
+  };
+  const attemptPin = (thread: EnvironmentThreadShell) => {
+    rememberManualWake(thread);
+    props.onPin(thread.id as string, topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)));
+  };
   // v1 useThreadActions archiveThread (:381-435): refused while running; archiving the open thread opens a new draft.
   const attemptArchive = (thread: EnvironmentThreadShell) => {
     const wasOpen = keyOf(thread) === latest.current.activeKey;
@@ -358,7 +430,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
 
   // v1 Sidebar.tsx:2440-2690: the row's context menu, built by v1 buildThreadActionMenuItems and shown through
   // api.contextMenu.show (GOAT 2: v1's DOM menu, contextMenuFallback.ts).
-  const showThreadMenu = async (thread: EnvironmentThreadShell, position: { x: number; y: number }) => {
+  const showThreadMenu = async (thread: EnvironmentThreadShell, position: { x: number; y: number }, options: { readonly fromSearch?: boolean } = {}) => {
     const api = readLocalApi();
     if (!api) return;
     const key = keyOf(thread);
@@ -368,7 +440,8 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     const snoozePresets = snooze.resolveSnoozePresets(new Date(), thread.environmentId);
     const items = buildThreadActionMenuItems({
       canOperate: true,
-      canRename: true,
+      // v1 Sidebar.tsx:2505 canRename: !fromSearch (a search result has no inline title to edit).
+      canRename: options.fromSearch !== true,
       branch: null,
       projectFilter: null,
       isPinned,
@@ -403,9 +476,9 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       case "unsettle":
         return attempt(() => props.onUnsettle(id), "Failed to un-settle thread");
       case "unsnooze":
-        return attempt(() => props.onUnsnooze(id), "Failed to wake thread");
+        return attemptUnsnooze(thread);
       case "pin":
-        return props.onPin(id, topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)));
+        return attemptPin(thread);
       case "unpin":
         return props.onUnpin(id);
       case "auto-settle:enabled":
@@ -510,7 +583,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         onActionSweepStart={noop}
         onUnsettle={(ref) => attempt(() => props.onUnsettle(threadIdOf(ref)), "Failed to un-settle thread")}
         onSnooze={(_ref, preset) => attemptSnooze(thread, preset)}
-        onUnsnooze={(ref) => attempt(() => props.onUnsnooze(threadIdOf(ref)), "Failed to wake thread")}
+        onUnsnooze={() => attemptUnsnooze(thread)}
         onUnpin={(ref) => props.onUnpin(threadIdOf(ref))}
         onAcknowledgeWoke={(ref) => {
           const wokeAt = wokeAtOf(thread);
@@ -520,7 +593,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     );
   };
 
-  const itemsKey = [...pinnedRows, ...priorityRows, ...shelf.rendered].map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
+  const itemsKey = [...priorityRows, ...pinnedRows, ...shelf.rendered].map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
   const attachList = useCallback((node: HTMLUListElement | null) => {
@@ -595,14 +668,42 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     <ToastProvider>
     <DndContext>
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
+      {isSearching ? (
+        // v1 Sidebar.tsx:2803-2902: the search results replace the list while the person searches.
+        searchResults.length > 0 ? (
+          <ul id="sidebar-thread-search-results" role="listbox" aria-label="Thread search results" className="flex flex-col gap-px">
+            {searchResults.map((thread, index) => {
+              const key = keyOf(thread);
+              const card = cardByKey.get(key)!;
+              return (
+                <SidebarSearchResultRow
+                  key={key}
+                  isSettled={thread.pinnedAt == null && ownRank(thread) === null}
+                  thread={thread}
+                  project={projectOf(card)}
+                  projectDisplayName={projectFolderOf(card) || null}
+                  environmentLabel={null}
+                  environmentMachine="server"
+                  providerEntryByInstanceId={providerEntriesOf(props.providers)}
+                  isHighlighted={activeResultIndex(search) === index}
+                  isRouteActive={key === activeKey}
+                  resultId={`sidebar-thread-search-result-${index}`}
+                  searchMatch={null}
+                  searchQuery={search.query}
+                  onHighlight={() => setThreadSidebarHighlight(thread.id as string)}
+                  onSelect={() => { clearThreadSidebarSearch(); props.onOpenThread(thread.id as string); }}
+                  onContextMenu={(_ref, position) => void showThreadMenu(thread, position, { fromSearch: true })}
+                  onFileDropThreads={noop}
+                />
+              );
+            })}
+          </ul>
+        ) : (
+          <p role="status" className="px-2 py-6 text-center text-xs text-sidebar-muted-foreground">No threads found</p>
+        )
+      ) : (
       <SortableContext items={[]}>
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" className="relative flex flex-1 flex-col gap-px">
-          {pinnedRows.length > 0 ? (
-            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
-              <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
-            </li>
-          ) : null}
-          {pinnedRows.map((thread) => renderRow(thread, "pinned"))}
           {priorityRows.length > 0 ? (
             <SidebarPriorityHeader
               key="priority-header"
@@ -614,6 +715,13 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
             />
           ) : null}
           {priorityRows.map((thread) => renderRow(thread, "priority"))}
+          {/* Pinned comes after Priority, as v1 lists them (Sidebar.tsx:3131-3208). */}
+          {pinnedRows.length > 0 ? (
+            <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
+              <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
+            </li>
+          ) : null}
+          {pinnedRows.map((thread) => renderRow(thread, "pinned"))}
           <SidebarSectionHeader
             key="settled-shelf-header"
             marker="settled-header"
@@ -639,6 +747,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
           ) : null}
         </ul>
       </SortableContext>
+      )}
     </DndContext>
     {/* v1 mounts the custom snooze dialog once (CustomSnoozeDialogHost); the row menu and the clock menu ask it. */}
     <CustomSnoozeDialogHost />

@@ -57,6 +57,26 @@ const UI_TOKEN: &str = "synthetic-host-ui-token";
 /// A credential in a launch argument (a Codex `-c` override, Claude's `--settings` env).
 const ARG_SECRET: &str = "SECRET_PROBE_123";
 
+/// Opens the data dir's store for a restarted host. These tests restart the host inside one
+/// runtime (a real restart is a new process). `Host::shutdown()` aborts the previous host's
+/// tasks without awaiting them, so its thread actors, the 500 ms card flusher and the memory
+/// sampler, each holding a host clone, can still hold its store, and the file lock, until the
+/// runtime drops them a few scheduler turns later. Wait for that, bounded, instead of failing
+/// with `Locked` (seen once under `cargo test --workspace` load). A holder that outlives the
+/// deadline would still fail.
+async fn open_store(root: &Path) -> LaneAStore {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match LaneAStore::open(root) {
+            Ok((store, _)) => return store,
+            Err(crate::store::StoreError::Locked) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Err(e) => panic!("open store: {e:?}"),
+        }
+    }
+}
+
 async fn host(
     root: &Path,
     socket: &Path,
@@ -92,7 +112,7 @@ async fn host(
         engine: fake.clone(),
         tui,
     });
-    let (store, _) = LaneAStore::open(root).unwrap();
+    let store = open_store(root).await;
     let opts = HostOptions {
         collect_window: Duration::from_secs(3600),
         ..HostOptions::new(

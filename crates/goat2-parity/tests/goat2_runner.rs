@@ -10,10 +10,17 @@ use std::path::{Path, PathBuf};
 fn run(scenario: &Path) -> Option<ObservedTrace> {
     let runner = PathBuf::from(env!("CARGO_BIN_EXE_goat2-parity-goat2-runner"));
     if !runner.with_file_name("goat2-host").is_file() {
-        println!(
-            "SKIPPED goat2 runner process test: build goat2-host first (cargo test --workspace does)"
+        // A missing host must not turn these tests into silent passes (review on b62d034):
+        // skipping needs an explicit opt-out.
+        if std::env::var_os("GOAT2_PARITY_ALLOW_SKIP").is_some_and(|v| v == "1") {
+            println!(
+                "SKIPPED goat2 runner process test: no goat2-host (GOAT2_PARITY_ALLOW_SKIP=1)"
+            );
+            return None;
+        }
+        panic!(
+            "goat2-host is not built next to the runner: run cargo build -p goat2-host --bins first (cargo test --workspace builds it), or set GOAT2_PARITY_ALLOW_SKIP=1 to skip"
         );
-        return None;
     }
     let out = std::env::temp_dir().join(format!(
         "goat2-runner-test-{}-{}.json",
@@ -81,4 +88,40 @@ fn a_wrong_prompt_fails_on_goat2() {
         "{trace:?}"
     );
     assert!(!compare(&loaded, &trace).passed());
+}
+
+/// Two side chats of one main thread through the real host: no engine, no recording; the
+/// cascade's shared stamp and order come from the host's card order.
+#[test]
+fn side_chat_archive_cascade_passes_on_goat2() {
+    let dir = scenarios().join("side_chat_archive_cascade");
+    let Some(trace) = run(&dir) else { return };
+    assert_eq!(trace.outcome, Outcome::Ok, "{trace:?}");
+    assert!(trace.streams.is_empty(), "{trace:?}");
+    let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
+    assert!(report.passed(), "{report:?}");
+}
+
+/// Side chat starts through the real host: the refusals leave no thread, and the side chats that
+/// start inherit the main thread's provider, model, runtime mode and workspace.
+#[test]
+fn side_chat_create_guards_passes_on_goat2() {
+    let dir = scenarios().join("side_chat_create_guards");
+    let Some(trace) = run(&dir) else { return };
+    assert_eq!(trace.outcome, Outcome::Ok, "{trace:?}");
+    assert!(trace.streams.is_empty(), "{trace:?}");
+    let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
+    assert!(report.passed(), "{report:?}");
+}
+
+/// Terminal frames through the real host: every bound refuses before the terminal core (the
+/// runner's core program does not exist), each error frame names its terminal, and the frames that
+/// pass the bounds are refused only for the unknown terminal and the missing folder.
+#[test]
+fn terminal_frame_bounds_passes_on_goat2() {
+    let dir = scenarios().join("terminal_frame_bounds");
+    let Some(trace) = run(&dir) else { return };
+    assert_eq!(trace.outcome, Outcome::Ok, "{trace:?}");
+    let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
+    assert!(report.passed(), "{report:?}");
 }

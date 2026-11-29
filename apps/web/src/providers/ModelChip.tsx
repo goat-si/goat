@@ -9,17 +9,17 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactN
 import { Slider as SliderPrimitive } from "@base-ui/react/slider";
 import { useClient } from "../host/HostProvider.tsx";
 import { resolveModelShortName } from "../v1/packages/client-runtime/src/modelShortName.ts";
-import { effortStepFraction, findReasoningDescriptor, isReasoningControl, resolveEffortStepIndex, selectableProviderOptionChoices } from "./modelTraits.ts";
+import { descriptorsWithSelection, effortStepFraction, findReasoningDescriptor, resolveEffortStepIndex, selectableProviderOptionChoices, composerTraitsLabel, withImplicitFastModeDefault } from "./modelTraits.ts";
 import { ChevronRightIcon as AltArrowRightIcon } from "../v1/components/solar/index.tsx";
 import { useProviderCall, useProviderEntries } from "./context.tsx";
 import { favoriteKey, toggleFavorite, useFavorites } from "./favorites.ts";
 import { openProviders } from "./navigation.ts";
 import { addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
-import { FAINT, FONT, INK, LINE, Logo, MUTED, Toggle, text } from "./ui.tsx";
+import { FAINT, FONT, INK, LINE, Logo, MUTED, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
 
-export interface Selection { instanceId: string; model: string; options?: Array<{ id: string; value: string | boolean }> }
+export interface Selection { instanceId: string; model: string; options?: Array<{ id: string; value: string | boolean }> | null }
 
 /** What a thread without a card runs until the person picks (the GOAT 2 default since Part 1). */
 export const DEFAULT_SELECTION: Selection = { instanceId: "codex", model: "gpt-6.1-sol" };
@@ -96,19 +96,17 @@ const descriptorsOf = (m: ServerProviderModel | undefined): Descriptor[] => [...
 /** v1 findReasoningDescriptor: the model's reasoning steps (more than one), or null. */
 const reasoningOf = (m: ServerProviderModel | undefined) =>
   findReasoningDescriptor(descriptorsOf(m).filter((d): d is SelectDescriptor => d.type === "select"));
-/** Trigger suffix: the reasoning level, and a non-default service tier (board 1QM8-2 shows "High"). */
-function triggerOptions(selection: Selection, m: ServerProviderModel | undefined): string | null {
-  const out: string[] = [];
-  for (const d of descriptorsOf(m)) {
-    if (d.type !== "select") continue;
-    const id = optionValue(selection, d);
-    const choice = d.options.find((o) => o.id === id);
-    if (!choice) continue;
-    if (isReasoningControl(d)) out.unshift(choice.label);
-    else if (d.id === "serviceTier" && !choice.isDefault) out.push(choice.label);
-  }
-  return out.length ? out.join(" \u00b7 ") : null;
-}
+/** The selection as v1 persists it: a model with a Fast switch says Fast off unless chosen (withImplicitFastModeDefault). */
+const persisted = (selection: Selection, m: ServerProviderModel | undefined): Selection => {
+  const options = withImplicitFastModeDefault(descriptorsOf(m), selection.options);
+  return options ? { ...selection, options: [...options] } : selection;
+};
+/** The effort control's label: v1 buildTraitsTriggerDisplay ("High", "Low Fast", "Normal"). */
+const triggerLabel = (selection: Selection, m: ServerProviderModel | undefined): string =>
+  composerTraitsLabel(descriptorsWithSelection(descriptorsOf(m), persisted(selection, m).options));
+/** v1 getTraitsSectionVisibility hasAnyControls: a select (effort, tier, ...), a Fast switch or a Thinking switch. */
+const hasTraits = (m: ServerProviderModel | undefined): boolean =>
+  descriptorsOf(m).some((d) => d.type === "select" || d.id === "fastMode" || d.id === "thinking");
 const needsYou = (e: ServerProviderEntry | undefined) => {
   const need = e ? providerState(e).need : "none";
   return need === "sign-in" || need === "install" || need === "repair" ? need : null;
@@ -149,8 +147,8 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   const entry = entries.find((e) => e.instanceId === selection.instanceId);
   const model = entry?.probe.models.find((m) => m.slug === selection.model);
   const short = model ? resolveModelShortName(model, entry?.driver) ?? model.name : selection.model;
-  const reasoning = reasoningOf(model);
-  const effort = triggerOptions(selection, model);
+  const traits = hasTraits(model);
+  const effort = triggerLabel(selection, model);
   const off = disabled === true || onChange === null;
   const driver = entry?.driver ?? (selection.instanceId.split("-")[0] ?? "codex");
   const composer = variant === "composer";
@@ -164,21 +162,27 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   const toggle = (l: Layer) => setLayer((cur) => (cur === l ? null : l));
   const place = composer ? { bottom: 36, right: 0 } : { top: 36, left: 0 };
   const fieldStyle = { alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
+  // v1 keeps the trigger on one line and truncates the name (ProviderModelPicker.tsx:284 "min-w-0 shrink
+  // whitespace-nowrap", label :340 "min-w-0 flex-1 overflow-hidden truncate" @916b5ccc1b2): every box from the chip to
+  // the label may shrink below its content, and the name ellipsizes instead of wrapping at its hyphens (gap G10). The
+  // chip's own box only shrinks: nowrap stays on the trigger, since the popovers inside the chip wrap their text.
+  const shrinkBox = { minWidth: 0, flexShrink: 1, whiteSpace: "nowrap" } as const;
+  const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
   return (
-    <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8 }}>
+    <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
       <button type="button" aria-label={`${label} model: ${selection.model}`} aria-haspopup="dialog" aria-expanded={layer === "model"} disabled={off}
-        onClick={() => toggle("model")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1 }}>
+        onClick={() => toggle("model")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
         {composer ? (
-          <span style={{ alignItems: "center", backgroundColor: modelBg, borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8 }}>
-            {logo}<span style={text(13, INK, 500)}>{short}</span>
+          <span style={{ alignItems: "center", backgroundColor: modelBg, borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8, ...shrinkBox }}>
+            {logo}<span data-model-chip-label="" title={short} style={nameStyle}>{short}</span>
           </span>
         ) : (
-          <span style={fieldStyle}>{logo}<span style={text(13, INK, 500)}>{[entry ? title(entry) : selection.instanceId, short].join(" \u00b7 ")}</span></span>
+          <span style={{ ...fieldStyle, ...shrinkBox }}>{logo}<span data-model-chip-label="" title={[entry ? title(entry) : selection.instanceId, short].join(" \u00b7 ")} style={nameStyle}>{[entry ? title(entry) : selection.instanceId, short].join(" \u00b7 ")}</span></span>
         )}
       </button>
-      {reasoning ? (
+      {traits ? (
         <button type="button" aria-label={`${label} reasoning: ${effort ?? ""}`} aria-haspopup="dialog" aria-expanded={layer === "effort"} disabled={off}
-          onClick={() => toggle("effort")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1 }}>
+          onClick={() => toggle("effort")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, flexShrink: 0, whiteSpace: "nowrap" }}>
           {composer ? (
             <span style={{ alignItems: "center", borderRadius: 8, display: "flex", height: 28, paddingInline: 8, ...(layer === "effort" ? { backgroundColor: "#EDEDED" } : {}) }}>
               <span style={text(13, MUTED)}>{effort}</span>
@@ -210,18 +214,22 @@ const stopPosition = (index: number, count: number) => `calc(${EFFORT_THUMB / 2}
 /**
  * The effort layer: v1 ComposerTraitsPicker (components/chat/TraitsPicker.tsx at goat 916b5ccc1b2) with the values of
  * board 2O3S-0 - the step name, the model it applies to (opens the model layer), a base-ui slider over the model's
- * reasoning steps, and the other options below (segmented, v1 ToggleGroup; booleans as switches).
+ * reasoning steps, then the other selects (segmented, v1 ToggleGroup: Codex Service Tier) and the switches last (v1
+ * order: Fast Mode at the bottom). Every pick goes out with Fast stated (withImplicitFastModeDefault), as v1 persists it.
  */
-function EffortLayer({ model, entry, selection, onPick, onModels }: {
+function EffortLayer({ model, entry, selection: given, onPick, onModels }: {
   model: ServerProviderModel | undefined; entry: ServerProviderEntry | undefined; selection: Selection; onPick: (s: Selection) => void; onModels: () => void;
 }) {
+  const selection = persisted(given, model);
   const reasoning = reasoningOf(model);
   const steps = reasoning ? (selectableProviderOptionChoices(reasoning)) : [];
   const current = reasoning ? optionValue(selection, reasoning) : undefined;
   const stepIndex = reasoning ? resolveEffortStepIndex(reasoning, typeof current === "string" ? current : null) : 0;
-  const others = descriptorsOf(model).filter((d) => d !== reasoning);
+  const rest = descriptorsOf(model).filter((d) => d !== reasoning);
+  const others = [...rest.filter((d) => d.type === "select"), ...rest.filter((d) => d.type === "boolean")];
   const modelName = model ? model.name : selection.model;
-  const heading = steps[stepIndex]?.label ?? modelName;
+  // v1 ComposerTraitsPicker: the step name, or the trigger label when the model has no steps ("Normal", "Fast").
+  const heading = reasoning ? steps[stepIndex]?.label ?? modelName : triggerLabel(selection, model);
   return (
     <div role="dialog" aria-label="Reasoning" data-effort-layer="" style={{ backgroundColor: "#FFFFFF", borderRadius: 14, boxShadow: "#ECECEC 0px 0px 0px 1px, #0000001A 0px 12px 32px", boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 12, padding: 12, width: 256 }}>
       <div style={{ alignItems: "center", display: "flex", flexDirection: "column", gap: 2 }}>
@@ -269,7 +277,7 @@ function EffortLayer({ model, entry, selection, onPick, onModels }: {
       ) : (
         <label key={d.id} style={{ alignItems: "center", cursor: "pointer", display: "flex", gap: 12, justifyContent: "space-between" }}>
           <span style={text(12, MUTED, 500)}>{d.label}</span>
-          <Toggle on={optionValue(selection, d) === true} label={d.label} onChange={(on) => onPick(withOption(selection, d.id, on))} />
+          <TraitSwitch on={optionValue(selection, d) === true} label={d.label} onChange={(on) => onPick(withOption(selection, d.id, on))} />
         </label>
       ))}
     </div>
@@ -303,7 +311,8 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
   const header = q ? "Results" : tab === "favorites" || !tabEntry ? "Favorites" : title(tabEntry);
   const pick = (entry: ServerProviderEntry, model: ServerProviderModel) => {
     const keep = entry.instanceId === selection.instanceId && model.slug === selection.model ? selection.options : undefined;
-    onPick({ instanceId: entry.instanceId, model: model.slug, ...(keep ? { options: keep } : {}) });
+    // A model with a Fast switch goes out with Fast stated, as the chip shows it (v1 withImplicitFastModeDefault).
+    onPick(persisted({ instanceId: entry.instanceId, model: model.slug, ...(keep ? { options: keep } : {}) }, model));
     onClose();
   };
   return (
@@ -444,4 +453,28 @@ function RailButton({ children, label, active, needs, lockedOut = false, descrip
       </span>
     </button>
   );
+}
+
+/**
+ * v1 ui/switch.tsx size "sm" at the desktop breakpoint (--thumb-size 14px): 26 x 16 track with 2px padding, a 12px
+ * thumb that moves 10px when on, ink (--primary) on, #DFDFDF (--input) off. TraitsPicker uses it for Fast Mode.
+ */
+function TraitSwitch({ on, label, onChange }: { on: boolean; label: string; onChange: (on: boolean) => void }) {
+  return (
+    <button type="button" role="switch" aria-checked={on} aria-label={label} onClick={() => onChange(!on)}
+      style={{ all: "unset", alignItems: "center", backgroundColor: on ? INK : "#DFDFDF", borderRadius: 99, boxSizing: "border-box", cursor: "pointer",
+        display: "inline-flex", flexShrink: 0, height: 16, padding: 2, transition: "background-color 200ms", width: 26 }}>
+      <span aria-hidden="true" style={{ backgroundColor: "#FFFFFF", borderRadius: 99, boxShadow: "#0000000D 0px 1px 2px", display: "block", height: 12,
+        transform: on ? "translateX(10px)" : "none", transition: "transform 150ms", width: 12 }} />
+    </button>
+  );
+}
+
+/**
+ * The selection as it goes out (start_thread, change_thread): a model with a Fast switch states Fast, so what the host
+ * stores matches what the chip shows (v1 withImplicitFastModeDefault). Unknown models pass through unchanged.
+ */
+export function selectionToSend(selection: Selection, entries: ReadonlyArray<ServerProviderEntry>): Selection {
+  const model = entries.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model);
+  return persisted(selection, model);
 }

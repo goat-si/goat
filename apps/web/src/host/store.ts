@@ -5,6 +5,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot,
 } from "./wire.ts";
 import { askAnswer } from "./askAnswer.ts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 
 export interface ThreadView {
   threadId: string;
@@ -31,6 +32,9 @@ export interface ThreadView {
 export interface HostState {
   cardsSubId: string | null;
   cardsCaughtUp: boolean;
+  /** Counts accepted cards_reset frames: a reset and its replay can reach a listener in one animation frame on the same
+   * subscription, so readers that must know a reset happened (P5-N notifications) compare this. */
+  cardsResets?: number;
   cardCursor: CardCursor | null;
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
@@ -72,7 +76,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
   switch (frame.type) {
     case "cards_reset":
       if (frame.subId !== state.cardsSubId) return none(state);
-      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null });
+      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null, cardsResets: (state.cardsResets ?? 0) + 1 });
     case "card_changed": {
       if (frame.subId !== state.cardsSubId) return none(state);
       const prev = state.cards[frame.card.id];
@@ -159,6 +163,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "settings":
     case "projects":
     case "host_status":
+    case "fleet":
       // These feeds belong to their own views; the thread store ignores them.
       return none(state);
     case "ping":
@@ -185,11 +190,18 @@ export type TranscriptEntry = TranscriptUser | TranscriptBot | TranscriptWork | 
 export { askAnswer } from "./askAnswer.ts";
 
 
+/** An input the host admitted to start the next run; clientRequestId keys its row like the outbox row it replaces. */
+export interface StartingInput extends QueuedInput { clientRequestId: string; at: string }
+
 export interface DerivedThread {
   entries: TranscriptEntry[];
   openRequests: RequestOpened[];
-  /** Inputs accepted but not delivered, in queue order (v1 queue parity). */
+  /** Inputs accepted but not delivered that the host reports waiting, in queue order (v1 queue parity). Only these
+   * render as queue rows. */
   queued: QueuedInput[];
+  /** Inputs the host admitted to start the next run right away (input.accepted startsRun, not withdrawn) that no run
+   * carries yet: the start of the next run, never queue rows (v1 shows them as its optimistic user message). */
+  starting: StartingInput[];
   activeRunId: string | null;
   activeRunStartedAt: string | null;
   /** clientRequestIds seen in input.accepted (settles outbox entries). */
@@ -201,6 +213,7 @@ export interface DerivedThread {
 
 function toolStep(item: TurnItem): WorkStep | null {
   const base = { key: item.id, status: item.status };
+  if (!isKnownTurnItem(item)) return { ...base, verb: "Item", detail: item.title ?? item.type };
   switch (item.type) {
     case "command_execution": {
       const failing = item.outputIndicatesFailure || (item.exitCode !== undefined && item.exitCode !== 0);
@@ -224,7 +237,7 @@ function toolStep(item: TurnItem): WorkStep | null {
 
 export function deriveThread(view: ThreadView | undefined): DerivedThread {
   const out: DerivedThread = {
-    entries: [], openRequests: [], queued: [], activeRunId: null, activeRunStartedAt: null,
+    entries: [], openRequests: [], queued: [], starting: [], activeRunId: null, activeRunStartedAt: null,
     acceptedClientRequestIds: new Set(), lastRun: null, requestItems: {},
   };
   if (!view) return out;
@@ -244,6 +257,8 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   };
   // Queue state: start from the checkpoint fold, then fold later lines.
   let queue: QueuedInput[] = [];
+  // Host-reported starts (fold startingInputIds, input.accepted startsRun) not withdrawn by input.changed.
+  let starting = new Set<string>();
   const delivered = new Set<string>();
   const accepted = new Map<string, { text: string; at: string; clientRequestId: string; source: TranscriptUser["source"] }>();
   const shown = new Set<string>();
@@ -255,6 +270,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     if (line.type === "checkpoint") {
       // A checkpoint carries the fold as of its seq; it replaces anything folded so far for these fields.
       queue = [...line.fold.queuedInputs];
+      starting = new Set(line.fold.startingInputIds ?? []);
       // Replay starts here, so inputs accepted earlier are known only from the fold: a queued one may start a later
       // run, a steered one already reached the active run.
       for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? [])]) {
@@ -270,12 +286,14 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         const source = line.from.kind;
         accepted.set(line.inputId, { text: line.text, at: line.at, clientRequestId: line.clientRequestId, source });
         out.acceptedClientRequestIds.add(line.clientRequestId);
+        if (line.startsRun === true && !queue.some((q) => q.inputId === line.inputId)) starting.add(line.inputId);
         if (!queue.some((q) => q.inputId === line.inputId)) {
           queue.push({ inputId: line.inputId, text: line.text, mode: line.mode, source: line.from, ...(line.attachments ? { attachments: line.attachments } : {}) });
         }
         break;
       }
       case "input.changed": {
+        if (line.startsRun === false || line.cancelled) starting.delete(line.inputId);
         const i = queue.findIndex((q) => q.inputId === line.inputId);
         if (i < 0) break;
         if (line.cancelled) { queue.splice(i, 1); break; }
@@ -305,11 +323,11 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       }
       case "item.completed": {
         const item = line.item;
-        if (item.type === "approval_request" || item.type === "user_input_request") {
+        if (isKnownTurnItem(item) && (item.type === "approval_request" || item.type === "user_input_request")) {
           out.requestItems[item.requestId] = item;
           break;
         }
-        if (item.type === "assistant_message") {
+        if (isKnownTurnItem(item) && item.type === "assistant_message") {
           out.entries.push({ kind: "bot", key: item.id, text: item.text, at: line.at, streaming: false });
         } else {
           const step = toolStep(item);
@@ -358,11 +376,17 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   }
   if (fold && firstSeq > 0 && view.lines.every((l) => l.type !== "checkpoint")) {
     queue = [...fold.queuedInputs];
+    starting = new Set(fold.startingInputIds ?? []);
   }
   // Streaming text for unfinished items goes last, as a live bot entry.
   out.entries.push(...streamingEntries(view));
   out.openRequests = [...requests.values()];
-  out.queued = queue.filter((q) => !delivered.has(q.inputId));
+  const waiting = queue.filter((q) => !delivered.has(q.inputId));
+  out.queued = waiting.filter((q) => !starting.has(q.inputId));
+  out.starting = waiting.filter((q) => starting.has(q.inputId)).map((q) => {
+    const a = accepted.get(q.inputId);
+    return { ...q, clientRequestId: a?.clientRequestId || q.inputId, at: a?.at ?? "" };
+  });
   return out;
 }
 

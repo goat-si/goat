@@ -4,7 +4,8 @@ import type { InputMode } from "./InputMode.ts";
 
 /**
  * `input.changed`: a person edited an input that is still queued (`edit_queued`,
- * `cancel_queued`, `reorder_queued`, `promote_to_steer`). Only the changed fields are present.
+ * `cancel_queued`, `reorder_queued`, `promote_to_steer`), or the host withdrew its admission to
+ * start (`startsRun: false`). Only the changed fields are present.
  */
 export type InputChanged = { inputId: InputId, text?: string,
 /**
@@ -18,4 +19,10 @@ cancelled?: boolean,
 /**
  * `reorder_queued`: 0-based index in the queue after the change.
  */
-position?: number, };
+position?: number,
+/**
+ * `false`: the host withdrew `input.accepted.startsRun`; the start it was admitted for does
+ * not happen now (a Stop inside the start window, the run waiting for a slot, the session's
+ * terminal UI holding it) and the input waits in the queue. Only `false` is written.
+ */
+startsRun?: boolean, };

@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Event, Part, PermissionRequest, PermissionRuleset, QuestionRequest, Todo } from "@opencode-ai/sdk/v2";
 import type { EngineHost, EngineSession } from "../../engine.ts";
 import { assistantMessage, item, reasoning, errorItem } from "../../items.ts";
+import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnOutcome } from "../../protocol.ts";
 import { goatRemoteMcpConfig } from "./goatMcpConfig.ts";
 import { childPermissionRules, ownsSubagentDeny, parentPermissionBases, permissionRules, permissionUpdateNeeded, questionId, resumePermissionRules } from "./permissions.ts";
@@ -477,10 +478,15 @@ export class OpenCodeSession implements EngineSession {
       }
       case "session.error": {
         if (event.properties.error?.name === "ContextOverflowError") { turn.overflow = true; return; }
-        const auth = event.properties.error?.name === "ProviderAuthError";
+        // OpenCode's error text is classified only, never shown (failures.ts).
+        const error = event.properties.error as { name?: unknown; data?: { statusCode?: unknown; message?: unknown } } | undefined;
+        const category = failureCategory({ name: error?.name, status: error?.data?.statusCode, text: error?.data?.message });
+        const classified = category === undefined ? undefined : safeFailure("OpenCode", category);
+        const providerAuth = error?.name === "ProviderAuthError";
+        const auth = providerAuth || classified?.auth === true;
         if (auth) this.host.emit({ type: "auth_required", turnId: turn.id, url: null, message: "OpenCode provider sign-in required" });
-        const message = auth ? "OpenCode provider sign-in required" : "OpenCode turn failed";
-        const usage = event.properties.error?.name === "APIError" && event.properties.error.data.statusCode === 429;
+        const message = providerAuth ? "OpenCode provider sign-in required" : classified?.message ?? "OpenCode turn failed";
+        const usage = (error?.name === "APIError" && error.data?.statusCode === 429) || classified?.kind === "usage_limit";
         const id = `${turn.id}:error`; this.completed(turn, id, errorItem(this.base(id, turn), message, usage ? "usage_limit" : "provider_error"));
         this.finish(turn, { type: "failed", reason: message }); return;
       }

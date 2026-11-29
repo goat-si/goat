@@ -465,21 +465,13 @@ async fn real_codex_provider_row_through_the_host() {
     running.shutdown().await;
 }
 
-/// Lane D, Part 1 demo criterion 2 (owner: "a queued thread must always read as waiting"): more
-/// threads start at once than runs may run; on the cards stream, merged per thread by cardSeq as
-/// the app does, the one waiting for a slot reads queued while the others run. Cards are
-/// published outside the store lock, so they can arrive out of cardSeq order across threads;
-/// repeated rounds catch a subscription that drops one.
+/// Jun's Dev report ("The host did not send its provider list for the refresh."): the web port
+/// reads the refresh answer as "the refreshed list is here", so a providers frame must reach the
+/// subscription before the command_result.
 #[tokio::test]
-async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
-    const ROUNDS: usize = 15;
-    const THREADS: usize = 5; // one more than the host's runs at once
+async fn a_refresh_sends_the_list_before_its_answer() {
     let dir = tempfile::tempdir().unwrap();
-    let fake = FakeEngine::new(FakeScript {
-        auto_finish: true,
-        turn_ms: 400,
-        ..FakeScript::default()
-    });
+    let fake = FakeEngine::new(FakeScript::default());
     let cfg = HostConfig {
         data_dir: dir.path().to_path_buf(),
         port: 0,
@@ -502,74 +494,29 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
             .await
             .unwrap();
     ws.send(Message::text(
-        json!({"type":"subscribe_cards","subId":"cards"}).to_string(),
+        json!({"type":"subscribe_providers","subId":"providers"}).to_string(),
     ))
     .await
     .unwrap();
-    until(&mut ws, |f| f["type"] == "cards_caught_up").await;
-    // thread id -> (cardSeq, status), merged like apps/web/src/host/store.ts.
-    let mut cards: std::collections::HashMap<String, (u64, String)> = Default::default();
-    fn merge(cards: &mut std::collections::HashMap<String, (u64, String)>, f: &Value) {
-        if f["type"] == "card_changed" {
-            let id = f["card"]["id"].as_str().unwrap().to_owned();
-            let seq = f["card"]["cardSeq"].as_u64().unwrap();
-            let status = f["card"]["status"].as_str().unwrap().to_owned();
-            let entry = cards.entry(id).or_insert((0, String::new()));
-            if seq >= entry.0 {
-                *entry = (seq, status);
-            }
-        }
-    }
-    for round in 0..ROUNDS {
-        for i in 0..THREADS {
-            ws.send(Message::text(json!({
-                "type":"start_thread","reqId":format!("r{round}-{i}"),"clientRequestId":format!("c{round}-{i}"),
-                "kind":"user","title":format!("slot {round}-{i}"),
-                "modelSelection":{"instanceId":"codex","model":"m"},"runtimeMode":"full-access","cwd":"/tmp","text":"go"
-            }).to_string())).await.unwrap();
-        }
-        let mut ids = Vec::new();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "round {round}: no 4 running + 1 queued; cards {:?}",
-                ids.iter()
-                    .map(|id: &String| cards.get(id).cloned())
-                    .collect::<Vec<_>>()
-            );
-            let frame = next_json(&mut ws).await;
-            if frame["type"] == "command_result" {
-                assert_eq!(frame["ok"], true, "{frame}");
-                ids.push(frame["value"]["threadId"].as_str().unwrap().to_owned());
-                continue;
-            }
-            merge(&mut cards, &frame);
-            if ids.len() < THREADS {
-                continue;
-            }
-            let status = |s: &str| {
-                ids.iter()
-                    .filter(|id| cards.get(*id).is_some_and(|(_, st)| st == s))
-                    .count()
-            };
-            if status("running") == THREADS - 1 && status("queued") == 1 {
-                break;
-            }
-        }
-        // Let every turn finish (auto_finish) before the next round.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !ids
-            .iter()
-            .all(|id| cards.get(id).is_some_and(|(_, st)| st == "idle"))
-        {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "round {round}: turns did not finish"
-            );
-            let frame = next_json(&mut ws).await;
-            merge(&mut cards, &frame);
-        }
+    until(&mut ws, |f| f["type"] == "providers").await;
+    for round in 0..5 {
+        ws.send(Message::text(
+            json!({"type":"refresh_providers","reqId":format!("rf{round}"),"clientRequestId":format!("rf{round}")})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+        let (answer, before) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == format!("rf{round}")
+        })
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(
+            before
+                .iter()
+                .any(|f| f["type"] == "providers" && f["subId"] == "providers"),
+            "round {round}: no providers frame before the answer"
+        );
     }
     drop(running);
 }

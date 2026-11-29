@@ -20,6 +20,7 @@ pub fn initial(
     at: &str,
 ) -> (ThreadCard, Fold) {
     let card = ThreadCard {
+        machine: None,
         id: id.clone(),
         kind: created.kind.clone(),
         title: clamp_chars(&created.title, CARD_TITLE_MAX_CHARS),
@@ -49,6 +50,7 @@ pub fn initial(
         needs_you_at: None,
         last_activity_at: None,
         latest_run_completed_at: None,
+        latest_run_outcome: None,
         last_snooze_wake_at: None,
         updated_at: at.to_owned(),
         epoch: epoch.clone(),
@@ -97,6 +99,7 @@ fn ensure_resend(fold: &mut Fold, run: &RunId, at: &str) -> usize {
             origin: None,
             expires_at: None,
             secret: None,
+            handoff: None,
         });
     }
     if let Some(i) = fold.held_inputs.iter().position(|h| &h.run_id == run) {
@@ -132,6 +135,22 @@ fn is_active(fold: &Fold, run: &RunId) -> bool {
 /// Apply one line. `thread.created` after seq 1 and `checkpoint` lines change nothing but
 /// `appliedSeq` / `updatedAt`: the store never restores its own state from a checkpoint.
 pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
+    apply_event(card, fold, line);
+    // Every input.delivered ends a start admission, whatever the outcome: a declined delivery
+    // puts the input back in the queue, waiting (lane C contract rule).
+    if let LogEvent::InputDelivered(e) = &line.event {
+        fold.starting_input_ids.retain(|id| id != &e.input_id);
+    }
+    // An input admitted to start stays in startingInputIds only while it is queued and not yet
+    // carried by a run (run.started, a steer, a delivery, a cancel or a hold all end it).
+    if !fold.starting_input_ids.is_empty() {
+        let (queued, active) = (&fold.queued_inputs, &fold.active_run_input_ids);
+        fold.starting_input_ids
+            .retain(|id| queued.iter().any(|q| &q.input_id == id) && !active.contains(id));
+    }
+}
+
+fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
         // The steer send boundary: the input leaves the queue and waits in pendingSteers until
@@ -142,6 +161,9 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::ThreadChanged(e) => {
+            if let Some(id) = &e.provider_instance_id {
+                card.engine.provider_instance_id = id.clone();
+            }
             if let Some(title) = &e.title {
                 card.title = clamp_chars(title, CARD_TITLE_MAX_CHARS);
             }
@@ -214,9 +236,15 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     source: e.from.clone(),
                     attachments: e.attachments.clone(),
                 });
+                if e.starts_run {
+                    fold.starting_input_ids.push(e.input_id.clone());
+                }
             }
         }
         LogEvent::InputChanged(e) => {
+            if e.starts_run == Some(false) {
+                fold.starting_input_ids.retain(|id| id != &e.input_id);
+            }
             if e.cancelled == Some(true) {
                 take_queued(fold, &e.input_id);
             } else if let Some(pos) = fold
@@ -371,6 +399,17 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         LogEvent::RunFinished(e) => {
             record_activity(card, &line.at);
             card.latest_run_completed_at = Some(line.at.clone());
+            card.latest_run_outcome = Some(match (&e.outcome, &e.stopped_by) {
+                (RunOutcome::Interrupted, Some(StoppedBy::Person)) => {
+                    LatestRunOutcome::StoppedByPerson
+                }
+                (RunOutcome::Completed, _) => LatestRunOutcome::Completed,
+                (RunOutcome::Failed, _) => LatestRunOutcome::Failed,
+                (RunOutcome::Interrupted, _) => LatestRunOutcome::Interrupted,
+                (RunOutcome::KnownUnknown | RunOutcome::Unknown(_), _) => {
+                    LatestRunOutcome::KnownUnknown
+                }
+            });
             if is_active(fold, &e.run_id) {
                 if let Some(usage) = &e.token_usage {
                     card.context_usage = Some(usage.clone());

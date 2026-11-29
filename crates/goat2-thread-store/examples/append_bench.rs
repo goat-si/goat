@@ -64,6 +64,7 @@ fn start_run(store: &Store, t: &ThreadId) {
                     text: "go".into(),
                     attachments: Vec::new(),
                     client_request_id: "cr-i1".into(),
+                    starts_run: false,
                 }),
                 LogEvent::RunStarted(RunStarted {
                     run_id: RunId::new("r1"),

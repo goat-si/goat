@@ -24,6 +24,7 @@ use goat2_engine_api::{EngineError, SessionSpec};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
+use super::antigravity_account::AntigravityAccounts;
 use super::antigravity_auth::{
     self, ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE, AntigravityAuthConfig, AntigravityProfile,
     REMOVED_ENVIRONMENT_KEYS,
@@ -34,7 +35,8 @@ use crate::{
     flavor::{
         AcpFlavor, AuthFailure, AuthPolicy, ClientCaps, ClientRead, ConfigWrite, ExtRequest,
         FlavorEvent, LaunchCommand, ModeContext, ModeWrite, ModelWrite, NativeElicitationForm,
-        PromptAttachment, ResumeMethod, StderrLine, StdoutLine, SubagentUpdate, runtime_set_mode,
+        ObservedAccount, PromptAttachment, ResumeMethod, StderrLine, StdoutLine, SubagentUpdate,
+        runtime_set_mode,
     },
     items::ToolState,
     policy::{Disposition, RuntimePolicy},
@@ -220,9 +222,20 @@ pub struct Antigravity {
     /// GOAT's attachments folder, readable through `fs/read_text_file` with the thread's folder.
     pub attachments_dir: Option<PathBuf>,
     pub sessions: AntigravitySessions,
+    /// What sessions showed about each profile's account, for the probe (shared with the
+    /// flavors `with_home` builds).
+    pub accounts: AntigravityAccounts,
 }
 
 impl Antigravity {
+    /// The profile whose account the sessions of this flavor use (none without a launch).
+    fn profile_key(&self) -> PathBuf {
+        self.launch
+            .as_ref()
+            .map(|l| l.profile.gemini_home.clone())
+            .unwrap_or_default()
+    }
+
     fn is_cli(&self) -> bool {
         self.launch
             .as_ref()
@@ -408,7 +421,28 @@ impl AcpFlavor for Antigravity {
             default_model: self.default_model.clone(),
             attachments_dir: self.attachments_dir.clone(),
             sessions: AntigravitySessions::default(),
+            accounts: self.accounts.clone(),
         })))
+    }
+    fn session_started(&self, setup: &SessionSetup, resumed: bool, agent_version: Option<&str>) {
+        self.accounts
+            .session_started(&self.profile_key(), setup, resumed, agent_version);
+    }
+    fn config_options_updated(&self, options: &[Value]) {
+        self.accounts
+            .config_options_updated(&self.profile_key(), options);
+    }
+    fn sign_in_required(&self) {
+        self.accounts.sign_in_required(&self.profile_key());
+    }
+    fn observed_account(&self) -> Option<ObservedAccount> {
+        self.accounts.observed(&self.profile_key())
+    }
+    fn antigravity_accounts(&self) -> Option<AntigravityAccounts> {
+        Some(self.accounts.clone())
+    }
+    fn account_profile(&self) -> PathBuf {
+        self.profile_key()
     }
     /// v1 `runtimeIncompatibility` (AntigravityDriver.ts:346-371, 408-427): a resolved runtime
     /// older than 1.5.1 only serves allowlisted editors. The compatibility advisory of the

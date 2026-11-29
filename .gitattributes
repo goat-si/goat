@@ -1,0 +1,2 @@
+docs/PROVENANCE.md merge=union
+structure/*.md merge=union

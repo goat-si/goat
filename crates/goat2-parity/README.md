@@ -19,6 +19,66 @@ wait for `running` is satisfied once the run's own engine turn runs. Tool result
 are ordered after every stored event at or below the highest sequence read when
 the call returned (events committed in between may precede them).
 
+Threads, side chats and requests (format additions of 2026-11-29): a `start` step starts a declared
+thread with its declared `kind`, an optional `sideChatOf` alias and an optional first message (`text` with its
+`input` alias); `model` and `runtimeMode` default to the recording's model and full access, and a side chat sends
+neither, so the host copies its main thread's. A thread without `stream` never runs an engine turn (a scenario may
+have no streams at all). A thread declared `"absent": true` names no thread: the runner hands the host an id it
+never created (a side chat of a missing main thread), and no step may target it. `archive {thread, archived}`
+archives or unarchives. `resolve {thread, request, outcome}` answers the thread's request `q<n>` (requests are
+`q1`, `q2`, ... per thread in open order) once it has opened. Trace kinds for them: `thread.created {threadKind,
+sideChatOf?, parent?, model?, runtimeMode?, provider?, cwd?}` (`cwd` is the run's workspace written `<workspace>`,
+so a committed expectation never holds a machine path), `thread.archived {archived, stamp?}` (stamps are `a1`, `a2`, ... per
+distinct archive time in observation order across threads, so threads archived together share one),
+`command.refused {command, code}` (a refused start, archive or resolve, by step id and the host's stable reason;
+a refused send stays `input.refused`), `request.opened {request, requestKind}`, `request.resolved {request,
+outcome}` and `needs.count {asks, resends}` (each change of the thread's needs-you counts).
+
+Terminal frames (format additions of 2026-11-29, `docs/parity/terminal.md` terminal_frame_bounds): `terminal_input
+{thread, terminal, data, repeat?}`, `terminal_resize {thread, terminal, cols, rows}`, `terminal_subscribe {thread,
+terminal, cols, rows}` and `terminal_open {thread, cols, rows, cwd?}` each send one terminal frame. `terminal` is a core
+id (`t1`) the run never opened, so a frame that passes the frame checks is refused for its unknown terminal and nothing
+reaches a terminal core. `data` is sent `repeat` times over (at most 1 Mi UTF-16 units in all); an open's `cwd` is a
+relative path under the run's workspace that no runner creates (absent: the thread's folder); `malformed` replaces
+wire fields (`data`, `cols`, `rows`) with a value their type cannot hold (no string for `data`; no number, or a
+fraction, for a size). The step's thread is started by an earlier step, and a scenario with terminal steps has no
+streams and no steps other than starts. Each reply is `terminal.refused {step, code, terminal?}` on the step's thread,
+with `code` one of `input_empty`, `input_too_long`, `grid_out_of_range`, `bad_frame`, `unknown_terminal`,
+`cwd_not_found`, or `other` for a reply the runner cannot name (never in an expectation). `terminal` is the terminal
+the refusal names: the GOAT 2 runner reads it from the error frame (`t1: ...`), the v1 driver from the call the failure
+answers. Open refusals name none, and GOAT 2's `bad_frame` names none (it never repeats a frame it could not read), so
+expectations leave it out there. The GOAT 2 runner names replies by the host's own texts (terminal/ws.rs
+`input_problem` and `grid_problem`, `TerminalError::NotAttached`, `check_cwd`, ws/mod.rs `bad_frame_message`). A frame
+the host does not answer within 10 s records nothing, so the comparison misses its refusal; a second answer within
+300 ms is a second refusal.
+
+The v1 runner sends a scenario with terminal steps to its terminal driver
+(`v1-runner/ParityTerminalScenarios.integration.test.ts`). Each payload is decoded with the schema of the v1 RPC that
+carries it (`terminal.write`, `terminal.resize`, `terminal.attach`, `terminal.open`); a payload that decodes goes to
+v1's `TerminalManager`, built by its testkit with a fake PTY: write, resize with no attached viewer, and open without
+`ThreadWorkspaceService.prepareTerminal` (the manager checks the folder first). Decode issues are named by field and
+check, `TerminalSessionLookupError` is `unknown_terminal` and `TerminalCwdNotFoundError` `cwd_not_found`
+(`v1-runner/traceFromV1Terminal.ts`). A manager refusal names the terminal in v1's own error (`terminalId`); a decode
+refusal, whose error names none, names the terminal of the call it answers. A start step only names the thread (v1's
+terminal manager takes any thread id), an open uses the step id as v1's terminal id and the run's folder as its default
+`cwd`, and an accepted subscribe fails the run: attaching is past the frame checks.
+
+The v1 runner sends a scenario without streams to its thread driver
+(`v1-runner/ParityThreadScenarios.integration.test.ts`): `start` becomes v1's `thread.create` (a side chat as v1's
+side chat tab sends it, copying the main thread's model selection, runtime mode, branch and worktree path; a side
+chat of an absent thread copies the first started thread) and `archive` becomes `thread.archive`/`thread.unarchive`, all
+through the server side of v1's client command path (stamped and passed to `ThreadMessageIntake.dispatchCommand`; the
+RPC schema decode and the startup queue are not driven). v1 writes only `thread.created`, `thread.archived` and
+`thread.unarchived` for these steps; any other stored v1 event on a declared thread (absent ones included) makes the
+trace incomplete, and a gap in v1's stored event sequence (an event on a thread the scenario does not declare) fails the
+run; a thread created after the last declared event is not seen. A refused v1 command is
+`command.refused`: v1 has no stable reason codes, so "Thread ... is already archived." is `already_archived`, "Thread ...
+is not archived." is `not_archived` and any other refusal keeps v1's error tag as `code`.
+`targets.v1.unsupportedSteps` maps a step id to the reason v1 cannot express it. Only worker and bot starts may be listed,
+only in a scenario without streams (the replay and MCP drivers never read it), and the v1 expectation may not hold a
+refusal of one; the v1 runner skips those steps and `run` ends the scenario's line with `(v1 skips: <steps>)`. No other
+target reads it.
+
 Each scenario's provenance cites its pinned v1 transcript and the fixture input
 or integration test it mirrors. Stored transcript hashes are checked, and the
 source hash is checked against `GOAT_V1_ROOT` when set. Update schemas with
@@ -52,14 +112,18 @@ Observed trace example:
 ```
 
 GOAT 2 log mapping recognizes all 15 `LogEvent` variants. Input acceptance,
-input changes, accepted steer delivery, run start/finish and child start/report
-produce trace events; the other variants do not. An unknown log type marks the
+input changes, accepted steer delivery, run start/finish, child start/report, thread creation, the archive field
+of a thread change and request open/resolve produce trace events; the other variants do not. An unknown log type marks the
 trace incomplete. The harness registers request and child aliases and binds each
 child input to its observed report with `AliasMap::bind_child_input`; absent
 correlation is an error. GOAT 2 logs do not prove enqueue, queued wake or
 cancelled wake, so the mapper never emits those transitions.
 
 ## GOAT 2 target
+
+The real-host tests in `tests/goat2_runner.rs` use the `goat2-host` binary next to the runner: run
+`cargo build -p goat2-host --bins` before `cargo test -p goat2-parity` so they test the current host
+(`cargo test --workspace` builds it). A missing binary fails them; `GOAT2_PARITY_ALLOW_SKIP=1` skips them instead.
 
 `cargo run -p goat2-parity -- run --target goat2` runs `goat2-parity-goat2-runner` per scenario. It starts a
 real `goat2-host` (`GOAT2_HOST_BIN`, default next to the runner) on a temporary data dir with
@@ -74,8 +138,20 @@ GOAT 2 logs a thread's first input as steer; a requested start observed as steer
 start. restart_host stops the host and starts it again on the same data dir; the thread's new fake process claims
 the recording's next session (claims are per thread started or resumed, in recorded order). Each turn/completed
 is held until the runner reaches a wait for a run to end (GOAT2_PARITY_FAKE_HOLD), so commands meant for a
-running turn reach it while it runs. Single-thread scenarios without MCP steps only, so far; others report
+running turn reach it while it runs. The host's reply to a recorded server request (an approval decision) must be
+the next recorded reply with that id and the recorded result; the frames recorded after it (the rest of the
+turn) follow it. Scenarios may have several threads but one recording, and no MCP steps so far; others report
 unsupported.
+
+Every thread the runner starts is subscribed, and a card subscription supplies the needs-you counts and the order
+across threads: each log line is placed at the first card change (`cardSeq`) that folded it, each thread keeping
+its own log order. A card for a thread the scenario does not name (other than the threads the host had before the
+first step, such as the GOAT bot's home thread) is an error, so a refused start that still created a thread
+fails. Every host gets its own terminal core settings (`HC_SOCKET`, `HC_SESSION`, `XDG_STATE_HOME` in the run's
+folder), so nothing reaches this machine's `hc`. `GOAT2_HC_BIN` names a sentinel script in the run's folder that records
+each run and exits 1; with no core on the socket the host runs it for any core call, and since no step opens a terminal
+a recorded run fails the scenario, naming the step the host was last sent.
+`GOAT2_PARITY_KEEP_DIR=1` keeps the run's folder (data dir, `host.stderr`, fake reports) and prints its path.
 The stream counts as consumed only when every session the recording opens (each thread/start or
 thread/resume, per runtime_exit segment) has a report with all its thread and turn requests consumed.
 REQUIRED.json gates the v1 target only; an unfiltered goat2 run fails when no scenario passes.
@@ -93,3 +169,4 @@ work directories an earlier run of the demo left there are removed at the start.
 fake codex reads two demo-only transcript records: `goat_mcp_call {name, arguments}` (it calls the host's MCP endpoint
 with the URL and bearer from thread/start) and `hostTextContains: [..]` on an `expect_outbound` (the host wrote the
 text: it must contain each string, and the report's `hostTexts` keeps what was sent).
+

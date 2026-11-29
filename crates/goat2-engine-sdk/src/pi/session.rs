@@ -160,7 +160,15 @@ enum PendingPrompt {
     Start,
     Steer(oneshot::Sender<Result<(), String>>),
     CompactStart,
-    CompactSteer(oneshot::Sender<Result<(), String>>),
+    /// A compact steer, answered Accepted once written (v1 adapter.ts:2946-2962) and settled by
+    /// compaction_start, its reply, or the turn ending.
+    CompactSteer,
+    /// Pi has taken a compact (its compaction_start arrived); Pi replies only when compaction
+    /// ends, so nothing waits on this reply except turn settlement. `start` marks the turn's
+    /// own compact.
+    CompactTaken {
+        start: bool,
+    },
 }
 struct UiRequest {
     runless: bool,
@@ -192,19 +200,101 @@ struct Shared {
     unread_steers: VecDeque<Vec<InputId>>,
     idle_probe: Option<String>,
     probe_attempt: u8,
-    probe_failed: bool,
+    /// Exited was sent: the session is over. Nothing is written to Pi or emitted after it, and
+    /// every command declines (set only by [Shared::exit]).
+    exited: bool,
     process: Arc<Mutex<ChildProcess>>,
     settled: Option<Value>,
     saw_activity: bool,
     command_candidate: bool,
+    /// The start prompt's own user message is still to come; it must not read a queued steer.
+    start_user_pending: bool,
     compacting: bool,
+    /// A start Pi rejected while a written compact steer was still unanswered: the turn stays
+    /// open until Pi answers that compact (Pi may still run it), then fails with this reason.
+    deferred_failure: Option<String>,
     abort_pending: bool,
     barriers: HashMap<String, oneshot::Sender<bool>>,
     translator: Translator,
 }
 impl Shared {
+    /// Ends the session: settle accepted steers, clear pending work, send the one Exited, and
+    /// return Pi's process for the caller to stop. None when Exited was already sent.
+    fn exit(
+        &mut self,
+        reason: impl Into<String>,
+        tx: &mpsc::UnboundedSender<EngineEvent>,
+    ) -> Option<Arc<Mutex<ChildProcess>>> {
+        if self.exited {
+            return None;
+        }
+        self.cancel_unread(tx);
+        self.exited = true;
+        self.pending_prompts.clear();
+        self.steer_inputs.clear();
+        self.idle_probe = None;
+        self.requests.clear();
+        self.custom.clear();
+        self.barriers.clear();
+        self.turn = None;
+        let _ = tx.send(EngineEvent::Exited {
+            reason: reason.into(),
+        });
+        Some(self.process.clone())
+    }
+    /// A compact steer written to Pi whose compact reply has not come yet.
+    fn written_compact_steers(&self) -> bool {
+        self.pending_prompts.values().any(|pending| {
+            matches!(
+                pending,
+                PendingPrompt::CompactSteer | PendingPrompt::CompactTaken { start: false }
+            )
+        })
+    }
+    /// End the turn as failed: settle unread steers first, then report the failure.
+    fn fail_turn(&mut self, turn: &str, reason: &str, tx: &mpsc::UnboundedSender<EngineEvent>) {
+        if self.saw_activity {
+            self.unowned = true;
+        }
+        self.translator.fail(reason);
+        let mut events = Vec::new();
+        events.extend(
+            self.translator
+                .translate(&json!({"type":"agent_settled"}), turn),
+        );
+        self.cancel_unread(tx);
+        // Steers still awaiting Pi's ack cannot be settled in this turn any more: their
+        // steer() answers Unknown, never Accepted.
+        self.pending_prompts.clear();
+        self.steer_inputs.clear();
+        self.deferred_failure = None;
+        self.turn = None;
+        self.requests.retain(|_, request| request.runless);
+        self.custom.clear();
+        for event in events {
+            let _ = tx.send(event);
+        }
+    }
     fn cancel_unread(&mut self, tx: &mpsc::UnboundedSender<EngineEvent>) {
         if let Some(turn_id) = &self.turn {
+            let compact: Vec<String> = self
+                .pending_prompts
+                .iter()
+                .filter(|(_, pending)| matches!(pending, PendingPrompt::CompactSteer))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in compact {
+                self.pending_prompts.remove(&id);
+                if let Some(input_ids) = self.steer_inputs.remove(&id) {
+                    let _ = tx.send(EngineEvent::SteerUpdated {
+                        turn_id: turn_id.clone(),
+                        input_ids,
+                        status: SteerStatus::Cancelled {
+                            reason: "Pi turn ended before the compact ran".into(),
+                        },
+                    });
+                }
+            }
             for input_ids in self.unread_steers.drain(..) {
                 let _ = tx.send(EngineEvent::SteerUpdated {
                     turn_id: turn_id.clone(),
@@ -240,6 +330,52 @@ fn changed_session(state: &Shared, data: &Value) -> bool {
         .is_some_and(|file| !file.is_empty() && file != state.session_file)
 }
 
+/// Observed Pi RPC order: after a compact command Pi sends compaction_start (reason manual), and
+/// the compact reply only when compaction ends. A manual compaction_start marks the oldest
+/// untaken compact as taken: a compact steer is reported read, and the start watchdog stops.
+fn take_compact(state: &mut Shared, turn_id: &str, tx: &mpsc::UnboundedSender<EngineEvent>) {
+    let order = |id: &String| {
+        id.rsplit('-')
+            .next()
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or(u64::MAX)
+    };
+    let Some(id) = state
+        .pending_prompts
+        .iter()
+        .filter(|(_, pending)| {
+            matches!(
+                pending,
+                PendingPrompt::CompactStart | PendingPrompt::CompactSteer
+            )
+        })
+        .map(|(id, _)| id.clone())
+        .min_by_key(|id| (order(id), id.clone()))
+    else {
+        return;
+    };
+    match state.pending_prompts.remove(&id) {
+        Some(PendingPrompt::CompactSteer) => {
+            if let Some(input_ids) = state.steer_inputs.remove(&id) {
+                let _ = tx.send(EngineEvent::SteerUpdated {
+                    turn_id: turn_id.to_owned(),
+                    input_ids,
+                    status: SteerStatus::Completed,
+                });
+            }
+            state
+                .pending_prompts
+                .insert(id, PendingPrompt::CompactTaken { start: false });
+        }
+        Some(_) => {
+            state
+                .pending_prompts
+                .insert(id, PendingPrompt::CompactTaken { start: true });
+        }
+        None => {}
+    }
+}
+
 fn watch_start_ack(shared: Arc<Mutex<Shared>>, tx: mpsc::UnboundedSender<EngineEvent>, id: String) {
     let deadline = tokio::time::Instant::now() + TIMEOUT;
     tokio::spawn(async move {
@@ -257,15 +393,14 @@ fn watch_start_ack(shared: Arc<Mutex<Shared>>, tx: mpsc::UnboundedSender<EngineE
                 deadline = tokio::time::Instant::now() + TIMEOUT;
                 continue;
             }
-            state.pending_prompts.clear();
-            state.probe_failed = true;
-            state.cancel_unread(&tx);
-            let process = state.process.clone();
+            let process = state.exit(
+                "Pi did not acknowledge the prompt; delivery is unknown",
+                &tx,
+            );
             drop(state);
-            let _ = tx.send(EngineEvent::Exited {
-                reason: "Pi did not acknowledge the prompt; delivery is unknown".into(),
-            });
-            process.lock().await.kill_group();
+            if let Some(process) = process {
+                process.lock().await.kill_group();
+            }
             return;
         }
     });
@@ -288,8 +423,15 @@ struct PiSession {
     cwd: PathBuf,
     attachments: Option<AttachmentResolver>,
 }
+/// A call failure as GOAT may store it: Pi's own error text is never passed on.
+pub(super) fn call_reason(error: &CallError) -> String {
+    match error {
+        CallError::Remote(_) => "Pi rejected the request.".into(),
+        other => other.to_string(),
+    }
+}
 fn err(error: CallError) -> EngineError {
-    EngineError::Transport(error.to_string())
+    EngineError::Transport(call_reason(&error))
 }
 fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -391,15 +533,11 @@ fn retry_probe(
             return;
         }
         if attempt >= PROBE_ATTEMPTS {
-            state.idle_probe = None;
-            state.probe_failed = true;
-            state.cancel_unread(&tx);
-            let process = state.process.clone();
+            let process = state.exit("Pi settlement state check failed after retries", &tx);
             drop(state);
-            let _ = tx.send(EngineEvent::Exited {
-                reason: "Pi settlement state check failed after retries".into(),
-            });
-            process.lock().await.kill_group();
+            if let Some(process) = process {
+                process.lock().await.kill_group();
+            }
             return;
         }
         let id = client.next_id();
@@ -478,40 +616,34 @@ async fn pump(
         match msg {
             Inbound::Closed(reason) => {
                 let mut state = shared.lock().await;
-                if let Some((key, _)) = state.wake.take() {
+                if !state.exited
+                    && let Some((key, _)) = state.wake.take()
+                {
                     let _ = tx.send(EngineEvent::ContinuationWithdrawn { key });
                 }
-                state.cancel_unread(&tx);
-                state.idle_probe = None;
-                state.requests.clear();
-                state.custom.clear();
-                state.pending_prompts.clear();
-                state.barriers.clear();
-                if !state.probe_failed {
-                    let _ = tx.send(EngineEvent::Exited { reason });
-                }
+                state.exit(reason, &tx);
                 return;
             }
             Inbound::Record(record) => {
                 let mut state = shared.lock().await;
+                if state.exited {
+                    // Records Pi wrote before it was stopped are not events of this session.
+                    continue;
+                }
                 if record.get("type").and_then(Value::as_str) == Some("response") {
                     let id = record.get("id").and_then(Value::as_str).unwrap_or("");
                     if (state.barriers.contains_key(id) || state.idle_probe.as_deref() == Some(id))
                         && record.get("success").and_then(Value::as_bool) == Some(true)
                         && changed_session(&state, &record["data"])
                     {
-                        state.probe_failed = true;
-                        state.barriers.clear();
-                        state.pending_prompts.clear();
-                        state.requests.clear();
-                        state.cancel_unread(&tx);
-                        let process = state.process.clone();
+                        let process = state.exit(
+                            "Pi session file changed; cannot safely resume this session",
+                            &tx,
+                        );
                         drop(state);
-                        let _ = tx.send(EngineEvent::Exited {
-                            reason: "Pi session file changed; cannot safely resume this session"
-                                .into(),
-                        });
-                        process.lock().await.kill_group();
+                        if let Some(process) = process {
+                            process.lock().await.kill_group();
+                        }
                         return;
                     }
                     if let Some(barrier) = state.barriers.remove(id) {
@@ -535,10 +667,21 @@ async fn pump(
                     if let Some(pending) = state.pending_prompts.remove(id) {
                         let success = record.get("success").and_then(Value::as_bool) == Some(true);
                         if let Some(input_ids) = state.steer_inputs.remove(id)
-                            && success
                             && let Some(turn_id) = state.turn.clone()
                         {
-                            if record.pointer("/data/disposition").and_then(Value::as_str)
+                            if !success {
+                                // An accepted compact steer Pi rejects never ran; a rejected
+                                // prompt steer was never accepted (its steer() is Declined).
+                                if matches!(pending, PendingPrompt::CompactSteer) {
+                                    let _ = tx.send(EngineEvent::SteerUpdated {
+                                        turn_id,
+                                        input_ids,
+                                        status: SteerStatus::Cancelled {
+                                            reason: "Pi compact failed.".into(),
+                                        },
+                                    });
+                                }
+                            } else if record.pointer("/data/disposition").and_then(Value::as_str)
                                 == Some("queued")
                             {
                                 state.unread_steers.push_back(input_ids);
@@ -550,51 +693,74 @@ async fn pump(
                                 });
                             }
                         }
-                        let is_start =
-                            matches!(pending, PendingPrompt::Start | PendingPrompt::CompactStart);
+                        let is_start = matches!(
+                            pending,
+                            PendingPrompt::Start
+                                | PendingPrompt::CompactStart
+                                | PendingPrompt::CompactTaken { start: true }
+                        );
                         let is_compact = matches!(
                             pending,
-                            PendingPrompt::CompactStart | PendingPrompt::CompactSteer(_)
+                            PendingPrompt::CompactStart
+                                | PendingPrompt::CompactSteer
+                                | PendingPrompt::CompactTaken { .. }
                         );
-                        if let PendingPrompt::Steer(sender) | PendingPrompt::CompactSteer(sender) =
-                            pending
+                        if is_start
+                            && record.pointer("/data/disposition").and_then(Value::as_str)
+                                == Some("handled")
                         {
-                            let reason = record
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .unwrap_or("Pi rejected the steer.");
+                            state.start_user_pending = false;
+                        }
+                        if let PendingPrompt::Steer(sender) = pending {
+                            // Pi's error text is never passed on (fixed reason).
+                            let reason = super::failure::safe(
+                                record.get("error").and_then(Value::as_str),
+                                "Pi rejected the steer.",
+                            );
                             let _ = sender.send(if success {
                                 Ok(())
                             } else {
                                 Err(reason.to_owned())
                             });
                         }
+                        // A failed compact steer only settles that steer (Cancelled above, or
+                        // already Completed at compaction_start); the turn continues, as v1
+                        // only logs it (adapter.ts:2046-2054). A failed start fails the turn.
                         if !success && is_start && !(is_compact && state.compacting) {
                             if let Some(turn) = state.turn.clone() {
-                                if state.saw_activity {
-                                    state.unowned = true;
+                                // Pi's compact error text is not passed on (fixed reason).
+                                let reason = if is_compact {
+                                    "Pi compact failed.".to_owned()
+                                } else {
+                                    super::failure::safe(
+                                        record.get("error").and_then(Value::as_str),
+                                        "Pi rejected the prompt.",
+                                    )
+                                };
+                                if state.written_compact_steers() {
+                                    // Pi may still run a written compact steer: keep the turn
+                                    // until Pi answers it; prompt steers awaiting their ack
+                                    // answer Unknown.
+                                    state.pending_prompts.retain(|_, pending| {
+                                        matches!(
+                                            pending,
+                                            PendingPrompt::CompactSteer
+                                                | PendingPrompt::CompactTaken { start: false }
+                                        )
+                                    });
+                                    let kept: HashSet<String> =
+                                        state.pending_prompts.keys().cloned().collect();
+                                    state.steer_inputs.retain(|id, _| kept.contains(id));
+                                    state.deferred_failure = Some(reason);
+                                } else {
+                                    state.fail_turn(&turn, &reason, &tx);
                                 }
-                                let reason = record.get("error").and_then(Value::as_str).unwrap_or(
-                                    if is_compact {
-                                        "Pi compact failed."
-                                    } else {
-                                        "Pi rejected the prompt."
-                                    },
-                                );
-                                let failure = json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":reason}});
-                                let mut events = state.translator.translate(&failure, &turn);
-                                events.extend(
-                                    state
-                                        .translator
-                                        .translate(&json!({"type":"agent_settled"}), &turn),
-                                );
-                                state.cancel_unread(&tx);
-                                state.turn = None;
-                                state.requests.retain(|_, request| request.runless);
-                                state.custom.clear();
-                                for event in events {
-                                    let _ = tx.send(event);
-                                }
+                            }
+                        } else if let Some(reason) = state.deferred_failure.clone()
+                            && !state.written_compact_steers()
+                        {
+                            if let Some(turn) = state.turn.clone() {
+                                state.fail_turn(&turn, &reason, &tx);
                             }
                         } else if state.pending_prompts.is_empty()
                             && !state.abort_pending
@@ -722,13 +888,16 @@ async fn pump(
                 {
                     if record.get("type").and_then(Value::as_str) == Some("message_start")
                         && record.pointer("/message/role").and_then(Value::as_str) == Some("user")
-                        && let Some(input_ids) = state.unread_steers.pop_front()
                     {
-                        let _ = tx.send(EngineEvent::SteerUpdated {
-                            turn_id: turn.clone(),
-                            input_ids,
-                            status: SteerStatus::Completed,
-                        });
+                        if state.start_user_pending {
+                            state.start_user_pending = false;
+                        } else if let Some(input_ids) = state.unread_steers.pop_front() {
+                            let _ = tx.send(EngineEvent::SteerUpdated {
+                                turn_id: turn.clone(),
+                                input_ids,
+                                status: SteerStatus::Completed,
+                            });
+                        }
                     }
                     if record.get("type").and_then(Value::as_str) == Some("agent_start") {
                         state.saw_activity = true;
@@ -737,6 +906,13 @@ async fn pump(
                     if record.get("type").and_then(Value::as_str) == Some("compaction_start") {
                         state.idle_probe = None;
                         state.compacting = true;
+                        if record
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .is_none_or(|reason| reason == "manual")
+                        {
+                            take_compact(&mut state, &turn, &tx);
+                        }
                     }
                     if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
                         state.settled = Some(record);
@@ -783,8 +959,11 @@ async fn pump(
                                     .cloned()
                                     .expect("nonempty custom queue");
                                 if let Err(error) = client.conn.send(&json!({"type":"extension_ui_response","id":id,"value":answer})).await {
-                                    state.cancel_unread(&tx);
-                                    let _ = tx.send(EngineEvent::Exited { reason: error.to_string() });
+                                    let process = state.exit(error.to_string(), &tx);
+                                    drop(state);
+                                    if let Some(process) = process {
+                                        process.lock().await.kill_group();
+                                    }
                                     return;
                                 }
                                 let queue =
@@ -812,8 +991,11 @@ async fn pump(
                         );
                         if method == "confirm" && state.approvals.contains(&approval_key) {
                             if let Err(error) = client.conn.send(&json!({"type":"extension_ui_response","id":id,"confirmed":true})).await {
-                                state.cancel_unread(&tx);
-                                let _ = tx.send(EngineEvent::Exited { reason: error.to_string() });
+                                let process = state.exit(error.to_string(), &tx);
+                                drop(state);
+                                if let Some(process) = process {
+                                    process.lock().await.kill_group();
+                                }
                                 return;
                             }
                             continue;
@@ -1023,13 +1205,13 @@ impl EngineFactory for PiFactory {
                 .await
         {
             process.shutdown().await;
-            return Err(EngineError::StartFailed(error.to_string()));
+            return Err(EngineError::StartFailed(call_reason(&error)));
         }
         let state = match client.call(json!({"type":"get_state"})).await {
             Ok(v) => v,
             Err(e) => {
                 process.shutdown().await;
-                return Err(EngineError::StartFailed(e.to_string()));
+                return Err(EngineError::StartFailed(call_reason(&e)));
             }
         };
         let engine_ref = match state.get("sessionFile").and_then(Value::as_str) {
@@ -1091,12 +1273,14 @@ impl EngineFactory for PiFactory {
             unread_steers: VecDeque::new(),
             idle_probe: None,
             probe_attempt: 0,
-            probe_failed: false,
+            exited: false,
             process: process.clone(),
             settled: None,
             saw_activity: false,
             command_candidate: false,
+            start_user_pending: false,
             compacting: false,
+            deferred_failure: None,
             abort_pending: false,
             barriers: HashMap::new(),
             translator: Translator::new(
@@ -1202,6 +1386,11 @@ impl EngineSession for PiSession {
         };
         {
             let state = self.shared.lock().await;
+            if state.exited {
+                return TurnStartResult::Declined {
+                    reason: "Pi exited; the session is over".into(),
+                };
+            }
             if state.unowned && state.wake.is_none() {
                 return TurnStartResult::RefusedUnowned {
                     reason: "Pi has unowned native activity".into(),
@@ -1218,38 +1407,8 @@ impl EngineSession for PiSession {
                 reason: error.to_string(),
             };
         }
-        // The reply is routed through the event pump, behind all earlier native events.
-        let barrier_id = self.client.next_id();
-        let (barrier_tx, barrier_rx) = oneshot::channel();
-        self.shared
-            .lock()
-            .await
-            .barriers
-            .insert(barrier_id.clone(), barrier_tx);
-        if let Err(error) = self
-            .client
-            .conn
-            .send(&json!({"type":"get_state","id":barrier_id.clone()}))
-            .await
-        {
-            self.shared.lock().await.barriers.remove(&barrier_id);
-            return TurnStartResult::Unknown {
-                reason: error.to_string(),
-            };
-        }
-        match tokio::time::timeout(TIMEOUT, barrier_rx).await {
-            Ok(Ok(true)) => {}
-            Ok(Ok(false)) => {
-                return TurnStartResult::RefusedUnowned {
-                    reason: "Pi is not idle".into(),
-                };
-            }
-            _ => {
-                self.shared.lock().await.barriers.remove(&barrier_id);
-                return TurnStartResult::Unknown {
-                    reason: "Pi idle check did not complete".into(),
-                };
-            }
+        if let Some(refused) = self.idle_barrier().await {
+            return refused;
         }
         let command_candidate = message.trim_start().starts_with('/');
         let mut preamble = self.preamble.lock().await;
@@ -1266,6 +1425,11 @@ impl EngineSession for PiSession {
         let id = self.client.next_id();
         {
             let mut state = self.shared.lock().await;
+            if state.exited {
+                return TurnStartResult::Declined {
+                    reason: "Pi exited; the session is over".into(),
+                };
+            }
             if state.unowned && state.wake.is_none() {
                 return TurnStartResult::RefusedUnowned {
                     reason: "Pi has unowned native activity".into(),
@@ -1294,7 +1458,9 @@ impl EngineSession for PiSession {
             state.settled = None;
             state.saw_activity = false;
             state.command_candidate = command_candidate;
+            state.start_user_pending = compact.is_none() && !command_candidate;
             state.compacting = false;
+            state.deferred_failure = None;
             state.abort_pending = false;
             let request = match compact.clone() {
                 Some(instructions) => compact_record(&id, instructions),
@@ -1336,7 +1502,10 @@ impl EngineSession for PiSession {
     ) -> TurnStartResult {
         let _guard = self.command_lock.lock().await;
         let mut state = self.shared.lock().await;
-        if state.turn.is_some() || state.wake.as_ref().is_none_or(|(held, _)| held != key) {
+        if state.exited
+            || state.turn.is_some()
+            || state.wake.as_ref().is_none_or(|(held, _)| held != key)
+        {
             return TurnStartResult::Declined {
                 reason: "continuation no longer available".into(),
             };
@@ -1355,7 +1524,9 @@ impl EngineSession for PiSession {
         state.settled = None;
         state.idle_probe = None;
         state.command_candidate = false;
+        state.start_user_pending = false;
         state.compacting = false;
+        state.deferred_failure = None;
         state.abort_pending = false;
         for record in records {
             if record.get("type").and_then(Value::as_str) == Some("agent_settled") {
@@ -1401,22 +1572,26 @@ impl EngineSession for PiSession {
             Err(reason) => return SteerResult::Declined { reason },
         };
         let mut state = self.shared.lock().await;
-        if state.turn.as_deref() != Some(turn_id) {
+        if state.exited
+            || state.turn.as_deref() != Some(turn_id)
+            || state.deferred_failure.is_some()
+        {
             return SteerResult::Declined {
                 reason: "Pi turn is not active".into(),
             };
         }
         let id = self.client.next_id();
-        let (ack_tx, ack_rx) = oneshot::channel();
         state.steer_inputs.insert(
             id.clone(),
             inputs.iter().map(|input| input.input_id.clone()).collect(),
         );
         state.idle_probe = None;
+        let is_compact = compact.is_some();
+        let (ack_tx, ack_rx) = oneshot::channel();
         state.pending_prompts.insert(
             id.clone(),
-            if compact.is_some() {
-                PendingPrompt::CompactSteer(ack_tx)
+            if is_compact {
+                PendingPrompt::CompactSteer
             } else {
                 PendingPrompt::Steer(ack_tx)
             },
@@ -1435,6 +1610,11 @@ impl EngineSession for PiSession {
             return SteerResult::Unknown {
                 reason: e.to_string(),
             };
+        }
+        // v1 sends a compact steer without waiting (adapter.ts:2946-2962): Pi may open a dialog
+        // first that the host cannot answer while steer() is pending. It settles later.
+        if is_compact {
+            return SteerResult::Accepted;
         }
         wait_steer(
             &self.shared,
@@ -1458,28 +1638,24 @@ impl EngineSession for PiSession {
                 || state.pending_prompts.values().any(|pending| {
                     matches!(
                         pending,
-                        PendingPrompt::CompactStart | PendingPrompt::CompactSteer(_)
+                        PendingPrompt::CompactStart
+                            | PendingPrompt::CompactSteer
+                            | PendingPrompt::CompactTaken { .. }
                     )
                 })
             {
-                state.probe_failed = true;
-                state.pending_prompts.clear();
-                state.requests.clear();
-                state.custom.clear();
                 state.cancel_unread(&self.events);
-                state.turn = None;
                 let events = state
                     .translator
                     .translate(&json!({"type":"agent_settled"}), turn_id);
-                let process = state.process.clone();
-                drop(state);
                 for event in events {
                     let _ = self.events.send(event);
                 }
-                let _ = self.events.send(EngineEvent::Exited {
-                    reason: "Pi stopped during compaction".into(),
-                });
-                process.lock().await.kill_group();
+                let process = state.exit("Pi stopped during compaction", &self.events);
+                drop(state);
+                if let Some(process) = process {
+                    process.lock().await.kill_group();
+                }
                 return Ok(());
             }
             state.abort_pending = true;
@@ -1500,6 +1676,11 @@ impl EngineSession for PiSession {
     }
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
         let mut shared = self.shared.lock().await;
+        if shared.exited {
+            return Err(EngineError::Transport(
+                "Pi exited; the session is over".into(),
+            ));
+        }
         let request = shared
             .requests
             .get(key)
@@ -1590,8 +1771,13 @@ impl EngineSession for PiSession {
     }
     async fn shutdown(&self) {
         let mut state = self.shared.lock().await;
-        if let Some((key, _)) = state.wake.take() {
-            let _ = self.events.send(EngineEvent::ContinuationWithdrawn { key });
+        // After Exited nothing more is emitted (its steers were settled before it).
+        if !state.exited {
+            if let Some((key, _)) = state.wake.take() {
+                let _ = self.events.send(EngineEvent::ContinuationWithdrawn { key });
+            }
+            // Settle accepted steers first: nothing will run them after shutdown.
+            state.cancel_unread(&self.events);
         }
         state.idle_probe = None;
         state.pending_prompts.clear();
@@ -1609,22 +1795,10 @@ async fn finish_uncertain_steer(
     id: &str,
 ) {
     let mut state = shared.lock().await;
-    let Some(pending) = state.pending_prompts.remove(id) else {
-        return;
-    };
-    state.steer_inputs.remove(id);
-    if matches!(pending, PendingPrompt::CompactSteer(_)) {
-        state.probe_failed = true;
-        state.pending_prompts.clear();
-        state.cancel_unread(tx);
-        let process = state.process.clone();
-        drop(state);
-        let _ = tx.send(EngineEvent::Exited {
-            reason: "Pi did not acknowledge compact; delivery is unknown".into(),
-        });
-        process.lock().await.kill_group();
+    if state.pending_prompts.remove(id).is_none() {
         return;
     }
+    state.steer_inputs.remove(id);
     if state.settled.is_some()
         && state.pending_prompts.is_empty()
         && !state.abort_pending
@@ -1641,31 +1815,69 @@ async fn wait_steer(
     mut ack: oneshot::Receiver<Result<(), String>>,
     timeout: Duration,
 ) -> SteerResult {
-    loop {
-        return match tokio::time::timeout(timeout, &mut ack).await {
-            Ok(Ok(Ok(()))) => SteerResult::Accepted,
-            Ok(Ok(Err(reason))) => SteerResult::Declined { reason },
-            Err(_)
-                if {
-                    let state = shared.lock().await;
-                    matches!(
-                        state.pending_prompts.get(id),
-                        Some(PendingPrompt::CompactSteer(_))
-                    ) && !state.requests.is_empty()
-                } =>
-            {
-                continue;
+    // Prompt steers only; a compact steer answers once written (steer()).
+    match tokio::time::timeout(timeout, &mut ack).await {
+        Ok(Ok(Ok(()))) => SteerResult::Accepted,
+        Ok(Ok(Err(reason))) => SteerResult::Declined { reason },
+        _ => {
+            finish_uncertain_steer(shared, client, tx, id).await;
+            SteerResult::Unknown {
+                reason: "Pi did not acknowledge the steer".into(),
             }
-            _ => {
-                finish_uncertain_steer(shared, client, tx, id).await;
-                SteerResult::Unknown {
-                    reason: "Pi did not acknowledge the steer".into(),
-                }
-            }
-        };
+        }
     }
 }
 impl PiSession {
+    /// Pi's state, read behind every earlier native event (the reply is routed through the
+    /// pump). None when Pi is idle and the turn may start.
+    async fn idle_barrier(&self) -> Option<TurnStartResult> {
+        let barrier_id = self.client.next_id();
+        let (barrier_tx, barrier_rx) = oneshot::channel();
+        {
+            let mut state = self.shared.lock().await;
+            // Checked with the barrier inserted under the same lock: after Exited nothing is
+            // written to Pi and there is nothing to wait for.
+            if state.exited {
+                return Some(TurnStartResult::Declined {
+                    reason: "Pi exited; the session is over".into(),
+                });
+            }
+            state.barriers.insert(barrier_id.clone(), barrier_tx);
+        }
+        if let Err(error) = self
+            .client
+            .conn
+            .send(&json!({"type":"get_state","id":barrier_id.clone()}))
+            .await
+        {
+            self.shared.lock().await.barriers.remove(&barrier_id);
+            return Some(TurnStartResult::Unknown {
+                reason: error.to_string(),
+            });
+        }
+        match tokio::time::timeout(TIMEOUT, barrier_rx).await {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => {
+                return Some(TurnStartResult::RefusedUnowned {
+                    reason: "Pi is not idle".into(),
+                });
+            }
+            _ => {
+                let mut state = self.shared.lock().await;
+                state.barriers.remove(&barrier_id);
+                // No prompt was written: a Pi that exited meanwhile ran nothing of this turn.
+                if state.exited {
+                    return Some(TurnStartResult::Declined {
+                        reason: "Pi exited before the turn started".into(),
+                    });
+                }
+                return Some(TurnStartResult::Unknown {
+                    reason: "Pi idle check did not complete".into(),
+                });
+            }
+        }
+        None
+    }
     async fn finish_abort(&self, turn_id: &str, rejected: bool) {
         let mut state = self.shared.lock().await;
         if state.turn.as_deref() != Some(turn_id) {
@@ -1692,6 +1904,11 @@ impl PiSession {
                 "Pi runtime mode changes require a new session".into(),
             ));
         }
+        if self.shared.lock().await.exited {
+            return Err(EngineError::Transport(
+                "Pi exited; the session is over".into(),
+            ));
+        }
         let slug = &settings.model_selection.model;
         let live = self
             .client
@@ -1701,16 +1918,14 @@ impl PiSession {
         {
             let mut state = self.shared.lock().await;
             if changed_session(&state, &live) {
-                state.probe_failed = true;
-                state.pending_prompts.clear();
-                state.requests.clear();
-                state.cancel_unread(&self.events);
-                let process = state.process.clone();
+                let process = state.exit(
+                    "Pi session file changed; cannot safely resume this session",
+                    &self.events,
+                );
                 drop(state);
-                let _ = self.events.send(EngineEvent::Exited {
-                    reason: "Pi session file changed; cannot safely resume this session".into(),
-                });
-                process.lock().await.kill_group();
+                if let Some(process) = process {
+                    process.lock().await.kill_group();
+                }
                 return Err(EngineError::Transport(
                     "Pi session file changed; cannot safely resume this session".into(),
                 ));
@@ -2072,7 +2287,26 @@ mod dialog_lifecycle_tests {
     }
 
     fn test_session() -> (PiSession, mpsc::UnboundedReceiver<Inbound>) {
-        let (child, client, outbound) = spawn(&Launch::new("/bin/cat")).unwrap();
+        let (session, outbound, _) = test_session_with_events();
+        (session, outbound)
+    }
+
+    fn test_session_with_events() -> (
+        PiSession,
+        mpsc::UnboundedReceiver<Inbound>,
+        mpsc::UnboundedReceiver<EngineEvent>,
+    ) {
+        test_session_with_launch(Launch::new("/bin/cat"))
+    }
+
+    fn test_session_with_launch(
+        launch: Launch,
+    ) -> (
+        PiSession,
+        mpsc::UnboundedReceiver<Inbound>,
+        mpsc::UnboundedReceiver<EngineEvent>,
+    ) {
+        let (child, client, outbound) = spawn(&launch).unwrap();
         let pgid = child.pid();
         let child = Arc::new(Mutex::new(child));
         let mut translator =
@@ -2095,17 +2329,19 @@ mod dialog_lifecycle_tests {
             unread_steers: VecDeque::new(),
             idle_probe: None,
             probe_attempt: 0,
-            probe_failed: false,
+            exited: false,
             process: child.clone(),
             settled: None,
             saw_activity: true,
             command_candidate: false,
+            start_user_pending: false,
             compacting: false,
+            deferred_failure: None,
             abort_pending: false,
             barriers: HashMap::new(),
             translator,
         };
-        let (events, _) = mpsc::unbounded_channel();
+        let (events, events_rx) = mpsc::unbounded_channel();
         (
             PiSession {
                 client,
@@ -2126,7 +2362,269 @@ mod dialog_lifecycle_tests {
                 attachments: None,
             },
             outbound,
+            events_rx,
         )
+    }
+
+    /// Waits until the pump has handled every record sent before this call.
+    async fn pumped(session: &PiSession, in_tx: &mpsc::UnboundedSender<Inbound>) {
+        let (barrier_tx, barrier_rx) = oneshot::channel();
+        session
+            .shared
+            .lock()
+            .await
+            .barriers
+            .insert("pumped".into(), barrier_tx);
+        in_tx
+            .send(Inbound::Record(
+                json!({"type":"response","id":"pumped","success":true,"data":{}}),
+            ))
+            .unwrap();
+        barrier_rx.await.unwrap();
+    }
+
+    fn compact_input(id: &str) -> Vec<EngineInput> {
+        vec![EngineInput {
+            input_id: InputId::from(id),
+            text: "/compact".into(),
+            attachments: vec![],
+        }]
+    }
+
+    // A manual compaction runs as long as the model takes; Pi replies to compact only when it
+    // ends, so the start watchdog must stop once Pi has taken the command.
+    #[tokio::test(start_paused = true)]
+    async fn compact_start_taken_by_pi_survives_long_compaction() {
+        let (session, _outbound, mut events) = test_session_with_events();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(pump(
+            in_rx,
+            VecDeque::new(),
+            session.shared.clone(),
+            session.events.clone(),
+            session.client.clone(),
+        ));
+        session
+            .shared
+            .lock()
+            .await
+            .pending_prompts
+            .insert("compact".into(), PendingPrompt::CompactStart);
+        watch_start_ack(
+            session.shared.clone(),
+            session.events.clone(),
+            "compact".into(),
+        );
+        in_tx
+            .send(Inbound::Record(
+                json!({"type":"compaction_start","reason":"manual"}),
+            ))
+            .unwrap();
+        pumped(&session, &in_tx).await;
+        tokio::time::advance(TIMEOUT * 3).await;
+        tokio::task::yield_now().await;
+        while let Ok(event) = events.try_recv() {
+            assert!(
+                !matches!(event, EngineEvent::Exited { .. }),
+                "killed during compaction: {event:?}"
+            );
+        }
+        drop(in_tx);
+        task.await.unwrap();
+        session.shutdown().await;
+    }
+
+    // Pi never starting the compact (only an unrelated auto compaction) still trips the bounded
+    // start watchdog.
+    #[tokio::test(start_paused = true)]
+    async fn compact_start_watchdog_fires_when_pi_never_starts_compacting() {
+        let (session, _outbound, mut events) = test_session_with_events();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(pump(
+            in_rx,
+            VecDeque::new(),
+            session.shared.clone(),
+            session.events.clone(),
+            session.client.clone(),
+        ));
+        session
+            .shared
+            .lock()
+            .await
+            .pending_prompts
+            .insert("compact".into(), PendingPrompt::CompactStart);
+        watch_start_ack(
+            session.shared.clone(),
+            session.events.clone(),
+            "compact".into(),
+        );
+        in_tx
+            .send(Inbound::Record(
+                json!({"type":"compaction_start","reason":"auto"}),
+            ))
+            .unwrap();
+        pumped(&session, &in_tx).await;
+        tokio::time::advance(TIMEOUT).await;
+        tokio::task::yield_now().await;
+        let mut exited = false;
+        while let Ok(event) = events.try_recv() {
+            exited |= matches!(&event, EngineEvent::Exited { reason } if reason.contains("delivery is unknown"));
+        }
+        assert!(
+            exited,
+            "watchdog must fire without a manual compaction_start"
+        );
+        drop(in_tx);
+        task.await.unwrap();
+        session.shutdown().await;
+    }
+
+    // A compact steer is read at the manual compaction_start, and a compact failure Pi reports
+    // after that does not fail the turn (v1 adapter.ts:2046-2054 only logs a failed compact
+    // steer).
+    #[tokio::test]
+    async fn compact_steer_read_at_compaction_start_and_later_failure_keeps_turn() {
+        let (session, mut outbound, mut events) = test_session_with_events();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(pump(
+            in_rx,
+            VecDeque::new(),
+            session.shared.clone(),
+            session.events.clone(),
+            session.client.clone(),
+        ));
+        assert_eq!(
+            session.steer("turn", compact_input("compact-steer")).await,
+            SteerResult::Accepted
+        );
+        let Some(Inbound::Record(record)) = outbound.recv().await else {
+            panic!("compact record")
+        };
+        assert_eq!(record["type"], "compact");
+        in_tx
+            .send(Inbound::Record(
+                json!({"type":"compaction_start","reason":"manual"}),
+            ))
+            .unwrap();
+        in_tx
+            .send(Inbound::Record(
+                json!({"type":"compaction_end","reason":"manual","result":null,"errorMessage":"Summarization failed"}),
+            ))
+            .unwrap();
+        in_tx
+            .send(Inbound::Record(
+                json!({"type":"response","id":record["id"],"command":"compact","success":false,"error":"Summarization failed"}),
+            ))
+            .unwrap();
+        pumped(&session, &in_tx).await;
+        let seen = drain(&mut events);
+        let updates: Vec<_> = seen
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::SteerUpdated {
+                    input_ids, status, ..
+                } => Some((input_ids.clone(), status.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            updates,
+            vec![(vec![InputId::from("compact-steer")], SteerStatus::Completed)]
+        );
+        assert!(
+            !seen.iter().any(|event| matches!(
+                event,
+                EngineEvent::TurnFinished { .. } | EngineEvent::Exited { .. }
+            )),
+            "{seen:?}"
+        );
+        assert!(session.shared.lock().await.turn.is_some());
+        drop(in_tx);
+        task.await.unwrap();
+        session.shutdown().await;
+    }
+
+    // A compact steer answers Accepted once written, even with a dialog open (the host cannot
+    // answer the dialog while steer() is pending), and an unconfirmed compact never stops Pi; a
+    // failed reply settles it Cancelled with a fixed reason (v1 adapter.ts:2946-2962).
+    #[tokio::test(start_paused = true)]
+    async fn compact_steer_answers_once_written_and_keeps_pi_with_dialog_open() {
+        let (session, mut outbound, mut events) = test_session_with_events();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(pump(
+            in_rx,
+            VecDeque::new(),
+            session.shared.clone(),
+            session.events.clone(),
+            session.client.clone(),
+        ));
+        session
+            .shared
+            .lock()
+            .await
+            .requests
+            .insert("dialog".into(), request(None));
+        let result = session.steer("turn", compact_input("compact-steer")).await;
+        assert_eq!(result, SteerResult::Accepted);
+        let Some(Inbound::Record(record)) = outbound.recv().await else {
+            panic!("compact record")
+        };
+        assert_eq!(record["type"], "compact");
+        tokio::time::advance(TIMEOUT * 4).await;
+        tokio::task::yield_now().await;
+        in_tx
+            .send(Inbound::Record(
+                json!({"type":"response","id":record["id"],"command":"compact","success":false,"error":"compact rejected RAW-PI-TEXT"}),
+            ))
+            .unwrap();
+        pumped(&session, &in_tx).await;
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            seen.push(event);
+        }
+        assert!(
+            !seen.iter().any(|event| matches!(
+                event,
+                EngineEvent::Exited { .. } | EngineEvent::TurnFinished { .. }
+            )),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|event| matches!(event, EngineEvent::SteerUpdated { input_ids, status: SteerStatus::Cancelled { reason }, .. } if input_ids == &vec![InputId::from("compact-steer")] && reason == "Pi compact failed.")),
+            "{seen:?}"
+        );
+        assert!(!format!("{seen:?}").contains("RAW-PI-TEXT"));
+        drop(in_tx);
+        task.await.unwrap();
+        session.shutdown().await;
+    }
+
+    // An accepted compact steer still unconfirmed when Pi goes away is Cancelled before Exited.
+    #[tokio::test(start_paused = true)]
+    async fn unconfirmed_compact_steer_is_cancelled_before_exited() {
+        let (session, mut outbound, mut events) = test_session_with_events();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(pump(
+            in_rx,
+            VecDeque::new(),
+            session.shared.clone(),
+            session.events.clone(),
+            session.client.clone(),
+        ));
+        let result = session.steer("turn", compact_input("compact-steer")).await;
+        assert_eq!(result, SteerResult::Accepted);
+        assert!(matches!(outbound.recv().await, Some(Inbound::Record(_))));
+        in_tx.send(Inbound::Closed("Pi exited".into())).unwrap();
+        task.await.unwrap();
+        assert!(matches!(
+            events.try_recv(),
+            Ok(EngineEvent::SteerUpdated {
+                status: SteerStatus::Cancelled { .. },
+                ..
+            })
+        ));
+        assert!(matches!(events.try_recv(), Ok(EngineEvent::Exited { .. })));
+        session.shutdown().await;
     }
 
     fn request(expiry: Option<tokio::task::AbortHandle>) -> UiRequest {
@@ -2278,12 +2776,14 @@ mod dialog_lifecycle_tests {
             unread_steers: VecDeque::new(),
             idle_probe: None,
             probe_attempt: 0,
-            probe_failed: false,
+            exited: false,
             process: child.clone(),
             settled: Some(json!({"type":"agent_settled"})),
             saw_activity: true,
             command_candidate: false,
+            start_user_pending: false,
             compacting: false,
+            deferred_failure: None,
             abort_pending: false,
             barriers: HashMap::new(),
             translator: Translator::new(
@@ -2384,5 +2884,439 @@ mod dialog_lifecycle_tests {
         tokio::task::yield_now().await;
         assert!(rx.try_recv().is_err());
         session.shutdown().await;
+    }
+
+    fn settled_before_end(events: &[EngineEvent], input: &str) -> bool {
+        let settled = events.iter().position(|event| matches!(event, EngineEvent::SteerUpdated { input_ids, .. } if input_ids == &vec![InputId::from(input)]));
+        let end = events.iter().position(|event| {
+            matches!(
+                event,
+                EngineEvent::TurnFinished { .. } | EngineEvent::Exited { .. }
+            )
+        });
+        matches!((settled, end), (Some(s), Some(e)) if s < e)
+    }
+
+    fn drain(events: &mut mpsc::UnboundedReceiver<EngineEvent>) -> Vec<EngineEvent> {
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            seen.push(event);
+        }
+        seen
+    }
+
+    // Interrupt during an unconfirmed compact stops Pi; the accepted steer is settled first.
+    #[tokio::test]
+    async fn interrupt_settles_an_accepted_compact_steer_before_exit() {
+        let (session, _outbound, mut events) = test_session_with_events();
+        assert_eq!(
+            session.steer("turn", compact_input("compact-steer")).await,
+            SteerResult::Accepted
+        );
+        session.interrupt("turn").await.unwrap();
+        let seen = drain(&mut events);
+        assert!(settled_before_end(&seen, "compact-steer"), "{seen:?}");
+        session.shutdown().await;
+    }
+
+    // The start watchdog stops Pi; an accepted compact steer is settled before Exited.
+    #[tokio::test]
+    async fn start_watchdog_settles_an_accepted_compact_steer_before_exit() {
+        let (session, _outbound, mut events) = test_session_with_events();
+        session
+            .shared
+            .lock()
+            .await
+            .pending_prompts
+            .insert("start".into(), PendingPrompt::Start);
+        assert_eq!(
+            session.steer("turn", compact_input("compact-steer")).await,
+            SteerResult::Accepted
+        );
+        tokio::time::pause();
+        watch_start_ack(
+            session.shared.clone(),
+            session.events.clone(),
+            "start".into(),
+        );
+        tokio::time::advance(TIMEOUT).await;
+        let mut seen = Vec::new();
+        while let Some(event) = events.recv().await {
+            let exited = matches!(event, EngineEvent::Exited { .. });
+            seen.push(event);
+            if exited {
+                break;
+            }
+        }
+        assert!(settled_before_end(&seen, "compact-steer"), "{seen:?}");
+        session.shutdown().await;
+    }
+
+    // A changed session file stops Pi; an accepted compact steer is settled before Exited.
+    #[tokio::test]
+    async fn changed_session_settles_an_accepted_compact_steer_before_exit() {
+        let (session, _outbound, mut events) = test_session_with_events();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(pump(
+            in_rx,
+            VecDeque::new(),
+            session.shared.clone(),
+            session.events.clone(),
+            session.client.clone(),
+        ));
+        assert_eq!(
+            session.steer("turn", compact_input("compact-steer")).await,
+            SteerResult::Accepted
+        );
+        let (barrier_tx, _barrier_rx) = oneshot::channel();
+        session
+            .shared
+            .lock()
+            .await
+            .barriers
+            .insert("barrier".into(), barrier_tx);
+        in_tx
+            .send(Inbound::Record(
+                json!({"type":"response","id":"barrier","success":true,"data":{"sessionFile":"/tmp/other"}}),
+            ))
+            .unwrap();
+        task.await.unwrap();
+        let seen = drain(&mut events);
+        assert!(settled_before_end(&seen, "compact-steer"), "{seen:?}");
+        session.shutdown().await;
+    }
+
+    // A session-file change found by a config check stops Pi; the accepted compact steer is
+    // settled before Exited.
+    #[tokio::test]
+    async fn config_check_settles_an_accepted_compact_steer_before_exit() {
+        let answer = r#"$|=1; while (<STDIN>) { print "{\"type\":\"response\",\"id\":\"$1\",\"success\":true,\"data\":{\"sessionFile\":\"/tmp/other\"}}\n" if /"type":"get_state"/ && /"id":"([^"]+)"/; }"#;
+        let (session, _outbound, mut events) =
+            test_session_with_launch(Launch::new("/usr/bin/perl").arg("-e").arg(answer));
+        assert_eq!(
+            session.steer("turn", compact_input("compact-steer")).await,
+            SteerResult::Accepted
+        );
+        let settings = TurnSettings {
+            model_selection: goat2_contracts::ModelSelection {
+                instance_id: goat2_contracts::ProviderInstanceId::from("pi"),
+                model: "default".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::FullAccess,
+            run_id: None,
+        };
+        assert!(session.set_config(&settings).await.is_err());
+        let seen = drain(&mut events);
+        assert!(settled_before_end(&seen, "compact-steer"), "{seen:?}");
+        session.shutdown().await;
+    }
+
+    // Shutdown settles an accepted compact steer (nothing will run it any more).
+    #[tokio::test]
+    async fn shutdown_settles_an_accepted_compact_steer() {
+        let (session, _outbound, mut events) = test_session_with_events();
+        assert_eq!(
+            session.steer("turn", compact_input("compact-steer")).await,
+            SteerResult::Accepted
+        );
+        session.shutdown().await;
+        let seen = drain(&mut events);
+        assert!(
+            seen.iter().any(|event| matches!(
+                event,
+                EngineEvent::SteerUpdated {
+                    status: SteerStatus::Cancelled { .. },
+                    ..
+                }
+            )),
+            "{seen:?}"
+        );
+    }
+
+    // A start Pi rejects after a compact steer was written keeps the turn open until that
+    // compact is answered: Pi may still run it, so it is settled from Pi's answer, then the turn
+    // fails (a Cancelled here would let the host run the compact twice).
+    #[tokio::test]
+    async fn start_rejection_waits_for_a_written_compact_steer() {
+        for compact_ok in [true, false] {
+            let (session, mut outbound, mut events) = test_session_with_events();
+            let (in_tx, in_rx) = mpsc::unbounded_channel();
+            let task = tokio::spawn(pump(
+                in_rx,
+                VecDeque::new(),
+                session.shared.clone(),
+                session.events.clone(),
+                session.client.clone(),
+            ));
+            session
+                .shared
+                .lock()
+                .await
+                .pending_prompts
+                .insert("start".into(), PendingPrompt::Start);
+            assert_eq!(
+                session.steer("turn", compact_input("compact-steer")).await,
+                SteerResult::Accepted
+            );
+            let Some(Inbound::Record(record)) = outbound.recv().await else {
+                panic!("compact record")
+            };
+            in_tx
+                .send(Inbound::Record(
+                    json!({"type":"response","id":"start","success":false,"error":"no model"}),
+                ))
+                .unwrap();
+            pumped(&session, &in_tx).await;
+            let early = drain(&mut events);
+            assert!(
+                !early.iter().any(|event| matches!(
+                    event,
+                    EngineEvent::SteerUpdated { .. } | EngineEvent::TurnFinished { .. }
+                )),
+                "{early:?}"
+            );
+            assert!(matches!(
+                session.steer("turn", input_text("late")).await,
+                SteerResult::Declined { .. }
+            ));
+            in_tx
+                .send(Inbound::Record(
+                    json!({"type":"response","id":record["id"],"command":"compact","success":compact_ok}),
+                ))
+                .unwrap();
+            pumped(&session, &in_tx).await;
+            let seen = drain(&mut events);
+            assert!(
+                seen.iter().any(|event| matches!(event, EngineEvent::SteerUpdated { status, .. } if compact_ok == matches!(status, SteerStatus::Completed))),
+                "{seen:?}"
+            );
+            assert!(settled_before_end(&seen, "compact-steer"), "{seen:?}");
+            assert!(
+                matches!(
+                    seen.last(),
+                    Some(EngineEvent::TurnFinished {
+                        outcome: goat2_engine_api::TurnOutcome::Failed { .. },
+                        ..
+                    })
+                ),
+                "{seen:?}"
+            );
+            drop(in_tx);
+            task.await.unwrap();
+            session.shutdown().await;
+        }
+    }
+
+    fn input_text(text: &str) -> Vec<EngineInput> {
+        vec![EngineInput {
+            input_id: InputId::from("late"),
+            text: text.into(),
+            attachments: vec![],
+        }]
+    }
+
+    // Once Exited is sent (here by the start watchdog, while the kill is still pending), a steer
+    // is declined without writing to Pi and nothing is emitted after Exited.
+    #[tokio::test]
+    async fn steer_after_exited_declines_and_nothing_follows_exited() {
+        let (session, _outbound, mut events) = test_session_with_events();
+        session
+            .shared
+            .lock()
+            .await
+            .pending_prompts
+            .insert("start".into(), PendingPrompt::Start);
+        let process = session.process.clone();
+        let held = process.lock().await;
+        tokio::time::pause();
+        watch_start_ack(
+            session.shared.clone(),
+            session.events.clone(),
+            "start".into(),
+        );
+        tokio::time::advance(TIMEOUT).await;
+        let mut seen = Vec::new();
+        while let Some(event) = events.recv().await {
+            let exited = matches!(event, EngineEvent::Exited { .. });
+            seen.push(event);
+            if exited {
+                break;
+            }
+        }
+        tokio::time::resume();
+        assert!(matches!(
+            session.steer("turn", compact_input("compact-steer")).await,
+            SteerResult::Declined { .. }
+        ));
+        drop(held);
+        session.shutdown().await;
+        let after = drain(&mut events);
+        assert!(after.is_empty(), "events after Exited: {after:?}");
+    }
+
+    // Records Pi had already written when the start watchdog stopped it are not turned into
+    // events after Exited, and the later stream close sends no second Exited.
+    #[tokio::test]
+    async fn buffered_records_after_a_kill_emit_nothing_after_exited() {
+        let (session, _outbound, mut events) = test_session_with_events();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(pump(
+            in_rx,
+            VecDeque::new(),
+            session.shared.clone(),
+            session.events.clone(),
+            session.client.clone(),
+        ));
+        session
+            .shared
+            .lock()
+            .await
+            .pending_prompts
+            .insert("start".into(), PendingPrompt::Start);
+        tokio::time::pause();
+        watch_start_ack(
+            session.shared.clone(),
+            session.events.clone(),
+            "start".into(),
+        );
+        tokio::time::advance(TIMEOUT).await;
+        loop {
+            if matches!(events.recv().await, Some(EngineEvent::Exited { .. })) {
+                break;
+            }
+        }
+        tokio::time::resume();
+        for record in [
+            json!({"type":"message_start","message":{"role":"assistant"}}),
+            json!({"type":"extension_ui_request","id":"late-dialog","method":"confirm","title":"Late"}),
+            json!({"type":"agent_settled"}),
+        ] {
+            in_tx.send(Inbound::Record(record)).unwrap();
+        }
+        in_tx.send(Inbound::Closed("Pi exited".into())).unwrap();
+        task.await.unwrap();
+        let after = drain(&mut events);
+        assert!(after.is_empty(), "events after Exited: {after:?}");
+        session.shutdown().await;
+    }
+
+    /// A stand-in Pi that never reads stdin or exits by itself: its output closes only when it
+    /// is killed.
+    fn idle_pi() -> Launch {
+        Launch::new("/usr/bin/perl")
+            .arg("-e")
+            .arg("$SIG{PIPE}='IGNORE'; sleep 1000000;")
+    }
+
+    async fn killed(outbound: &mut mpsc::UnboundedReceiver<Inbound>) -> bool {
+        // The timer only turns "never killed" into a failure; a kill closes the output at once.
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), outbound.recv()).await {
+                Ok(Some(Inbound::Closed(_))) | Ok(None) => return true,
+                Ok(Some(Inbound::Record(_))) => continue,
+                Err(_) => return false,
+            }
+        }
+    }
+
+    // Pi exiting while start waits on its idle check (no prompt written yet) declines the start.
+    #[tokio::test]
+    async fn exit_during_idle_check_declines_start() {
+        let (session, _outbound, _events) = test_session_with_events();
+        let (in_tx, in_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(pump(
+            in_rx,
+            VecDeque::new(),
+            session.shared.clone(),
+            session.events.clone(),
+            session.client.clone(),
+        ));
+        let check = session.idle_barrier();
+        tokio::pin!(check);
+        tokio::select! {
+            result = &mut check => panic!("idle check answered early: {result:?}"),
+            _ = async {
+                while session.shared.lock().await.barriers.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+        }
+        in_tx.send(Inbound::Closed("Pi exited".into())).unwrap();
+        let result = check.await;
+        assert!(
+            matches!(result, Some(TurnStartResult::Declined { .. })),
+            "{result:?}"
+        );
+        task.await.unwrap();
+        session.shutdown().await;
+    }
+
+    // An idle check started after Exited declines at once without writing to Pi.
+    #[tokio::test(start_paused = true)]
+    async fn idle_check_after_exit_declines_without_writing() {
+        let (session, mut outbound, _events) = test_session_with_events();
+        session
+            .shared
+            .lock()
+            .await
+            .exit("Pi exited", &session.events);
+        let started = tokio::time::Instant::now();
+        let result = session.idle_barrier().await;
+        assert!(
+            matches!(result, Some(TurnStartResult::Declined { .. })),
+            "{result:?}"
+        );
+        assert_eq!(
+            started.elapsed(),
+            Duration::ZERO,
+            "waited for the idle check"
+        );
+        assert!(outbound.try_recv().is_err(), "wrote to Pi after Exited");
+        session.shutdown().await;
+    }
+
+    // A failed write of a cached answer stops Pi like every other exit path.
+    #[tokio::test]
+    async fn pump_write_failure_stops_pi() {
+        for cached in ["custom", "approval"] {
+            let (session, mut outbound, mut events) = test_session_with_launch(idle_pi());
+            {
+                let mut state = session.shared.lock().await;
+                if cached == "custom" {
+                    state
+                        .custom
+                        .queues
+                        .insert("Pick".into(), VecDeque::from(["answer".to_owned()]));
+                    state.custom.total = 1;
+                    CUSTOM_TOTAL.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    state.approvals.insert(("Allow".into(), "run".into()));
+                }
+            }
+            session.client.conn.close_input().await;
+            let (in_tx, in_rx) = mpsc::unbounded_channel();
+            let task = tokio::spawn(pump(
+                in_rx,
+                VecDeque::new(),
+                session.shared.clone(),
+                session.events.clone(),
+                session.client.clone(),
+            ));
+            in_tx
+                .send(Inbound::Record(if cached == "custom" {
+                    json!({"type":"extension_ui_request","id":"q","method":"input","title":"Pick one","placeholder":""})
+                } else {
+                    json!({"type":"extension_ui_request","id":"q","method":"confirm","title":"Allow","message":"run"})
+                }))
+                .unwrap();
+            task.await.unwrap();
+            assert!(matches!(
+                drain(&mut events).last(),
+                Some(EngineEvent::Exited { .. })
+            ));
+            assert!(killed(&mut outbound).await, "{cached}: Pi was not stopped");
+            session.shutdown().await;
+        }
     }
 }

@@ -1,0 +1,14 @@
+{
+  "type": "fleet",
+  "subId": "fleet",
+  "snapshot": {
+    "machines": [
+      {
+        "status": {
+          "machine": { "nodeId": "demo-local", "name": "This device" },
+          "state": "online"
+        }
+      }
+    ]
+  }
+}

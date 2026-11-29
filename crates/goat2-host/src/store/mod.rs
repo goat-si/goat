@@ -13,8 +13,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    BlobRef, CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, ThreadCard, ThreadCreated,
-    ThreadCursor, ThreadId,
+    BlobRef, CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, RunId, ThreadCard,
+    ThreadCreated, ThreadCursor, ThreadId,
 };
 use goat2_thread_store::{CardFilter, Store, StoreOptions};
 pub use goat2_thread_store::{Result as StoreResult, StartupReport, StoreError};
@@ -82,6 +82,11 @@ pub trait ThreadStore: Send + Sync + 'static {
         self.append(id, events).map(Some)
     }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard>;
+    /// [ThreadStore::card] with a failed first-touch read returned as an error instead of
+    /// `None`, for callers that must tell a deleted thread from an unreadable one (search).
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        Ok(self.card(id))
+    }
     fn fold(&self, id: &ThreadId) -> Option<Fold>;
     /// Every card, ordered by `cardSeq`.
     fn cards(&self) -> Vec<ThreadCard>;
@@ -104,6 +109,8 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
+    /// Run id of the latest `run.started` line (`None` when the thread never ran).
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>>;
     /// Write batched in-run card updates (called on a timer).
     fn flush(&self) -> StoreResult<()>;
 }
@@ -123,7 +130,36 @@ pub struct LaneAStore {
 const PAGE: u32 = 512;
 
 impl LaneAStore {
+    /// The newest line `pick` maps to a value, read backwards a page at a time. Pages on by the
+    /// oldest seq scanned (`Page.first_seq`), so a page of only skipped lines (event types this
+    /// build does not know) still moves on to older pages.
+    fn latest_line<T>(
+        &self,
+        id: &ThreadId,
+        pick: impl Fn(&LogLine) -> Option<T>,
+    ) -> StoreResult<Option<T>> {
+        let Some(head) = self.last_seq(id) else {
+            return Ok(None);
+        };
+        let mut before = head + 1;
+        loop {
+            let page = self.store.read_page(id, before, PAGE)?;
+            if let Some(found) = page.lines.iter().rev().find_map(&pick) {
+                return Ok(Some(found));
+            }
+            match page.first_seq {
+                Some(first) if page.has_more && first < before => before = first,
+                _ => return Ok(None),
+            }
+        }
+    }
+
     /// Open `<data_dir>`: lane A settles runs left active and reports them.
+    ///
+    /// `Store::open` itself waits up to [goat2_thread_store::LOCK_WAIT] for a held `store.lock`
+    /// (a child mid fork/exec briefly shares it) and unlocks explicitly when a store drops, so a
+    /// store dropped a moment ago is not refused while this process spawns children. A real second
+    /// holder (another host) is still refused, `LOCK_WAIT` later.
     pub fn open(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
         let (store, report) = Store::open(data_dir, StoreOptions::default())?;
         Ok((
@@ -211,6 +247,10 @@ impl ThreadStore for LaneAStore {
         self.store.card(id).ok().flatten()
     }
 
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        self.store.card(id)
+    }
+
     fn fold(&self, id: &ThreadId) -> Option<Fold> {
         self.store.fold(id).ok().flatten()
     }
@@ -252,7 +292,9 @@ impl ThreadStore for LaneAStore {
         let mut before = head + 1;
         while before > after + 1 {
             let page = self.store.read_page(id, before, PAGE)?;
-            let Some(first) = page.lines.first().map(|l| l.seq) else {
+            // The oldest seq scanned, skipped lines included: a page of only lines this build
+            // skips still pages on.
+            let Some(first) = page.first_seq.filter(|f| *f < before) else {
                 break;
             };
             let mut lines: Vec<LogLine> =
@@ -286,25 +328,16 @@ impl ThreadStore for LaneAStore {
     }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
-        let Some(head) = self.last_seq(id) else {
-            return Ok(None);
-        };
-        let mut before = head + 1;
-        loop {
-            let page = self.store.read_page(id, before, PAGE)?;
-            if let Some(line) = page
-                .lines
-                .iter()
-                .rev()
-                .find(|l| matches!(l.event, LogEvent::Checkpoint(_)))
-            {
-                return Ok(Some(line.seq));
-            }
-            match page.lines.first() {
-                Some(first) if page.has_more => before = first.seq,
-                _ => return Ok(None),
-            }
-        }
+        self.latest_line(id, |l| {
+            matches!(l.event, LogEvent::Checkpoint(_)).then_some(l.seq)
+        })
+    }
+
+    fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>> {
+        self.latest_line(id, |l| match &l.event {
+            LogEvent::RunStarted(started) => Some(started.run_id.clone()),
+            _ => None,
+        })
     }
 
     fn flush(&self) -> StoreResult<()> {
@@ -382,6 +415,7 @@ mod tests {
                                     text: "x".into(),
                                     attachments: vec![],
                                     client_request_id: format!("k_{w}_{i}"),
+                                    starts_run: false,
                                 })],
                             )
                             .unwrap();
@@ -410,5 +444,53 @@ mod tests {
             .collect();
         assert_eq!(in_log.len(), 200);
         assert_eq!(cached, in_log, "the cache follows the log order");
+    }
+    /// A child being spawned shares this process's open files until it execs, the store lock
+    /// included: reopening a just-dropped store must not be refused for it (seen as rare
+    /// Locked / AlreadyRunning failures of tests that reopen a data dir while other tests spawn
+    /// processes). Without Store::open's wait and unlock-on-drop about 7% of these reopens failed.
+    #[cfg(unix)]
+    #[test]
+    fn reopening_a_dropped_store_is_not_refused_while_children_are_spawned() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawner = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut ran = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    let status = std::process::Command::new("true").status();
+                    assert!(status.is_ok_and(|s| s.success()), "a child must really run");
+                    ran += 1;
+                }
+                ran
+            })
+        };
+        let mut refused = 0;
+        for _ in 0..500 {
+            match LaneAStore::open(dir.path()) {
+                Ok((store, _)) => drop(store),
+                Err(StoreError::Locked) => refused += 1,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        let ran = spawner.join().unwrap();
+        assert!(ran > 0, "no child was spawned during the reopens");
+        assert_eq!(refused, 0);
+    }
+
+    /// A store another holder keeps open is still refused, after Store::open's wait.
+    #[test]
+    fn a_held_store_is_still_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_held, _) = LaneAStore::open(dir.path()).unwrap();
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            LaneAStore::open(dir.path()),
+            Err(StoreError::Locked)
+        ));
+        assert!(started.elapsed() >= goat2_thread_store::LOCK_WAIT);
     }
 }

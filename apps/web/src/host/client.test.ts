@@ -16,6 +16,22 @@ const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
 };
 
 describe("client + fake host", () => {
+  it("refuses unavailable workspace commands without changing the world", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const before = JSON.stringify(fake.world);
+    const requests = [
+      { type: "start_thread", kind: "user", workspaceStrategy: { type: "root" } },
+      { type: "send_input", threadId: "t-main", text: "x", mode: "followup", workspaceStrategy: { type: "root" } },
+      { type: "retry_thread", threadId: "t-main" },
+      { type: "change_thread_workspace", threadId: "t-main", workspaceStrategy: { type: "root" } },
+      { type: "handoff_worktree", threadId: "t-main", branch: "feature" },
+    ] satisfies CommandBody[];
+    for (const request of requests) {
+      expect(await client.command(request)).toMatchObject({ ok: false, error: { code: "unavailable", reason: "not_available" } });
+    }
+    expect(JSON.stringify(fake.world)).toBe(before);
+  });
   it("ignores cursor and future frames and continues processing", async () => {
     const { client, fake } = setup();
     await tick(5);
@@ -23,8 +39,11 @@ describe("client + fake host", () => {
     const before = client.getSnapshot().state;
     emit({ type: "agent_cursor", subId: "s", threadId: "t", snapshot: { identity: { environmentId: "e", runId: "r", turnId: "u", targetId: "tab", generation: 1, sequence: 1 }, phase: "hidden" } });
     emit({ type: "future_frame" });
+    await tick();
     expect(client.getSnapshot().state).toBe(before);
     emit({ type: "ping", at: "now" });
+    await tick();
+    expect(fake.received).toContainEqual({ type: "pong", at: "now" });
     expect(client.getSnapshot().connection).toBe("open");
   });
   it("subscribes to cards and bots, then replays a thread", async () => {
@@ -287,12 +306,13 @@ describe("cold start from the cache against the real host", () => {
     expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: resumed!.subId });
   });
 
-  it("replaces only the affected subscription after input overflow and never replays dropped input", async () => {
+  it("shows the overflow notice once, replaces only the affected subscription and never replays dropped input", async () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const frames: HostFrame[] = [];
+    const other: HostFrame[] = [];
     client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
-    client.watchTerminal("t10", { cols: 80, rows: 24 }, () => {});
+    client.watchTerminal("t10", { cols: 80, rows: 24 }, (frame) => other.push(frame));
     transport.open();
     const first = transport.sent.find((f) => f.type === "subscribe_terminal" && f.terminalId === "t1")!;
     if (first.type !== "subscribe_terminal") throw new Error("Expected a terminal subscription");
@@ -301,11 +321,11 @@ describe("cold start from the cache against the real host", () => {
     transport.emit(output);
     client.resizeTerminal("t1", { cols: 90, rows: 40 });
     const paste = client.writeTerminal("t1", "a".repeat(300_000));
-    const interrupted = paste.catch((error: unknown) => error);
+    const settled = paste.then(() => "resolved", (error: unknown) => error);
     await Promise.resolve();
-    const overflow = { type: "error" as const, code: "terminal_error", message: "t1: input stopped: the terminal core is not keeping up; open the terminal view again" };
+    // The host's one notice of the episode (goat2-host terminal/ws.rs INPUT_OVERFLOW).
+    const overflow = { type: "error" as const, code: "terminal_error", message: "t1: input dropped: the terminal core is not keeping up; type or paste it again" };
     transport.emit(overflow);
-    transport.emit({ ...overflow, message: "t1: input stopped after an overflow; open the terminal view again" });
     const subs = transport.sent.filter((f) => f.type === "subscribe_terminal");
     expect(subs.map((f) => f.terminalId)).toEqual(["t1", "t10", "t1"]);
     const resumed = subs[2]!;
@@ -313,8 +333,10 @@ describe("cold start from the cache against the real host", () => {
     expect(resumed.subId).not.toBe(first.subId);
     expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: first.subId });
     transport.emit(output);
-    expect(frames).toEqual([output]);
-    expect(await interrupted).toMatchObject({ message: "Terminal input was interrupted." });
+    // The view shows the notice (the drawer prints it once); the cut paste adds no second message.
+    expect(frames).toEqual([output, overflow]);
+    expect(other).toEqual([]);
+    expect(await settled).toBe("resolved");
     expect(transport.sent.filter((f) => f.type === "terminal_input").map((f) => f.data.length)).toEqual(Array(8).fill(32768));
     await client.writeTerminal("t1", "new input");
     expect(transport.sent.at(-1)).toEqual({ type: "terminal_input", terminalId: "t1", data: "new input" });
@@ -374,5 +396,80 @@ describe("cold start from the cache against the real host", () => {
     const cards = client.getSnapshot().state.cards;
     expect(cards[live.id]!.status).toBe("needs_you");
     expect(cards[gone.id]).toBeUndefined();
+  });
+});
+describe("projects feed (subscribe_projects)", () => {
+  const at = "2026-11-29T00:00:00Z";
+  const project = (id: string) => ({ id, title: id, workspaceRoot: "/p/" + id, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null });
+  it("delivers the host's list, replays it to a later watcher, drops a stale subscription's list and reports a refusal", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const seen: unknown[] = [];
+    const stop = client.watchProjects((f) => seen.push(f));
+    await tick(5);
+    const subs = (fake as unknown as { projectSubs: Set<string>; emit: (f: unknown) => void });
+    const [subId] = [...subs.projectSubs];
+    expect(seen.at(-1)).toEqual({ projects: [], unavailable: null });
+    subs.emit({ type: "projects", subId, projects: [project("a")] });
+    await tick(5);
+    expect(seen.at(-1)).toEqual({ projects: [project("a")], unavailable: null });
+    subs.emit({ type: "projects", subId: "projects-stale", projects: [project("x")] });
+    await tick(5);
+    expect(seen).toHaveLength(2);
+    const late: unknown[] = [];
+    const stopLate = client.watchProjects((f) => late.push(f));
+    expect(late).toEqual([{ projects: [project("a")], unavailable: null }]);
+    // A host whose projects module has not landed refuses the subscription: the feed is empty and says why.
+    subs.emit({ type: "error", subId, code: "not_available", message: "projects are not available on this host" });
+    await tick(5);
+    expect(seen.at(-1)).toEqual({ projects: [], unavailable: "projects are not available on this host" });
+    stopLate();
+    stop();
+  });
+});
+
+describe("fleet feed (subscribe_fleet, lane R-E)", () => {
+  const machine = (name: string) => ({ status: { machine: { nodeId: "dev-1", name }, state: "online" as const } });
+  it("holds one subscription for many watchers, keeps the last snapshot while disconnected and renews only on reconnect", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const subscribes = () => fake.received.filter((f) => (f as { type: string }).type === "subscribe_fleet").length;
+    const seen: unknown[] = [];
+    const stop = client.watchFleet((f) => seen.push(f));
+    const other: unknown[] = [];
+    const stopOther = client.watchFleet((f) => other.push(f));
+    await tick(5);
+    expect(subscribes()).toBe(1);
+    const hidden = fake as unknown as { fleetSubs: Set<string>; emit: (f: unknown) => void };
+    const [subId] = [...hidden.fleetSubs];
+    hidden.emit({ type: "fleet", subId, snapshot: { machines: [machine("Box")] } });
+    await tick(5);
+    expect(seen.at(-1)).toEqual({ snapshot: { machines: [machine("Box")] }, unavailable: null });
+    expect(other.at(-1)).toEqual(seen.at(-1));
+    // A frame for an older subscription is ignored.
+    hidden.emit({ type: "fleet", subId: "fleet-stale", snapshot: { machines: [] } });
+    await tick(5);
+    expect((seen.at(-1) as { snapshot: { machines: unknown[] } }).snapshot.machines).toHaveLength(1);
+    // Disconnected: nothing clears the shown snapshot; reconnect renews the one subscription.
+    const before = seen.length;
+    fake.drop();
+    await tick(5);
+    expect(seen.length).toBe(before);
+    fake.reconnect();
+    await tick(5);
+    expect(subscribes()).toBe(2);
+    // A later watcher gets the last snapshot at once, without a new subscription.
+    const late: unknown[] = [];
+    const stopLate = client.watchFleet((f) => late.push(f));
+    expect((late[0] as { snapshot: { machines: unknown[] } }).snapshot.machines.length).toBeGreaterThan(0);
+    expect(subscribes()).toBe(2);
+    // A refusal keeps the last snapshot and says why.
+    const [renewed] = [...hidden.fleetSubs];
+    hidden.emit({ type: "error", subId: renewed, code: "not_available", message: "no fleet here" });
+    await tick(5);
+    expect(seen.at(-1)).toMatchObject({ unavailable: "no fleet here" });
+    expect((seen.at(-1) as { snapshot: unknown }).snapshot).not.toBeNull();
+    stopLate(); stopOther(); stop();
+    expect(fake.received.at(-1)).toEqual({ type: "unsubscribe", subId: renewed });
   });
 });

@@ -86,6 +86,9 @@ pub enum TerminalError {
     Ended(String),
     #[error("{0:?} is not a terminal address (t7)")]
     BadAddress(String),
+    /// The folder to open a terminal in cannot be used (v1's message).
+    #[error("{0}")]
+    Cwd(String),
     #[error("clientRequestId was already used with different arguments")]
     IdempotencyConflict,
     #[error("could not {0} the session's terminal hand-off")]
@@ -252,6 +255,13 @@ struct Registry {
 }
 
 impl Registry {
+    /// A person closed the terminal: its buffered history goes with it once the open streams (which
+    /// hold their own handle, and get the kill's `Exited`) end; a new subscribe or read finds nothing.
+    fn forget(&mut self, address: &str) {
+        self.attached.remove(address);
+        self.ended.retain(|a| a != address);
+    }
+
     fn revoke(&mut self, address: &str) {
         if let Some(attached) = self.attached.remove(address) {
             attached.revoked.store(true, Ordering::Release);
@@ -722,7 +732,10 @@ impl TerminalService {
             }
         };
         let result = cell
-            .get_or_init(|| self.open(thread_id, cwd, argv, cols, rows))
+            .get_or_init(|| async {
+                check_cwd(cwd).await?;
+                self.open(thread_id, cwd, argv, cols, rows).await
+            })
             .await
             .clone();
         result.map(|info| (info, repeat))
@@ -890,18 +903,56 @@ impl TerminalService {
         Ok(())
     }
 
-    /// Ends a terminal this host owns; any other is refused before anything is sent.
+    /// A person closed a terminal this host owns: ends its program, then removes its record and
+    /// history from the core (`terminal.rm`, hc 0.1.22) and drops this host's buffer of it, as the
+    /// lifted close dialog says ("stops the running process and clears its history"). Any other
+    /// terminal is refused before anything is sent. A terminal that ended on its own stays readable
+    /// until a person closes it.
     pub async fn close(&self, address: &str) -> Result<(), TerminalError> {
         let client = self.client().await?;
-        let info = self.owned_record(&client, address).await?;
+        let info = match self.owned_record(&client, address).await {
+            Ok(info) => info,
+            // Already removed (a resent close, or another view closed it first): nothing is left to end.
+            Err(TerminalError::Core(HcError::Rpc { kind, .. })) if kind == "not_found" => {
+                self.registry.lock().expect("registry").forget(address);
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
         if info.live {
             // herdr-core has no conditional kill: a relabel between this check and the kill (same
             // terminal, ids are never reused) is still killed. Narrow, and only the person relabelling
             // a GOAT terminal at that instant can hit it.
-            client
+            match client
                 .call("terminal.kill", json!({"terminal": info.address}))
-                .await?;
+                .await
+            {
+                Ok(_) => {}
+                // Removed since the lookup (a concurrent close, or a resend arriving mid-close):
+                // nothing is left to end or remove.
+                Err(HcError::Rpc { kind, .. }) if kind == "not_found" => {
+                    self.registry
+                        .lock()
+                        .expect("registry")
+                        .forget(&info.address);
+                    return Ok(());
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
+        match client
+            .call("terminal.rm", json!({"terminal": info.address}))
+            .await
+        {
+            Ok(_) => {}
+            // Already removed (another view closed it first).
+            Err(HcError::Rpc { kind, .. }) if kind == "not_found" => {}
+            Err(e) => return Err(e.into()),
+        }
+        self.registry
+            .lock()
+            .expect("registry")
+            .forget(&info.address);
         Ok(())
     }
 
@@ -1189,6 +1240,23 @@ async fn watch_labels(
                 _ => {}
             }
         }
+    }
+}
+
+/// v1 Manager.ts:1401-1413 (assertValidCwd): the folder must exist and be a directory, with v1's
+/// messages (contracts terminal.ts:415-417, 426-428, 438-440). Symlinks are followed, like stat.
+async fn check_cwd(cwd: &str) -> Result<(), TerminalError> {
+    match tokio::fs::metadata(cwd).await {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(TerminalError::Cwd(format!(
+            "Terminal cwd is not a directory: {cwd}"
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(TerminalError::Cwd(format!(
+            "Terminal folder does not exist: {cwd}. Restore the folder at this path before retrying."
+        ))),
+        Err(_) => Err(TerminalError::Cwd(format!(
+            "Failed to access terminal cwd: {cwd}"
+        ))),
     }
 }
 

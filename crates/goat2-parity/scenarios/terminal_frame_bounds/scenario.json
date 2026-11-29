@@ -1,0 +1,366 @@
+{
+  "v": 1,
+  "name": "terminal_frame_bounds",
+  "summary": "Terminal frames refused before the terminal core: empty input and input over 65,536 UTF-16 units (surrogate pairs count two), grids outside 1..1000 x 1..500 on resize, subscribe and open, sizes and data of the wrong type; an open with a bad grid and a missing folder is refused for the grid (grid checked before the folder); input exactly at the bound and an open at 1000x500 pass the bounds and are refused only for the unknown terminal and the missing folder",
+  "spec": [
+    "docs/parity/terminal.md#terminal_frame_bounds",
+    "docs/parity/terminal.md#r7-write",
+    "docs/parity/terminal.md#r9-resize-and-the-shared-grid",
+    "docs/parity/terminal.md#r3-open"
+  ],
+  "v1Refs": [
+    "packages/contracts/src/terminal.ts:164",
+    "packages/contracts/src/terminal.ts:167",
+    "packages/contracts/src/terminal.ts:194",
+    "packages/contracts/src/terminal.ts:207",
+    "packages/contracts/src/terminal.ts:230",
+    "packages/contracts/src/terminal.ts:234",
+    "packages/contracts/src/terminal.ts:409",
+    "packages/contracts/src/terminal.ts:464",
+    "packages/contracts/src/rpc.ts:1805",
+    "packages/contracts/src/rpc.ts:1811",
+    "packages/contracts/src/rpc.ts:1825",
+    "packages/contracts/src/rpc.ts:1830",
+    "apps/server/src/ws.ts:3022",
+    "apps/server/src/terminal/terminalWorkspaceRpc.ts:23",
+    "apps/server/src/terminal/Manager.ts:1401",
+    "apps/server/src/terminal/Manager.ts:2162",
+    "apps/server/src/terminal/Manager.ts:2699",
+    "apps/server/src/terminal/Manager.testkit.ts:180"
+  ],
+  "streams": {},
+  "threads": {
+    "main": {
+      "kind": "user"
+    }
+  },
+  "steps": [
+    {
+      "do": "start",
+      "id": "start_main",
+      "thread": "main",
+      "kind": "user"
+    },
+    {
+      "do": "terminal_input",
+      "id": "input_empty",
+      "thread": "main",
+      "terminal": "t1",
+      "data": ""
+    },
+    {
+      "do": "terminal_input",
+      "id": "input_over",
+      "thread": "main",
+      "terminal": "t1",
+      "data": "x",
+      "repeat": 65537
+    },
+    {
+      "do": "terminal_input",
+      "id": "input_over_pairs",
+      "thread": "main",
+      "terminal": "t1",
+      "data": "😀",
+      "repeat": 32769
+    },
+    {
+      "do": "terminal_input",
+      "id": "input_at_bound_pairs",
+      "thread": "main",
+      "terminal": "t1",
+      "data": "😀",
+      "repeat": 32768
+    },
+    {
+      "do": "terminal_input",
+      "id": "input_at_bound",
+      "thread": "main",
+      "terminal": "t1",
+      "data": "x",
+      "repeat": 65536
+    },
+    {
+      "do": "terminal_input",
+      "id": "input_not_text",
+      "thread": "main",
+      "terminal": "t1",
+      "data": "x",
+      "malformed": {
+        "data": 42
+      }
+    },
+    {
+      "do": "terminal_resize",
+      "id": "resize_zero_cols",
+      "thread": "main",
+      "terminal": "t1",
+      "cols": 0,
+      "rows": 24
+    },
+    {
+      "do": "terminal_resize",
+      "id": "resize_zero_rows",
+      "thread": "main",
+      "terminal": "t1",
+      "cols": 80,
+      "rows": 0
+    },
+    {
+      "do": "terminal_resize",
+      "id": "resize_wide",
+      "thread": "main",
+      "terminal": "t1",
+      "cols": 1001,
+      "rows": 24
+    },
+    {
+      "do": "terminal_resize",
+      "id": "resize_tall",
+      "thread": "main",
+      "terminal": "t1",
+      "cols": 80,
+      "rows": 501
+    },
+    {
+      "do": "terminal_resize",
+      "id": "resize_cols_text",
+      "thread": "main",
+      "terminal": "t1",
+      "cols": 80,
+      "rows": 24,
+      "malformed": {
+        "cols": "80"
+      }
+    },
+    {
+      "do": "terminal_resize",
+      "id": "resize_cols_fraction",
+      "thread": "main",
+      "terminal": "t1",
+      "cols": 80,
+      "rows": 24,
+      "malformed": {
+        "cols": 80.5
+      }
+    },
+    {
+      "do": "terminal_subscribe",
+      "id": "subscribe_zero_cols",
+      "thread": "main",
+      "terminal": "t1",
+      "cols": 0,
+      "rows": 24
+    },
+    {
+      "do": "terminal_subscribe",
+      "id": "subscribe_tall",
+      "thread": "main",
+      "terminal": "t1",
+      "cols": 80,
+      "rows": 501
+    },
+    {
+      "do": "terminal_open",
+      "id": "open_zero_rows",
+      "thread": "main",
+      "cols": 120,
+      "rows": 0
+    },
+    {
+      "do": "terminal_open",
+      "id": "open_wide",
+      "thread": "main",
+      "cols": 1001,
+      "rows": 30
+    },
+    {
+      "do": "terminal_open",
+      "id": "open_wide_missing_folder",
+      "thread": "main",
+      "cols": 1001,
+      "rows": 30,
+      "cwd": "missing-folder"
+    },
+    {
+      "do": "terminal_open",
+      "id": "open_at_bound_missing_folder",
+      "thread": "main",
+      "cols": 1000,
+      "rows": 500,
+      "cwd": "missing-folder"
+    }
+  ],
+  "expect": {
+    "complete": true,
+    "exhaustive": [
+      "child.reported",
+      "child.started",
+      "command.refused",
+      "host.restarted",
+      "input.accepted",
+      "input.refused",
+      "needs.count",
+      "parent.woken",
+      "queue.changed",
+      "request.opened",
+      "request.resolved",
+      "run.finished",
+      "run.started",
+      "steer.applied",
+      "terminal.refused",
+      "thread.archived",
+      "tool.result"
+    ],
+    "threads": {
+      "main": [
+        {
+          "id": "f1",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "input_empty",
+          "code": "input_empty",
+          "terminal": "t1"
+        },
+        {
+          "id": "f2",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "input_over",
+          "code": "input_too_long",
+          "terminal": "t1"
+        },
+        {
+          "id": "f3",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "input_over_pairs",
+          "code": "input_too_long",
+          "terminal": "t1"
+        },
+        {
+          "id": "f4",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "input_at_bound_pairs",
+          "code": "unknown_terminal",
+          "terminal": "t1"
+        },
+        {
+          "id": "f5",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "input_at_bound",
+          "code": "unknown_terminal",
+          "terminal": "t1"
+        },
+        {
+          "id": "f6",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "input_not_text",
+          "code": "bad_frame"
+        },
+        {
+          "id": "f7",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "resize_zero_cols",
+          "code": "grid_out_of_range",
+          "terminal": "t1"
+        },
+        {
+          "id": "f8",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "resize_zero_rows",
+          "code": "grid_out_of_range",
+          "terminal": "t1"
+        },
+        {
+          "id": "f9",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "resize_wide",
+          "code": "grid_out_of_range",
+          "terminal": "t1"
+        },
+        {
+          "id": "f10",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "resize_tall",
+          "code": "grid_out_of_range",
+          "terminal": "t1"
+        },
+        {
+          "id": "f11",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "resize_cols_text",
+          "code": "bad_frame"
+        },
+        {
+          "id": "f12",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "resize_cols_fraction",
+          "code": "bad_frame"
+        },
+        {
+          "id": "f13",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "subscribe_zero_cols",
+          "code": "grid_out_of_range",
+          "terminal": "t1"
+        },
+        {
+          "id": "f14",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "subscribe_tall",
+          "code": "grid_out_of_range",
+          "terminal": "t1"
+        },
+        {
+          "id": "f15",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "open_zero_rows",
+          "code": "grid_out_of_range"
+        },
+        {
+          "id": "f16",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "open_wide",
+          "code": "grid_out_of_range"
+        },
+        {
+          "id": "f17",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "open_wide_missing_folder",
+          "code": "grid_out_of_range"
+        },
+        {
+          "id": "f18",
+          "kind": "terminal.refused",
+          "thread": "main",
+          "step": "open_at_bound_missing_folder",
+          "code": "cwd_not_found"
+        }
+      ]
+    },
+    "happensBefore": []
+  },
+  "targets": {
+    "goat2": {
+      "status": "supported"
+    },
+    "v1": {
+      "status": "supported"
+    }
+  }
+}

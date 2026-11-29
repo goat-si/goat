@@ -192,6 +192,10 @@ impl Host {
 
 #[async_trait]
 impl McpHost for Host {
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
+
     fn grant(&self, token: &str) -> Option<McpGrant> {
         let tokens = self.inner.tokens.lock().expect("tokens");
         tokens
@@ -209,14 +213,27 @@ impl McpHost for Host {
                 false,
             ));
         }
-        let rt = self.runtime_of(&grant.thread_id).unwrap_or_default();
-        if rt.process_generation != grant.process_generation || !rt.session_alive {
-            return Err(SurfaceError::new(
+        let stale = || {
+            SurfaceError::new(
                 ErrorCode::Unauthenticated,
                 "stale_process_generation",
                 "token from an older engine process of this thread",
                 false,
-            ));
+            )
+        };
+        let mut rt = self.runtime_of(&grant.thread_id).unwrap_or_default();
+        if rt.process_generation != grant.process_generation || !rt.session_alive {
+            return Err(stale());
+        }
+        // A start in flight on an engine that reports TurnStarted: the call may have raced
+        // ahead of the event, so it waits (bounded) for the turn to be bound or refused.
+        if rt.active_run.is_none() && rt.start_gate.is_some() {
+            self.await_start_gate(&grant.thread_id, grant.process_generation)
+                .await;
+            rt = self.runtime_of(&grant.thread_id).unwrap_or_default();
+            if rt.process_generation != grant.process_generation || !rt.session_alive {
+                return Err(stale());
+            }
         }
         let Some(run_id) = rt.active_run else {
             return Err(SurfaceError::new(
@@ -346,6 +363,23 @@ impl McpHost for Host {
             };
         }
         // Held until the child's first input made it busy, so parallel starts cannot pass the cap.
+        // G9c: the child runs on this thread's provider instance, so a model id another provider
+        // lists (and this one does not) would run under the wrong driver; refused before any
+        // write. Ids nobody lists (custom models) stay allowed.
+        if let (Some(model), Some(parent)) = (&args.model, self.inner.store.card(&caller.thread_id))
+        {
+            let instance = parent.engine.provider_instance_id.to_string();
+            if let Some(other) = self.inner.providers.model_elsewhere(&instance, model) {
+                let (own, theirs) = crate::core::commands::provider_names(self, &instance, &other);
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "model_provider",
+                    format!(
+                        "This thread runs on {own}, and {model} is a {theirs} model. Omit model to give the child this thread's model."
+                    ),
+                );
+            }
+        }
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(
                 ErrorCode::ResourceExhausted,
@@ -664,6 +698,136 @@ impl McpHost for Host {
         }
     }
 
+    /// v1 `goat_thread_organize` (apps/server/src/mcp/toolkits/thread/handlers.ts:452-491):
+    /// pin, unpin, snooze, unsnooze, settle, unsettle, archive, unarchive. A thread acts on
+    /// itself (threadId omitted or its own) or on its own children, as every GOAT 2 agent path
+    /// does (v1 let an agent organize any thread of its project; projects come with P5-P).
+    /// Settling itself during its turn arms an end-of-turn settle and answers
+    /// `settlesWhenTurnEnds` (v1 ThreadManagementService.ts:1661-1673). Every other action
+    /// answers the card's `appliedSeq` as v1's dispatch `sequence`. The actions are state
+    /// changes that repeat without a second effect, so a retry needs no key store.
+    async fn thread_organize(
+        &self,
+        caller: &Caller,
+        args: goat2_contracts::ThreadOrganizeInput,
+    ) -> SurfaceResult {
+        use crate::thread_actions::OrganizeOp;
+        use goat2_contracts::ThreadOrganizeInput as In;
+        let target = match &args {
+            In::Pin { thread_id, .. }
+            | In::Unpin { thread_id, .. }
+            | In::Snooze { thread_id, .. }
+            | In::Unsnooze { thread_id, .. }
+            | In::Settle { thread_id, .. }
+            | In::Unsettle { thread_id, .. }
+            | In::Archive { thread_id, .. }
+            | In::Unarchive { thread_id, .. }
+            | In::MarkUnread { thread_id, .. } => thread_id.clone(),
+        };
+        let own = target.as_ref().is_none_or(|t| *t == caller.thread_id);
+        let id = if own {
+            caller.thread_id.clone()
+        } else {
+            match self.own_child(caller, target.as_ref().expect("checked")) {
+                Ok(card) => card.id,
+                Err(e) => return *e,
+            }
+        };
+        let fenced = match self.fence(caller).await {
+            Ok(guard) => guard,
+            Err(e) => return *e,
+        };
+        // The caller's own actor takes this fence to end its run: waiting on that actor while
+        // holding it would deadlock with a run that is ending. Its own thread's actions are
+        // ordered by that actor instead (an end-of-turn settle checks the run there).
+        let _fenced = if own {
+            drop(fenced);
+            None
+        } else {
+            Some(fenced)
+        };
+        let refused = |r: super::actor::Refusal| {
+            let e = crate::api::command_error(r.code, r.message);
+            SurfaceResult::err(e.code, e.reason, e.message, e.retryable)
+        };
+        let sequence =
+            |card: &ThreadCard| SurfaceResult::ok(json!({ "sequence": card.applied_seq }));
+        let op = match args {
+            In::Settle { .. } if own => {
+                match ask(self, &id, |tx| Msg::ArmSettleAfter {
+                    run_id: caller.run_id.clone(),
+                    reply: tx,
+                })
+                .await
+                {
+                    Ok(true) => return SurfaceResult::ok(json!({ "settlesWhenTurnEnds": true })),
+                    // The actor knows nothing of the calling run (a later run already ended).
+                    Ok(false) => {
+                        return err(
+                            ErrorCode::FailedPrecondition,
+                            "run_not_active",
+                            "the calling run is no longer the thread's latest run",
+                        );
+                    }
+                    Err(r) => return refused(r),
+                }
+            }
+            In::Settle { .. } => OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+            In::Unsettle { .. } => OrganizeOp::Unsettle,
+            In::Snooze { snoozed_until, .. } => OrganizeOp::Snooze {
+                snoozed_until: snoozed_until.0,
+            },
+            In::Unsnooze { .. } => OrganizeOp::Unsnooze,
+            In::MarkUnread { .. } => {
+                // Read state is the screens' own (lane F readState; lane C C5-2c).
+                return err(
+                    ErrorCode::FailedPrecondition,
+                    "not_available",
+                    "mark_unread is not available in this host build yet",
+                );
+            }
+            other => {
+                let key = format!("mcp:{}:organize:{}", caller.thread_id, new_id("call"));
+                let frame = match other {
+                    In::Pin { .. } => crate::api::Command::PinThread {
+                        req_id: key.clone(),
+                        client_request_id: key,
+                        thread_id: id.clone(),
+                        order_key: None,
+                    },
+                    In::Unpin { .. } => crate::api::Command::UnpinThread {
+                        req_id: key.clone(),
+                        client_request_id: key,
+                        thread_id: id.clone(),
+                    },
+                    In::Archive { .. } | In::Unarchive { .. } => {
+                        crate::api::Command::ArchiveThread {
+                            req_id: key.clone(),
+                            client_request_id: key,
+                            thread_id: id.clone(),
+                            archived: matches!(other, In::Archive { .. }),
+                        }
+                    }
+                    _ => unreachable!("handled above"),
+                };
+                return match super::commands::handle(self, frame).await {
+                    Ok(_) => match self.inner.store.card(&id) {
+                        Some(card) => sequence(&card),
+                        None => err(ErrorCode::NotFound, "thread_not_found", "thread not found"),
+                    },
+                    Err(e) => SurfaceResult::err(e.code, e.reason, e.message, e.retryable),
+                };
+            }
+        };
+        match self.organize(&id, op).await {
+            Ok(card) => sequence(&card),
+            Err(r) => refused(r),
+        }
+    }
+
     async fn request_ask(&self, caller: &Caller, args: RequestAskArgs) -> SurfaceResult {
         let _fenced = match self.fence(caller).await {
             Ok(guard) => guard,
@@ -744,6 +908,7 @@ impl McpHost for Host {
             origin: None,
             expires_at: None,
             secret: None,
+            handoff: None,
         };
         if let Err(e) = self.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)]) {
             return internal(e);

@@ -35,6 +35,9 @@ pub fn codex_factory(data_dir: &Path, codex_bin: Option<&Path>) -> CodexEngineFa
 const DIAGNOSTICS_FILE: &str = "codex-diagnostics.ndjson";
 /// The log is rotated to `.1` (one older file kept) past this size.
 const DIAGNOSTICS_MAX_BYTES: u64 = 1024 * 1024;
+/// The stderr text kept per record: its last bytes (where the error is), so a record always
+/// fits the cap.
+const DIAGNOSTICS_MAX_TEXT: usize = 64 * 1024;
 
 /// Owner decision: Codex's raw stderr never goes into goat.jsonl (append-only, so anything that
 /// slips in stays) or the UI. The driver hands it here scrubbed of credentials and the private
@@ -60,9 +63,23 @@ fn append_diagnostic(path: &Path, diagnostic: &CodexDiagnostic) -> std::io::Resu
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    if fs::metadata(path).is_ok_and(|m| m.len() > DIAGNOSTICS_MAX_BYTES) {
-        fs::rename(path, path.with_extension("ndjson.1"))?;
+    let text = &diagnostic.text;
+    let mut start = text.len().saturating_sub(DIAGNOSTICS_MAX_TEXT);
+    while !text.is_char_boundary(start) {
+        start += 1;
     }
+    let line = serde_json::json!({
+        "at": crate::util::now_rfc3339(),
+        "diag": diagnostic.id,
+        "thread": diagnostic.thread_id,
+        "what": diagnostic.what,
+        "stderr": &text[start..],
+    });
+    let line = format!("{line}\n");
+    // Room before the write: neither file goes over the cap, and a failed rotation writes
+    // nothing (the reason then names no id).
+    let len = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    crate::util::make_log_room(path, len, line.len() as u64, DIAGNOSTICS_MAX_BYTES)?;
     let mut options = OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -79,14 +96,7 @@ fn append_diagnostic(path: &Path, diagnostic: &CodexDiagnostic) -> std::io::Resu
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
     }
-    let line = serde_json::json!({
-        "at": crate::util::now_rfc3339(),
-        "diag": diagnostic.id,
-        "thread": diagnostic.thread_id,
-        "what": diagnostic.what,
-        "stderr": diagnostic.text,
-    });
-    writeln!(file, "{line}")
+    file.write_all(line.as_bytes())
 }
 
 /// The store's blob name rule (goat2-thread-store `valid_blob_name`).
@@ -276,11 +286,25 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        // Past the size bound the log moves to .1 and a new one starts.
+        // A record that would pass the size bound moves the log to .1 first; its stderr text is
+        // cut to the last DIAGNOSTICS_MAX_TEXT bytes, and neither file passes the cap.
         let big = "x".repeat(super::DIAGNOSTICS_MAX_BYTES as usize + 1);
         assert!(sink(diagnostic("00000002", big)));
         assert!(sink(diagnostic("00000003", "after".into())));
+        for _ in 0..20 {
+            assert!(sink(diagnostic(
+                "00000004",
+                "y".repeat(super::DIAGNOSTICS_MAX_TEXT * 2)
+            )));
+        }
         assert!(dir.join("logs").join("codex-diagnostics.ndjson.1").exists());
+        for name in ["codex-diagnostics.ndjson", "codex-diagnostics.ndjson.1"] {
+            let len = std::fs::metadata(dir.join("logs").join(name))
+                .unwrap()
+                .len();
+            assert!(len <= super::DIAGNOSTICS_MAX_BYTES, "{name}: {len}");
+        }
+        assert!(sink(diagnostic("00000003", "after".into())));
         let now = std::fs::read_to_string(&path).unwrap();
         assert!(
             now.contains("00000003") && !now.contains("0000abcd"),

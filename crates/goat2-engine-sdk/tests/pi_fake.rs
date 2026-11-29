@@ -162,13 +162,36 @@ async fn compact_rejection_and_interrupt_are_visible() {
             .start_turn(input("/compact reject"), &settings())
             .await,
     );
+    // Pi's own error text is never passed on; the reason is fixed.
+    let events = finished(&mut h).await;
     assert!(
-        matches!(finished(&mut h).await.last(), Some(EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. }) if reason.contains("compact rejected"))
+        matches!(events.last(), Some(EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. }) if reason == "Pi compact failed."),
+        "{events:?}"
     );
+    assert!(!format!("{events:?}").contains("compact rejected"));
     let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
-    assert!(
-        matches!(h.session.steer(&turn, input("/compact reject")).await, SteerResult::Declined { reason } if reason.contains("compact rejected"))
+    // A compact steer is accepted once written; Pi's later rejection settles it Cancelled.
+    assert_eq!(
+        h.session.steer(&turn, input("/compact reject")).await,
+        SteerResult::Accepted
     );
+    let mut seen = Vec::new();
+    loop {
+        let event = next(&mut h).await;
+        assert!(
+            !matches!(
+                event,
+                EngineEvent::TurnFinished { .. } | EngineEvent::Exited { .. }
+            ),
+            "{event:?}"
+        );
+        let cancelled = matches!(&event, EngineEvent::SteerUpdated { input_ids, status: SteerStatus::Cancelled { .. }, .. } if input_ids == &vec![InputId::from("input")]);
+        seen.push(event);
+        if cancelled {
+            break;
+        }
+    }
+    assert!(!format!("{seen:?}").contains("compact rejected"));
     h.session.interrupt(&turn).await.unwrap();
     assert!(matches!(
         finished(&mut h).await.last(),
@@ -202,20 +225,22 @@ async fn interrupt_compact_steer_while_ack_pending() {
     let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
     {
         let session = &h.session;
-        let steer = session.steer(&turn, input("/compact wait"));
-        tokio::pin!(steer);
+        // Pi took the compact at compaction_start, before its dialog opened.
+        assert_eq!(
+            session.steer(&turn, input("/compact wait")).await,
+            SteerResult::Accepted
+        );
         loop {
-            tokio::select! {
-                result = &mut steer => panic!("steer completed early: {result:?}"),
-                event = h.events.recv() => match event.unwrap() {
-                    EngineEvent::RequestOpened { key, .. } => { assert_eq!(key, "compact-wait"); break; },
-                    EngineEvent::TurnFinished { .. } => panic!("settled before interrupt"),
-                    _ => {}
+            match h.events.recv().await.unwrap() {
+                EngineEvent::RequestOpened { key, .. } => {
+                    assert_eq!(key, "compact-wait");
+                    break;
                 }
+                EngineEvent::TurnFinished { .. } => panic!("settled before interrupt"),
+                _ => {}
             }
         }
         session.interrupt(&turn).await.unwrap();
-        assert!(matches!(steer.await, SteerResult::Unknown { .. }));
     }
     assert!(matches!(
         finished(&mut h).await.last(),
@@ -249,16 +274,19 @@ async fn compact_waits_for_ack_after_settlement_and_dialog() {
     let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
     {
         let session = &h.session;
-        let steer = session.steer(&turn, input("/compact late"));
-        tokio::pin!(steer);
+        // Pi took the compact at compaction_start; the turn still waits for the compact reply.
+        assert_eq!(
+            session.steer(&turn, input("/compact late")).await,
+            SteerResult::Accepted
+        );
         loop {
-            tokio::select! {
-                result = &mut steer => panic!("steer returned before ACK: {result:?}"),
-                event = h.events.recv() => match event.unwrap() {
-                    EngineEvent::RequestOpened { key, .. } => { assert_eq!(key, "compact-ack"); break; },
-                    EngineEvent::TurnFinished { .. } => panic!("settled before compact ACK"),
-                    _ => {}
+            match h.events.recv().await.unwrap() {
+                EngineEvent::RequestOpened { key, .. } => {
+                    assert_eq!(key, "compact-ack");
+                    break;
                 }
+                EngineEvent::TurnFinished { .. } => panic!("settled before compact ACK"),
+                _ => {}
             }
         }
         session
@@ -272,7 +300,6 @@ async fn compact_waits_for_ack_after_settlement_and_dialog() {
             )
             .await
             .unwrap();
-        assert_eq!(steer.await, SteerResult::Accepted);
     }
     assert!(matches!(
         finished(&mut h).await.last(),
@@ -1396,4 +1423,144 @@ async fn background_wake_is_withdrawn_when_process_exits() {
         TurnStartResult::Declined { .. }
     ));
     h.session.shutdown().await;
+}
+
+// A steer sent while the start prompt is unacked must not answer Accepted once the rejected
+// start has ended the turn: an accepted steer is settled before TurnFinished.
+#[tokio::test]
+async fn steer_after_rejected_start_is_not_accepted_unsettled() {
+    let mut h = start("pi-start-reject-steer").await;
+    let turn = accepted(
+        h.session
+            .start_turn(input("hold-start-reject"), &settings())
+            .await,
+    );
+    let mut steer = input("queued");
+    steer[0].input_id = InputId::from("steer-1");
+    let result = h.session.steer(&turn, steer).await;
+    let events = finished(&mut h).await;
+    assert!(
+        matches!(
+            events.last(),
+            Some(EngineEvent::TurnFinished {
+                outcome: TurnOutcome::Failed { .. },
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+    let settled = events.iter().any(|event| {
+        matches!(event, EngineEvent::SteerUpdated { input_ids, .. } if input_ids == &vec![InputId::from("steer-1")])
+    });
+    assert!(
+        result != SteerResult::Accepted || settled,
+        "accepted without SteerUpdated before TurnFinished: {events:?}"
+    );
+    h.session.shutdown().await;
+}
+
+// A queued steer is read by its own user message, not by the start prompt's.
+#[tokio::test]
+async fn start_prompt_user_message_does_not_read_queued_steer() {
+    let mut h = start("pi-start-user-steer").await;
+    let turn = accepted(
+        h.session
+            .start_turn(input("hold-start-user"), &settings())
+            .await,
+    );
+    let mut steer = input("queued");
+    steer[0].input_id = InputId::from("steer-1");
+    assert_eq!(h.session.steer(&turn, steer).await, SteerResult::Accepted);
+    h.session.interrupt(&turn).await.unwrap();
+    let events = finished(&mut h).await;
+    let statuses: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::SteerUpdated { status, .. } => Some(status.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(statuses.as_slice(), [SteerStatus::Cancelled { .. }]),
+        "{statuses:?}"
+    );
+    h.session.shutdown().await;
+}
+
+// Pi and OmO run full access as the extension's widest mode and a runtime mode this build does
+// not know (contracts RuntimeMode::Unknown) as approval-required, never full access.
+#[tokio::test]
+async fn runtime_mode_reaches_pi_and_omo_with_unknown_as_most_restrictive() {
+    for profile in [PiProfile::Pi, PiProfile::Omo] {
+        for (mode, expected) in [
+            (RuntimeMode::FullAccess, "full-access"),
+            (
+                RuntimeMode::Unknown("future-mode".into()),
+                "approval-required",
+            ),
+        ] {
+            let mut moded = spec("pi-runtime-mode");
+            moded.engine.runtime_mode = mode.clone();
+            let mut h = factory(profile).start(moded).await.expect("fake starts");
+            let settings = TurnSettings {
+                model_selection: model(),
+                runtime_mode: mode.clone(),
+                run_id: None,
+            };
+            accepted(h.session.start_turn(input("inspect-mode"), &settings).await);
+            assert_eq!(
+                text(&finished(&mut h).await),
+                format!("mode: {expected}"),
+                "{profile:?} {mode:?}"
+            );
+            h.session.shutdown().await;
+        }
+    }
+}
+
+// A rejected prompt or steer carries a fixed reason, never Pi's error text.
+#[tokio::test]
+async fn rejected_prompt_and_steer_never_pass_pi_error_text() {
+    let mut h = start("pi-reject-secret").await;
+    accepted(
+        h.session
+            .start_turn(input("reject-secret"), &settings())
+            .await,
+    );
+    let events = finished(&mut h).await;
+    assert!(
+        matches!(events.last(), Some(EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason }, .. }) if reason == "Pi sign-in required: the provider rejected the credentials."),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::AuthRequired { .. }))
+    );
+    assert!(!format!("{events:?}").contains("SECRET123"), "{events:?}");
+    let turn = accepted(h.session.start_turn(input("hang"), &settings()).await);
+    let steer = h.session.steer(&turn, input("decline-secret")).await;
+    assert!(
+        matches!(&steer, SteerResult::Declined { reason } if reason == "Pi rejected the steer."),
+        "{steer:?}"
+    );
+    h.session.interrupt(&turn).await.unwrap();
+    finished(&mut h).await;
+    h.session.shutdown().await;
+}
+
+// Pi's error text from a failed startup or probe call never reaches the reason the host stores.
+#[tokio::test]
+async fn failed_startup_and_probe_calls_never_pass_pi_error_text() {
+    let mut failing = spec("pi-state-error");
+    launch_mut(&mut failing)
+        .env
+        .insert("FAKE_PI_STATE_ERROR".into(), "1".into());
+    let target = failing.instance.clone().expect("instance");
+    let Err(error) = factory(PiProfile::Pi).start(failing).await else {
+        panic!("start must fail")
+    };
+    assert!(!error.to_string().contains("SECRET123"), "{error}");
+    let probed = factory(PiProfile::Pi).probe_instance(&target).await;
+    assert!(!format!("{probed:?}").contains("SECRET123"), "{probed:?}");
 }

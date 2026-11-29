@@ -4,7 +4,7 @@ import { demoWorld } from "../../../../host/demoWorld.ts";
 import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
 import { hasUnseenCompletion, resolveThreadListStatus, resolveThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
 import { canSnooze, effectiveSnoozed, threadWokeAt } from "@goat/client-runtime/state/thread-settled";
-import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
+import { cardShell, snoozeWakeOf, type Goat2SidebarCard } from "./cardShell.ts";
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
 
@@ -73,6 +73,18 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
       expect(resolveThreadPriorityRank({ thread: shell, wokeAt: threadWokeAt(shell, { now: NOW }), hasChildAttention: false })).toBe(2);
       const seen = shellOf({ ...ran, id: "s-woke-seen", wokeAckAt: "2026-11-28T06:30:00.000Z" });
       expect(resolveThreadPriorityRank({ thread: seen, wokeAt: threadWokeAt(seen, { now: NOW }), hasChildAttention: false })).toBeNull();
+    });
+    it("a snooze the host retired wakes at lastSnoozeWakeAt, and the same seen wake keeps it out of Priority", () => {
+      const retired = { ...base, id: "s-retired", latestRunCompletedAt: "2026-11-28T05:00:00.000Z", updatedAt: "2026-11-28T06:31:00.000Z", lastSnoozeWakeAt: "2026-11-28T06:30:00.000Z" };
+      const shell = shellOf(retired);
+      expect(snoozeWakeOf(shell, retired, NOW)).toBe("2026-11-28T06:30:00.000Z");
+      expect(resolveThreadPriorityRank({ thread: shell, wokeAt: snoozeWakeOf(shell, retired, NOW), hasChildAttention: false })).toBe(2);
+      const seenCard = { ...retired, id: "s-retired-seen", wokeAckAt: "2026-11-28T06:30:00.000Z" };
+      const seen = shellOf(seenCard);
+      expect(resolveThreadPriorityRank({ thread: seen, wokeAt: snoozeWakeOf(seen, seenCard, NOW), hasChildAttention: false })).toBeNull();
+      // Still snoozed: lastSnoozeWakeAt is an earlier wake, not this one.
+      const again = { ...retired, id: "s-again", snoozedAt: "2026-11-28T06:35:00.000Z", snoozedUntil: "2026-11-28T09:00:00.000Z" };
+      expect(snoozeWakeOf(shellOf(again), again, NOW)).toBeNull();
     });
   });
 });

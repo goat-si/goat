@@ -2230,3 +2230,63 @@ async fn a_request_before_any_turn_frame_comes_after_the_announcement() {
     assert!(announced < opened, "{seen:?}");
     handle.session.shutdown().await;
 }
+
+/// A tool still running when the turn is interrupted ends interrupted before TurnFinished
+/// (v1 endToolCalls), so no running row outlives its turn.
+#[tokio::test]
+async fn a_running_tool_ends_with_its_interrupted_turn() {
+    let run = Run::new("wire/interrupt_pending_approval.ndjson");
+    let mut factory = run.factory();
+    factory.options.interrupt_settle_timeout = std::time::Duration::from_secs(30);
+    let mut handle = goat2_engine_api::EngineFactory::start(
+        &factory,
+        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
+    )
+    .await
+    .unwrap();
+    let turn_id = turn(
+        &handle,
+        "Run the tests.",
+        MODEL,
+        RuntimeMode::ApprovalRequired,
+    )
+    .await;
+    let opened = until(&mut handle, |e| {
+        matches!(e, EngineEvent::RequestOpened { .. })
+    })
+    .await;
+    let running = opened
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ItemStarted { item, .. } => Some(item.clone()),
+            _ => None,
+        })
+        .expect("the Bash call shows running");
+    assert_eq!(running.id.as_str(), "toolu_bash1");
+    assert_eq!(running.status, TurnItemStatus::Running);
+    match &running.body {
+        TurnItemBody::CommandExecution { input, output, .. } => {
+            assert!(input.contains("npm test"), "{input}");
+            assert!(output.is_none(), "no output while running");
+        }
+        other => panic!("{other:?}"),
+    }
+    handle.session.interrupt(&turn_id).await.unwrap();
+    let events = until_finished(&mut handle).await;
+    let ended = events
+        .iter()
+        .position(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if item.id == running.id))
+        .expect("the running row ends");
+    let EngineEvent::ItemCompleted { item, .. } = &events[ended] else {
+        unreachable!()
+    };
+    assert_eq!(item.status, TurnItemStatus::Interrupted);
+    assert_eq!(item.ordinal, running.ordinal);
+    let finished_at = events
+        .iter()
+        .position(|e| matches!(e, EngineEvent::TurnFinished { .. }))
+        .unwrap();
+    assert!(ended < finished_at, "ended before TurnFinished");
+    assert_eq!(finished(&events), TurnOutcome::Interrupted);
+    handle.session.shutdown().await;
+}

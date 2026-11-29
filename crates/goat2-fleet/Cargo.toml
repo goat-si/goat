@@ -1,0 +1,18 @@
+[package]
+name = "goat2-fleet"
+version = "0.0.0"
+description = "GOAT 2 fleet: this device's measurement and its fleet projection (PRD part4/plan.md, goat2-fleet)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+goat2-contracts = { path = "../goat2-contracts" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"

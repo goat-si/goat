@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "enum": [
+        "not-an-app",
+        "provider-unsupported",
+        "session-stopped",
+        "tool-not-callable",
+        "unsupported-content",
+        "request-failed"
+      ],
+      "type": "string"
+    },
+    {
+      "type": "string"
+    }
+  ],
+  "title": "McpAppRequestErrorReason"
+}

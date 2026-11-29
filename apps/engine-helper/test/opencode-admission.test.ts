@@ -1596,3 +1596,27 @@ test("1.x generated server password is redacted across reasoning deltas", async 
     assert.equal(text, "[redacted]"); assert.ok(!JSON.stringify(events).includes("synthetic-server-password"));
   } finally { await session.shutdown(); }
 });
+
+// Clear provider failures reach the app as a short safe message (never OpenCode's raw text).
+for (const [name, error, kind, pattern, auth] of [
+  ["rejected key", { name: "APIError", data: { statusCode: 401, message: "Incorrect API key provided: sk-proj-SECRET123" } }, "provider_error", /sign-in required/, true],
+  ["billing", { name: "APIError", data: { statusCode: 402, message: "Insufficient credits for sk-proj-SECRET123" } }, "provider_error", /billing or credits/, false],
+  ["model not found", { name: "UnknownError", data: { message: "Model not found: SECRET123/model" } }, "provider_error", /model was not found/, false],
+] as const) {
+  test(`OpenCode ${name} failure is classified without raw provider text`, async () => {
+    fake.reset(); const events: EngineEvent[] = []; const finished = Promise.withResolvers<void>();
+    const session = await opencodeEngine.start(params, { emit(event) { events.push(event); if (event.type === "turn_finished") finished.resolve(); }, log() {}, fail() {}, now: () => "2026-01-01T00:00:00Z" });
+    try {
+      const turn = await session.startTurn([{ inputId: "i", text: "hold", attachments: [] }], settings); assert.equal(turn.status, "accepted");
+      await fake.sendEvent("session.status", { sessionID: session.engineRef, status: { type: "busy" } });
+      await fake.sendEvent("session.error", { sessionID: session.engineRef, error });
+      await finished.promise;
+      const end = events.find((event) => event.type === "turn_finished");
+      assert.ok(end?.type === "turn_finished" && end.outcome.type === "failed" && pattern.test(end.outcome.reason), JSON.stringify(end));
+      const failure = events.find((event) => event.type === "item_completed" && event.item.type === "error");
+      assert.ok(failure?.type === "item_completed" && failure.item.type === "error" && failure.item.failure.class === kind && pattern.test(failure.item.failure.message), JSON.stringify(failure));
+      assert.equal(events.some((event) => event.type === "auth_required"), auth);
+      assert.doesNotMatch(JSON.stringify(events), /SECRET123/);
+    } finally { await session.shutdown(); }
+  });
+}

@@ -850,3 +850,76 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A helper that dies before answering initialize: its stderr can carry tokens or prompts, so
+/// none of it reaches the start failure (the host stores reasons).
+#[tokio::test]
+async fn helper_stderr_never_reaches_the_start_failure() {
+    let dir = std::env::temp_dir().join(format!("goat2-helper-stderr-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = dir.join("die.mjs");
+    std::fs::write(
+        &entry,
+        "process.stderr.write('Authorization: Bearer sk-proj-SECRET123 rejected\\n'); process.exit(3);\n",
+    )
+    .unwrap();
+    let error = HelperFactory::fake(EngineDriver::Cursor, HelperLaunch::new("node", &entry))
+        .start(spec("thread-stderr"))
+        .await
+        .expect_err("helper dies");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(error, EngineError::StartFailed(_)), "{error:?}");
+    assert!(!error.to_string().contains("SECRET123"), "{error}");
+}
+
+/// Each helper engine receives full access as "full-access" and a runtime mode this build does
+/// not know (contracts RuntimeMode::Unknown) as the most restrictive "approval-required", at
+/// initialize and at set_config.
+#[tokio::test]
+async fn runtime_mode_reaches_each_helper_engine_with_unknown_as_most_restrictive() {
+    for driver in [
+        EngineDriver::Cursor,
+        EngineDriver::Opencode,
+        EngineDriver::Muse,
+    ] {
+        for (mode, expected) in [
+            (RuntimeMode::FullAccess, "full-access"),
+            (
+                RuntimeMode::Unknown("future-mode".into()),
+                "approval-required",
+            ),
+        ] {
+            let mut moded = spec(&format!("thread-mode-{driver:?}"));
+            moded.engine.runtime_mode = mode.clone();
+            let mut handle = HelperFactory::fake(driver.clone(), launch())
+                .start(moded)
+                .await
+                .expect("starts");
+            let settings = TurnSettings {
+                model_selection: model(),
+                runtime_mode: mode.clone(),
+                run_id: None,
+            };
+            accepted(
+                handle
+                    .session
+                    .start_turn(input("inspect-mode"), &settings)
+                    .await,
+            );
+            let text = final_text(&until_finished(&mut handle).await);
+            assert_eq!(text, format!("mode: {expected}"), "{driver:?} initialize");
+            handle
+                .session
+                .set_config(&settings)
+                .await
+                .expect("set_config");
+            accepted(handle.session.start_turn(input("hi"), &settings).await);
+            let text = final_text(&until_finished(&mut handle).await);
+            assert!(
+                text.ends_with(&format!("mode: {expected}]")),
+                "{driver:?} set_config: {text}"
+            );
+            handle.session.shutdown().await;
+        }
+    }
+}

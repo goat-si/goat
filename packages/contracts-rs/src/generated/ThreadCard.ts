@@ -6,6 +6,8 @@ import type { EngineRef } from "./EngineRef.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
+import type { LatestRunOutcome } from "./LatestRunOutcome.ts";
+import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
@@ -20,7 +22,11 @@ import type { TitleSource } from "./TitleSource.ts";
 /**
  * One row per thread. Every text field is bounded.
  */
-export type ThreadCard = { id: ThreadId, kind: ThreadKind,
+export type ThreadCard = {
+/**
+ * Wire-only origin set by a forwarding host; absent means this host. Never stored.
+ */
+machine?: MachineRef, id: ThreadId, kind: ThreadKind,
 /**
  * At most [CARD_TITLE_MAX_CHARS] characters.
  */
@@ -69,6 +75,10 @@ lastActivityAt?: string | null,
  * Absent is unknown, not no failed run; P5-T does not failure-wake on an absent value.
  */
 latestRunCompletedAt?: string | null,
+/**
+ * Absent on old cached cards or before a run finishes; absent means unknown.
+ */
+latestRunOutcome?: LatestRunOutcome | null,
 /**
  * Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,
  * pinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer

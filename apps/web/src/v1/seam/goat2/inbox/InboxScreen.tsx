@@ -6,16 +6,14 @@
 // parent-routing and escalation notes), listed in v1's order (orderDecisionQueue: the person's first, oldest first);
 // v1's answer forms (DecisionCard's forms, useDecisionInbox) stay lifted but are not mounted. The items are v1's
 // (decisionInbox.itemsAtom). v1 sizes the page to the window (h-dvh); inbox.css sizes it to the workspace frame.
-// The thread sidebar's row is v1's DecisionInboxSidebarRow, first in the list as v1 has it (Sidebar.tsx:3131), inside a v1
-// SidebarProvider (as SettingsNavFrame does); its
-// /decisions link opens the inbox through the GOAT 2 navigator. The rail count is v1's summary count.
+// v1 also lists the inbox first in the thread sidebar (DecisionInboxSidebarRow, Sidebar.tsx:3131); GOAT 2 lists decisions
+// only in the rail Inbox (owner 2026-11-29), so that row is not mounted. The rail count is v1's summary count.
 import { useAtomValue } from "@effect/atom-react";
 import { orderDecisionQueue, type DecisionItem } from "@goat/client-runtime/state/decision-inbox";
 import { isElectron } from "../../../env";
-import { DecisionInboxSidebarRow } from "../../../components/decisions/DecisionInboxSidebarRow";
 import { WorkspacePageContainer } from "../../../components/WorkspacePageContainer";
 import { WorkspacePageHeader } from "../../../components/WorkspacePageHeader";
-import { SidebarInset, SidebarProvider } from "../../../components/ui/sidebar";
+import { SidebarInset } from "../../../components/ui/sidebar";
 import { decisionInbox } from "../../state/decisionInbox";
 import { useThreadShell } from "../../state/entities";
 import { DECISION_QUESTION_ID, RESEND_QUESTION_ID } from "../dock/requests";
@@ -108,16 +106,6 @@ export function InboxScreen({ onOpenThread }: { readonly onOpenThread: (threadId
         </div>
       </SidebarInset>
     </div>
-  );
-}
-
-export function InboxSidebarRow() {
-  return (
-    <SidebarProvider className="min-h-0 w-auto">
-      <ul role="presentation" className="w-full px-2 pb-1">
-        <DecisionInboxSidebarRow />
-      </ul>
-    </SidebarProvider>
   );
 }
 

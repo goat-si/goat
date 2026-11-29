@@ -177,6 +177,28 @@
       ],
       "type": "string"
     },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
     "ProviderRequestKind": {
       "anyOf": [
         {
@@ -208,6 +230,7 @@
             "resend",
             "decision",
             "secret",
+            "handoff",
             "usage_limit"
           ],
           "type": "string"
@@ -388,6 +411,10 @@
         }
       ],
       "description": "Request kind for a projected pending request."
+    },
+    "machine": {
+      "$ref": "#/$defs/MachineRef",
+      "description": "Wire-only origin of a forwarded request; absent means this host."
     },
     "options": {
       "items": {

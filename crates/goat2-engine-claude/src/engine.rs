@@ -343,6 +343,9 @@ struct Steer {
 struct ToolCall {
     name: String,
     input: Value,
+    /// Set once the call went out as a running item (`ItemStarted`): its ordinal and start time,
+    /// which the completion keeps.
+    started: Option<(u32, String)>,
 }
 
 #[derive(Debug)]
@@ -1123,6 +1126,12 @@ impl Inner {
         self.flush_text(&mut state, AssistantMessagePhase::Commentary);
         let stopping = state.stopping || state.shutting_down;
         if let Some(mut turn) = state.turn.take() {
+            let tools_status = if turn.interrupted || stopping {
+                TurnItemStatus::Interrupted
+            } else {
+                TurnItemStatus::Failed
+            };
+            self.end_open_tools(&mut state, &mut turn, tools_status);
             let steers = std::mem::take(&mut turn.steers);
             self.end_steers(&turn.id, steers, &mut state.steer_waiters, &reason);
             if turn.confirmed {
@@ -2196,14 +2205,17 @@ impl Inner {
                         self.complete(state, &turn_id, item, Some(tool_id));
                     }
                     if let Some(turn) = state.turn.as_mut() {
+                        let started = turn.tools.get(tool_id).and_then(|c| c.started.clone());
                         turn.tools.insert(
                             tool_id.to_string(),
                             ToolCall {
                                 name: name.to_string(),
                                 input,
+                                started,
                             },
                         );
                     }
+                    self.start_tool(state, &turn_id, tool_id);
                 }
                 Some(other) if other.ends_with("_tool_result") => {
                     if let Some(tool_id) = block.get("tool_use_id").and_then(Value::as_str) {
@@ -2384,7 +2396,89 @@ impl Inner {
         let body = items::tool_body(&call.name, &call.input, structured, is_error);
         let mut item = self.item(state, &turn_id, tool_id, Some(tool_id), status, body);
         item.title = Some(call.name.clone());
+        if let Some((ordinal, started_at)) = call.started {
+            item.ordinal = ordinal;
+            item.started_at = Some(started_at);
+        }
         self.complete(state, &turn_id, item, Some(tool_id));
+    }
+
+    /// Whether a tool call shows as a running item while it runs (v1 ensureToolCallStarted from
+    /// the root assistant frame, ClaudeAdapterV2.ts:7531-7573). Not the subagent launch (a
+    /// subagent row), and not the calls projected as something else: the question and plan
+    /// cards and the todo list, which no tool item ever completes.
+    fn shows_running(name: &str) -> bool {
+        !items::is_subagent_tool(name)
+            && !matches!(name, "AskUserQuestion" | "ExitPlanMode" | "TodoWrite")
+    }
+
+    /// Send the call as a running item (`ItemStarted`, status running, no output) once; its
+    /// `ItemCompleted` (same id) keeps the ordinal taken here (v1 startToolCall,
+    /// ClaudeAdapterV2.ts:4745-4790).
+    fn start_tool(&self, state: &mut State, turn_id: &str, tool_id: &str) {
+        let Some(call) = state
+            .turn
+            .as_ref()
+            .and_then(|t| t.tools.get(tool_id))
+            .cloned()
+        else {
+            return;
+        };
+        if call.started.is_some() || !Self::shows_running(&call.name) {
+            return;
+        }
+        let body = items::tool_body(&call.name, &call.input, None, false);
+        let mut item = self.item(
+            state,
+            turn_id,
+            tool_id,
+            Some(tool_id),
+            TurnItemStatus::Running,
+            body,
+        );
+        item.title = Some(call.name.clone());
+        item.started_at = Some(item.updated_at.clone());
+        item.completed_at = None;
+        if let Some(entry) = state.turn.as_mut().and_then(|t| t.tools.get_mut(tool_id)) {
+            entry.started = Some((item.ordinal, item.updated_at.clone()));
+        }
+        self.emit(EngineEvent::ItemStarted {
+            turn_id: turn_id.to_string(),
+            item: Box::new(item),
+        });
+    }
+
+    /// End every call of this turn still shown running (v1 endToolCalls at turn end,
+    /// ClaudeAdapterV2.ts:5362-5368: failed for a completed turn, else the turn's status), so no
+    /// running row outlives its turn.
+    fn end_open_tools(&self, state: &mut State, turn: &mut Turn, status: TurnItemStatus) {
+        let mut open: Vec<(String, ToolCall)> = turn
+            .tools
+            .iter()
+            .filter(|(_, call)| call.started.is_some())
+            .map(|(id, call)| (id.clone(), call.clone()))
+            .collect();
+        open.sort_by_key(|(_, call)| call.started.as_ref().map(|(ordinal, _)| *ordinal));
+        for (tool_id, call) in open {
+            turn.tools.remove(&tool_id);
+            let failed = matches!(status, TurnItemStatus::Failed);
+            let body = items::tool_body(&call.name, &call.input, None, failed);
+            let mut item = self.item(
+                state,
+                &turn.id,
+                &tool_id,
+                Some(&tool_id),
+                status.clone(),
+                body,
+            );
+            item.title = Some(call.name.clone());
+            if let Some((ordinal, started_at)) = call.started {
+                item.ordinal = ordinal;
+                item.started_at = Some(started_at);
+            }
+            let turn_id = turn.id.clone();
+            self.complete(state, &turn_id, item, Some(&tool_id));
+        }
     }
 
     fn on_result(&self, state: &mut State, message: &Value) {
@@ -2494,6 +2588,14 @@ impl Inner {
         }
         for (key, _) in state.pending.drain() {
             self.emit(EngineEvent::RequestClosed { key });
+        }
+        if let Some(mut turn) = state.turn.take() {
+            let tools_status = match &outcome {
+                TurnOutcome::Interrupted => TurnItemStatus::Interrupted,
+                TurnOutcome::Done | TurnOutcome::Failed { .. } => TurnItemStatus::Failed,
+            };
+            self.end_open_tools(state, &mut turn, tools_status);
+            state.turn = Some(turn);
         }
         let steers = state
             .turn
@@ -2612,6 +2714,7 @@ impl Inner {
                 .or_insert_with(|| ToolCall {
                     name: tool_name.clone(),
                     input: input.clone(),
+                    started: None,
                 });
         }
         let now_turn = turn_id.clone();

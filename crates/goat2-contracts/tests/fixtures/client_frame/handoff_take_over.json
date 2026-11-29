@@ -1,0 +1,7 @@
+{
+  "type": "handoff_take_over",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "thread-1",
+  "requestId": "handoff:1"
+}

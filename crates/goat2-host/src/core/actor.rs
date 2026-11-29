@@ -29,7 +29,7 @@ use goat2_contracts::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::sched::{Priority, RunPermit};
-use super::side_chat::engine_inputs;
+use super::side_chat::{engine_inputs, live_answers};
 use super::{ChildOutcome, Host};
 use crate::api::{Reason, ReportOutcome};
 
@@ -126,6 +126,12 @@ pub enum Msg {
         crate::thread_actions::OrganizeOp,
         Reply<goat2_contracts::ThreadCard>,
     ),
+    /// The thread's own agent settles it during its turn: arm a settle for when `run_id` ends
+    /// (v1 ThreadManagementService.ts:1661-1673). Answers false when that run is not active.
+    ArmSettleAfter {
+        run_id: RunId,
+        reply: Reply<bool>,
+    },
     ChildResult {
         outcome: ChildOutcome,
         delivered_in_wait: bool,
@@ -143,6 +149,10 @@ pub enum Msg {
     },
     Tick,
     IdleCheck(u64),
+    /// The auto-settle sweep settled this thread: stop its idle engine session as a settle does
+    /// (v1 dispatches `thread.settle` for an automatic settlement, which detaches the provider
+    /// sessions, ThreadSettlementService.ts:505, Orchestrator.ts:2884-2888).
+    Settled,
     MemoryLimit {
         pgen: u64,
         bytes: u64,
@@ -161,12 +171,14 @@ impl std::fmt::Debug for Msg {
             Msg::Resolve(..) => "resolve",
             Msg::Queue(..) => "queue",
             Msg::Organize(..) => "organize",
+            Msg::ArmSettleAfter { .. } => "arm_settle_after",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",
             Msg::Started { .. } => "started",
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
             Msg::IdleCheck(_) => "idle_check",
+            Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
         })
     }
@@ -188,10 +200,17 @@ struct ActiveRun {
     /// Inputs this run's turn accepted as steers and the engine has not settled yet: a later
     /// `SteerUpdated` Cancelled may requeue only these, each once.
     steered: Vec<InputId>,
+    /// Steers this run accepted and which of them the engine read (an end-of-turn settle
+    /// checks both; `steered` shrinks as the engine reads them).
+    steers: RunSteers,
     /// `signin` requests opened for this run, closed when the run ends. Engine handles are
     /// tracked separately in `signin_keys`.
     signins: Vec<RequestId>,
     usage: Option<Box<goat2_contracts::ThreadTokenUsageSnapshot>>,
+    /// A Stop (or an interrupt-mode input) was sent to this turn and the engine has not answered
+    /// yet: nothing is steered into it, and a person's send starts the next run once it ends
+    /// (v1 Orchestrator.ts:5563-5571, no steer into a run a Stop reached).
+    stopping: bool,
 }
 
 struct Session {
@@ -202,14 +221,49 @@ struct Session {
     driver: goat2_contracts::EngineDriver,
 }
 
+/// An armed end-of-turn settle (v1 ThreadSettlementAfterRun.ts `make` / `settleAfterRun`).
+struct SettleAfter {
+    /// The run the agent asked from; it settles once, after that run.
+    run_id: RunId,
+    /// Steers that run had accepted when the settle was asked: a later one leaves the thread
+    /// active (v1 :124-133, a steer completed after `requestedAt`).
+    steers: usize,
+    /// Steers accepted before the request and not read yet: the engine reading one after the
+    /// request also leaves the thread active (v1 judges by when the engine completed it).
+    unread: Vec<InputId>,
+    /// The asked run ended completed; from here only automatic follow-ups may run before the
+    /// settle (v1 :37-73).
+    run_done: bool,
+    /// v1 gives up after `SETTLE_AFTER_RUN_WAIT_MS` (24 h, ThreadManagementService.ts:464).
+    deadline: Instant,
+}
+
+/// A run's steers: how many it accepted (never decreases; a cancelled steer goes back to the
+/// queue) and which ones the engine reported read (`SteerUpdated` Completed).
+#[derive(Debug, Clone, Default)]
+struct RunSteers {
+    accepted: usize,
+    read: Vec<InputId>,
+}
+
+const SETTLE_AFTER_RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
 struct Actor {
     host: Host,
     id: ThreadId,
     parent: Option<ThreadId>,
     phase: Phase,
     session: Option<Session>,
+    /// The task waiting for this thread's run slot; aborting it withdraws the request.
+    permit_wait: Option<tokio::task::AbortHandle>,
     pgen: u64,
     held: bool,
+    /// Inputs admitted to start (`input.accepted startsRun`) may still be waiting for their run;
+    /// [Actor::withdraw_starts] reads the fold only while this is set.
+    starts_admitted: bool,
+    /// The run slot looked free when this start asked for it (a waiting permit otherwise means
+    /// the run waits for admission: its inputs are queued, not starting).
+    start_admitted: bool,
     /// A cancelled start can still return a live process. Keep the hand-off fenced until reaped.
     pending_starts: usize,
     /// Read the durable TUI marker on the first admission and after every hand-off attempt.
@@ -232,6 +286,12 @@ struct Actor {
     /// Runless engine requests of this session (`SessionRequestOpened`): engine key -> request.
     /// Open until the person answers, the engine closes it, or the session ends.
     session_requests: Vec<(String, RequestId)>,
+    /// An end-of-turn settle the thread's own agent asked for (`thread.organize` settle during
+    /// its turn; v1 ThreadSettlementAfterRun.ts). Kept in memory only, as v1 kept its fiber.
+    settle_after: Option<SettleAfter>,
+    /// The last run that ended here, its outcome and the steers it took: an end-of-turn settle
+    /// asked just as that run ended still applies to it (v1 waits on the run, ended or not).
+    last_run_end: Option<(RunId, RunOutcome, RunSteers)>,
     /// Session request keys already answered or closed in this session (each at most once).
     settled_session_keys: std::collections::HashSet<String>,
     /// Continuation inputs of this session (`ContinuationRequested`): input -> engine key.
@@ -266,8 +326,11 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         parent,
         phase: Phase::Idle,
         session: None,
+        permit_wait: None,
         pgen: 0,
         held: false,
+        starts_admitted: false,
+        start_admitted: false,
         pending_starts: 0,
         tui_check_needed: true,
         tui_wait_armed: false,
@@ -283,6 +346,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         live_subagents: std::collections::HashMap::new(),
         session_requests: Vec::new(),
         settled_session_keys: std::collections::HashSet::new(),
+        settle_after: None,
+        last_run_end: None,
         continuations: Vec::new(),
         tx: tx.clone(),
     };
@@ -293,6 +358,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             let started = Instant::now();
             let label = format!("{msg:?}");
             actor.handle(msg).await;
+            actor.withdraw_stale_starts();
             if actor.is_fenced() {
                 actor.settle_fenced().await;
             }
@@ -421,24 +487,156 @@ impl Actor {
         let Some(fold) = self.host.inner.store.fold(&self.id) else {
             return Vec::new();
         };
-        fold.queued_inputs
+        pending_in(&fold)
+    }
+
+    /// Does this input start the thread's next run right away (`input.accepted startsRun`)? Only a
+    /// person's or a parent's send, outside a collect window, with no Stop hold, resend hold or
+    /// fence, with nothing older waiting, when no run is active (or the active one already has a
+    /// Stop sent) and a new run would be admitted now. A child's result waits for its coalesce window, so it is queued.
+    /// v1 decided the same from its run state (Orchestrator.ts:5680-5694 @916b5ccc1b2).
+    fn admits_start(&self, from: &InputSource, mode: &InputMode) -> bool {
+        if !matches!(from, InputSource::User | InputSource::System)
+            || matches!(mode, InputMode::Collect)
+            || self.held
+            || self.is_fenced()
+            || self.not_before.is_some_and(|t| Instant::now() < t)
+            || self.resend_blocked()
+        {
+            return false;
+        }
+        // A person's input runs alone (take_batch): it starts the next run only when nothing
+        // older is waiting for it, or as the first interrupt, which goes first.
+        let pending = self.pending();
+        let first = match mode {
+            InputMode::Interrupt => !pending.iter().any(|q| q.mode == InputMode::Interrupt),
+            _ => pending.is_empty(),
+        };
+        if !first {
+            return false;
+        }
+        match &self.phase {
+            // A thread without a live engine also needs a process-start slot now.
+            Phase::Idle => {
+                self.host.inner.sched.admits_new_run()
+                    && (self.session.is_some() || self.host.inner.sched.start_slot_free())
+            }
+            Phase::WaitingPermit => {
+                self.start_admitted
+                    && (self.session.is_some() || self.host.inner.sched.start_slot_free())
+            }
+            Phase::Starting(_) => self.start_admitted,
+            Phase::Running(run) => run.stopping || matches!(mode, InputMode::Interrupt),
+        }
+    }
+
+    /// Withdraw every admission to start that is still waiting (`input.changed startsRun: false`):
+    /// the start does not happen now, the inputs wait in the queue.
+    fn withdraw_starts(&mut self) {
+        self.withdraw_starts_except(&[]);
+    }
+
+    /// The inputs the next run would carry, as begin_run takes them (take_batch; a continuation
+    /// runs alone).
+    fn next_batch_ids(&self, fold: &goat2_contracts::Fold) -> Vec<InputId> {
+        let mut batch = take_batch(&pending_in(fold));
+        if let Some(at) = batch
+            .iter()
+            .position(|q| self.continuations.iter().any(|(id, _)| *id == q.input_id))
+        {
+            batch.truncate(at.max(1));
+        }
+        batch.into_iter().map(|q| q.input_id).collect()
+    }
+
+    /// Withdraw the admissions to start of every starting input not in `keep`.
+    fn withdraw_starts_except(&mut self, keep: &[InputId]) {
+        if !self.starts_admitted {
+            return;
+        }
+        let ids = self
+            .host
+            .inner
+            .store
+            .fold(&self.id)
+            .map(|f| f.starting_input_ids)
+            .unwrap_or_default();
+        self.withdraw_from(ids, keep);
+    }
+
+    /// Withdraw the inputs of `starting` (the fold's startingInputIds) not in `keep`.
+    fn withdraw_from(&mut self, ids: Vec<InputId>, keep: &[InputId]) {
+        // A fenced thread's log takes no writes until the host restarts; the store's restart
+        // settlement withdraws these starts then.
+        if self.is_fenced() {
+            self.starts_admitted = false;
+            return;
+        }
+        if ids.is_empty() {
+            self.starts_admitted = false;
+            return;
+        }
+        let stale: Vec<InputId> = ids.into_iter().filter(|id| !keep.contains(id)).collect();
+        if stale.is_empty() {
+            return;
+        }
+        let events = stale
             .into_iter()
-            .filter(|q| !fold.active_run_input_ids.contains(&q.input_id))
-            .collect()
+            .map(|input_id| {
+                LogEvent::InputChanged(InputChanged {
+                    input_id,
+                    text: None,
+                    mode: None,
+                    cancelled: None,
+                    position: None,
+                    starts_run: Some(false),
+                })
+            })
+            .collect();
+        if self.append(events).is_none() {
+            tracing::warn!(thread = %self.id, "could not withdraw a start");
+        }
+    }
+
+    /// After every message: an input stays starting only while it is in the batch the next run
+    /// will carry and that run can start by itself; anything else (a hold, a resend request, a
+    /// fence, a run that started without it, a start waiting for a slot, a reorder or a second
+    /// interrupt that put another input first) is withdrawn.
+    fn withdraw_stale_starts(&mut self) {
+        if !self.starts_admitted {
+            return;
+        }
+        // One snapshot for every decision below.
+        let Some(fold) = self.host.inner.store.fold(&self.id) else {
+            return;
+        };
+        // A collect window (or a child's coalesce window) keeps maybe_start from starting until
+        // it ends; a start already admitted (WaitingPermit, Starting) still begins.
+        let window = self.not_before.is_some_and(|t| Instant::now() < t)
+            && matches!(self.phase, Phase::Idle | Phase::Running(_));
+        let keep = if self.held || self.is_fenced() || resend_blocked_in(&fold) || window {
+            Vec::new()
+        } else {
+            match &self.phase {
+                Phase::Running(run) if !run.stopping => Vec::new(),
+                Phase::WaitingPermit | Phase::Starting(_) if !self.start_admitted => Vec::new(),
+                _ => self.next_batch_ids(&fold),
+            }
+        };
+        self.withdraw_from(fold.starting_input_ids, &keep);
     }
 
     fn resend_blocked(&self) -> bool {
-        self.host.inner.store.fold(&self.id).is_some_and(|f| {
-            !f.held_inputs.is_empty()
-                || f.open_requests
-                    .iter()
-                    .any(|r| r.kind == RequestKind::Resend)
-        })
+        self.host
+            .inner
+            .store
+            .fold(&self.id)
+            .is_some_and(|f| resend_blocked_in(&f))
     }
 
     fn sync_runtime(&self) {
         let busy = !matches!(self.phase, Phase::Idle) || !self.pending().is_empty();
-        let active = self.active_run_id();
+        let running = self.active_run_id();
         let run_slot = match &self.phase {
             Phase::Running(run) => Some(run.permit.slot()),
             _ => None,
@@ -452,13 +650,28 @@ impl Actor {
             .count();
         self.host.runtime_update(&self.id, |rt| {
             rt.busy = busy;
+            // A run whose start gate is not bound yet (engine reports TurnStarted) is not the
+            // active run for GOAT calls; once no run is running, a leftover gate is refused.
+            let active = match (&running, &rt.start_gate) {
+                (Some(run), Some(gate)) if gate.run_id == *run => {
+                    (gate.current() == super::GateState::Bound).then(|| run.clone())
+                }
+                (Some(run), _) => Some(run.clone()),
+                (None, _) => {
+                    if let Some(gate) = rt.start_gate.take() {
+                        gate.state.send_if_modified(super::refuse);
+                    }
+                    None
+                }
+            };
             if rt.active_run != active {
                 rt.report = None;
                 rt.notified.clear();
                 rt.last_answer.clear();
             }
+            let bound = active.is_some();
             rt.active_run = active;
-            rt.run_slot = run_slot;
+            rt.run_slot = if bound { run_slot } else { None };
             rt.session_alive = alive;
             rt.process_generation = pgen;
             rt.live_subagents = live_subagents;
@@ -515,6 +728,56 @@ impl Actor {
                 let _ = reply.send(result);
                 self.maybe_start();
             }
+            Msg::ArmSettleAfter { run_id, reply } => {
+                // The run is going (or published and still starting: no steer yet). A repeat
+                // re-arms the same run (v1: it settles that run once however often it is
+                // armed); steers count from the newest request.
+                let steers = match &self.phase {
+                    Phase::Running(run) if run.run_id == run_id => {
+                        Some((run.steers.accepted, run.steered.clone()))
+                    }
+                    _ if self
+                        .host
+                        .runtime_of(&self.id)
+                        .and_then(|rt| rt.active_run)
+                        .as_ref()
+                        == Some(&run_id) =>
+                    {
+                        Some((0, Vec::new()))
+                    }
+                    _ => None,
+                };
+                let ended = self
+                    .last_run_end
+                    .clone()
+                    .filter(|(ended, ..)| *ended == run_id);
+                let armed = if let Some((steers, unread)) = steers {
+                    self.settle_after = Some(SettleAfter {
+                        run_id,
+                        steers,
+                        unread,
+                        run_done: false,
+                        deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
+                    });
+                    true
+                } else if let Some((ended, outcome, steers)) = ended {
+                    // The run ended just before this reached the actor: decide as at its end
+                    // (no steer can follow the request).
+                    self.settle_after = Some(SettleAfter {
+                        run_id: ended.clone(),
+                        steers: steers.accepted,
+                        unread: Vec::new(),
+                        run_done: false,
+                        deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
+                    });
+                    self.settle_after_run_ended(&ended, &outcome, &steers);
+                    self.try_settle_after().await;
+                    true
+                } else {
+                    false
+                };
+                let _ = reply.send(Ok(armed));
+            }
             Msg::ChildResult {
                 outcome,
                 delivered_in_wait,
@@ -534,6 +797,14 @@ impl Actor {
                 }
             }
             Msg::Tick => self.maybe_start(),
+            Msg::Settled => {
+                let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
+                    c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
+                });
+                if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
+                    self.stop_session("settled").await;
+                }
+            }
             Msg::IdleCheck(gen_) => {
                 if gen_ == self.idle_gen
                     && matches!(self.phase, Phase::Idle)
@@ -575,7 +846,10 @@ impl Actor {
             return;
         }
         self.tui_wait_armed = true;
-        let tx = self.tx.clone();
+        // The waiter holds only a weak mailbox sender, never the actor or the host. The actor
+        // keeps its own strong sender, so this does not decide when the actor ends (shutdown
+        // aborts it); once the actor is dropped the upgrade fails and the waiter just ends.
+        let tx = self.tx.downgrade();
         tokio::spawn(async move {
             let finished = async {
                 if released.changed().await.is_err() {
@@ -583,7 +857,9 @@ impl Actor {
                 }
             };
             let _ = tokio::time::timeout(TUI_RECHECK, finished).await;
-            let _ = tx.send(Msg::TuiReleased);
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(Msg::TuiReleased);
+            }
         });
     }
 
@@ -743,6 +1019,7 @@ impl Actor {
         }
         let input_id = InputId::new(new_id("in"));
         let automatic = automatic || matches!(input.from, InputSource::Child { .. });
+        let starts_run = self.admits_start(&input.from, &mode);
         let accepted = InputAccepted {
             input_id: input_id.clone(),
             from: input.from.clone(),
@@ -750,6 +1027,7 @@ impl Actor {
             text: input.text.clone(),
             attachments: input.attachments.clone(),
             client_request_id: input.client_request_id,
+            starts_run,
         };
         // v1 dispatchMessage: an accepted message leaves Done, and a non-automatic one its
         // snooze, decided on the card the batch commits on (the auto-settle sweep or a pin may
@@ -766,6 +1044,7 @@ impl Actor {
             events.push(LogEvent::InputAccepted(accepted.clone()));
             events
         })?;
+        self.starts_admitted |= starts_run;
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
             input_id: input_id.clone(),
@@ -780,7 +1059,8 @@ impl Actor {
                 run_id = self.steer_now(&queued).await?;
             }
             InputMode::Interrupt => {
-                if let Phase::Running(run) = &self.phase {
+                if let Phase::Running(run) = &mut self.phase {
+                    run.stopping = true;
                     let (turn, run_id) = (run.turn_id.clone(), run.run_id.clone());
                     self.stop_wait_children(&run_id);
                     self.interrupt_or_fence(&turn).await;
@@ -809,7 +1089,8 @@ impl Actor {
         let Phase::Running(run) = &self.phase else {
             return Ok(None); // Not running: it starts the next turn.
         };
-        if self.resend_blocked() || run.turn_id.is_empty() {
+        // A Stop reached this turn: it starts the next run once the engine answers.
+        if run.stopping || self.resend_blocked() || run.turn_id.is_empty() {
             return Ok(None);
         }
         let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
@@ -834,7 +1115,11 @@ impl Actor {
         })])?;
         let store = &self.host.inner.store;
         let parent = store.card(&self.id).and_then(|card| card.side_chat_of);
-        let inputs = engine_inputs(store, parent.as_ref(), std::slice::from_ref(q)).await;
+        let host = &self.host;
+        let inputs = engine_inputs(store, parent.as_ref(), std::slice::from_ref(q), |parent| {
+            live_answers(host, parent)
+        })
+        .await;
         match session.steer(&turn_id, inputs).await {
             SteerResult::Accepted => {
                 // Persisted before the input is acknowledged as steered.
@@ -843,6 +1128,7 @@ impl Actor {
                     && run.run_id == run_id
                 {
                     run.steered.push(q.input_id.clone());
+                    run.steers.accepted += 1;
                 }
                 Ok(Some(run_id))
             }
@@ -876,6 +1162,7 @@ impl Actor {
                         origin: None,
                         expires_at: None,
                         secret: None,
+                        handoff: None,
                     }));
                 }
                 self.append(events);
@@ -1074,6 +1361,7 @@ impl Actor {
                     mode: None,
                     cancelled: Some(true),
                     position: None,
+                    starts_run: None,
                 })
             })
             .collect();
@@ -1126,6 +1414,7 @@ impl Actor {
             origin: None,
             expires_at: None,
             secret: None,
+            handoff: None,
         };
         // The store refuses a request.opened over the line limit, and a refused write fences
         // the thread: a card that large is left out and the summary alone is filed.
@@ -1209,16 +1498,37 @@ impl Actor {
             InputSource::System => Priority::Background,
         };
         self.phase = Phase::WaitingPermit;
-        let rx = self.host.inner.sched.acquire(priority);
+        let mut rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();
-        tokio::spawn(async move {
+        // Decided by the acquisition itself (a snapshot taken before it could race another
+        // thread for the last slot): granted now, or the run waits and its inputs are queued.
+        if let Ok(permit) = rx.try_recv() {
+            self.start_admitted = true;
+            // Granted in place: no wait to track (an older one is withdrawn, as on_permit does).
+            if let Some(wait) = self.permit_wait.take() {
+                wait.abort();
+                self.host.inner.sched.withdraw(&self.id);
+            }
+            let _ = tx.send(Msg::Permit(permit));
+            return;
+        }
+        self.start_admitted = false;
+        self.withdraw_starts();
+        let wait = tokio::spawn(async move {
             if let Ok(permit) = rx.await {
                 let _ = tx.send(Msg::Permit(permit));
             }
         });
+        self.permit_wait = Some(wait.abort_handle());
     }
 
     async fn on_permit(&mut self, permit: RunPermit) {
+        // A newer wait may be outstanding (stop, then a new input, while this permit was on its
+        // way): this permit starts the run, so that request is withdrawn.
+        if let Some(wait) = self.permit_wait.take() {
+            wait.abort();
+            self.host.inner.sched.withdraw(&self.id);
+        }
         if !matches!(self.phase, Phase::WaitingPermit) {
             return;
         }
@@ -1234,6 +1544,8 @@ impl Actor {
             .then(|| self.host.inner.terminals.watch_finished());
         if let Err(refusal) = self.check_tui_free().await {
             self.phase = Phase::Idle;
+            // The session's terminal UI holds the thread: the start waits, its inputs queue.
+            self.withdraw_starts();
             if let Some(released) = released {
                 tracing::info!(thread = %self.id, reason = %refusal.message, queued = self.pending().len(), "queued work waits for the session's terminal UI");
                 self.arm_tui_wait(released);
@@ -1273,12 +1585,22 @@ impl Actor {
             instance: None,
         };
         self.phase = Phase::Starting(permit);
+        // The process start waits for a start slot when every one is in use: then the input
+        // is waiting, not starting.
+        let held_slot = self.host.inner.sched.try_start_slot();
+        if held_slot.is_none() {
+            self.start_admitted = false;
+            self.withdraw_starts();
+        }
         self.pending_starts += 1;
         let host = self.host.clone();
         let tx = self.tx.clone();
         let instance = card.engine.provider_instance_id.to_string();
         let task = tokio::spawn(async move {
-            let _slot = host.inner.sched.start_slot().await;
+            let _slot = match held_slot {
+                Some(slot) => slot,
+                None => host.inner.sched.start_slot().await,
+            };
             if host.is_shutting_down() {
                 // Waited for a slot past the fence: the engine is never launched.
                 host.settle_start(start);
@@ -1366,10 +1688,14 @@ impl Actor {
                 });
                 let mut events = handle.events;
                 let tx = self.tx.clone();
+                let (host, thread) = (self.host.clone(), self.id.clone());
                 tokio::spawn(async move {
                     let mut exited = false;
                     while let Some(event) = events.recv().await {
                         exited |= matches!(event, EngineEvent::Exited { .. });
+                        if let EngineEvent::TurnStarted { run_id, .. } = &event {
+                            host.bind_start_gate(&thread, pgen, run_id);
+                        }
                         if tx.send(Msg::Engine { pgen, event }).is_err() {
                             return;
                         }
@@ -1414,6 +1740,7 @@ impl Actor {
             }),
             start_failed_hold(&run_id),
             LogEvent::RunFinished(RunFinished {
+                stopped_by: None,
                 token_usage: None,
                 run_id,
                 outcome: RunOutcome::Failed,
@@ -1443,6 +1770,18 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         }
+        // A follow-up that is not an automatic wake leaves an end-of-turn settle undone (v1
+        // ThreadSettlementAfterRun.ts:37-56).
+        if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
+            let continuations: Vec<InputId> =
+                self.continuations.iter().map(|(i, _)| i.clone()).collect();
+            if !batch
+                .iter()
+                .all(|q| crate::thread_actions::rules::is_automatic(q, &continuations))
+            {
+                self.settle_after = None;
+            }
+        }
         // A continuation the engine offered runs alone, through start_continuation; it is
         // consumed by this start whatever the engine answers.
         let continuation = match batch.as_slice() {
@@ -1463,6 +1802,16 @@ impl Actor {
         };
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
+        // The run before this one by the durable log, read before this run's run.started: only its
+        // own checkpoint may be this run's start (lane P3-D, final review r5).
+        let previous_run = match self.host.inner.store.latest_run_started(&self.id) {
+            Ok(Some(previous)) => crate::checkpoint::PreviousRun::Run(previous),
+            Ok(None) => crate::checkpoint::PreviousRun::None,
+            Err(err) => {
+                tracing::warn!(thread = %self.id, %err, "could not read the previous run for its checkpoint");
+                crate::checkpoint::PreviousRun::Unreadable
+            }
+        };
         // Send boundary: on disk before anything reaches the engine.
         // A failed write fences the thread (inside the fence like every actor write).
         if self
@@ -1485,33 +1834,56 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
+        // The folder before the run, when its checkpoint is missing (lane P3-D, v1
+        // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run.
+        self.host
+            .inner
+            .checkpoints
+            .before_run_with(&self.id, &card.engine.cwd, &run_id, previous_run)
+            .await;
         let settings = TurnSettings {
             run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode,
         };
-        let inputs =
-            engine_inputs(&self.host.inner.store, card.side_chat_of.as_ref(), &batch).await;
-        // The engine can call GOAT's MCP as soon as its turn starts, before start_turn answers:
-        // publish this run (and the live session) for the MCP checks now, not only when this
-        // message is done. A start that is not accepted ends the run through end_unstarted_run
-        // (or finish_run for Unknown), which settles any MCP work done in the window.
-        // Known gap: the MCP token belongs to the engine process, so a call from an older turn
-        // the driver is still waiting out at this point (Codex's start guard: a turn GOAT
-        // stopped, up to its stop grace, or a native turn) counts for this run.
+        let host = &self.host;
+        let inputs = engine_inputs(
+            &host.inner.store,
+            card.side_chat_of.as_ref(),
+            &batch,
+            |parent| live_answers(host, parent),
+        )
+        .await;
         let (pgen, slot) = (self.pgen, permit.slot());
-        self.host.runtime_update(&self.id, |rt| {
-            if rt.active_run.as_ref() != Some(&run_id) {
-                rt.report = None;
-                rt.notified.clear();
-                rt.last_answer.clear();
-            }
-            rt.busy = true;
-            rt.active_run = Some(run_id.clone());
-            rt.run_slot = Some(slot);
-            rt.session_alive = true;
-            rt.process_generation = pgen;
-        });
+        // The TurnStarted promise covers start_turn only; a continuation start publishes early.
+        if continuation.is_none() && session.reports_turn_started() {
+            // The engine names the turn GOAT started (EngineEvent::TurnStarted, bound by the
+            // event-forwarding task): until then the agent's GOAT calls wait, bounded, instead
+            // of counting for this run, since during Codex's start guard an older turn GOAT
+            // stopped can still call with this engine process's token (E-RACE). Residual: such
+            // a call that arrives within turn_started_hold before this turn's TurnStarted is
+            // bound to this run.
+            self.host.open_start_gate(&self.id, &run_id, pgen, slot);
+        } else {
+            // The engine can call GOAT's MCP as soon as its turn starts, before start_turn
+            // answers: publish this run (and the live session) for the MCP checks now, not
+            // only when this message is done. A start that is not accepted ends the run through
+            // end_unstarted_run (or finish_run for Unknown), which settles any MCP work done in
+            // the window. Known gap for engines without TurnStarted: a call from an older turn
+            // the driver is still waiting out counts for this run.
+            self.host.runtime_update(&self.id, |rt| {
+                if rt.active_run.as_ref() != Some(&run_id) {
+                    rt.report = None;
+                    rt.notified.clear();
+                    rt.last_answer.clear();
+                }
+                rt.busy = true;
+                rt.active_run = Some(run_id.clone());
+                rt.run_slot = Some(slot);
+                rt.session_alive = true;
+                rt.process_generation = pgen;
+            });
+        }
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
@@ -1529,6 +1901,11 @@ impl Actor {
             Some(key) => session.start_continuation(key, inputs, &settings).await,
             None => session.start_turn(inputs, &settings).await,
         };
+        // Declined, refused or unknown: the turn never ran for GOAT, so held calls are refused.
+        // Accepted alone binds nothing: TurnStarted (or the turn's end) settles the gate.
+        if !matches!(result, TurnStartResult::Accepted { .. }) {
+            self.host.refuse_start_gate(&self.id, &run_id);
+        }
         match result {
             TurnStartResult::Accepted { turn_id } => {
                 let mut events = vec![LogEvent::RunAccepted(RunAccepted {
@@ -1550,6 +1927,8 @@ impl Actor {
                     signins: Vec::new(),
                     usage: None,
                     steered: Vec::new(),
+                    stopping: false,
+                    steers: RunSteers::default(),
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
@@ -1558,6 +1937,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Refused);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    stopped_by: None,
                     token_usage: None,
                     run_id,
                     outcome: RunOutcome::Failed,
@@ -1576,6 +1956,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Declined);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    stopped_by: None,
                     token_usage: None,
                     run_id,
                     outcome: RunOutcome::Failed,
@@ -1588,6 +1969,7 @@ impl Actor {
                         mode: None,
                         cancelled: Some(true),
                         position: None,
+                        starts_run: None,
                     })
                 }));
                 self.end_unstarted_run(&run_id_for_report, |_| events).await;
@@ -1618,6 +2000,7 @@ impl Actor {
                         vec![start_failed_hold(&run_id)]
                     };
                     events.push(LogEvent::RunFinished(RunFinished {
+                        stopped_by: None,
                         token_usage: None,
                         run_id,
                         outcome: RunOutcome::Failed,
@@ -1641,6 +2024,8 @@ impl Actor {
                     signins: Vec::new(),
                     usage: None,
                     steered: Vec::new(),
+                    stopping: false,
+                    steers: RunSteers::default(),
                 });
                 self.finish_run(RunOutcome::KnownUnknown, Some(reason))
                     .await;
@@ -1685,6 +2070,10 @@ impl Actor {
                         .stream_text(&self.id, &item_id, stream_kind, &text);
                 }
             }
+            // Contract only (P3-C slice 4): no engine emits ItemStarted yet, and the host does not
+            // forward it as HostFrame::ItemStarted until P3-R's forwarding lands (owner decision; lane B
+            // emits it from Codex item/started). Never stored either way: item.completed carries the item.
+            EngineEvent::ItemStarted { .. } => {}
             EngineEvent::ItemCompleted {
                 turn_id,
                 item,
@@ -1801,6 +2190,7 @@ impl Actor {
                     origin: None,
                     expires_at: None,
                     secret: None,
+                    handoff: None,
                 }));
                 self.append(events);
             }
@@ -1855,6 +2245,11 @@ impl Actor {
                 let matches_turn =
                     matches!(&self.phase, Phase::Running(run) if run.turn_id == turn_id);
                 if matches_turn {
+                    // A turn that finishes before it ever ran (no TurnStarted) refuses calls
+                    // still waiting for it.
+                    if let Some(run_id) = self.active_run_id() {
+                        self.host.refuse_start_gate(&self.id, &run_id);
+                    }
                     let (outcome, reason) = match outcome {
                         TurnOutcome::Done => (RunOutcome::Completed, None),
                         TurnOutcome::Failed { reason } => (RunOutcome::Failed, Some(reason)),
@@ -1863,8 +2258,8 @@ impl Actor {
                     self.finish_run(outcome, reason).await;
                 }
             }
-            // Lane E binds the agent's GOAT calls to this run from its event-forwarding task
-            // (EngineSession::reports_turn_started); nothing for the actor itself yet.
+            // Bound by the event-forwarding task as soon as it arrives (it can precede the
+            // start_turn answer, while this actor still awaits it); see Host::bind_start_gate.
             EngineEvent::TurnStarted { .. } => {}
             EngineEvent::TokenUsage { turn_id, usage } => {
                 if let Phase::Running(run) = &mut self.phase
@@ -1944,6 +2339,12 @@ impl Actor {
                     if let Phase::Running(run) = &mut self.phase
                         && run.turn_id == turn_id
                     {
+                        let read: Vec<InputId> = input_ids
+                            .iter()
+                            .filter(|i| run.steered.contains(i))
+                            .cloned()
+                            .collect();
+                        run.steers.read.extend(read);
                         run.steered.retain(|s| !input_ids.contains(s));
                     }
                 }
@@ -2159,6 +2560,7 @@ impl Actor {
                     origin: None,
                     expires_at: None,
                     secret: None,
+                    handoff: None,
                 })]);
                 if recorded.is_none() {
                     // Nobody can see or answer an unrecorded request: decline the engine's
@@ -2263,6 +2665,10 @@ impl Actor {
                 rt.active_run = None;
                 rt.run_slot = None;
             }
+            // A late TurnStarted must not republish the ended run.
+            if let Some(gate) = rt.start_gate.take_if(|g| g.run_id == *run_id) {
+                gate.state.send_if_modified(super::refuse);
+            }
         });
         drop(fenced);
         self.stop_wait_children(run_id);
@@ -2311,6 +2717,7 @@ impl Actor {
         self.retry_undeclined_signin_keys().await;
         events.extend(self.close_signins(&run.signins, "the run ended"));
         events.push(LogEvent::RunFinished(RunFinished {
+            stopped_by: None,
             run_id: run.run_id.clone(),
             outcome: outcome.clone(),
             reason,
@@ -2332,12 +2739,26 @@ impl Actor {
                 origin: None,
                 expires_at: None,
                 secret: None,
+                handoff: None,
             }));
+        }
+        // The folder as this turn's checkpoint (lane P3-D, v1 CheckpointCaptureService.ts), queued before
+        // run.finished is written so a list read never sees the run ended with no capture pending. The
+        // capture is queued on its own task; the next run's baseline waits for it within its budget.
+        if let Some(card) = self.host.inner.store.card(&self.id) {
+            self.host
+                .inner
+                .checkpoints
+                .after_run(&self.id, &card.engine.cwd, &run.run_id);
         }
         self.append(events);
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;
             rt.run_slot = None;
+            // A late TurnStarted must not republish the ended run.
+            if let Some(gate) = rt.start_gate.take() {
+                gate.state.send_if_modified(super::refuse);
+            }
         });
         drop(fenced);
         if matches!(
@@ -2349,6 +2770,7 @@ impl Actor {
         self.host.forget_wait_mode(&run.run_id);
         self.host.stream_clear(&self.id);
         let run_id = run.run_id.clone();
+        let steers = run.steers.clone();
         drop(run);
         let status = match outcome {
             RunOutcome::Completed => ChildResultStatus::Completed,
@@ -2356,9 +2778,73 @@ impl Actor {
             RunOutcome::Interrupted => ChildResultStatus::Interrupted,
             RunOutcome::KnownUnknown | RunOutcome::Unknown(_) => ChildResultStatus::KnownUnknown,
         };
+        self.settle_after_run_ended(&run_id, &outcome, &steers);
+        self.last_run_end = Some((run_id.clone(), outcome.clone(), steers));
         self.after_run(Some(run_id), status).await;
         self.arm_idle();
         self.maybe_start();
+        self.try_settle_after().await;
+    }
+
+    /// A run ended while an end-of-turn settle is armed (v1 ThreadSettlementAfterRun.ts
+    /// `make` :115-135 for the asked run, `settleAfterRun` :66-73 for its follow-ups).
+    fn settle_after_run_ended(&mut self, run_id: &RunId, outcome: &RunOutcome, steers: &RunSteers) {
+        let Some(armed) = &mut self.settle_after else {
+            return;
+        };
+        let keep = if Instant::now() > armed.deadline {
+            false
+        } else if armed.run_id == *run_id {
+            // Only a completed run settles, and not when a steer joined it after the request or
+            // the engine read an earlier one after it.
+            armed.run_done = true;
+            *outcome == RunOutcome::Completed
+                && steers.accepted <= armed.steers
+                && !steers.read.iter().any(|r| armed.unread.contains(r))
+        } else {
+            // An automatic follow-up that did not complete leaves the thread active.
+            !armed.run_done || *outcome == RunOutcome::Completed
+        };
+        if !keep {
+            self.settle_after = None;
+        }
+    }
+
+    /// Settle now if an armed end-of-turn settle's run is done and nothing but held automatic
+    /// wakes is left (v1 ThreadSettlementAfterRun.ts:37-93). Automatic wakes still to run make
+    /// it wait for their runs; a queued message of a person or a parent leaves the thread
+    /// active.
+    async fn try_settle_after(&mut self) {
+        if !self.settle_after.as_ref().is_some_and(|s| s.run_done) {
+            return;
+        }
+        if !matches!(self.phase, Phase::Idle) {
+            return;
+        }
+        let continuations: Vec<InputId> =
+            self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        let pending = self.pending();
+        if pending
+            .iter()
+            .any(|q| !crate::thread_actions::rules::is_automatic(q, &continuations))
+        {
+            self.settle_after = None;
+            return;
+        }
+        if !pending.is_empty() && !self.held {
+            return;
+        }
+        let armed = self.settle_after.take();
+        let op = crate::thread_actions::OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        };
+        if let Err(refusal) = self.organize(op).await {
+            // v1 keeps waiting after a refused settle (:86-92 answer false, so the stream waits
+            // for the next run update): it is tried again at the next run end.
+            tracing::debug!(thread = %self.id, reason = %refusal.message, "end-of-turn settle refused; kept");
+            self.settle_after = armed;
+        }
     }
 
     /// After a run of a worker: report to the parent (waiters first, then the parent's log).
@@ -2465,6 +2951,9 @@ impl Actor {
         if hold {
             self.held = true;
         }
+        if let Phase::Running(run) = &mut self.phase {
+            run.stopping = true;
+        }
         match &self.phase {
             Phase::Idle => None,
             // Not running yet: do not start (v1 ChildNeedsStop.ts:10 counts queued, preparing and
@@ -2472,11 +2961,18 @@ impl Actor {
             // ignored (phase/pgen fence).
             Phase::WaitingPermit | Phase::Starting(_) => {
                 self.held = true;
+                // Withdraw a pending slot request: the thread no longer reads as waiting.
+                if let Some(wait) = self.permit_wait.take() {
+                    wait.abort();
+                }
+                self.host.inner.sched.withdraw(&self.id);
                 if matches!(self.phase, Phase::Starting(_)) {
                     self.pgen += 1;
                     self.host.revoke_tokens(&self.id);
                 }
                 self.phase = Phase::Idle;
+                // The start does not happen: its inputs stay queued under the hold.
+                self.withdraw_starts();
                 None
             }
             Phase::Running(run) => {
@@ -2530,6 +3026,11 @@ impl Actor {
                     | RequestOutcome::Decline
             ),
             RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
+            // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop, the
+            // deadline and the asking turn ending are the host's own closes (lane P3-V stage 0).
+            RequestKind::Handoff => {
+                matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
+            }
             // A secret is answered through answer_secret_request, and a usage limit is closed by
             // the host when it clears (step 3h-2); resolve_request takes neither.
             RequestKind::Secret | RequestKind::UsageLimit => false,
@@ -2726,6 +3227,20 @@ impl Actor {
         let id = self.id.clone();
         let running = !matches!(self.phase, Phase::Idle);
         let automatic: Vec<InputId> = self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        let engine_requests: Vec<RequestId> = self
+            .session_requests
+            .iter()
+            .map(|(_, r)| r.clone())
+            .collect();
+        // Only a settle that names the run it expects needs the latest run (a log read on an
+        // idle thread, never in a sweep).
+        let latest_run_id = match &op {
+            crate::thread_actions::OrganizeOp::Settle {
+                expected_latest_run_id: Some(_),
+                ..
+            } => self.latest_run_id()?,
+            _ => None,
+        };
         let mut outcome: Option<Result<crate::thread_actions::Plan, Refusal>> = None;
         let written = self.host.append_decided(&self.id, |card| {
             let Some(fold) = store.fold(&id) else {
@@ -2745,6 +3260,8 @@ impl Actor {
                 running,
                 pending,
                 automatic: automatic.clone(),
+                latest_run_id: latest_run_id.clone(),
+                engine_requests: engine_requests.clone(),
             };
             match crate::thread_actions::decide(
                 &op,
@@ -2778,6 +3295,7 @@ impl Actor {
                             mode: None,
                             cancelled: Some(true),
                             position: None,
+                            starts_run: None,
                         })
                     }));
                     if let Some(change) = &plan.change {
@@ -2801,38 +3319,43 @@ impl Actor {
             Some(Err(refusal)) => return Err(refusal),
             None => return Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
         };
-        // After the commit: the engine hears about withdrawn runless questions, and dropped
-        // continuations are forgotten.
-        for request_id in &plan.cancel_requests {
-            let Some(key) = self
-                .session_requests
-                .iter()
-                .find(|(_, r)| r == request_id)
-                .map(|(k, _)| k.clone())
-            else {
-                continue;
-            };
-            self.session_requests.retain(|(k, _)| k != &key);
-            self.settled_session_keys.insert(key.clone());
-            if let Some(session) = &self.session {
-                let answer = RequestAnswer {
-                    outcome: RequestOutcome::Cancel,
-                    text: None,
-                    answers: None,
-                };
-                if session.session.answer_request(&key, answer).await.is_err() {
-                    tracing::warn!(thread = %self.id, "the engine did not take a withdrawn question");
-                }
-            }
-        }
+        // After the commit, dropped continuations are forgotten. Withdrawn questions are only
+        // the agent's own (MCP request.ask): a request the engine has open refuses the settle,
+        // so the engine is never told about a withdrawal.
         self.continuations
             .retain(|(input, _)| !plan.cancel_inputs.contains(input));
+        // v1 detaches the provider sessions on `thread.settle` (Orchestrator.ts:2884-2888;
+        // owner parity decision 2026-11-29): the engine stops now, not at the idle timeout. A
+        // settle is admitted only on an idle thread with no engine request open.
+        if matches!(op, crate::thread_actions::OrganizeOp::Settle { .. })
+            && matches!(self.phase, Phase::Idle)
+            && self.session.is_some()
+        {
+            self.stop_session("settled").await;
+        }
         match appended {
             Some(appended) => Ok(appended.card),
             None => store
                 .card(&self.id)
                 .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found")),
         }
+    }
+
+    /// The thread's latest run: the active one, else the last `run.started` in the log (read
+    /// backwards a page at a time; only for a settle that names its expected run).
+    /// A failed read is an internal refusal, never a `stale_run` the run did not earn.
+    fn latest_run_id(&self) -> Result<Option<RunId>, Refusal> {
+        if let Phase::Running(run) = &self.phase {
+            return Ok(Some(run.run_id.clone()));
+        }
+        self.host
+            .inner
+            .store
+            .latest_run_started(&self.id)
+            .map_err(|err| {
+                tracing::warn!(thread = %self.id, %err, "could not read the latest run");
+                Refusal::new(Reason::Internal, "could not read the thread's latest run")
+            })
     }
 
     async fn edit_queue(&mut self, edit: QueueEdit) -> Result<(), Refusal> {
@@ -2848,6 +3371,7 @@ impl Actor {
             mode: None,
             cancelled: None,
             position: None,
+            starts_run: None,
         };
         let events = match edit {
             QueueEdit::Edit { input_id, text } => {
@@ -2885,8 +3409,16 @@ impl Actor {
                 let fold = self.host.inner.store.fold(&self.id).unwrap_or_default();
                 // Positions are indexes in the whole queue (including the active run's inputs).
                 let offset = fold.queued_inputs.len() - pending.len();
-                input_ids
+                // A screen lists only waiting inputs: inputs starting the next run keep their
+                // place at the front unless the reorder names them.
+                let starting: Vec<InputId> = pending
+                    .iter()
+                    .map(|q| q.input_id.clone())
+                    .filter(|id| fold.starting_input_ids.contains(id) && !input_ids.contains(id))
+                    .collect();
+                starting
                     .into_iter()
+                    .chain(input_ids)
                     .enumerate()
                     .map(|(i, id)| {
                         LogEvent::InputChanged(InputChanged {
@@ -3170,7 +3702,26 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         origin: None,
         expires_at: None,
         secret: None,
+        handoff: None,
     })
+}
+
+/// Queued inputs no run carries yet.
+fn pending_in(fold: &goat2_contracts::Fold) -> Vec<QueuedInput> {
+    fold.queued_inputs
+        .iter()
+        .filter(|q| !fold.active_run_input_ids.contains(&q.input_id))
+        .cloned()
+        .collect()
+}
+
+/// Ambiguous deliveries wait for a person (a resend request or held inputs).
+fn resend_blocked_in(fold: &goat2_contracts::Fold) -> bool {
+    !fold.held_inputs.is_empty()
+        || fold
+            .open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Resend)
 }
 
 /// Inputs for the next run: an interrupt input alone; else the head, plus following child

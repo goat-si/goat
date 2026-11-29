@@ -1,8 +1,10 @@
 import type { RuntimeMode } from "@goat2/contracts-rs";
 import type { PermissionRuleset, QuestionRequest } from "@opencode-ai/sdk/v2";
+import { knownRuntimeMode } from "../../runtimeMode.ts";
 
 // Adapted from permissionRules.ts:65-135 at 916b5ccc1b2; GOAT 2 supplies runtimeMode only.
-export function permissionRules(mode: RuntimeMode): PermissionRuleset {
+export function permissionRules(requested: RuntimeMode): PermissionRuleset {
+  const mode = knownRuntimeMode(requested);
   if (mode === "full-access") return [
     { permission: "*", pattern: "*", action: "allow" },
     { permission: "external_directory", pattern: "*", action: "allow" },

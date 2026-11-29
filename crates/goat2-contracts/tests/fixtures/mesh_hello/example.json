@@ -1,0 +1,8 @@
+{
+  "protocolVersion": 1,
+  "minProtocolVersion": 1,
+  "capabilities": [
+    "fleet"
+  ],
+  "hostVersion": "1"
+}

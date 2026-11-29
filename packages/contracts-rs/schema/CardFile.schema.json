@@ -580,6 +580,13 @@
           },
           "type": "array"
         },
+        "startingInputIds": {
+          "description": "Queued inputs the host admitted to start the next run right away (`input.accepted`\n`startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id\nleaves this list with `input.changed` `startsRun: false` or `cancelled`, the `run.started`\nthat carries it, and every transition that takes it out of `queuedInputs` (steering, a\nresend hold, its `input.delivered`). The store's restart settlement withdraws the ones\nwhose run never started with `input.changed` `startsRun: false` lines. Omitted when empty;\ncheckpoints written before this field read as empty.",
+          "items": {
+            "$ref": "#/$defs/InputId"
+          },
+          "type": "array"
+        },
         "steeredInputs": {
           "description": "Steers the engine accepted that are not settled yet (see the steer rules above). Omitted\nwhen empty; checkpoints written before this field read as empty.",
           "items": {
@@ -670,6 +677,90 @@
         "threadId",
         "seq",
         "runId"
+      ],
+      "type": "object"
+    },
+    "HandoffTarget": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HandoffTargetKnown"
+        },
+        {
+          "$ref": "#/$defs/HandoffTargetUnknown"
+        }
+      ],
+      "description": "What the request holds (v1 `Target`, `PreviewHandoffs.ts:54-56`). Persisted, so open: a\ntarget kind from a newer build round-trips as [HandoffTarget::Unknown] and is shown generically."
+    },
+    "HandoffTargetKnown": {
+      "description": "The target kinds this build knows.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The agent's browser tab.",
+          "properties": {
+            "kind": {
+              "const": "browser",
+              "type": "string"
+            },
+            "tabId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "tabId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The asking thread's computer use control on this machine.",
+          "properties": {
+            "controlId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            },
+            "kind": {
+              "const": "desktop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "controlId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HandoffTargetUnknown": {
+      "additionalProperties": true,
+      "description": "A target kind from a newer build. Never originated by this build (the store refuses an append\ncarrying one); preserved verbatim through checkpoints and caches like every `Unknown(raw)`\n(3h-1 rule: the newer build that wrote it validated it). Its TypeScript `kind` is branded (as\nthe C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.",
+      "properties": {
+        "kind": {
+          "minLength": 1,
+          "not": {
+            "enum": [
+              "browser",
+              "desktop"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
       ],
       "type": "object"
     },
@@ -766,6 +857,45 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "LatestRunOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "interrupted",
+            "stopped_by_person",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
     },
     "MessageId": {
       "description": "A chat message id carried by user and assistant TurnItems.",
@@ -950,6 +1080,24 @@
         }
       ]
     },
+    "PreparationFailureReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "fetch",
+            "add",
+            "setup_script",
+            "disk_space",
+            "branch_conflict",
+            "invalid_input"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProjectId": {
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
@@ -1126,6 +1274,38 @@
       ],
       "type": "object"
     },
+    "RequestHandoff": {
+      "description": "The value-free card of a `handoff` request: what to do, where, and what is held.\n\nThe host builds `title` and `location` from v1's fixed copy (`PreviewHandoffs.ts:485-523`:\n\"Finish a step in ...\", \"Finish a step on this computer\", \"The agent's browser tab ...\", \"The\ncomputer this environment runs on ...\") and never from page content; a tab title, if used, is\nthe agent's own label. The contract refuses any text containing \"://\", so no URL is ever\nstored; page text in general cannot be detected reliably and is the host's rule.\n\nBounds: `title` 200, `location` 300 and target ids 256, counted by serde in UTF-16 units after\nECMAScript trimming (authoritative); the JSON Schema's `maxLength` counts code points before\ntrimming, the closest bound it can state, so padded or astral text at a bound may differ (the\nresidual accepted in C5-1, C5-2b and host_status).",
+      "properties": {
+        "location": {
+          "maxLength": 300,
+          "minLength": 1,
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/HandoffTarget"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "title",
+        "location"
+      ],
+      "type": "object"
+    },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
@@ -1140,6 +1320,7 @@
             "resend",
             "decision",
             "secret",
+            "handoff",
             "usage_limit"
           ],
           "type": "string"
@@ -1167,6 +1348,17 @@
             "string",
             "null"
           ]
+        },
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestHandoff"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Kind `handoff` only, and required there (the store refuses a mismatch): the tab or desktop\nheld and what the person does there. Resolution outcomes: see [crate::handoff_request]."
         },
         "item": {
           "anyOf": [
@@ -1528,6 +1720,21 @@
             "string",
             "null"
           ]
+        },
+        "latestRunOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LatestRunOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent on old cached cards or before a run finishes; absent means unknown."
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin set by a forwarding host; absent means this host. Never stored."
         },
         "needsYou": {
           "anyOf": [
@@ -1922,6 +2129,10 @@
         "mode": {
           "$ref": "#/$defs/ThreadEnvMode"
         },
+        "note": {
+          "$ref": "#/$defs/WorkspaceNote",
+          "description": "Optional display context for an explicit worktree path (GOAT 2)."
+        },
         "preparation": {
           "anyOf": [
             {
@@ -1932,8 +2143,14 @@
             }
           ]
         },
+        "repository": {
+          "type": "string"
+        },
         "root": {
           "type": "string"
+        },
+        "sameRepository": {
+          "type": "boolean"
         },
         "worktreePath": {
           "type": [
@@ -1988,8 +2205,7 @@
       "type": "object"
     },
     "TurnItem": {
-      "description": "A finished item, as `item.completed` stores it and the chat renderer draws it.",
-      "oneOf": [
+      "anyOf": [
         {
           "properties": {
             "attachments": {
@@ -2658,8 +2874,52 @@
             "prompt"
           ],
           "type": "object"
+        },
+        {
+          "description": "A redacted rendered preparation log, bounded in UTF-16 units like v1.",
+          "properties": {
+            "canRetry": {
+              "description": "False only for invalid input; a retry does not send a new message.",
+              "type": "boolean"
+            },
+            "error": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "log": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "description": "Rust also enforces at most 40 lines of 300 UTF-16 units each; JSON Schema counts Unicode code points.",
+                  "maxLength": 6000,
+                  "type": "string"
+                }
+              ]
+            },
+            "reason": {
+              "$ref": "#/$defs/PreparationFailureReason"
+            },
+            "type": {
+              "const": "workspace_preparation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "error",
+            "canRetry",
+            "log"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/TurnItemBodyUnknown",
+          "description": "An item from a newer host, preserved as the same JSON value within GOAT 2's wire\nnumber rules (safe integers and f64 decimals); key order may change.\nRetained for replay, never admitted on append."
         }
       ],
+      "description": "A finished item, as `item.completed` stores it and the chat renderer draws it.",
       "properties": {
         "completedAt": {
           "type": [
@@ -2746,6 +3006,42 @@
         "ordinal",
         "status",
         "updatedAt"
+      ],
+      "type": "object"
+    },
+    "TurnItemBodyUnknown": {
+      "additionalProperties": true,
+      "description": "Unrecognised item tag and its uninterpreted JSON fields.",
+      "properties": {
+        "type": {
+          "not": {
+            "enum": [
+              "user_message",
+              "assistant_message",
+              "reasoning",
+              "proposed_plan",
+              "todo_list",
+              "user_input_request",
+              "approval_request",
+              "file_change",
+              "command_execution",
+              "web_search",
+              "file_search",
+              "checkpoint",
+              "thread_created",
+              "dynamic_tool",
+              "compaction",
+              "system_notice",
+              "error",
+              "subagent",
+              "workspace_preparation"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
       ],
       "type": "object"
     },
@@ -2887,6 +3183,11 @@
         }
       },
       "type": "object"
+    },
+    "WorkspaceNote": {
+      "description": "Bounded display note; the runtime limit counts UTF-16 units.",
+      "maxLength": 2000,
+      "type": "string"
     },
     "WorktreePreparation": {
       "anyOf": [

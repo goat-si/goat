@@ -1,0 +1,17 @@
+{
+  "root": "server_owner_log_line",
+  "input": {
+    "generation": 1,
+    "owner": "app:install",
+    "instance": "i",
+    "pid": 12,
+    "started_at_ms": 2
+  },
+  "output": {
+    "generation": 1,
+    "owner": "app:install",
+    "instance": "i",
+    "pid": 12,
+    "started_at_ms": 2
+  }
+}

@@ -59,6 +59,7 @@ pub fn input_mode(id: &str, text: &str, mode: InputMode) -> LogEvent {
         text: text.into(),
         attachments: Vec::new(),
         client_request_id: format!("cr-{id}"),
+        starts_run: false,
     })
 }
 
@@ -132,6 +133,7 @@ pub fn request(id: &str, run: Option<&str>, kind: RequestKind) -> LogEvent {
         origin: None,
         expires_at: None,
         secret: None,
+        handoff: None,
     })
 }
 
@@ -147,6 +149,7 @@ pub fn resolved(id: &str, outcome: RequestOutcome) -> LogEvent {
 
 pub fn finished(run: &str, outcome: RunOutcome) -> LogEvent {
     LogEvent::RunFinished(RunFinished {
+        stopped_by: None,
         run_id: RunId::new(run),
         outcome,
         reason: None,
@@ -254,4 +257,25 @@ pub fn append_raw(dir: &Path, id: &str, bytes: &[u8]) {
         .open(log_path(dir, id))
         .unwrap();
     f.write_all(bytes).unwrap();
+}
+
+/// `input.accepted` the host admitted to start the next run right away (`startsRun`).
+pub fn starting(id: &str, text: &str) -> LogEvent {
+    let LogEvent::InputAccepted(mut a) = input(id, text) else {
+        unreachable!()
+    };
+    a.starts_run = true;
+    LogEvent::InputAccepted(a)
+}
+
+/// The host withdraws an input's admission to start (`input.changed` `startsRun: false`).
+pub fn withdrawn(id: &str) -> LogEvent {
+    LogEvent::InputChanged(InputChanged {
+        input_id: InputId::new(id),
+        text: None,
+        mode: None,
+        cancelled: None,
+        position: None,
+        starts_run: Some(false),
+    })
 }

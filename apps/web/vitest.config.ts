@@ -26,8 +26,22 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["src/**/*.test.{ts,tsx}"],
-          exclude: ["src/**/*.browser.test.{ts,tsx}", "src/v1/{apps,hooks}/**"],
+          exclude: ["src/**/*.browser.test.{ts,tsx}", "src/**/*.perf.test.ts", "src/v1/{apps,hooks}/**"],
           environment: "node",
+        },
+      },
+      {
+        // Timing gates (P5-N notifications re-check, PRD perf.md #14): one file at a time, apart from the unit suite.
+        extends: true,
+        test: {
+          name: "perf",
+          include: ["src/**/*.perf.test.ts"],
+          environment: "node",
+          fileParallelism: false,
+          // The harness collects the setup's garbage (the store copies its card map per card frame) before each timed
+          // step, so a collection owed by setup does not land inside the 16 ms budget.
+          pool: "forks",
+          execArgv: ["--expose-gc"],
         },
       },
       {

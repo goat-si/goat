@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { FormInfo, ModelInfo, ModelRef, PermissionRequest, V2Event } from "@opencode/client";
 import type { EngineHost, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
+import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnOutcome, type TurnSettings } from "../../protocol.ts";
 import { goatRemoteMcpConfig } from "../opencode/goatMcpConfig.ts";
 import { safeHost } from "../opencode/redact.ts";
@@ -15,7 +16,8 @@ import { goatMcpServerName, permissionKind, permissionReply, sessionRules, type 
 import { projectToolCompletion } from "./project.ts";
 import { startOpenCode2Runtime, type OpenCode2Runtime } from "./runtime.ts";
 
-type Steer = { inputIds: string[]; accepted: boolean; ready: boolean; sent: boolean; invalidated: ReturnType<typeof Promise.withResolvers<void>>; outcome?: "completed" | "cancelled" };
+// reported: steer_updated completed already went out when the stream showed the delivery.
+type Steer = { inputIds: string[]; accepted: boolean; ready: boolean; sent: boolean; invalidated: ReturnType<typeof Promise.withResolvers<void>>; outcome?: "completed" | "cancelled"; reported?: boolean };
 type Tool = { name: string; messageId: string; input: Record<string, unknown>; childId?: string; background?: boolean; ambiguous?: boolean; startedAt: string; texts?: Map<string, string>; earlyReport?: string };
 type Detached = { childId: string; turnId: string; id: string; tool: Tool; texts: Map<string, string>; ambiguous?: boolean };
 type Turn = { id: string; promptId: string; admitted: boolean; draining: boolean; queue: V2Event[]; queueBytes: number; takenWakeKeys?: string[]; takingWake?: boolean; wakeStarted?: boolean; priorWakeEvents?: Set<string>; priorWakeTerminals?: Set<string>; steers: Map<string, Steer>; settled: Set<string>; running: boolean; awaitingStart: boolean; held?: TurnOutcome; interrupted: boolean; stopping: boolean; admissionCancelled: ReturnType<typeof Promise.withResolvers<void>>; finished: ReturnType<typeof Promise.withResolvers<void>>; settlement?: AbortController; projection: OpenCode2Projection; tools: Map<string, Tool>; completedTools: Set<string> };
@@ -161,6 +163,7 @@ export class OpenCode2Session implements EngineSession {
         try {
           for await (const event of stream) {
             if (this.closed) return;
+            this.reportDelivery(event);
             if (recoveryBuffer) {
               const bytes = Buffer.byteLength(JSON.stringify(event));
               if (recoveryBuffer.length >= 4096 || bufferedBytes + bytes > 4 * 1024 * 1024) throw new Error("recovery buffer exceeded");
@@ -373,7 +376,22 @@ export class OpenCode2Session implements EngineSession {
     const steer = turn.steers.get(id);
     if (!steer?.accepted || !steer.ready || !steer.outcome) return;
     turn.steers.delete(id); turn.settled.add(id);
-    this.host.emit({ type: "steer_updated", turnId: turn.id, inputIds: steer.inputIds, status: steer.outcome === "completed" ? { type: "completed" } : { type: "cancelled", reason: "OpenCode turn ended before steering was read" } });
+    if (!steer.reported) this.host.emit({ type: "steer_updated", turnId: turn.id, inputIds: steer.inputIds, status: steer.outcome === "completed" ? { type: "completed" } : { type: "cancelled", reason: "OpenCode turn ended before steering was read" } });
+  }
+  /**
+   * A delivered steer is in OpenCode's session history. Report it read the moment the stream shows
+   * the delivery, before the event waits behind recovery, admission draining or earlier routing,
+   * so a helper that dies in between does not leave it to the driver's unread-steer ledger (which
+   * reports it cancelled and the host requeues it). The routed event later only settles state.
+   * Residual: a delivery that arrives before the steer's accepted reply is written (or in the tick
+   * before it is ready) is still reported only after that reply.
+   */
+  private reportDelivery(event: V2Event) {
+    if (event.type !== "session.inbox.delivered" || eventSession(event) !== this.engineRef) return;
+    const turn = this.active; const steer = turn?.steers.get(event.data.inboxID);
+    if (!turn || !steer?.accepted || !steer.ready || steer.outcome || steer.reported) return;
+    steer.reported = true;
+    this.host.emit({ type: "steer_updated", turnId: turn.id, inputIds: steer.inputIds, status: { type: "completed" } });
   }
   private finish(turn: Turn, outcome: TurnOutcome) {
     if (this.active !== turn) return;
@@ -603,7 +621,19 @@ export class OpenCode2Session implements EngineSession {
         return;
       }
       turn.running = false;
-      const outcome: TurnOutcome = event.type === "session.execution.failed" ? { type: "failed", reason: "OpenCode 2 turn failed" } : event.type === "session.execution.interrupted" || turn.interrupted ? { type: "interrupted" } : { type: "done" };
+      let outcome: TurnOutcome = event.type === "session.execution.failed" ? { type: "failed", reason: "OpenCode 2 turn failed" } : event.type === "session.execution.interrupted" || turn.interrupted ? { type: "interrupted" } : { type: "done" };
+      if (event.type === "session.execution.failed") {
+        // OpenCode's error text is classified only, never shown (failures.ts; v1 v2/adapter.ts:1814-1824).
+        const error = event.data.error;
+        const category = failureCategory({ status: error?.status, type: error?.type, text: [error?.message, error?.response?.body].filter((part) => typeof part === "string").join("\n") });
+        if (category !== undefined) {
+          const failure = safeFailure("OpenCode", category);
+          if (failure.auth) this.host.emit({ type: "auth_required", turnId: turn.id, url: null, message: failure.message });
+          const id = `${turn.id}:failure:${event.id}`; const base = { id, nativeId: event.id, turnId: turn.id, driver: "opencode", now: this.host.now() };
+          this.host.emit({ type: "item_completed", turnId: turn.id, item: errorItem(base, failure.message, failure.kind), locator: { turnId: turn.id, itemId: id } });
+          outcome = { type: "failed", reason: failure.message };
+        }
+      }
       if (outcome.type === "failed") { this.finish(turn, outcome); return; }
       if (turn.steers.size || turn.awaitingStart) { turn.held = outcome; this.scheduleSettlement(turn); return; }
       this.finish(turn, outcome); return;

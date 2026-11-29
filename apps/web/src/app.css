@@ -17,6 +17,12 @@ body { overflow: hidden; }
 [data-desktop] [data-topbar] { -webkit-app-region: drag; }
 [data-desktop] [data-topbar] [role="button"], [data-desktop] [data-topbar] button, [data-desktop] [data-topbar] input,
 [data-desktop] [data-topbar] [data-planned], [data-desktop] [data-topbar] [data-no-drag] { -webkit-app-region: no-drag; }
+/* P3-W: the right panel's tab row sits in the title bar and moves the window too (v1 RightPanelTabs.tsx drag-region,
+   which keys off v1's desktopBridge that GOAT 2's shell does not set). Tabs, buttons and an overflowing tab list stay
+   clickable and scrollable (v1 makes the scroll area no-drag only while it overflows). */
+[data-desktop] [data-right-panel-tabbar] { -webkit-app-region: drag; }
+[data-desktop] [data-right-panel-tabbar] :is(button, [role="tab"], input),
+[data-desktop] [data-right-panel-tabbar]:has([aria-label="Scroll panel tabs"]) [data-right-panel-tab-list] { -webkit-app-region: no-drag; }
 textarea.goat2-input { all: unset; display: block; width: 100%; box-sizing: border-box; resize: none; white-space: pre-wrap; }
 textarea.goat2-input::placeholder { color: #5D5D5D; opacity: 1; }
 /* Pinned tiles: three per row, more wrap to the next row (1FKW-0 note). */
@@ -29,3 +35,7 @@ textarea.goat2-input::placeholder { color: #5D5D5D; opacity: 1; }
 /* Thread frame columns follow the window height (the board draws them at 900px). */
 [data-thread-frame] [data-sidebar-col] { height: 100% !important; }
 [data-thread-frame] [data-rail-col] { height: calc(100% - 40px) !important; }
+/* P3-W: the window controls sit beside the thread header in the title bar row (ThreadFrame data-header-slot), so the
+   header needs none of the 96px the board reserved for them on its right. */
+[data-thread-frame] [data-header-slot] > div { padding-right: 0 !important; }
+[data-thread-frame] [data-header-slot] { white-space: nowrap; }

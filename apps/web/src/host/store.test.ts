@@ -27,6 +27,13 @@ describe("cards", () => {
 });
 
 describe("thread fold", () => {
+  it("renders a future item as a generic work step", () => {
+    const future = { ...item("t", "r1", "a1", "t", { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("./wire.ts").TurnItem;
+    const s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: future })));
+    expect(deriveThread(s.threads.t).entries).toEqual([expect.objectContaining({ kind: "work", steps: [expect.objectContaining({ verb: "Item", detail: "Future action" })] })]);
+  });
   const accepted = (seq: number, id: string, text: string) => line(seq, "2026-11-28T01:00:00Z", { type: "input.accepted", inputId: id, from: { kind: "user" }, mode: "followup", text, clientRequestId: "c-" + id });
   it("shows a user message once its run starts, then the bot answer", () => {
     const s = run(withSub(),
@@ -135,5 +142,41 @@ describe("text_append", () => {
   });
   it("answers ping with pong", () => {
     expect(apply(withSub(), { type: "ping", at: "now" }).outgoing).toEqual([{ type: "pong", at: "now" }]);
+  });
+});
+
+describe("send when idle never queues (lane SQ)", () => {
+  const accepted = (seq: number, id: string, startsRun?: true) => line(seq, "2026-11-28T01:00:00Z", { type: "input.accepted", inputId: id, from: { kind: "user" }, mode: "steer", text: id, clientRequestId: "c-" + id, ...(startsRun ? { startsRun } : {}) });
+  it("an input the host admitted to start is the next run's start, never a queue row", () => {
+    let s = run(withSub(), ev(accepted(1, "i1", true)));
+    let d = deriveThread(s.threads.t);
+    expect(d.queued).toEqual([]);
+    expect(d.starting.map((x) => [x.inputId, x.clientRequestId])).toEqual([["i1", "c-i1"]]);
+    s = run(s, ev(line(2, "t", { type: "run.started", runId: "r1", inputIds: ["i1"], generation: 1, engineRef: null })));
+    d = deriveThread(s.threads.t);
+    expect(d.queued).toEqual([]);
+    expect(d.starting).toEqual([]);
+    expect(d.entries.map((e) => e.kind)).toEqual(["user"]);
+  });
+  it("an input the host reports waiting (no startsRun) stays in the queue; a withdrawn start goes back to it", () => {
+    let s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(accepted(2, "q1")), ev(accepted(3, "s1", true)));
+    let d = deriveThread(s.threads.t);
+    expect(d.queued.map((q) => q.inputId)).toEqual(["q1"]);
+    expect(d.starting.map((q) => q.inputId)).toEqual(["s1"]);
+    s = run(s, ev(line(4, "t", { type: "input.changed", inputId: "s1", startsRun: false })));
+    d = deriveThread(s.threads.t);
+    expect(d.queued.map((q) => q.inputId)).toEqual(["q1", "s1"]);
+    expect(d.starting).toEqual([]);
+  });
+  it("a checkpoint's startingInputIds keep the start out of the queue", () => {
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 1, runs: 0, items: 0 }, openRequests: [],
+      queuedInputs: [{ inputId: "w", text: "w", mode: "followup" as const, source: { kind: "user" as const } }, { inputId: "s", text: "s", mode: "steer" as const, source: { kind: "user" as const } }],
+      startingInputIds: ["s"] };
+    const s = run(withSub(), ev(line(5, "t", { type: "checkpoint", card: card("t", 1), fold })));
+    const d = deriveThread(s.threads.t);
+    expect(d.queued.map((q) => q.inputId)).toEqual(["w"]);
+    expect(d.starting.map((q) => q.inputId)).toEqual(["s"]);
   });
 });

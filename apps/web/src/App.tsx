@@ -20,7 +20,9 @@ import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
 import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
-import { installProviderPort, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
+import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settings/NotificationsPage.tsx";
+import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
+import { Goat2BrowserHost, installProviderPort, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
@@ -46,7 +48,17 @@ const railCount = (r: BotRowData) => (r.card ? cardNeedsYouCount(r.card) : r.sta
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery renderFace={(face, size, state) => <GalleryFace face={face} size={size} state={state} />} /></div>;
   // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
-  return <WithProviders><InboxBridge /><Workspace ui={store} scene={scene} /></WithProviders>;
+  // Thread notifications run in every mode too (P5-N; v1 starts them at app start).
+  // Built-in browser tabs are hosted once at the app root (P3-B; v1 mounts ElectronBrowserHost at its root): a tab's
+  // <webview> keeps its page while its panel tab is hidden or another thread is open.
+  return <WithProviders><InboxBridge /><NotificationsMount ui={store} />
+    <V1Boundary data-browser-host-root="" style={{ display: "contents" }}><Goat2BrowserHost /></V1Boundary>
+    <Workspace ui={store} scene={scene} /></WithProviders>;
+}
+
+/** Thread notifications and the dock badge (the count of what waits on the person, PRD part6/health.md 알림). */
+function NotificationsMount({ ui }: { ui: UiStore }) {
+  return <ThreadNotifications ui={ui} />;
 }
 
 /** One provider port per host client: the GOAT 2 provider screens read it from context, the lifted v1 seam from
@@ -202,6 +214,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
         {ui.settingsPath === SETTINGS_GOAT_BOT_PATH
           ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<BotSettingsPage bot={settingsBot} />} />
+          : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
+            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<NotificationsSettingsMain />} />
           : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
             ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
             : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}

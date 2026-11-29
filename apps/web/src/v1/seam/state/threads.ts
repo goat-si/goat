@@ -8,6 +8,7 @@ import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { currentGoat2InboxPort, currentGoat2InboxSource, type Goat2InboxResolve } from "../goat2/inbox/source";
 import { dockRequests, KNOWN_APPROVAL_DECISIONS, resolveBody } from "../goat2/dock/requests";
 import type * as DateTime from "effect/DateTime";
+import { GOAT2_REFS_UNAVAILABLE } from "./vcs";
 
 const noHistory = new Error("GOAT 2 replays the whole thread; there is no earlier history to load.");
 
@@ -41,6 +42,10 @@ export const threadEnvironment: {
   readonly loadEarlierHistory: AtomCommand<any, { readonly _tag: "error" }, Error>;
   readonly respondToApproval: AtomCommand<RespondInput<{ readonly decision: string }>, void, Error>;
   readonly respondToUserInput: AtomCommand<RespondInput<{ readonly answers: Readonly<Record<string, unknown>> }>, void, Error>;
+  // Lane F (BranchToolbar): the branch selector's session stop and branch metadata update (v1 threadCommands) for a
+  // started thread's branch switch; GOAT 2 has no branch switching yet, so both fail with the reason.
+  readonly stopSession: AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: unknown }, void, Error>;
+  readonly updateMetadata: AtomCommand<{ readonly environmentId: EnvironmentId; readonly input: unknown }, void, Error>;
 } = {
   loadEarlierHistory: {
     label: "thread:load-earlier-history",
@@ -56,6 +61,8 @@ export const threadEnvironment: {
     const body = resolveBody(input.requestId, { ...input.answers }, dockRequests(thread.open, thread.items));
     return body ? { threadId: input.threadId, requestId: input.requestId, ...body } : openTheThread;
   }),
+  stopSession: { label: "environment-data:commands:thread:stop-session", run: async () => AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE))) },
+  updateMetadata: { label: "environment-data:commands:thread:update-metadata", run: async () => AsyncResult.failure(Cause.fail(new Error(GOAT2_REFS_UNAVAILABLE))) },
 };
 
 interface Goat2LiveSubagent {

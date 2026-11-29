@@ -1,0 +1,9 @@
+{
+  "patch": {
+    "patch": "diff --git a/src/a.rs b/src/a.rs\n",
+    "truncated": false
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_patch"
+}

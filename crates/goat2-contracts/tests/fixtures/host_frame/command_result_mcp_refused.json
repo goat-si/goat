@@ -1,0 +1,11 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": false,
+  "error": {
+    "code": "failed_precondition",
+    "reason": "session-stopped",
+    "message": "The app's thread is not running. Send a message in the thread that created it to use the app again.",
+    "retryable": false
+  }
+}

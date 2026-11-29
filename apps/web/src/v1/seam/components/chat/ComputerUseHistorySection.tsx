@@ -5,6 +5,8 @@ import type { EnvironmentId, ThreadId } from "@goat/contracts";
 export function ComputerUseHistorySection(_props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  /** Lane F (BranchToolbar): the lifted ThreadDetailsPanel.tsx:262-266 passes it. */
+  readonly hideWithoutPermission?: boolean;
 }) {
   return null;
 }

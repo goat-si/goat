@@ -88,7 +88,8 @@ pub(super) async fn probe(
     }
     .await;
     child.shutdown().await;
-    let (state, inventory) = inventory.map_err(|e| EngineError::Transport(e.to_string()))?;
+    let (state, inventory) =
+        inventory.map_err(|e| EngineError::Transport(super::session::call_reason(&e)))?;
     let parsed = parse_models(&inventory, &state)?;
     let authenticated = !parsed.is_empty();
     let mut auth = auth_unknown();

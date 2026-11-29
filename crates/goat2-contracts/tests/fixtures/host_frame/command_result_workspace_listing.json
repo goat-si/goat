@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "reqId": "example",
+  "type": "command_result",
+  "value": {
+    "workspaceListing": {
+      "entries": [
+        {
+          "kind": "directory",
+          "path": "apps/web/src"
+        },
+        {
+          "ignored": true,
+          "kind": "directory",
+          "path": "apps/web/node_modules"
+        },
+        {
+          "kind": "file",
+          "path": "apps/web/package.json"
+        }
+      ],
+      "truncated": false
+    }
+  }
+}
