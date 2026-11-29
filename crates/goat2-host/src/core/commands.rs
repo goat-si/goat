@@ -370,11 +370,8 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             rows,
             ..
         } => {
-            if cols == 0 || rows == 0 {
-                return Err(command_error(
-                    Reason::InvalidRequest,
-                    "cols and rows must be at least 1",
-                ));
+            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
+                return Err(command_error(Reason::InvalidRequest, problem));
             }
             let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply))
                 .await

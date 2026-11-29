@@ -162,9 +162,19 @@ async fn send(host: &Host, thread: &ThreadId, mode: &str, key: &str) -> CommandR
 }
 
 async fn open_tui(host: &Host, thread: &ThreadId, key: &str, cols: u16) -> CommandReply {
+    open_tui_grid(host, thread, key, cols, 27).await
+}
+
+async fn open_tui_grid(
+    host: &Host,
+    thread: &ThreadId,
+    key: &str,
+    cols: u16,
+    rows: u16,
+) -> CommandReply {
     command(
         host,
-        json!({"type":"terminal_open_tui", "threadId":thread, "cols":cols, "rows":27}),
+        json!({"type":"terminal_open_tui", "threadId":thread, "cols":cols, "rows":rows}),
         key,
     )
     .await
@@ -186,13 +196,17 @@ async fn exercise_handoff(driver: EngineDriver, bin: &str, resume: &str, home_ke
     let id = create(&host1, &driver, config).await;
     let (mut events, _) = host1.watch_thread(&id);
 
-    assert_eq!(
-        open_tui(&host1, &id, "bad-grid", 0)
+    for (key, cols, rows) in [
+        ("bad-grid", 0, 27),
+        ("no-rows", 90, 0),
+        ("wide-grid", 1001, 27),
+        ("tall-grid", 90, 501),
+    ] {
+        let refused = open_tui_grid(&host1, &id, key, cols, rows)
             .await
-            .unwrap_err()
-            .reason,
-        "invalid_request"
-    );
+            .unwrap_err();
+        assert_eq!(refused.reason, "invalid_request", "{key}");
+    }
     assert_eq!(
         open_tui(&host1, &id, "no-session", 90)
             .await
@@ -382,5 +396,84 @@ async fn handoff_refuses_unsupported_engines_and_inputs_waiting_in_collect() {
             .iter()
             .any(|call| matches!(call, FakeCall::Shutdown { .. }))
     );
+    host.shutdown().await;
+}
+
+/// A side chat is its own engine session: a parent held by the terminal UI does not block it,
+/// and a side chat held by the terminal UI refuses its own runs without blocking the parent.
+#[tokio::test]
+async fn side_chats_hold_their_own_session_apart_from_the_parent() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let core = FakeCore::start(vec![]).await;
+    let driver = EngineDriver::Codex;
+    let (host, fake) = host(root, &core.socket, &driver, 1).await;
+    let config = json!({"binaryPath":"/opt/test/codex", "homePath":root.join("home")});
+    let main = create(&host, &driver, config).await;
+    let (mut main_events, _) = host.watch_thread(&main);
+    send(&host, &main, "followup", "main-first").await.unwrap();
+    line(&mut main_events, |event| {
+        matches!(event, LogEvent::RunAccepted(_))
+    })
+    .await;
+    assert!(fake.finish_turn(&main, "done"));
+    line(&mut main_events, |event| {
+        matches!(event, LogEvent::RunFinished(_))
+    })
+    .await;
+    let main_tui = open_tui(&host, &main, "main-open", 90)
+        .await
+        .unwrap()
+        .terminal
+        .unwrap();
+    assert_eq!(
+        send(&host, &main, "followup", "main-held")
+            .await
+            .unwrap_err()
+            .reason,
+        "not_allowed"
+    );
+
+    let side = command(
+        &host,
+        json!({"type":"start_thread", "kind":"user", "sideChatOf":main}),
+        "side",
+    )
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap();
+    let (mut side_events, _) = host.watch_thread(&side);
+    send(&host, &side, "followup", "side-first").await.unwrap();
+    line(&mut side_events, |event| {
+        matches!(event, LogEvent::RunAccepted(_))
+    })
+    .await;
+    assert!(fake.finish_turn(&side, "done"));
+    line(&mut side_events, |event| {
+        matches!(event, LogEvent::RunFinished(_))
+    })
+    .await;
+    let side_native = host.store().card(&side).unwrap().engine_ref.unwrap().id;
+    let main_native = host.store().card(&main).unwrap().engine_ref.unwrap().id;
+    assert_ne!(side_native, main_native);
+
+    core.finish(&main_tui.terminal_id, "exited", Some(0));
+    let side_tui = open_tui(&host, &side, "side-open", 90)
+        .await
+        .unwrap()
+        .terminal
+        .unwrap();
+    assert_eq!(side_tui.argv, ["/opt/test/codex", "resume", &side_native]);
+    let refused = send(&host, &side, "followup", "side-held")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "not_allowed");
+    assert!(host.store().fold(&side).unwrap().queued_inputs.is_empty());
+    send(&host, &main, "followup", "main-after").await.unwrap();
+    line(&mut main_events, |event| {
+        matches!(event, LogEvent::RunAccepted(_))
+    })
+    .await;
     host.shutdown().await;
 }
