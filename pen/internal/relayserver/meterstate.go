@@ -92,9 +92,10 @@ func (s *Server) WriteMeter(w io.Writer) error {
 }
 
 // RestoreMeter loads a snapshot WriteMeter wrote. Set Meter first and call it before the relay
-// serves. It refuses a snapshot it cannot read whole or whose values could not have been
-// counted (a month or refill after now, an allowance above the burst, a count near a wrap), so a
+// serves. It refuses a snapshot it cannot read whole or whose values could not have been counted
+// (a month or day more than a day after now, a negative allowance, a count near a wrap), so a
 // damaged file never starts the relay with counts silently at zero or a cap that no longer holds.
+// An allowance above the burst is cut to it, and a refill time after now starts from now.
 func (s *Server) RestoreMeter(b []byte) error {
 	var st meterState
 	if err := json.Unmarshal(b, &st); err != nil {

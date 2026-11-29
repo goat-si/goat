@@ -141,7 +141,8 @@ relay sees only ciphertext, so the dialer declares the channel outside Noise.
   while writes succeed). A file it cannot read whole or whose values it could not have counted (a month or day more
   than a day after now, a negative allowance, a count near a wrap), or a path it cannot write, stops the relay instead
   of starting from zero; an allowance above a burst lowered since the save is cut to the burst. Months and days roll
-  only forward, so a clock set back never resets a count. Without it a restart starts every count at zero and the
+  only forward, so a clock set back never resets a count (one that ran ahead keeps charging the later month
+  until the real clock reaches it). Without it a restart starts every count at zero and the
   relay says so on stderr.
   The relay keeps at most 2^20 accounts, forgetting idle ones first (a full map is scanned for them at most once a
   minute); while it has no room for a node's

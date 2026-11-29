@@ -193,3 +193,66 @@ func TestServeSavesTheMeterWhenServeFails(t *testing.T) {
 		t.Fatalf("no final save after Serve failed: %v", err)
 	}
 }
+
+// The stale temp cleanup removes only this state file's own temporary files, whatever characters
+// the path holds (review P3: a glob built from the path matched other folders' and relays' files).
+func TestStaleTempCleanupRemovesOnlyItsOwnTempFiles(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "relay[1]")
+	other := filepath.Join(root, "relay1")
+	for _, d := range []string{dir, other} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "m[x].json")
+	mine := filepath.Join(dir, ".m[x].json.tmp12345")
+	keep := []string{
+		filepath.Join(other, ".mx.json.tmp12345"), // another folder the glob matched
+		filepath.Join(dir, ".mx.json.tmp12345"),   // another relay's temp file the glob matched
+		filepath.Join(dir, ".m[x].json.tmp12a"),   // not a CreateTemp name
+		filepath.Join(dir, ".m[x].json.tmp"),
+	}
+	for _, f := range append([]string{mine}, keep...) {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeStaleTemps(path)
+	if _, err := os.Stat(mine); !os.IsNotExist(err) {
+		t.Fatalf("its own stale temp file is still there (%v)", err)
+	}
+	for _, f := range keep {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("%s was removed: %v", f, err)
+		}
+	}
+}
+
+// When Serve fails and the final save fails too, serve reports both (review P3).
+func TestServeReportsBothAServeFailureAndAFailedFinalSave(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "meter.json")
+	c, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--metered-cap-mib", "1", "--meter-state", path}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.trafficLog = &bytes.Buffer{}
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inner.Close()
+	ln := failingListener{inner, make(chan struct{})}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	err = serveOn(context.Background(), c, ln, func(string) {
+		os.Chmod(dir, 0o500)
+		close(ln.fail)
+	}, relayserver.Hooks{})
+	if err == nil || !strings.Contains(err.Error(), "listener broke") || !strings.Contains(err.Error(), "not saved at shutdown") {
+		t.Fatalf("serve: %v, want the listener's error and the failed final save", err)
+	}
+}

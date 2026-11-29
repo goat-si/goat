@@ -430,12 +430,7 @@ func meterKeeper(c serveConfig, rs *relayserver.Server) (func(final bool) error,
 		}
 		return func(bool) error { return nil }, nil
 	}
-	// A save the process did not live to finish leaves its temporary file; nothing reads it.
-	if old, _ := filepath.Glob(filepath.Join(filepath.Dir(c.meterState), "."+filepath.Base(c.meterState)+".tmp*")); len(old) > 0 {
-		for _, f := range old {
-			os.Remove(f)
-		}
-	}
+	removeStaleTemps(c.meterState)
 	b, err := os.ReadFile(c.meterState)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -465,6 +460,25 @@ func meterKeeper(c serveConfig, rs *relayserver.Server) (func(final bool) error,
 		return nil, fmt.Errorf("--meter-state %s cannot be written: %w", c.meterState, err)
 	}
 	return save, nil
+}
+
+// writeFileAtomic streams write into a temporary file beside path, syncs it and renames it over
+// removeStaleTemps removes the temporary files that saves of path the process did not live to
+// finish left beside it: exactly writeFileAtomic's names, "."+base+".tmp" and the digits
+// os.CreateTemp adds, matched by name (never a pattern built from the path), so no other file goes.
+func removeStaleTemps(path string) {
+	dir, prefix := filepath.Dir(path), "."+filepath.Base(path)+".tmp"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), prefix)
+		if !ok || rest == "" || strings.Trim(rest, "0123456789") != "" || !e.Type().IsRegular() {
+			continue
+		}
+		os.Remove(filepath.Join(dir, e.Name()))
+	}
 }
 
 // writeFileAtomic streams write into a temporary file beside path, syncs it and renames it over
