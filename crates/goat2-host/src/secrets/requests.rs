@@ -278,6 +278,15 @@ pub trait SecretRequestLedger: Send + Sync {
 #[async_trait]
 pub trait ReferenceReader: Send + Sync {
     async fn read(&self, reference: &SecretReference) -> Result<SecretValue, ()>;
+
+    /// A reader that takes the process-wide read gate inside its own read (today only
+    /// [super::OnePasswordReader], so calling it directly cannot bypass the gate). When this is
+    /// [Some], [read_reference] and secure-input answers read through *that* reader, without
+    /// taking the gate a second time; the implementing reader's own [Self::read] is not called, so
+    /// forwarding a gated reader here only delegates to it (review: no transferable token).
+    fn admitted_reader(&self) -> Option<&super::OnePasswordReader> {
+        None
+    }
 }
 
 /// Milliseconds since the Unix epoch.
@@ -302,11 +311,16 @@ impl ReadAdmission {
         }
     }
 
-    async fn read(
+    pub(crate) async fn read(
         &self,
         reader: &dyn ReferenceReader,
         reference: &SecretReference,
     ) -> Result<SecretValue, ()> {
+        // A reader that admits itself takes the gate inside its own read; taking it here too
+        // could hold eight outer slots while waiting for an inner one.
+        if let Some(admitted) = reader.admitted_reader() {
+            return admitted.read(reference).await;
+        }
         let permit = match self.active.try_acquire() {
             Ok(permit) => permit,
             Err(_) => {
@@ -1323,7 +1337,7 @@ pub async fn read_reference(
 
 /// The provider read gate every service in this process shares (v1 `secretResolver.ts:11-14`:
 /// module-level `activeReads` / `waitingReads`).
-fn shared_admission() -> Arc<ReadAdmission> {
+pub(crate) fn shared_admission() -> Arc<ReadAdmission> {
     static SHARED: std::sync::OnceLock<Arc<ReadAdmission>> = std::sync::OnceLock::new();
     SHARED
         .get_or_init(|| Arc::new(ReadAdmission::new()))
