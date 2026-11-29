@@ -29,9 +29,10 @@ use goat2_engine_acp::agents::fx::Fx;
 use goat2_engine_acp::agents::grok::Grok;
 use goat2_engine_acp::probe::ProbeConfig;
 use goat2_engine_acp::probe::antigravity::resolve_antigravity_executable;
-use goat2_engine_acp::probe::registry::ProbeAuthMethod;
-use goat2_engine_acp::probe::registry::{Inspection as ProbeInspection, checked_registry_snapshot};
-use goat2_engine_acp::probe::support::resolve_executable;
+use goat2_engine_acp::probe::registry::{
+    Inspection as ProbeInspection, ProbeAuthMethod, RegistryStatus, checked_registry_snapshot,
+};
+use goat2_engine_acp::probe::support::{resolve_executable, resolve_provider_probe_timeout};
 use goat2_engine_acp::registry::auth_state::{ConfirmedSignIn, binding};
 use goat2_engine_acp::registry::catalog::{Inspection, LaunchKind};
 use goat2_engine_acp::registry::contracts::{
@@ -237,6 +238,8 @@ struct SourceInner {
     /// Where an env_var sign-in's values are kept: the instance's environment variables in the
     /// host's provider settings (v1 keeps them there). Set by the host.
     environment_store: OnceLock<EnvironmentStore>,
+    /// Instance ids whose detached probe ended (the host refreshes them to show its result).
+    probe_done: tokio::sync::broadcast::Sender<String>,
 }
 
 /// Saves sign-in values as instance `instance_id`'s environment variables (secrets file).
@@ -272,8 +275,23 @@ impl RegistrySource {
                 agents: Mutex::new(HashMap::new()),
                 host_environment,
                 environment_store: OnceLock::new(),
+                probe_done: tokio::sync::broadcast::channel(64).0,
             }),
         }
+    }
+
+    /// Instance ids whose probe went on waiting for consent and has now ended: refresh them to
+    /// show the result (the refresh takes it, nothing runs again).
+    pub fn probe_changes(&self) -> impl futures_util::Stream<Item = String> + Send + 'static {
+        futures_util::stream::unfold(self.inner.probe_done.subscribe(), |mut rx| async move {
+            loop {
+                match rx.recv().await {
+                    Ok(id) => return Some((id, rx)),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        })
     }
 
     /// Where env_var sign-ins keep their values (the host's provider secrets). Set once.
@@ -421,6 +439,8 @@ pub struct RegistryAgentEngine {
     flows: Arc<SignInFlows>,
     /// Per instance: the sign-in GOAT confirmed (v1 authenticationState.ts).
     confirmed: Mutex<HashMap<String, Arc<ConfirmedSignIn>>>,
+    /// Probes that went on waiting for the person's consent, per instance.
+    detached: Arc<Mutex<HashMap<String, Detached>>>,
 }
 
 impl RegistryAgentEngine {
@@ -446,6 +466,7 @@ impl RegistryAgentEngine {
             methods: Mutex::new(HashMap::new()),
             flows: Arc::default(),
             confirmed: Mutex::new(HashMap::new()),
+            detached: Arc::default(),
         }
     }
 
@@ -640,63 +661,100 @@ impl EngineFactory for RegistryAgentEngine {
                 }));
             }
         };
-        let waiting = Arc::downgrade(&source);
         let instance_id = target.instance_id.as_str().to_owned();
-        let factory = factory.with_url_auth(Arc::new(move |action| {
-            let waiting = waiting.clone();
-            let instance_id = instance_id.clone();
-            Box::pin(async move {
-                match waiting.upgrade() {
-                    Some(source) => {
-                        source
-                            .coordinator
-                            .request_url_authentication(&instance_id, action)
-                            .await
-                    }
-                    None => false,
+        // A probe that went on waiting for consent: its result once it ended, else the row it
+        // showed (one probe per instance at a time).
+        {
+            let mut detached = lock(&self.detached);
+            match detached.remove(&instance_id) {
+                Some(Detached::Done(status)) => {
+                    drop(detached);
+                    return Ok(self.checked_row(&source, target, (*status)?, documentation_url));
                 }
-            })
-        }));
-        let status = goat2_engine_acp::probe::probe_registry_instance(&factory, target).await?;
-        let mut row = status.provider;
-        let methods = match (&status.probe, &status.error) {
-            (Some(probe), _) => Some(probe.auth_methods.clone()),
-            (None, Some(error)) if !error.auth_methods.is_empty() => {
-                Some(error.auth_methods.clone())
+                Some(Detached::Running { abort, row }) => {
+                    let shown = (*row).clone();
+                    detached.insert(instance_id, Detached::Running { abort, row });
+                    return Ok(shown);
+                }
+                None => {}
             }
-            _ => None,
+        }
+        let version = factory.probe_config().registry_version.clone();
+        // v1 probe.ts:466-487: the agent's URL sign-in waits for consent through the coordinator,
+        // open as long as the probe itself runs (its deadline from now), unless a provider
+        // sign-in of the instance runs (v1 background probes yield to it).
+        let timeout =
+            resolve_provider_probe_timeout("acp_registry", PROBE_TIMEOUT_MS, &instance_env(target));
+        let ends = tokio::time::Instant::now() + timeout;
+        let (asked_tx, asked_rx) = tokio::sync::oneshot::channel::<()>();
+        let factory = if self.flows.current(&instance_id).is_some() {
+            factory
+        } else {
+            let waiting = Arc::downgrade(&source);
+            let instance_id = instance_id.clone();
+            let asked = Arc::new(Mutex::new(Some(asked_tx)));
+            factory.with_url_auth(Arc::new(move |action| {
+                let waiting = waiting.clone();
+                let instance_id = instance_id.clone();
+                let ttl = ends.saturating_duration_since(tokio::time::Instant::now());
+                if let Some(asked) = lock(&asked).take() {
+                    let _ = asked.send(());
+                }
+                Box::pin(async move {
+                    match waiting.upgrade() {
+                        Some(source) => {
+                            source
+                                .coordinator
+                                .request_url_authentication_within(&instance_id, action, ttl)
+                                .await
+                        }
+                        None => false,
+                    }
+                })
+            }))
         };
-        let env = instance_env(target);
-        let binding = self.binding(&source, &env);
-        if let Some(methods) = &methods {
-            lock(&self.methods).insert(
-                target.instance_id.as_str().to_owned(),
-                (binding.clone(), methods.clone()),
-            );
-        }
-        // v1 driverSnapshots.ts:72-78: a probe session needs advertised methods; a failed one
-        // only needs a registry agent id.
-        self.note_setup(
-            row.installed
-                && match &status.probe {
-                    Some(probe) => !probe.auth_methods.is_empty(),
-                    None => !self.agent_id.is_empty(),
-                },
-            documentation_url,
-        );
-        let confirmed = self.confirmed(&source, target.instance_id.as_str());
-        match row.auth.status {
-            ServerProviderAuthStatus::Unauthenticated => confirmed.set(&binding, false),
-            ServerProviderAuthStatus::Unknown
-                if row.installed
-                    && row.status != ServerProviderState::Disabled
-                    && confirmed.get(&binding) =>
-            {
-                row.auth.status = ServerProviderAuthStatus::Authenticated;
+        let probing = target.clone();
+        let mut task = tokio::spawn(async move {
+            goat2_engine_acp::probe::probe_registry_instance(&factory, &probing).await
+        });
+        // Dropped with this future (the host's probe deadline): the probe ends with it.
+        let mut abort = AbortOnDrop(Some(task.abort_handle()));
+        let asked = async {
+            if asked_rx.await.is_err() {
+                std::future::pending::<()>().await;
             }
-            _ => {}
+        };
+        tokio::select! {
+            joined = &mut task => {
+                let status = joined.map_err(|_| stopped())??;
+                Ok(self.checked_row(&source, target, status, documentation_url))
+            }
+            () = asked => {
+                // Consent requested: the list shows the sign-in now (v1 publishes it on its first
+                // snapshot, driverSnapshots.ts:108-120, probe.ts:478-487) and the probe goes on
+                // detached; when it ends the host refreshes the instance and gets its result here.
+                let row = waiting_row(&settings, version);
+                let handle = abort.0.take().expect("armed");
+                lock(&self.detached).insert(
+                    instance_id.clone(),
+                    Detached::Running { abort: handle, row: Box::new(row.clone()) },
+                );
+                let detached = Arc::clone(&self.detached);
+                let done = Arc::downgrade(&source);
+                tokio::spawn(async move {
+                    let status = task.await.unwrap_or_else(|_| Err(stopped()));
+                    let mut entries = lock(&detached);
+                    if matches!(entries.get(&instance_id), Some(Detached::Running { .. })) {
+                        entries.insert(instance_id.clone(), Detached::Done(Box::new(status)));
+                        drop(entries);
+                        if let Some(source) = done.upgrade() {
+                            let _ = source.probe_done.send(instance_id);
+                        }
+                    }
+                });
+                Ok(row)
+            }
         }
-        Ok(row)
     }
 
     fn setup(&self) -> ProviderSetup {
@@ -730,6 +788,13 @@ impl EngineFactory for RegistryAgentEngine {
             .await
             .map_err(|_| EngineError::Unavailable(PREPARE_FIRST.into()))?;
         let advertised = self.known_methods(&source, target).await?;
+        // A probe waiting for this instance's URL consent ends: the sign-in replaces it (v1
+        // interrupts background probes for a foreground start, AcpRegistryRuntimeCoordinator.ts).
+        if let Some(Detached::Running { abort, .. }) =
+            lock(&self.detached).remove(target.instance_id.as_str())
+        {
+            abort.abort();
+        }
         let listed = sign_in::provider_auth_methods(&advertised);
         let configured = registry_agent_settings(&self.agent_id).auth_method_id;
         let chosen = method_id
@@ -819,6 +884,56 @@ impl EngineFactory for RegistryAgentEngine {
 }
 
 impl RegistryAgentEngine {
+    /// v1's driver over a finished check (driver.ts:257-269, driverSnapshots.ts:69-79): the
+    /// advertised sign-in methods kept, the setup flags, and the sign-in GOAT confirmed.
+    fn checked_row(
+        &self,
+        source: &SourceInner,
+        target: &ProviderTarget,
+        status: RegistryStatus,
+        documentation_url: Option<String>,
+    ) -> ProviderProbeResult {
+        let mut row = status.provider;
+        let methods = match (&status.probe, &status.error) {
+            (Some(probe), _) => Some(probe.auth_methods.clone()),
+            (None, Some(error)) if !error.auth_methods.is_empty() => {
+                Some(error.auth_methods.clone())
+            }
+            _ => None,
+        };
+        let env = instance_env(target);
+        let binding = self.binding(source, &env);
+        if let Some(methods) = &methods {
+            lock(&self.methods).insert(
+                target.instance_id.as_str().to_owned(),
+                (binding.clone(), methods.clone()),
+            );
+        }
+        // v1 driverSnapshots.ts:72-78: a probe session needs advertised methods; a failed one
+        // only needs a registry agent id.
+        self.note_setup(
+            row.installed
+                && match &status.probe {
+                    Some(probe) => !probe.auth_methods.is_empty(),
+                    None => !self.agent_id.is_empty(),
+                },
+            documentation_url,
+        );
+        let confirmed = self.confirmed(source, target.instance_id.as_str());
+        match row.auth.status {
+            ServerProviderAuthStatus::Unauthenticated => confirmed.set(&binding, false),
+            ServerProviderAuthStatus::Unknown
+                if row.installed
+                    && row.status != ServerProviderState::Disabled
+                    && confirmed.get(&binding) =>
+            {
+                row.auth.status = ServerProviderAuthStatus::Authenticated;
+            }
+            _ => {}
+        }
+        row
+    }
+
     fn note_setup(&self, can_authenticate: bool, documentation_url: Option<String>) {
         *lock(&self.setup) = ProviderSetup {
             can_authenticate,
@@ -826,6 +941,51 @@ impl RegistryAgentEngine {
             documentation_url,
         };
     }
+}
+
+/// A probe of one instance that went on after it asked for the person's consent.
+enum Detached {
+    Running {
+        abort: tokio::task::AbortHandle,
+        /// What the list shows meanwhile.
+        row: Box<ProviderProbeResult>,
+    },
+    Done(Box<Result<RegistryStatus, EngineError>>),
+}
+
+/// Aborts the task unless taken.
+struct AbortOnDrop(Option<tokio::task::AbortHandle>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(task) = self.0.take() {
+            task.abort();
+        }
+    }
+}
+
+fn stopped() -> EngineError {
+    EngineError::Unavailable("The status check stopped.".into())
+}
+
+/// v1 probe.ts:72 `PROBE_TIMEOUT_MS`.
+const PROBE_TIMEOUT_MS: u64 = 60_000;
+
+/// The row of a ready agent whose probe waits for the person's sign-in consent: v1's
+/// checking snapshot (driverSnapshots.ts:122-137), with the install it found. The host puts the
+/// waiting sign-in on it as `auth.action`.
+fn waiting_row(settings: &RegistrySettings, version: Option<String>) -> ProviderProbeResult {
+    let mut row = checked_registry_snapshot(
+        true,
+        settings,
+        crate::util::now_rfc3339(),
+        &ProbeInspection::Ready { version },
+        None,
+        None,
+        None,
+    );
+    row.status = ServerProviderState::Warning;
+    row.message = Some("Checking ACP Registry agent readiness...".into());
+    row
 }
 
 /// Every ACP factory the host builds: the flavor, its probe settings and the attachment lookup

@@ -76,6 +76,8 @@ fn executable(path: &Path, body: &str) {
 }
 
 struct Setup {
+    /// The first providers list the host published.
+    first_list: Vec<ServerProviderEntry>,
     host: Host,
     data: PathBuf,
     npm_log: PathBuf,
@@ -85,6 +87,12 @@ struct Setup {
 /// A host with the fake engine as Codex and the registry source on the fake index and npm. The
 /// agent npm installs is the mock agent run with `scenario` (plus MCP over ACP, which needs no bridge binary).
 async fn setup(scenario: &[(&str, String)]) -> Setup {
+    setup_with(scenario, None).await
+}
+
+/// [setup] with registry agent `listed` installed and its instance (`acp-<id>`) saved before
+/// the host starts, as after a restart: its first probe is part of the first list.
+async fn setup_with(scenario: &[(&str, String)], listed: Option<&str>) -> Setup {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let data = root.join("data");
@@ -135,6 +143,16 @@ async fn setup(scenario: &[(&str, String)]) -> Setup {
             ..current
         },
     );
+    if let Some(agent) = listed {
+        registry.prepare(agent.into()).await.unwrap();
+        std::fs::write(
+            data.join("provider-instances.json"),
+            json!([{"instanceId": format!("acp-{agent}"), "driver": "acpRegistry",
+                    "acpAgentId": agent, "enabled": true}])
+            .to_string(),
+        )
+        .unwrap();
+    }
     let (store, _) = LaneAStore::open(&data).unwrap();
     let host = Host::open_with_factories(
         HostOptions::new(data.clone(), 1, "ui-token".into(), path(&root)),
@@ -153,8 +171,14 @@ async fn setup(scenario: &[(&str, String)]) -> Setup {
     // The first list (every instance probed once), as the first subscription asks for it.
     let mut list = host.watch_providers();
     command(&host, refresh(None)).await;
-    list.wait_for(Option::is_some).await.unwrap();
+    let first_list = list
+        .wait_for(Option::is_some)
+        .await
+        .unwrap()
+        .clone()
+        .unwrap();
     Setup {
+        first_list,
         host,
         data,
         npm_log,
@@ -246,6 +270,11 @@ async fn row(
 /// A checked row: neither the "Checking" placeholder nor a probe still waiting.
 fn checked(e: &ServerProviderEntry) -> bool {
     e.probe.message.as_deref() != Some("Checking status…")
+}
+
+/// A row whose probe ended: not checked yet, nor waiting for the person's sign-in consent.
+fn settled(e: &ServerProviderEntry) -> bool {
+    checked(e) && e.probe.message.as_deref() != Some("Checking ACP Registry agent readiness...")
 }
 
 fn events(host: &Host, id: &ThreadId) -> Vec<LogEvent> {
@@ -453,10 +482,14 @@ async fn accepting_a_probe_sign_in_reaches_the_agent() {
     command(&s.host, prepare("example-agent")).await;
     command(&s.host, add_agent("example-agent")).await;
     let waiting = row(&s.host, "acp-example-agent", |e| {
-        e.probe.auth.action.is_some()
+        e.probe.auth.action.is_some() || settled(e)
     })
     .await;
-    let action = waiting.probe.auth.action.unwrap();
+    let action = waiting
+        .probe
+        .auth
+        .action
+        .expect("the sign-in waits on the row");
     assert_eq!(action.elicitation_id, "login-1");
     assert_eq!(action.url, "https://example.invalid/login");
     assert!(action.expires_at.is_some());
@@ -467,11 +500,8 @@ async fn accepting_a_probe_sign_in_reaches_the_agent() {
     assert_eq!(other.accepted, Some(false));
     let accepted = command(&s.host, accept("acp-example-agent", "login-1")).await;
     assert_eq!(accepted.accepted, Some(true));
-    // The agent answers session/new once it has the consent; the row is checked again.
-    let done = row(&s.host, "acp-example-agent", |e| {
-        e.probe.auth.action.is_none() && checked(e)
-    })
-    .await;
+    // The agent answers session/new once it has the consent; the probe's result is the row.
+    let done = row(&s.host, "acp-example-agent", settled).await;
     assert!(done.probe.auth.action.is_none());
     let recorded = std::fs::read_to_string(&answers).unwrap();
     assert!(recorded.contains("accept"), "{recorded}");
@@ -491,9 +521,16 @@ async fn accepting_a_session_sign_in_reaches_the_agent() {
     let thread = start_thread(&s.host, "acp-example-agent", "sign me in").await;
     let waiting = row(&s.host, "acp-example-agent", |e| {
         e.probe.auth.action.is_some()
+            || events(&s.host, &thread)
+                .iter()
+                .any(|e| matches!(e, LogEvent::RunFinished(_)))
     })
     .await;
-    let action = waiting.probe.auth.action.unwrap();
+    let action = waiting
+        .probe
+        .auth
+        .action
+        .expect("the session's sign-in is on the row");
     assert_eq!(action.url, "https://example.invalid/sign-in");
     let accepted = command(&s.host, accept("acp-example-agent", &action.elicitation_id)).await;
     assert_eq!(accepted.accepted, Some(true));
@@ -739,6 +776,8 @@ async fn an_api_key_reaches_the_agent_only_through_its_environment() {
             .with_ansi(false)
             .finish(),
     );
+    // This test's tasks run on this thread, so the host's tracing goes to the capture.
+    tracing::info!("capture check");
     let dir = tempfile::tempdir().unwrap();
     let s = setup(&sign_in_scenario(dir.path())).await;
     let before = signed_out_agent(&s).await;
@@ -815,7 +854,7 @@ async fn an_api_key_reaches_the_agent_only_through_its_environment() {
         "the recorder saw the lists"
     );
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
-    assert!(!logs.is_empty(), "the host's tracing reached the capture");
+    assert!(logs.contains("capture check"), "the capture is on");
     for (what, text) in [
         ("providers frames", frames),
         ("command replies", replies),
@@ -876,4 +915,67 @@ async fn cancelling_a_sign_in_ends_its_flow() {
         .unwrap_err();
     assert!(!answer.message.contains(API_KEY));
     assert!(!dir.path().join("signed-in").exists());
+}
+
+/// Review of bc1835a62c, finding 2: after a restart a signed-out agent's URL sign-in is on the
+/// first list (v1 driverSnapshots.ts:108-120), which is not held for the probe; the action expires
+/// when the probe that holds it ends (v1 probe.ts:72, 60 s), and accepting it still reaches the
+/// agent.
+#[tokio::test]
+async fn the_first_list_shows_a_probe_sign_in_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let answers = dir.path().join("answers.log");
+    let s = setup_with(
+        &[
+            ("GOAT_ACP_URL_ELICITATION_ON_NEW", "1".into()),
+            (
+                "GOAT_ACP_ELICITATION_RESPONSE_LOG_PATH",
+                answers.display().to_string(),
+            ),
+        ],
+        Some("example-agent"),
+    )
+    .await;
+    let entry = s
+        .first_list
+        .iter()
+        .find(|e| e.instance_id.as_str() == "acp-example-agent")
+        .expect("the agent is listed");
+    let action = entry
+        .probe
+        .auth
+        .action
+        .clone()
+        .unwrap_or_else(|| panic!("the sign-in is on the first list: {:?}", entry.probe));
+    assert_eq!(action.url, "https://example.invalid/login");
+    assert!(entry.probe.installed);
+    let open = chrono_like(action.expires_at.as_deref().unwrap())
+        - chrono_like(action.created_at.as_deref().unwrap());
+    assert!(
+        open > 0 && open <= 60_000,
+        "consent stays open as long as the probe: {open} ms"
+    );
+    let accepted = command(&s.host, accept("acp-example-agent", &action.elicitation_id)).await;
+    assert_eq!(accepted.accepted, Some(true));
+    // The probe that held it ends with the agent's answer, and that is the row (no new probe).
+    let done = row(&s.host, "acp-example-agent", settled).await;
+    assert!(done.probe.auth.action.is_none(), "{:?}", done.probe);
+    assert!(
+        std::fs::read_to_string(&answers)
+            .unwrap()
+            .contains("accept")
+    );
+}
+
+/// Milliseconds of an RFC 3339 UTC time with milliseconds (`2026-11-29T01:02:03.456Z`), enough to
+/// compare two of them on one day.
+fn chrono_like(t: &str) -> i64 {
+    let (date, time) = t.split_once('T').unwrap();
+    let day: i64 = date.rsplit('-').next().unwrap().parse().unwrap();
+    let time = time.trim_end_matches('Z');
+    let mut parts = time.split(':');
+    let h: i64 = parts.next().unwrap().parse().unwrap();
+    let m: i64 = parts.next().unwrap().parse().unwrap();
+    let sec: f64 = parts.next().unwrap().parse().unwrap();
+    ((day * 24 + h) * 60 + m) * 60_000 + (sec * 1000.0).round() as i64
 }

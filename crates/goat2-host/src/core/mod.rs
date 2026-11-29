@@ -318,6 +318,21 @@ impl Host {
                 .store_sign_in_environment(&host, instance_id, values)
         }));
         let host = Arc::downgrade(&self.inner);
+        // A probe that waited for consent ended: show its result.
+        let finished = registry.probe_changes();
+        let refreshing = host.clone();
+        let task = tokio::spawn(async move {
+            use futures_util::StreamExt;
+            let mut finished = std::pin::pin!(finished);
+            while let Some(id) = finished.next().await {
+                let Some(inner) = refreshing.upgrade() else {
+                    return;
+                };
+                let host = Host { inner };
+                let _ = host.inner.providers.refresh(&host, Some(&id)).await;
+            }
+        });
+        self.track(&task);
         let task = tokio::spawn(async move {
             use futures_util::StreamExt;
             let mut changes = std::pin::pin!(registry.url_auth_changes());

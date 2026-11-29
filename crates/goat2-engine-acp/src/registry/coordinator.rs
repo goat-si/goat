@@ -349,6 +349,20 @@ impl<C: Clone + Send + 'static, L: Clone + Send + 'static> RuntimeCoordinator<C,
         instance_id: &str,
         action: AcpRegistryUrlAuthAction,
     ) -> bool {
+        self.request_url_authentication_within(instance_id, action, URL_AUTH_ACTION_TTL)
+            .await
+    }
+
+    /// [Self::request_url_authentication] for a request that can stay open only `ttl` (a probe
+    /// that ends sooner): the published `expiresAt` and the wait end then, never later than v1's
+    /// ten minutes.
+    pub async fn request_url_authentication_within(
+        &self,
+        instance_id: &str,
+        action: AcpRegistryUrlAuthAction,
+        ttl: Duration,
+    ) -> bool {
+        let ttl = ttl.min(URL_AUTH_ACTION_TTL);
         let (consent, answer) = oneshot::channel();
         let token = self
             .next_token
@@ -356,7 +370,7 @@ impl<C: Clone + Send + 'static, L: Clone + Send + 'static> RuntimeCoordinator<C,
         let created = SystemTime::now();
         let published = AcpRegistryUrlAuthAction {
             created_at: Some(format_iso(created)),
-            expires_at: Some(format_iso(created + URL_AUTH_ACTION_TTL)),
+            expires_at: Some(format_iso(created + ttl)),
             ..action
         };
         let _cleanup = UrlAuthCleanup {
@@ -373,7 +387,7 @@ impl<C: Clone + Send + 'static, L: Clone + Send + 'static> RuntimeCoordinator<C,
                     action: published.clone(),
                     consent: Some(consent),
                     token,
-                    expires_at: tokio::time::Instant::now() + URL_AUTH_ACTION_TTL,
+                    expires_at: tokio::time::Instant::now() + ttl,
                 },
             );
             if let Some(sender) = previous.and_then(|p| p.consent) {
@@ -383,10 +397,7 @@ impl<C: Clone + Send + 'static, L: Clone + Send + 'static> RuntimeCoordinator<C,
                 .url_updates
                 .send((instance_id.to_owned(), Some(published)));
         }
-        matches!(
-            tokio::time::timeout(URL_AUTH_ACTION_TTL, answer).await,
-            Ok(Ok(true))
-        )
+        matches!(tokio::time::timeout(ttl, answer).await, Ok(Ok(true)))
     }
 
     /// v1 `AcpRegistryRuntimeCoordinator.ts:367-376`.
