@@ -6,8 +6,8 @@
 | 6 | ~~contracts-rs codegen~~ shipped `a2c6b7c` (ts-rs, u64 as number, JSON Schema 2020-12, drift test). Lane F must drop its temporary export | lane F |
 | 2 | ~~`apps/server` Node stub~~ removed by lane G (`5d9368c`) | closed |
 | 3 | Two TS contract packages (`packages/contracts` v1-lifted, `packages/contracts-rs` generated) | UI moves thread/card types to contracts-rs; keep v1-lifted provider/model types until replaced |
-| 4 | ~~store~~ merged `39b36a4` (durability fixes pending); `goat2-engine-codex`, `goat2-parity`, `goat2-host` still stubs on `goat2` | lanes B, D, E merge |
-| 5 | Old Node-era docs (`docs/PRD.md` "engine host" TS wording, `README.md` run commands) | owner updates after G ships |
+| 4 | ~~store~~ merged `39b36a4` (Part 1 done `13fd36b`); ~~`goat2-engine-codex`, `goat2-parity`, `goat2-host` still stubs~~ those crates are real and have merged to `goat2`. Remaining store follow-up: A1 | closed (A1 remains) |
+| 5 | ~~Old Node-era docs (`docs/PRD.md` "engine host" TS wording, `README.md` run commands)~~ README and the short PRD now describe Rust `goat2-host` (`cargo run -p goat2-host`) | closed |
 
 | A1 | Store not run on real power loss, Linux or Windows; no test for 'first create fails, waiting second succeeds' | lane A follow-up (INFO) |
 | E-WF | ~~Host write-failure robustness~~ merged `1348bab` (fresh review PASS): durable run start inside the fence, fenced threads refuse input visibly (restart_required), steer outcomes persisted before the ack, starts in flight cannot cross the fence, idle stale sign-ins closed. Follow-ups tracked by lane E: an accepted-but-unrecorded steer is re-sent after restart; a parent learns of a fenced child only after restart | closed (lane E follow-ups) |

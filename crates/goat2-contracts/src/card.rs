@@ -113,6 +113,10 @@ crate::open_enum! {
     /// A secret or one-time code the person types (Paper I3, v1 `SecretRequestCard`); the request
     /// carries [crate::RequestSecret]. Listed and counted in the inbox (owner O-3).
     Secret => "secret",
+    /// An agent asks a person to finish a step on its browser tab or desktop (lane P3-V stage 0,
+    /// v1 `PreviewHandoffs.ts`); the request carries [crate::RequestHandoff]. Counted, listed and
+    /// docked like `signin` (owner decision 2026-11-29: a separate kind, since it reads differently).
+    Handoff => "handoff",
     /// The engine hit a usage limit (v1 `ChannelTaskNeedsYouKind` `usage_limit`,
     /// channelWorkerObservation.ts:44-75). Shown only on the bot's needs-you strip: no attention
     /// event, no notification, not in `openAsks` (structure/71 section 1). Lane E opens it as a

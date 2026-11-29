@@ -95,6 +95,18 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = since;
         0
     }
+    /// A thread's agent cursor (lane P3-K): the latest snapshot of each live target, then every later
+    /// coalesced snapshot. The default is a host without a cursor (empty, already closed).
+    fn watch_cursor(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (
+        Vec<goat2_contracts::AgentCursorSnapshot>,
+        tokio::sync::mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
+    ) {
+        let _ = thread_id;
+        (Vec::new(), tokio::sync::mpsc::unbounded_channel().1)
+    }
     /// The host's terminals (lane P3-T); `None` = this host serves no terminal frames.
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         None
