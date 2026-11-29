@@ -19,11 +19,17 @@
 #
 # Post-push check red (only after a fast path) = goat2 is broken by YOUR merge: fix forward at once, first thing.
 # Env: GOAT2_MERGE_DRY=1 -> everything except the goat2 push and lock (uses refs/locks/goat2-merge-dry, push --dry-run).
+#      GOAT2_MERGE_SKIP_TESTS="<test names>" -> owner-waived tests only (named in the commit message).
 #      GOAT2_MERGE_SKIP_GATES=1, GOAT2_MERGE_TEST_BASE=<rev> -> testing this script only; never for a real merge.
 set -uo pipefail
 G() { git -c user.name=JUN -c user.email=jun@lidgeai.com "$@"; }   # author/committer JUN on every machine
 BR=${1:?lane branch}; WHAT=${2:?one-line description}
 DRY=${GOAT2_MERGE_DRY:-}; SKIP=${GOAT2_MERGE_SKIP_GATES:-}
+# Owner test waivers only (named tests, space-separated): GOAT2_MERGE_SKIP_TESTS="mod::tests::a mod::tests::b".
+# Each is passed as `-- --skip <name>` (substring match, so use full paths) and written into the merge commit message.
+WAIVED=${GOAT2_MERGE_SKIP_TESTS:-}
+SKIPARGS=()
+if [ -n "$WAIVED" ]; then SKIPARGS=(--); for t in $WAIVED; do SKIPARGS+=(--skip "$t"); done; fi
 ROOT=$(git rev-parse --show-toplevel) || exit 1
 cd "$ROOT"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "worktree not clean: commit or stash first"; exit 1; }
@@ -38,14 +44,60 @@ SHARED='^(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.
 
 back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
+# pen/ (Pen 2, Go, own go.mod): gofmt + vet + test, only when the candidate changes pen/ (R-D, ~40 s).
+pen_gate() {
+  git diff --name-only "${BASE:-HEAD~1}" HEAD | grep -q '^pen/' || return 0
+  command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
+  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
+}
+# Affected scope (owner 2026-11-30 "too slow"): test only the crates the squash touches plus every workspace crate
+# that depends on them. Root Cargo.toml/Cargo.lock/rust-toolchain.toml -> whole workspace. TS-only / docs-only -> no
+# cargo. The full workspace still runs in lane G's Dev build gate after every merge. GOAT2_MERGE_FULL=1 forces full.
+rust_scope() {
+  local changed; changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
+  if [ -n "${GOAT2_MERGE_FULL:-}" ] || printf '%s\n' "$changed" | grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/)'; then echo FULL; return; fi
+  cargo metadata --format-version 1 --no-deps | CHANGED="$changed" python3 -c '
+import json, os, sys
+meta = json.load(sys.stdin); root = meta["workspace_root"]
+pk = {p["name"]: os.path.relpath(os.path.dirname(p["manifest_path"]), root) for p in meta["packages"]}
+deps = {p["name"]: {d["name"] for d in p["dependencies"] if d["name"] in pk} for p in meta["packages"]}
+changed = [c for c in os.environ["CHANGED"].split("\n") if c]
+hit = set()
+for c in changed:
+    for n, d in pk.items():
+        if c == d or c.startswith(d + "/"): hit.add(n)
+    if c.startswith("apps/engine-helper/") and "goat2-engine-sdk" in pk: hit.add("goat2-engine-sdk")
+    if c.startswith("packages/contracts-rs/") and "goat2-contracts" in pk: hit.add("goat2-contracts")
+grew = True
+while grew:
+    grew = False
+    for n, d in deps.items():
+        if n not in hit and d & hit: hit.add(n); grew = True
+print(" ".join(sorted(hit)))
+'
+}
 gates() {
   [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
-  pnpm install --frozen-lockfile >/dev/null &&
-  cargo fmt --check &&
-  cargo clippy --workspace -- -D warnings &&
-  cargo test --workspace &&
-  pnpm -r typecheck &&
-  markers
+  local scope pkgs=() changed
+  changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
+  scope=$(rust_scope) || return 1
+  pnpm install --frozen-lockfile >/dev/null || return 1
+  if [ "$scope" = FULL ]; then
+    echo "gate scope: whole workspace"
+    cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings &&
+      cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
+  elif [ -n "$scope" ]; then
+    for c in $scope; do pkgs+=(-p "$c"); done
+    echo "gate scope: $scope"
+    cargo fmt --check && cargo clippy "${pkgs[@]}" --all-targets -- -D warnings &&
+      cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
+  else
+    echo "gate scope: no Rust crate touched (cargo skipped)"
+  fi
+  if printf '%s\n' "$changed" | grep -Eq '^(apps/|packages/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' || [ "$scope" = FULL ]; then
+    pnpm -r typecheck || return 1
+  fi
+  pen_gate && markers
 }
 lock() {
   until mkdir "$L" 2>/dev/null; do sleep 3; done; echo "$ME" > "$L/owner"
@@ -59,6 +111,7 @@ lock() {
     fi
     sleep 5
   done
+  git fetch -q origin goat2   # the wait above can take minutes: read goat2 AFTER holding the lock (P3-D/E2 report)
 }
 release() {
   [ -n "$RLV" ] && git push -q --force-with-lease="$RL:$RLV" origin ":$RL" 2>/dev/null
@@ -71,15 +124,19 @@ push_goat2() { if [ -n "$DRY" ]; then git push --dry-run origin HEAD:goat2; else
 git fetch -q origin goat2 "$BR" || { echo "fetch failed (is $BR pushed?)"; exit 1; }
 HEAD_SHA=$(git rev-parse "origin/$BR")
 MSG="$BR: $WHAT (squash of $BR@${HEAD_SHA:0:11})"
+[ -n "$WAIVED" ] && MSG="$MSG
+
+Owner test waiver: skipped $WAIVED"
 
 for round in 1 2 3 4; do
+  git fetch -q origin goat2 || exit 1   # every round starts from the current goat2
   git checkout -q --detach "${GOAT2_MERGE_TEST_BASE:-origin/goat2}" || exit 1
   BASE=$(git rev-parse HEAD)
   if ! git merge --squash -q "origin/$BR" >/dev/null 2>&1; then
     git reset -q --hard; echo "CONFLICT: $BR does not merge cleanly into goat2 $BASE. Merge origin/goat2 into your branch, fix, push, rerun."; exit 1
   fi
   if git diff --cached --quiet; then echo "nothing to merge: $BR is already in goat2"; exit 0; fi
-  G commit -q -m "$MSG" || exit 1
+  G commit -q -m "$(printf "%b" "$MSG")" || exit 1
   CAND=$(git rev-parse HEAD)
   echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
   gates || { echo "GATE FAILED on $CAND"; git reset -q --hard "$BASE"; exit 1; }
@@ -92,7 +149,9 @@ for round in 1 2 3 4; do
   fi
   THEIRS=$(git diff --name-only "$BASE" "$NEW" | sort -u)
   MINE=$(git diff --name-only "$BASE" "$CAND" | sort -u)
-  OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE"))
+  # Docs-only overlap (PART1 docs-only rule: docs/, structure/, *.md, AGENTS.md) does not force a re-gate; the
+  # cherry-pick below must still apply cleanly (PROVENANCE/structure appends merge as union via .gitattributes).
+  OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE") | grep -Ev '^(docs/|structure/)|\.md$|(^|/)AGENTS\.md$' || true)
   RISK=""
   printf '%s\n' "$THEIRS" | grep -Eq "$SHARED" && printf '%s\n' "$MINE" | grep -Eq "$SHARED" && RISK="both touch a manifest/lockfile"
   printf '%s\n' "$THEIRS" | grep -Eq '^crates/goat2-contracts/' && printf '%s\n' "$MINE" | grep -Eq '^crates/goat2-contracts/' && RISK="both touch goat2-contracts"

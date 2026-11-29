@@ -21,7 +21,7 @@ export const PLANNED = {
   "thread-filters": { state: "planned", what: "Filter and group threads into folders" },
   "bot-settings": { state: "planned", what: "Change a bot's name, face, job and runtime" },
   // Right panel tabs (P3-W frame): each lane replaces its surface's shell with the real page.
-  "panel-files": { state: "planned", what: "Browse and read the thread's files (P3-F)" },
+  "panel-files": { state: "planned", what: "Read and edit the picked file in this tab (P3-F)" },
   "panel-diff": { state: "planned", what: "Review the thread's changes (P3-D)" },
   "panel-pull-requests": { state: "planned", what: "The thread's pull requests (P3-G)" },
   "panel-device": { state: "planned", what: "Watch an iOS Simulator or Android Emulator" },

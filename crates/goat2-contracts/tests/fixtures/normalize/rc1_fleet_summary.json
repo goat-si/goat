@@ -1,0 +1,13 @@
+{
+  "root": "fleet_summary",
+  "input": {
+    "waiting": 0,
+    "running": 1,
+    "goatRunning": true
+  },
+  "output": {
+    "waiting": 0,
+    "running": 1,
+    "goatRunning": true
+  }
+}

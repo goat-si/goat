@@ -1071,6 +1071,61 @@ impl FlowHandle {
         rx.await.map_err(|_| NOT_ACTIVE.to_owned())
     }
 
+    /// v1 Antigravity code login (AntigravityAuth.ts:410-434, 553-583, 676-690): `waiting` with
+    /// the Google link as `authorizationUrl`, `message`, and one plain field `name` (labelled
+    /// `label`) whose interaction id is the flow id; the answer arrives through
+    /// [SignInFlows::respond].
+    pub async fn ask_code(
+        &self,
+        url: &str,
+        message: &str,
+        name: &str,
+        label: &str,
+    ) -> Result<String, String> {
+        let (tx, rx) = oneshot::channel();
+        let id = self.flow_id.clone();
+        let shown = self.publish(|flow| {
+            flow.waiting = Some(Waiting::Credentials {
+                id: id.clone(),
+                fields: vec![name.to_owned()],
+                answer: tx,
+            });
+            flow.state = ProviderAuthState {
+                phase: ProviderAuthPhase::Waiting,
+                authorization_url: Some(url.to_owned()),
+                message: Some(message.to_owned()),
+                interaction: Some(Some(ProviderAuthInteraction::Credentials {
+                    id: id.clone(),
+                    fields: vec![ProviderCredentialField {
+                        name: name.to_owned(),
+                        label: label.to_owned(),
+                        secret: false,
+                    }],
+                })),
+                ..flow.state.clone()
+            };
+        });
+        if !shown {
+            return Err(NOT_ACTIVE.to_owned());
+        }
+        let mut values = rx.await.map_err(|_| NOT_ACTIVE.to_owned())?;
+        Ok(values.remove(name).unwrap_or_default())
+    }
+
+    /// `verifying` with this message (v1 Antigravity "Waiting for Google to finish sign-in.").
+    pub fn verifying_with(&self, message: &str) {
+        self.publish(|flow| {
+            flow.waiting = None;
+            flow.state = ProviderAuthState {
+                phase: ProviderAuthPhase::Verifying,
+                authorization_url: None,
+                message: Some(message.to_owned()),
+                interaction: Some(None),
+                ..flow.state.clone()
+            };
+        });
+    }
+
     /// The flow's last state: succeeded, or failed with the detail (secrets replaced). The flow
     /// is removed, so its sender drops (v1 providerAuthFlow.ts:360-391).
     fn finish(&self, result: Result<(), String>) {

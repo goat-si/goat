@@ -33,9 +33,31 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use tokio::{
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, oneshot},
     task::JoinHandle,
 };
+
+/// Kernel send buffer of each connection (set on the listening socket, which accepted sockets
+/// inherit). The host's per-connection queue cap only bounds memory if the kernel cannot hold
+/// megabytes more: Linux autotunes loopback buffers up to tcp_wmem (4 MiB on lidge), so a client
+/// that stopped reading got about 4 MB before the cap filled (P5-N, owner option a).
+/// Linux doubles the requested value for its own bookkeeping, so the ceiling there is 512 KiB.
+pub const WS_SEND_BUFFER_BYTES: u32 = 256 * 1024;
+
+/// Bound the kernel send buffer of a socket that will listen for UI and agent connections.
+pub fn bound_send_buffer(socket: &tokio::net::TcpSocket) -> std::io::Result<()> {
+    socket.set_send_buffer_size(WS_SEND_BUFFER_BYTES)
+}
+
+/// A loopback listener from the production bind path ([crate::server::bind_exclusive]), so the
+/// ws tests fail if that path stops bounding the send buffer. The port guard lives as long as
+/// the test process.
+#[cfg(test)]
+pub(crate) fn test_listener() -> tokio::net::TcpListener {
+    let (listener, guard) = crate::server::bind_exclusive(0).unwrap();
+    std::mem::forget(guard);
+    listener
+}
 
 #[derive(Clone, Copy)]
 pub struct WsOptions {
@@ -196,6 +218,10 @@ impl Tx {
         }
     }
 }
+/// Changes tab reads (vcs_diff / vcs_patch) one connection may have in flight (v1 review.ts:48 reads 4
+/// patches at once); more are refused with busy.
+const VCS_READS_IN_FLIGHT: usize = 4;
+
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     let Ok(text) = serde_json::to_string(&frame) else {
         // Never the frame content (it can hold sign-in links): only that it was dropped.
@@ -283,12 +309,19 @@ async fn connection(socket: WebSocket, app: App) {
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
     let mut subs: HashMap<String, (JoinHandle<()>, Option<mpsc::UnboundedSender<ItemId>>)> =
         HashMap::new();
+    // This connection's providers subscription ids (see the refresh_providers answer below).
+    let providers_subs: ProvidersFlush = Arc::default();
     let mut last_seen = Instant::now();
     // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
     // up from their buffers, never grows this process (lane P3-T).
     let (terminal_tx, mut terminal_rx) =
         mpsc::channel::<Value>(crate::terminal::ws::TERMINAL_FRAMES);
     let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
+    // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
+    // each answer waits for the client to read the queue down before it is queued.
+    let vcs_slots = Arc::new(tokio::sync::Semaphore::new(VCS_READS_IN_FLIGHT));
+    // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
+    let mut files_conn = crate::files::ws::Conn::default();
     // Terminal command results and errors: small control frames, never dropped.
     let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<Value>();
     let mut timer = tokio::time::interval_at(
@@ -304,13 +337,30 @@ async fn connection(socket: WebSocket, app: App) {
                         let value: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(e) => { error(&tx,None,None,"bad_frame",bad_frame_message(None,Some(&e))); continue; } };
                         let req_id = value.get("reqId").and_then(Value::as_str).map(str::to_owned);
                         let frame: ClientFrame = match serde_json::from_value(value.clone()) { Ok(f) => f, Err(_) => { error(&tx,None,None,"bad_frame",bad_frame_message(Some(&value),None)); continue; } };
-                        // Terminal frames (lane P3-T) are served by the terminal module, outside the command lock.
+                        // Terminal frames (lane P3-T) and workspace frames (lane P3-F) are served by their
+                        // modules, outside the command lock.
                         let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>| { if let Some((old,_)) = subs.insert(sub_id,(handle,None)) { old.abort(); } };
-                            match crate::terminal::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut terminal_conn, &mut spawn_sub) { Some(frame) => frame, None => continue } };
+                            let Some(frame) = crate::terminal::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut terminal_conn, &mut spawn_sub) else { continue };
+                            match crate::files::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut files_conn, &mut spawn_sub) { Some(frame) => frame, None => continue } };
+                        // list_refs (lane R-REF) is a git read: answered by the vcs_refs module, outside the command lock.
+                        let frame = match crate::vcs_refs::take_frame(frame) {
+                            Ok((req_id, request)) => { let tx=tx.clone(); tokio::spawn(async move { send(&tx, crate::vcs_refs::reply(req_id, request).await) }); continue; }
+                            Err(frame) => frame,
+                        };
                         if is_command(&frame) {
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
-                            tokio::spawn(async move { match host.command(frame).await { Ok(value) => send(&tx,HostFrame::command_ok(req_id,value)), Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
+                            // refresh_providers: before the answer, every providers subscription
+                            // this connection has at that moment sends the current list from its
+                            // own task (the only sender of its frames, so a list never arrives
+                            // after a newer one), so the client has it when the answer arrives.
+                            let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
+                            tokio::spawn(async move { match host.command(frame).await {
+                                Ok(value) => {
+                                    if let Some(subs) = refresh { flush_providers(&subs).await; }
+                                    send(&tx,HostFrame::command_ok(req_id,value))
+                                }
+                                Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
                             continue;
                         }
                         match frame {
@@ -324,30 +374,72 @@ async fn connection(socket: WebSocket, app: App) {
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
                                 let handle=tokio::spawn(async move { thread(host,tx,id,thread_id,after,resync_rx,coalesce).await }); subs.insert(sub_id,(handle,Some(resync_tx)));
                             }
-                            ClientFrame::Unsubscribe { sub_id } => { if let Some((handle,_))=subs.remove(&sub_id) { handle.abort(); } }
+                            ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); if let Some((handle,_))=subs.remove(&sub_id) { handle.abort(); } }
                             ClientFrame::ResyncItem { sub_id, item_id } => { if let Some((_,Some(sender)))=subs.get(&sub_id) { let _=sender.send(item_id); } }
                             ClientFrame::ReadPage { req_id, thread_id, before, limit } => {
                                 if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); continue; }
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
                                     let id=thread_id.clone(); let result=tokio::task::spawn_blocking(move || store.read_page(&id,before,limit as usize)).await;
-                                    // A page the client asked for is a burst: its unread rest does not
-                                    // count against the subscriptions' live frames.
-                                    match result { Ok(Ok((lines,has_more))) => { send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}); tx.burst_done(); } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
+                                    // A page the client asked for is a burst (its unread rest does not
+                                    // count against the subscriptions' live frames) only when the queue
+                                    // had room for one, as for the other bursts: burst_done moves the
+                                    // watermark every subscription shares, so a client asking for pages
+                                    // without reading would otherwise free a full cap each time.
+                                    match result { Ok(Ok((lines,has_more))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page { machine: None,req_id,thread_id,lines,has_more}); if room { tx.burst_done(); } } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
                                 });
                             }
                             ClientFrame::Pong { .. } => {}
+                            // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
+                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref } => {
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await;
+                                    tx.wait_drained().await;
+                                    match answer { Some(diff) => send(&tx,HostFrame::VcsDiff { machine: None,req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
+                                    drop(slot);
+                                });
+                            }
+                            ClientFrame::VcsPatch { req_id, thread_id, from, to, paths, ignore_whitespace } => {
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = crate::checkpoint::serve_patch(store.as_ref(),&svc,&thread_id,&from,&to,&paths,ignore_whitespace.unwrap_or(true)).await;
+                                    tx.wait_drained().await;
+                                    match answer { Ok(patch) => send(&tx,HostFrame::VcsPatch { machine: None,req_id,thread_id,patch}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                                    drop(slot);
+                                });
+                            }
                             ClientFrame::SubscribeProviders { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                let (flush_tx, flush_rx) = mpsc::unbounded_channel();
+                                providers_subs.lock().expect("providers subs").insert(sub_id.clone(), flush_tx);
                                 let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let id=sub_id.clone();
-                                let handle=tokio::spawn(async move { providers(rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,(handle,None));
                             }
                             // Lanes E and P2-E implement these feeds (structure/71 I-1, I-2); until then the
                             // refusal carries the subId so the client can match it.
                             ClientFrame::SubscribeInbox { sub_id }
                             | ClientFrame::SubscribeAttention { sub_id, .. }
-                            | ClientFrame::SubscribeProjects { sub_id }
-                            | ClientFrame::SubscribeSettings { sub_id } => {
+                            | ClientFrame::SubscribeProjects { sub_id } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
+                            }
+                            ClientFrame::SubscribeSettings { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_settings() {
+                                    Some(rx) => { let tx=tx.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id).await }); subs.insert(sub_id,(handle,None)); }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
+                            ClientFrame::SubscribeFleet { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_host_status() {
+                                    Some(rx) => {
+                                        let host=app.host.clone(); let tx=tx.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { fleet(host,rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
                             }
                             ClientFrame::SubscribeHostStatus { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
@@ -386,13 +478,62 @@ async fn connection(socket: WebSocket, app: App) {
     }
 }
 
-/// `subscribe_providers`: the whole list once it exists, then again on every change.
-async fn providers(
-    mut rx: tokio::sync::watch::Receiver<crate::providers::ProviderList>,
+/// subscribe_settings: the whole settings at once and after every change (structure/71 I-2).
+async fn settings_feed(
+    mut rx: tokio::sync::watch::Receiver<goat2_contracts::HostSettings>,
     tx: Tx,
     sub_id: String,
 ) {
     loop {
+        let settings = rx.borrow_and_update().clone();
+        send(
+            &tx,
+            HostFrame::Settings {
+                sub_id: sub_id.clone(),
+                settings,
+            },
+        );
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// A connection's providers subscriptions by subId: a flush asks the subscription's task to send
+/// the list now if it has not sent the current one yet, and answers once it has.
+type ProvidersFlush =
+    Arc<std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<oneshot::Sender<()>>>>>;
+
+/// Every providers subscription the connection has now sends the current list (also when it did
+/// not change: the web port waits for a providers frame after its refresh request) and this
+/// returns once each has queued it; frames go out in queue order, so before anything sent next.
+/// No timeout: a subscription task only queues a frame (never blocks), and one that ended or
+/// was aborted (unsubscribed, replaced) drops its flush receiver, which ends its wait at once.
+async fn flush_providers(subs: &ProvidersFlush) {
+    let waits: Vec<oneshot::Receiver<()>> = subs
+        .lock()
+        .expect("providers subs")
+        .values()
+        .filter_map(|flush| {
+            let (done, wait) = oneshot::channel();
+            flush.send(done).ok().map(|()| wait)
+        })
+        .collect();
+    for wait in waits {
+        let _ = wait.await;
+    }
+}
+
+/// `subscribe_providers`: the whole list once it exists, then again on every change and on
+/// every flush (refresh_providers, before it answers). This task is the only sender of the
+/// subscription's frames and always sends the newest list, so a list never follows a newer one.
+async fn providers(
+    mut rx: tokio::sync::watch::Receiver<crate::providers::ProviderList>,
+    tx: Tx,
+    sub_id: String,
+    mut flush: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
+) {
+    let send_current = |rx: &mut tokio::sync::watch::Receiver<crate::providers::ProviderList>| {
         let list = rx.borrow_and_update().clone();
         if let Some(providers) = list {
             send(
@@ -403,8 +544,20 @@ async fn providers(
                 },
             );
         }
-        if rx.changed().await.is_err() {
-            return;
+    };
+    send_current(&mut rx);
+    loop {
+        tokio::select! {
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                send_current(&mut rx);
+            }
+            Some(done) = flush.recv() => {
+                send_current(&mut rx);
+                let _ = done.send(());
+            }
         }
     }
 }
@@ -470,6 +623,42 @@ async fn host_status(
                 },
             );
             last = Some(value);
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The whole fleet at subscribe and after every change (lane C's fleet frame; never stored).
+/// Wakes with the host status (each machine reading and admission change); an unchanged
+/// snapshot is not resent, so an idle machine costs one frame per changed reading.
+async fn fleet(
+    host: Arc<dyn WsHost>,
+    mut rx: tokio::sync::watch::Receiver<u64>,
+    tx: Tx,
+    sub_id: String,
+) {
+    let mut last = None;
+    loop {
+        rx.borrow_and_update();
+        match host.fleet() {
+            Some(Ok(snapshot)) if last.as_ref() != Some(&snapshot) => {
+                send(
+                    &tx,
+                    HostFrame::Fleet {
+                        sub_id: sub_id.clone(),
+                        snapshot: snapshot.clone(),
+                    },
+                );
+                last = Some(snapshot);
+            }
+            // The feed is off on this host: refuse once with the reason, as an unserved feed does.
+            Some(Err(reason)) => {
+                error(&tx, Some(sub_id), None, "not_available", &reason);
+                return;
+            }
+            _ => {}
         }
         if rx.changed().await.is_err() {
             return;
@@ -560,6 +749,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                 send(
                     &tx,
                     HostFrame::CardRemoved {
+                        machine: None,
                         sub_id: sub_id.clone(),
                         thread_id,
                         card_seq,
@@ -727,6 +917,7 @@ async fn do_replay(
             send(
                 tx,
                 HostFrame::ThreadReset {
+                    machine: None,
                     sub_id: sub.into(),
                     thread_id: id.clone(),
                     reason: ResetReason::ThreadMissing,
@@ -748,6 +939,7 @@ async fn do_replay(
         send(
             tx,
             HostFrame::ThreadReset {
+                machine: None,
                 sub_id: sub.into(),
                 thread_id: id.clone(),
                 reason,
@@ -761,6 +953,7 @@ async fn do_replay(
         send(
             tx,
             HostFrame::ThreadEvent {
+                machine: None,
                 sub_id: sub.into(),
                 thread_id: id.clone(),
                 line: Box::new(line),
@@ -770,6 +963,7 @@ async fn do_replay(
     send(
         tx,
         HostFrame::ThreadCaughtUp {
+            machine: None,
             sub_id: sub.into(),
             thread_id: id.clone(),
             cursor: ThreadCursor {
@@ -819,7 +1013,7 @@ async fn thread(
                 cursor = cursor_rx.recv(), if cursor_open => match cursor {
                     Some(snapshot) => {
                         streams.flush(&tx, &full, &sub, &id);
-                        send(&tx, HostFrame::AgentCursor {
+                        send(&tx, HostFrame::AgentCursor { machine: None,
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             snapshot,
@@ -836,7 +1030,7 @@ async fn thread(
                         // the queue has room; otherwise the subscription resets (a client that
                         // repeats resync_item without reading cannot grow the queue).
                         if tx.has_burst_room() && !tx.behind() {
-                            send(&full, HostFrame::TextAppend {
+                            send(&full, HostFrame::TextAppend { machine: None,
                                 sub_id: sub.clone(),
                                 thread_id: id.clone(),
                                 item_id,
@@ -854,7 +1048,7 @@ async fn thread(
                     Ok(ThreadLive::Line(line)) if line.seq > last => {
                         streams.flush(&tx, &full, &sub, &id);
                         last = line.seq;
-                        send_whole_if_large(&tx, &full, HostFrame::ThreadEvent {
+                        send_whole_if_large(&tx, &full, HostFrame::ThreadEvent { machine: None,
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             line: Box::new((*line).clone()),
@@ -870,7 +1064,7 @@ async fn thread(
                     }
                     Ok(ThreadLive::Usage { usage, updated_at }) => {
                         streams.flush(&tx, &full, &sub, &id);
-                        send(&tx, HostFrame::ThreadUsage {
+                        send(&tx, HostFrame::ThreadUsage { machine: None,
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             usage: *usage,
@@ -923,6 +1117,7 @@ fn send_cursors(
         send(
             tx,
             HostFrame::AgentCursor {
+                machine: None,
                 sub_id: sub.into(),
                 thread_id: id.clone(),
                 snapshot,
@@ -962,6 +1157,7 @@ impl Streams {
             send(
                 tx,
                 HostFrame::TextAppend {
+                    machine: None,
                     sub_id: sub.into(),
                     thread_id: id.clone(),
                     item_id: item.item_id.clone(),
@@ -1035,6 +1231,7 @@ impl Streams {
                     send(
                         out,
                         HostFrame::TextAppend {
+                            machine: None,
                             sub_id: sub.into(),
                             thread_id: id.clone(),
                             item_id: item_id.clone(),
@@ -1122,7 +1319,7 @@ mod tests {
     use goat2_contracts::{
         EngineConfig, FollowUpMode, LogEvent, ThreadCard, ThreadChanged, ThreadCreated, ThreadKind,
     };
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::TcpStream;
     use tokio_tungstenite::{
         MaybeTlsStream, WebSocketStream, tungstenite::Message as ClientMessage,
     };
@@ -1138,6 +1335,8 @@ mod tests {
         /// Calls of [WsHost::cards_caught_up].
         caught_up: std::sync::atomic::AtomicUsize,
         caught_up_signal: tokio::sync::Notify,
+        /// The providers list; refresh_providers publishes on it and answers at once.
+        providers: tokio::sync::watch::Sender<crate::providers::ProviderList>,
     }
     #[async_trait]
     impl WsHost for Fake {
@@ -1199,6 +1398,9 @@ mod tests {
         fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
             self.terminals.clone()
         }
+        fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
+            self.providers.subscribe()
+        }
         async fn command(&self, command: Command) -> CommandReply {
             if matches!(command, Command::RenameThread { .. }) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1208,6 +1410,16 @@ mod tests {
                     thread_id: Some("t".into()),
                     ..Default::default()
                 }),
+                Command::RefreshProviders { .. } => {
+                    // Only the first refresh changes the list; later ones find it unchanged
+                    // and must still put a providers frame before their answer.
+                    self.providers.send_if_modified(|list| {
+                        let first = list.is_none();
+                        list.get_or_insert_with(Vec::new);
+                        first
+                    });
+                    Ok(CommandValue::default())
+                }
                 _ => Err(command_error(Reason::NotAllowed, "refused")),
             }
         }
@@ -1250,9 +1462,10 @@ mod tests {
             cursor: crate::cursor::CursorHub::new(),
             caught_up: std::sync::atomic::AtomicUsize::new(0),
             caught_up_signal: tokio::sync::Notify::new(),
+            providers: tokio::sync::watch::channel(None).0,
         });
         tokio::spawn(host.cursor.clone().run());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = super::test_listener();
         let addr = listener.local_addr().unwrap();
         let router = router(host.clone());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1337,6 +1550,113 @@ mod tests {
         assert_eq!(page["type"], "page");
         assert_eq!(page["lines"].as_array().unwrap().len(), 1);
         assert_eq!(page["hasMore"], false);
+    }
+    #[tokio::test]
+    async fn list_refs_answers_the_folders_refs_or_is_repo_false() {
+        let (dir, _host, url) = setup().await;
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-m",
+                "one",
+            ],
+            &["branch", "dev"],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", repo.join(".no-global"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_DIR")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+        let mut ws = connect(&url).await;
+        let cwd = repo.to_string_lossy().into_owned();
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l1","clientRequestId":"k1","cwd":cwd}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(
+            (
+                reply["type"].as_str(),
+                reply["reqId"].as_str(),
+                reply["ok"].as_bool()
+            ),
+            (Some("command_result"), Some("l1"), Some(true)),
+            "{reply}"
+        );
+        let list = &reply["value"]["listRefs"];
+        assert_eq!(list["isRepo"], true);
+        assert_eq!(list["hasPrimaryRemote"], false);
+        assert_eq!(list["isAtRepositoryRoot"], true);
+        let names: Vec<_> = list["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["main", "dev"]);
+        assert_eq!(list["refs"][0]["current"], true);
+        assert_eq!(
+            (list["totalCount"].as_u64(), list["nextCursor"].is_null()),
+            (Some(2), true)
+        );
+        // Same clientRequestId, different arguments: a read is answered afresh, never replayed or refused.
+        write(&mut ws, json!({"type":"list_refs","reqId":"l2","clientRequestId":"k1","cwd":cwd,"limit":1,"refKind":"local"})).await;
+        let page = read(&mut ws).await;
+        assert_eq!(
+            page["value"]["listRefs"]["refs"].as_array().unwrap().len(),
+            1,
+            "{page}"
+        );
+        assert_eq!(page["value"]["listRefs"]["nextCursor"], 1);
+        let plain = dir.path().join("missing").to_string_lossy().into_owned();
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l3","clientRequestId":"k3","cwd":plain}),
+        )
+        .await;
+        assert_eq!(
+            read(&mut ws).await,
+            json!({"type":"command_result","reqId":"l3","ok":true,"value":{"listRefs":{"refs":[],"isRepo":false,"hasPrimaryRemote":false,"nextCursor":null,"totalCount":0}}})
+        );
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l4","clientRequestId":"k4","cwd":"relative/repo"}),
+        )
+        .await;
+        let refused = read(&mut ws).await;
+        assert_eq!(
+            (refused["ok"].as_bool(), refused["error"]["reason"].as_str()),
+            (Some(false), Some("invalid_request")),
+            "{refused}"
+        );
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l5","clientRequestId":"k5","cwd":cwd,"limit":0}),
+        )
+        .await;
+        let bad = read(&mut ws).await;
+        assert_eq!(
+            (bad["code"].as_str(), bad["message"].as_str()),
+            (Some("bad_frame"), Some("not a valid list_refs frame")),
+            "{bad}"
+        );
     }
     #[tokio::test]
     async fn cards_initial_live_and_epoch_reset() {
@@ -1705,6 +2025,7 @@ mod tests {
                     text: "w".repeat(40 * 1024),
                     attachments: Vec::new(),
                     client_request_id: "large".into(),
+                    starts_run: false,
                 })],
             )
             .unwrap();
@@ -1806,7 +2127,7 @@ mod tests {
         let (_dir, host, _url) = setup().await;
         host.stalled_ms
             .store(1000, std::sync::atomic::Ordering::SeqCst);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = super::test_listener();
         let addr = listener.local_addr().unwrap();
         let app = router_with(
             host.clone(),
@@ -1893,6 +2214,25 @@ mod tests {
     }
 
     /// The next frame matching `want` (pings and other frames in between are skipped).
+    /// The workspace tests wait on the OS watcher and on blocking-pool work, which a loaded
+    /// `cargo test --workspace` can slow past read's 2 s per frame: one 15 s deadline for the whole wait.
+    #[cfg(target_os = "linux")]
+    async fn read_ws_until(ws: &mut Socket, want: impl Fn(&Value) -> bool) -> Value {
+        let end = tokio::time::Instant::now() + Duration::from_secs(15);
+        let mut seen = Vec::new();
+        loop {
+            let left = end.saturating_duration_since(tokio::time::Instant::now());
+            let Ok(msg) = tokio::time::timeout(left, ws.next()).await else {
+                panic!("no expected workspace frame within 15 s; frames seen: {seen:?}");
+            };
+            let msg = msg.unwrap().unwrap();
+            let frame: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            if want(&frame) {
+                return frame;
+            }
+            seen.push(frame);
+        }
+    }
     async fn read_until(ws: &mut Socket, want: impl Fn(&Value) -> bool) -> Value {
         loop {
             let frame = read(ws).await;
@@ -1900,6 +2240,405 @@ mod tests {
                 return frame;
             }
         }
+    }
+
+    /// Lane P3-F, final review probe on 7f53ed3: an open folder reached through a symbolic link that is
+    /// pointed elsewhere is watched at its new target.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_watch_follows_a_retargeted_folder_link() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","link"]}),
+        )
+        .await;
+        let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert_eq!(watching["directories"], json!(["", "link"]));
+        std::fs::remove_file(root.join("link")).unwrap();
+        std::os::unix::fs::symlink(root.join("b"), root.join("link")).unwrap();
+        // A re-resolve can land while the link is missing (a "not watched" frame) before the new one.
+        let rearmed = read_ws_until(&mut ws, |f| {
+            f["type"] == "workspace_watching" && f["directories"] == json!(["link"])
+        })
+        .await;
+        assert_eq!(
+            rearmed["directories"],
+            json!(["link"]),
+            "watched again at its new target"
+        );
+        std::fs::write(root.join("b/new.rs"), "x").unwrap();
+        // The root's own (late) event for the new link can share the frame: ["", "link"].
+        read_ws_until(&mut ws, |f| names_link(f, "workspace_changed")).await;
+    }
+
+    /// A frame of `kind` naming the open folder "link" (other folders may share it).
+    #[cfg(target_os = "linux")]
+    fn names_link(frame: &Value, kind: &str) -> bool {
+        frame["type"] == kind
+            && frame["directories"]
+                .as_array()
+                .is_some_and(|dirs| dirs.contains(&json!("link")))
+    }
+
+    /// The workspace tests share the process's files service and count its watches.
+    #[cfg(target_os = "linux")]
+    static WORKSPACE_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Final review on 892d781: a spelling new to the set, for a folder already watched under another
+    /// one, is still reported as watched, so the client reads it under that name.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_watch_reports_a_new_spelling_of_a_watched_folder() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","src"]}),
+        )
+        .await;
+        read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","src","src/"]}),
+        )
+        .await;
+        let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert_eq!(watching["directories"], json!(["src/"]), "{watching}");
+    }
+
+    /// Final reviews on 1125d60, 01a614c and a13fa2c: a folder asked for as "link/" (and again as a
+    /// detour out of the workspace and back) is stored as "link"; the retry tick (running here because
+    /// the folder is a link) must not report the healthy watch as failed, and every frame names the
+    /// folder as the client asked for it, under each spelling.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_watch_keeps_a_folder_asked_for_under_another_spelling() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(root.join("plain")).unwrap();
+        std::os::unix::fs::symlink(root.join("plain"), root.join("link")).unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+        let detour = format!("../{}/link", root.file_name().unwrap().to_str().unwrap());
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","link/",detour]}),
+        )
+        .await;
+        let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert!(watching.get("failed").is_none(), "{watching}");
+        let mut named: Vec<String> =
+            serde_json::from_value(watching["directories"].clone()).unwrap();
+        named.sort();
+        let mut expected = vec![String::new(), "link/".to_owned(), detour.clone()];
+        expected.sort();
+        assert_eq!(named, expected, "watched under the names asked for");
+        // Several retry ticks (LOST_RETRY is 200 ms under test).
+        let end = tokio::time::Instant::now() + Duration::from_millis(1500);
+        while let Ok(Some(msg)) = tokio::time::timeout_at(end, ws.next()).await {
+            let frame: Value = serde_json::from_str(msg.unwrap().to_text().unwrap()).unwrap();
+            assert!(
+                frame.get("failed").is_none(),
+                "a healthy folder reported failed: {frame}"
+            );
+        }
+        std::fs::write(root.join("plain/new.rs"), "x").unwrap();
+        let changed = read_ws_until(&mut ws, |f| f["type"] == "workspace_changed").await;
+        let dirs = changed["directories"].as_array().unwrap();
+        assert!(
+            dirs.contains(&json!("link/"))
+                && dirs.contains(&json!(detour))
+                && !dirs.contains(&json!("link")),
+            "{changed}"
+        );
+    }
+
+    /// Lane P3-F, final review probe on 7e3b065: an open folder link whose target goes through a second link
+    /// in an unopened folder; retargeting that second link moves the watch.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_watch_follows_a_chained_folder_link() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("b")).unwrap();
+        std::fs::create_dir_all(root.join("hidden")).unwrap();
+        std::os::unix::fs::symlink(root.join("a"), root.join("hidden/inner")).unwrap();
+        std::os::unix::fs::symlink(root.join("hidden/inner"), root.join("link")).unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","link"]}),
+        )
+        .await;
+        read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        std::fs::remove_file(root.join("hidden/inner")).unwrap();
+        std::os::unix::fs::symlink(root.join("b"), root.join("hidden/inner")).unwrap();
+        let moved = read_ws_until(&mut ws, |f| {
+            f["type"] == "workspace_watching" && f["directories"] == json!(["link"])
+        })
+        .await;
+        assert!(moved.get("failed").is_none(), "{moved}");
+        std::fs::write(root.join("b/new.rs"), "x").unwrap();
+        read_ws_until(&mut ws, |f| names_link(f, "workspace_changed")).await;
+    }
+
+    /// Lane P3-F, final review probe on 62103b2: the workspace moved away by a rename of an unwatched folder
+    /// above it and gone for a while: the tab is warned, then the workspace is watched again when it is back.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_watch_warns_while_the_root_is_gone_and_recovers() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(base.join("top/ws")).unwrap();
+        let cwd = base.join("top/ws").to_str().unwrap().to_owned();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
+        )
+        .await;
+        read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        std::fs::rename(base.join("top"), base.join("away")).unwrap();
+        let warned = read_ws_until(&mut ws, |f| {
+            f["type"] == "workspace_watching" && f["failed"] == json!([""])
+        })
+        .await;
+        assert_eq!(warned["directories"], json!([]));
+        std::fs::create_dir_all(base.join("top/ws")).unwrap();
+        let back = read_ws_until(&mut ws, |f| {
+            f["type"] == "workspace_watching" && f.get("failed").is_none()
+        })
+        .await;
+        assert!(back["directories"].as_array().is_some(), "{back}");
+        std::fs::write(base.join("top/ws/new.rs"), "x").unwrap();
+        let changed = read_ws_until(&mut ws, |f| {
+            f["type"] == "workspace_changed" && f["directories"] == json!([""])
+        })
+        .await;
+        assert_eq!(changed["directories"], json!([""]));
+    }
+
+    /// Lane P3-F, final review probe on a5123e6: the workspace's link removed for longer than a retry tick
+    /// and made again pointing elsewhere: the tab is warned meanwhile and the new target is watched.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_watch_follows_a_root_link_removed_then_made_again() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(base.join("a")).unwrap();
+        std::fs::create_dir_all(base.join("b")).unwrap();
+        std::os::unix::fs::symlink(base.join("a"), base.join("ws")).unwrap();
+        let cwd = base.join("ws").to_str().unwrap().to_owned();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
+        )
+        .await;
+        read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        std::fs::remove_file(base.join("ws")).unwrap();
+        let warned = read_ws_until(&mut ws, |f| {
+            f["type"] == "workspace_watching" && f["failed"] == json!([""])
+        })
+        .await;
+        assert_eq!(warned["directories"], json!([]));
+        std::os::unix::fs::symlink(base.join("b"), base.join("ws")).unwrap();
+        let back = read_ws_until(&mut ws, |f| {
+            f["type"] == "workspace_watching" && f["directories"] == json!([""])
+        })
+        .await;
+        assert!(
+            back.get("failed").is_none(),
+            "nothing left unwatched: {back}"
+        );
+        std::fs::write(base.join("b/new.rs"), "x").unwrap();
+        let changed = read_ws_until(&mut ws, |f| f["type"] == "workspace_changed").await;
+        assert_eq!(changed["directories"], json!([""]));
+    }
+
+    /// Lane P3-F, final review probe on b4a9754: when one of two missing folders comes back, the host still
+    /// names the other, so the tab keeps its "Live updates stopped" warning.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_watch_keeps_naming_folders_still_missing() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":["","x","y"]}),
+        )
+        .await;
+        let first = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert_eq!(first["failed"], json!(["x", "y"]));
+        std::fs::create_dir_all(root.join("x")).unwrap();
+        let back = read_ws_until(&mut ws, |f| {
+            f["type"] == "workspace_watching" && f["directories"] == json!(["x"])
+        })
+        .await;
+        assert_eq!(back["failed"], json!(["y"]), "y is still not watched");
+    }
+
+    /// Lane P3-F, final review probe on 65311fc: a workspace opened through a symbolic link follows the link
+    /// when it is pointed elsewhere.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_watch_follows_a_retargeted_root_link() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(base.join("a")).unwrap();
+        std::fs::create_dir_all(base.join("b")).unwrap();
+        std::os::unix::fs::symlink(base.join("a"), base.join("ws")).unwrap();
+        let cwd = base.join("ws").to_str().unwrap().to_owned();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
+        )
+        .await;
+        read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        std::fs::remove_file(base.join("ws")).unwrap();
+        std::os::unix::fs::symlink(base.join("b"), base.join("ws")).unwrap();
+        let rearmed = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert_eq!(
+            rearmed["directories"],
+            json!([""]),
+            "watched at the new target"
+        );
+        std::fs::write(base.join("b/new.rs"), "x").unwrap();
+        let changed = read_ws_until(&mut ws, |f| f["type"] == "workspace_changed").await;
+        assert_eq!(changed["directories"], json!([""]));
+    }
+
+    /// Lane P3-F, final review probe on 2d18c07: a workspace made after the tab subscribed is watched once
+    /// it exists (retried every LOST_RETRY while missing).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_watch_starts_when_a_missing_root_appears() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(work.path()).unwrap();
+        let root = base.join("later");
+        let cwd = root.to_str().unwrap().to_owned();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w","cwd":cwd,"directories":[""]}),
+        )
+        .await;
+        let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert_eq!(watching["failed"], json!([""]));
+        std::fs::create_dir_all(&root).unwrap();
+        let started = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert_eq!(
+            started["directories"],
+            json!([""]),
+            "watched once it exists"
+        );
+        std::fs::write(root.join("new.rs"), "x").unwrap();
+        let changed = read_ws_until(&mut ws, |f| f["type"] == "workspace_changed").await;
+        assert_eq!(changed["directories"], json!([""]));
+    }
+
+    /// Lane P3-F: list a folder, watch it, hear a change, and drop the watch on unsubscribe.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_frames_list_watch_change_and_unwatch() {
+        let _serial = WORKSPACE_TESTS.lock().await;
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/a.rs"), "x").unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+        let (_dir, host, url) = setup_with(None).await;
+        let files = host.files();
+        let base = files.hub.watch_count();
+        let mut ws = connect(&url).await;
+        let result =
+            |req: &'static str| move |f: &Value| f["type"] == "command_result" && f["reqId"] == req;
+
+        write(&mut ws, json!({"type":"workspace_list_entries","reqId":"l1","clientRequestId":"k1","cwd":cwd,"directoryPath":"src"})).await;
+        let listed = read_ws_until(&mut ws, result("l1")).await;
+        assert_eq!(listed["ok"], true, "{listed}");
+        assert_eq!(
+            listed["value"]["workspaceListing"]["entries"],
+            json!([{"path":"src/a.rs","kind":"file"}])
+        );
+        write(&mut ws, json!({"type":"workspace_list_entries","reqId":"l2","clientRequestId":"k2","cwd":cwd,"directoryPath":"../.."})).await;
+        let refused = read_ws_until(&mut ws, result("l2")).await;
+        assert_eq!(
+            refused["error"]["reason"], "directory_list_failed",
+            "{refused}"
+        );
+
+        write(&mut ws, json!({"type":"subscribe_workspace","subId":"w1","cwd":cwd,"directories":["","src","nope"]})).await;
+        let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert_eq!(watching["directories"], json!(["", "src"]));
+        assert_eq!(watching["failed"], json!(["nope"]));
+        assert_eq!(files.hub.watch_count(), base + 2);
+        std::fs::write(root.join("src/b.rs"), "x").unwrap();
+        let changed = read_ws_until(&mut ws, |f| f["type"] == "workspace_changed").await;
+        assert_eq!(changed["directories"], json!(["src"]), "{changed}");
+        // Closing a folder: the same subId with a smaller set.
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w1","cwd":cwd,"directories":[""]}),
+        )
+        .await;
+        let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert_eq!(watching["directories"], json!([]));
+        assert_eq!(files.hub.watch_count(), base + 1);
+        write(&mut ws, json!({"type":"unsubscribe","subId":"w1"})).await;
+        for _ in 0..50 {
+            if files.hub.watch_count() == base {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            files.hub.watch_count(),
+            base,
+            "unsubscribe drops every watch"
+        );
+        // A subId reused right after unsubscribe starts a new subscription.
+        write(
+            &mut ws,
+            json!({"type":"subscribe_workspace","subId":"w1","cwd":cwd,"directories":["src"]}),
+        )
+        .await;
+        let watching = read_ws_until(&mut ws, |f| f["type"] == "workspace_watching").await;
+        assert_eq!(watching["directories"], json!(["src"]));
+        write(&mut ws, json!({"type":"unsubscribe","subId":"w1"})).await;
     }
 
     #[tokio::test]
@@ -2284,9 +3023,10 @@ mod tests {
             cursor: crate::cursor::CursorHub::new(),
             caught_up: std::sync::atomic::AtomicUsize::new(0),
             caught_up_signal: tokio::sync::Notify::new(),
+            providers: tokio::sync::watch::channel(None).0,
         });
         tokio::spawn(host.cursor.clone().run());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = super::test_listener();
         let addr = listener.local_addr().unwrap();
         let router = router_with(host.clone(), options);
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -2501,6 +3241,42 @@ mod tests {
         assert_eq!((resets, caught_up), (0, 1));
     }
 
+    /// Jun's Dev report ("The host did not send its provider list for the refresh."): the web
+    /// port reads the refresh answer as "the refreshed list is here". The fake publishes the list
+    /// and answers at once; on this single-threaded runtime the command task would send its answer
+    /// before the subscription task runs, unless the answer waits for every providers subscription
+    /// to send the current list first (each subscription's task is the only sender of its frames,
+    /// so a list never arrives after a newer one: item 3 review r2 P1).
+    #[tokio::test]
+    async fn a_refresh_answer_comes_after_the_refreshed_list() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_providers","subId":"p"})).await;
+        for round in 0..3 {
+            let req = format!("rf{round}");
+            write(
+                &mut ws,
+                json!({"type":"refresh_providers","reqId":req,"clientRequestId":req}),
+            )
+            .await;
+            let mut before = Vec::new();
+            let answer = loop {
+                let v = read(&mut ws).await;
+                if v["type"] == "command_result" && v["reqId"] == req {
+                    break v;
+                }
+                before.push(v);
+            };
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert!(
+                before.iter().any(|f| f["type"] == "providers"
+                    && f["subId"] == "p"
+                    && f["providers"] == json!([])),
+                "round {round}: no providers frame before the answer: {before:?}"
+            );
+        }
+    }
+
     /// Review round 4 P1: deltas larger than a flush piece went out as bursts without any
     /// bound, so a client that stopped reading queued everything (41 MB at a 64 KB cap).
     #[tokio::test]
@@ -2658,19 +3434,18 @@ mod tests {
         assert!(frames > 1, "sent in pieces");
     }
 
-    // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails.
+    // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails, and so does
+    // one to a session a person closed (v1 closeSession deletes it, Manager.ts:1912; S13 follow-up 1: the host
+    // removes a closed terminal from the core).
     #[tokio::test]
     async fn typing_into_an_ended_terminal_is_ignored_but_an_unknown_terminal_is_refused() {
         let (core, _dir, url) = terminal_setup().await;
         let mut ws = connect(&url).await;
         let id = open_and_watch(&mut ws).await;
-        write(
-            &mut ws,
-            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
-        )
-        .await;
+        core.finish(&id, "exited", Some(0));
+        core.close_streams(&id, json!({"reason": "exited", "exit_code": 0}));
         let exited = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
-        assert_eq!(exited["reason"], "killed");
+        assert_eq!(exited["reason"], "exited");
         for frame in [
             json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
             json!({"type":"terminal_resize","terminalId":id,"cols":100,"rows":30}),
@@ -2682,6 +3457,24 @@ mod tests {
         let err = read_until(&mut ws, |f| f["type"] == "error").await;
         assert_eq!(err["code"], "terminal_error");
         assert_eq!(err["message"], "t999: terminal t999 is not attached");
+
+        write(
+            &mut ws,
+            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
+        )
+        .await;
+        let closed = read_until(&mut ws, |f| f["reqId"] == "c1").await;
+        assert_eq!(closed["ok"], true, "{closed}");
+        write(
+            &mut ws,
+            json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
+        )
+        .await;
+        let err = read_until(&mut ws, |f| f["type"] == "error").await;
+        assert_eq!(
+            err["message"],
+            format!("{id}: terminal {id} is not attached")
+        );
         assert!(
             !core
                 .log()

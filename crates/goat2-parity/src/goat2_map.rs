@@ -449,7 +449,8 @@ impl AliasMap {
                 | ToolResult { .. }
                 | HostRestarted { .. }
                 | CommandRefused { .. }
-                | NeedsCount { .. } => {
+                | NeedsCount { .. }
+                | TerminalRefused { .. } => {
                     unreachable!("not produced by log mapper")
                 }
             }

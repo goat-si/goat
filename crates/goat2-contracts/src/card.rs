@@ -261,6 +261,15 @@ crate::open_enum! {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadCard {
+    /// Wire-only origin set by a forwarding host; absent means this host. Never stored.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::MachineRef")]
+    pub machine: Option<crate::MachineRef>,
     pub id: ThreadId,
     pub kind: ThreadKind,
     /// At most [CARD_TITLE_MAX_CHARS] characters.

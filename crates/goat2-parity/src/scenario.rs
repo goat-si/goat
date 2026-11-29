@@ -213,6 +213,178 @@ pub enum Step {
         #[serde(skip_serializing_if = "Option::is_none")]
         answers: Option<serde_json::Map<String, Value>>,
     },
+    /// `terminal_input` for `terminal` (a core id such as `t1` this run never opened): `data`
+    /// repeated `repeat` times (default once). `malformed` replaces wire fields of the frame with
+    /// values their type cannot hold (here only `data`).
+    TerminalInput {
+        id: String,
+        thread: String,
+        terminal: String,
+        data: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        repeat: Option<u32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        malformed: Option<BTreeMap<String, Value>>,
+    },
+    /// `terminal_resize` (`malformed` may replace `cols` or `rows`).
+    TerminalResize {
+        id: String,
+        thread: String,
+        terminal: String,
+        cols: u16,
+        rows: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        malformed: Option<BTreeMap<String, Value>>,
+    },
+    /// `subscribe_terminal` (v1 `terminal.attach`).
+    TerminalSubscribe {
+        id: String,
+        thread: String,
+        terminal: String,
+        cols: u16,
+        rows: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        malformed: Option<BTreeMap<String, Value>>,
+    },
+    /// `terminal_open` in the thread. `cwd` is a relative path under the run's workspace that no
+    /// runner creates (absent: the thread's folder).
+    TerminalOpen {
+        id: String,
+        thread: String,
+        cols: u16,
+        rows: u16,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        malformed: Option<BTreeMap<String, Value>>,
+    },
+}
+
+/// A terminal step's id, thread and terminal (none for an open).
+pub fn terminal_step(step: &Step) -> Option<(&String, &String, Option<&String>)> {
+    match step {
+        Step::TerminalInput {
+            id,
+            thread,
+            terminal,
+            ..
+        }
+        | Step::TerminalResize {
+            id,
+            thread,
+            terminal,
+            ..
+        }
+        | Step::TerminalSubscribe {
+            id,
+            thread,
+            terminal,
+            ..
+        } => Some((id, thread, Some(terminal))),
+        Step::TerminalOpen { id, thread, .. } => Some((id, thread, None)),
+        _ => None,
+    }
+}
+
+/// Every step's id.
+pub fn step_id(step: &Step) -> &str {
+    match step {
+        Step::Send { id, .. }
+        | Step::Await { id, .. }
+        | Step::Interrupt { id, .. }
+        | Step::QueueEdit { id, .. }
+        | Step::QueueReorder { id, .. }
+        | Step::QueueCancel { id, .. }
+        | Step::QueuePromote { id, .. }
+        | Step::Mcp { id, .. }
+        | Step::AwaitCall { id, .. }
+        | Step::RestartHost { id }
+        | Step::AdvanceClock { id, .. }
+        | Step::ReleaseGate { id, .. }
+        | Step::Start { id, .. }
+        | Step::Archive { id, .. }
+        | Step::Resolve { id, .. }
+        | Step::TerminalInput { id, .. }
+        | Step::TerminalResize { id, .. }
+        | Step::TerminalSubscribe { id, .. }
+        | Step::TerminalOpen { id, .. } => id,
+    }
+}
+
+/// Largest generated `terminal_input` data, in UTF-16 units, so scenarios stay small to run.
+pub const TERMINAL_DATA_MAX_UTF16: usize = 1 << 20;
+
+/// Checks a terminal step on its own; the thread and expectation checks are in [LoadedScenario::load].
+fn check_terminal_step(step: &Step) -> Result<(), String> {
+    let (id, _, terminal) = terminal_step(step).expect("a terminal step");
+    // A core id (herdr-core `t7`), which v1's client-chosen ids also accept: the step tests the
+    // frame checks, not id rules.
+    if let Some(terminal) = terminal
+        && !terminal.strip_prefix('t').is_some_and(|n| {
+            n.starts_with(|c: char| matches!(c, '1'..='9'))
+                && n.len() <= 9
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
+    {
+        return Err(format!("{id}: terminal must be a core id such as t1"));
+    }
+    let (malformed, fields): (&Option<BTreeMap<String, Value>>, &[&str]) = match step {
+        Step::TerminalInput {
+            data,
+            repeat,
+            malformed,
+            ..
+        } => {
+            let repeat = repeat.unwrap_or(1);
+            if repeat == 0 {
+                return Err(format!("{id}: repeat must be at least 1"));
+            }
+            if data.encode_utf16().count().saturating_mul(repeat as usize) > TERMINAL_DATA_MAX_UTF16
+            {
+                return Err(format!(
+                    "{id}: data is longer than {TERMINAL_DATA_MAX_UTF16} UTF-16 units"
+                ));
+            }
+            (malformed, &["data"])
+        }
+        Step::TerminalResize { malformed, .. } | Step::TerminalSubscribe { malformed, .. } => {
+            (malformed, &["cols", "rows"])
+        }
+        Step::TerminalOpen { malformed, cwd, .. } => {
+            if let Some(cwd) = cwd {
+                let path = std::path::Path::new(cwd);
+                if cwd.is_empty()
+                    || !path
+                        .components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Err(format!(
+                        "{id}: cwd must be a relative path under the run's workspace"
+                    ));
+                }
+            }
+            (malformed, &["cols", "rows"])
+        }
+        _ => unreachable!("a terminal step"),
+    };
+    for (field, value) in malformed.iter().flatten() {
+        if !fields.contains(&field.as_str()) {
+            return Err(format!("{id}: malformed names unknown field {field}"));
+        }
+        // Malformed means a value the field's type cannot hold, so both products refuse the frame
+        // as such and not on a bound: a size is then no number or a fraction (an integer outside
+        // u16 is a bound to v1 and a decode failure to GOAT 2).
+        let holds = match field.as_str() {
+            "data" => value.is_string(),
+            _ => value.as_f64().is_some_and(|n| n.fract() == 0.0),
+        };
+        if holds {
+            return Err(format!(
+                "{id}: malformed {field} is a value the field can hold"
+            ));
+        }
+    }
+    Ok(())
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -306,6 +478,38 @@ enum StepRaw {
         outcome: RequestEnd,
         text: Option<String>,
         answers: Option<serde_json::Map<String, Value>>,
+    },
+    TerminalInput {
+        id: String,
+        thread: String,
+        terminal: String,
+        data: String,
+        repeat: Option<u32>,
+        malformed: Option<BTreeMap<String, Value>>,
+    },
+    TerminalResize {
+        id: String,
+        thread: String,
+        terminal: String,
+        cols: u16,
+        rows: u16,
+        malformed: Option<BTreeMap<String, Value>>,
+    },
+    TerminalSubscribe {
+        id: String,
+        thread: String,
+        terminal: String,
+        cols: u16,
+        rows: u16,
+        malformed: Option<BTreeMap<String, Value>>,
+    },
+    TerminalOpen {
+        id: String,
+        thread: String,
+        cols: u16,
+        rows: u16,
+        cwd: Option<String>,
+        malformed: Option<BTreeMap<String, Value>>,
     },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -551,6 +755,19 @@ impl LoadedScenario {
                 Step::RestartHost { id }
                 | Step::AdvanceClock { id, .. }
                 | Step::ReleaseGate { id, .. } => (id, None),
+                Step::TerminalInput { id, thread, .. }
+                | Step::TerminalResize { id, thread, .. }
+                | Step::TerminalSubscribe { id, thread, .. }
+                | Step::TerminalOpen { id, thread, .. } => {
+                    check_terminal_step(step)?;
+                    // GOAT 2's terminal_open needs the thread's card, so its thread runs first.
+                    if scenario.threads.contains_key(thread) && !started.contains(thread) {
+                        return Err(format!(
+                            "{id}: thread {thread} is not started by an earlier step"
+                        ));
+                    }
+                    (id, Some(thread))
+                }
             };
             if !ids.insert(id) {
                 return Err(format!("duplicate step id {id}"));
@@ -560,6 +777,22 @@ impl LoadedScenario {
             }
             if thread.is_some_and(|t| scenario.threads[t].absent) {
                 return Err(format!("step {id} targets an absent thread"));
+            }
+        }
+        // The v1 terminal driver takes start and terminal steps only, without a recording.
+        if scenario.steps.iter().any(|s| terminal_step(s).is_some()) {
+            if !scenario.streams.is_empty() {
+                return Err("terminal steps need a scenario without streams".into());
+            }
+            if let Some(other) = scenario
+                .steps
+                .iter()
+                .find(|s| terminal_step(s).is_none() && !matches!(s, Step::Start { .. }))
+            {
+                return Err(format!(
+                    "terminal steps go with start steps only, not {}",
+                    step_id(other)
+                ));
             }
         }
         for (name, target) in &scenario.targets {
@@ -696,6 +929,33 @@ fn validate_expectations(
                     CommandRefused { command, .. } if !steps.contains(command) => {
                         return Err(format!("unknown command step {command}"));
                     }
+                    TerminalRefused {
+                        step,
+                        code,
+                        terminal,
+                        ..
+                    } => {
+                        let Some((_, step_thread, step_terminal)) = s
+                            .steps
+                            .iter()
+                            .filter_map(terminal_step)
+                            .find(|t| t.0 == step)
+                        else {
+                            return Err(format!("{}: {step} is not a terminal step", e.id));
+                        };
+                        if step_thread != thread {
+                            return Err(format!("{}: {step} runs in thread {step_thread}", e.id));
+                        }
+                        if *code == crate::trace::TerminalRefusal::Other {
+                            return Err(format!("{}: an expectation names its refusal", e.id));
+                        }
+                        if terminal.is_some() && terminal.as_ref() != step_terminal {
+                            return Err(format!(
+                                "{}: terminal differs from the one {step} names",
+                                e.id
+                            ));
+                        }
+                    }
                     RequestOpened { request, .. } | RequestResolved { request, .. }
                         if !request_alias(request) =>
                     {
@@ -796,6 +1056,11 @@ impl<'de> Deserialize<'de> for Step {
             ],
             "archive" => &["id", "thread", "archived"],
             "resolve" => &["id", "thread", "request", "outcome", "text", "answers"],
+            "terminal_input" => &["id", "thread", "terminal", "data", "repeat", "malformed"],
+            "terminal_resize" | "terminal_subscribe" => {
+                &["id", "thread", "terminal", "cols", "rows", "malformed"]
+            }
+            "terminal_open" => &["id", "thread", "cols", "rows", "cwd", "malformed"],
             _ => return Err(D::Error::custom("unknown step")),
         };
         for key in object.keys() {
@@ -905,6 +1170,66 @@ impl<'de> Deserialize<'de> for Step {
                 outcome,
                 text,
                 answers,
+            },
+            StepRaw::TerminalInput {
+                id,
+                thread,
+                terminal,
+                data,
+                repeat,
+                malformed,
+            } => Step::TerminalInput {
+                id,
+                thread,
+                terminal,
+                data,
+                repeat,
+                malformed,
+            },
+            StepRaw::TerminalResize {
+                id,
+                thread,
+                terminal,
+                cols,
+                rows,
+                malformed,
+            } => Step::TerminalResize {
+                id,
+                thread,
+                terminal,
+                cols,
+                rows,
+                malformed,
+            },
+            StepRaw::TerminalSubscribe {
+                id,
+                thread,
+                terminal,
+                cols,
+                rows,
+                malformed,
+            } => Step::TerminalSubscribe {
+                id,
+                thread,
+                terminal,
+                cols,
+                rows,
+                malformed,
+            },
+            StepRaw::TerminalOpen {
+                id,
+                thread,
+                cols,
+                rows,
+                cwd,
+                malformed,
+            } => Step::TerminalOpen {
+                id,
+                thread,
+                cols,
+                rows,
+                cwd,
+                malformed,
             },
         })
     }

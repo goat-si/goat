@@ -12,6 +12,7 @@ pub mod contract;
 pub mod engine;
 pub mod home_layout;
 pub mod items;
+pub mod output;
 pub mod probe;
 pub mod process;
 pub mod protocol;

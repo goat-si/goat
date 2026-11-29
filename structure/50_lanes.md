@@ -94,8 +94,8 @@ Dev Claude turn left).
 | P3-F files | `goat2_files` · `~/Developer/goat2_files` | lidge (moved from macbookpro2: full, 2026-11-29 18:30) | P3-W tab frame | `mcp:708a240a-48e7-42c5-8b9b-54acd0482eaf` (lidge) |
 | P3-D diff + checkpoints | `goat2_diff` · `~/Developer/goat2_diff` | lidge (moved from macbookpro2: full, 2026-11-29 18:30) | P3-W tab frame | `mcp:5e03c884-e53f-4752-88d8-bed2ec4aaea1` (lidge) |
 | P3-B built-in browser | `goat2_browser` · `~/Developer/goat2_browser` | mac-studio | P3-W + P3-K | `mcp:6b3202be-1bc9-4975-acd6-0f30445a5fee (mac-studio)` |
-| R-E Fleet / Machines UI | `goat2_fleet_ui` · `~/Developer/goat2_fleet_ui` | mac-studio | R-C | not launched |
-| R-D mesh (+ `pen/` import) | `goat2_mesh` · `~/Developer/goat2_mesh` | macbookpro2 | R-C + R-L | not launched |
+| R-E Fleet / Machines UI | `goat2_fleet_ui` (GOAT-managed worktree) | macbookpro2 (moved from mac-studio, at its 5-lane cap) | R-C | `mcp:57d1f727-1465-4a7c-b0f9-38b5bd055c7d` (launched 2026-11-29 23:05 KST) |
+| R-D mesh (+ `pen/` import) | `goat2_mesh` (GOAT-managed worktree) | macbookpro2 | R-C + R-L | `mcp:4073ee0a-8b12-4f33-8b43-b74e2d5fd6d3` (launched 2026-11-29 23:05 KST) |
 | P3-S `screen_run` + engines | `goat2_screen_run` · `~/Developer/goat2_screen_run` | macbookpro2 | P3-B + P3-V | not launched |
 | P3-A agents list | `goat2_agents_view` · `~/Developer/goat2_agents_view` | mac-studio | P3-R + P3-W | not launched |
 | P3-G forge + PR + commit/push | `goat2_forge` · `~/Developer/goat2_forge` | macbookpro2 | P3-D + P3-V | not launched |
@@ -122,3 +122,7 @@ Dev Claude turn left).
 | macmini (macmini-ts, 10c/32GB, ~74 GB free, no node/pnpm) | light lanes only (docs, research, parity specs), no merge gates | 1 |
 
 | E2 host fixes (Linux + gate flakes) | `goat2_host_fixes` (GOAT-managed) | lidge | now | `mcp:ef52683b-cca5-4b69-b010-3d96ff0efd5f` |
+
+| P2-U one provider CLI + updater | `goat2_provider_program` (GOAT-managed) | mac-studio | now | `mcp:2492e7f3-cc75-48fe-a0d9-0bff1efcdd04` |
+
+| R-REF list_refs (contract + host vcs_refs + HostClient) | `goat2_list_refs` (GOAT-managed) | lidge | now | `mcp:e6c12f49-42ea-4a7b-b64f-107f2f130e9a` |

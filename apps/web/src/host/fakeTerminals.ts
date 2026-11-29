@@ -71,6 +71,9 @@ export class FakeTerminals {
   private terminals = new Map<string, Terminal>();
   private views = new Map<string, View>();
   private stopped = new Set<string>();
+  /** Terminals a person closed: goat2-host removes their record and history from the core (terminal.rm), so the
+   * thread's list no longer has them; a terminal that ended on its own stays listed, not live. */
+  private removed = new Set<string>();
   /** Stopped terminals a new view asked for while input was still queued (goat2-host terminal/ws.rs `resume`). */
   private resume = new Set<string>();
   private frames: TerminalFrame[] = [];
@@ -89,23 +92,34 @@ export class FakeTerminals {
     return attach;
   }
 
-  open(frame: FrameOf<ClientFrame, "terminal_open">, cwd: string): TerminalSummary {
+  open(
+    frame: Pick<FrameOf<ClientFrame, "terminal_open">, "threadId" | "cols" | "rows" | "shell"> & Partial<FrameOf<ClientFrame, "terminal_open">>,
+    cwd: string,
+    shown: { title: string; banner: string } = { title: "Demo Terminal", banner: "GOAT demo terminal\r\n$ " },
+  ): TerminalSummary {
     const terminalId = `t${++this.nextId}`;
     const summary: TerminalSummary = {
       terminalId, threadId: frame.threadId, cwd, argv: frame.shell?.length ? frame.shell : ["demo-shell"],
-      title: "Demo Terminal", cols: frame.cols, rows: frame.rows, live: true,
+      title: shown.title, cols: frame.cols, rows: frame.rows, live: true,
     };
-    this.terminals.set(terminalId, { summary, attach: this.attach("GOAT demo terminal\r\n$ ") });
+    this.terminals.set(terminalId, { summary, attach: this.attach(shown.banner) });
     return summary;
   }
 
+  /** Whether the terminal still runs and no person closed it (the fake host's TUI hold reads it). */
+  live(terminalId: string): boolean {
+    return !this.removed.has(terminalId) && this.terminals.get(terminalId)?.summary.live === true;
+  }
+
   list(threadId: string) {
-    return [...this.terminals.values()].map((terminal) => terminal.summary).filter((terminal) => terminal.threadId === threadId);
+    return [...this.terminals.values()].map((terminal) => terminal.summary)
+      .filter((terminal) => terminal.threadId === threadId && !this.removed.has(terminal.terminalId));
   }
 
   close(terminalId: string) {
     const terminal = this.terminals.get(terminalId);
     if (!terminal) return false;
+    this.removed.add(terminalId);
     if (terminal.summary.live) {
       if (terminal.attach.end) {
         terminal.attach.end.follow = { type: "final", reason: "killed" };

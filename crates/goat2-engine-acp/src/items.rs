@@ -5,6 +5,16 @@
 //! (exit codes, paths, web search), `assistantSegments.ts` (an assistant segment closes when a tool
 //! starts), `unfinishedStop.ts`. GOAT 2 stores finished items only, so a tool is written once it
 //! completes or fails, or when the turn ends with it open.
+//!
+//! Running tool rows (P3-R): v1 `emitTool` (adapter.ts:2474-2843 @916b5ccc1b2) sends a
+//! `turn_item.updated` (:2819, :2841) for a tool call first seen pending, in progress or without
+//! a status, with status pending or running (`toolStatus`, subagentToolProjection.ts:74-89; the
+//! GOAT 2 contract shows both as running), at the ordinal `resolveItemOrdinal`
+//! (adapter.ts:1115-1122) fixes at first sight. GOAT 2 sends that row once, live only, as
+//! [EngineEvent::ItemStarted] with the item id and ordinal the finished tool keeps, so its
+//! [EngineEvent::ItemCompleted] supersedes it in place. v1 resends the running row when its
+//! status, title or visible output changes (toolPersistence.ts:7-25); GOAT 2 does not (output
+//! streams separately, and the host keeps the one started item until the completion replaces it).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -378,6 +388,18 @@ pub fn tool_body(state: &ToolState) -> TurnItemBody {
     }
 }
 
+/// The body of a tool shown running: [tool_body] without the output it reported so far (output
+/// text blocks and `rawOutput`), so the started item carries no output (EngineEvent::ItemStarted).
+/// Diffs stay: for an edit they are the change itself, as v1's running row shows it.
+pub fn started_tool_body(state: &ToolState) -> TurnItemBody {
+    let mut state = state.clone();
+    state.raw_output = None;
+    if let Some(Value::Array(content)) = &mut state.content {
+        content.retain(|entry| entry.get("type").and_then(Value::as_str) != Some("content"));
+    }
+    tool_body(&state)
+}
+
 fn tool_status(state: &ToolState, turn_end: Option<TurnItemStatus>) -> TurnItemStatus {
     match state.status.as_deref() {
         Some("completed") => TurnItemStatus::Completed,
@@ -467,6 +489,9 @@ pub struct TurnProjector {
     chunk_paths: HashMap<String, ChangedPaths>,
     /// More calls than that map holds had such chunks: every call's paths are unknown.
     chunk_paths_overflow: bool,
+    /// Ordinals of tools shown running ([EngineEvent::ItemStarted]), kept for their completion
+    /// (v1 `context.itemOrdinals` / `resolveItemOrdinal`, adapter.ts:1115-1122).
+    tool_ordinals: HashMap<String, u32>,
 }
 
 impl TurnProjector {
@@ -499,6 +524,7 @@ impl TurnProjector {
             proposed: None,
             chunk_paths: HashMap::new(),
             chunk_paths_overflow: false,
+            tool_ordinals: HashMap::new(),
         }
     }
 
@@ -539,9 +565,24 @@ impl TurnProjector {
         started_ms: Option<i64>,
         body: TurnItemBody,
     ) -> TurnItem {
-        let now = now_ms();
         let ordinal = self.ordinal;
         self.ordinal += 1;
+        self.item_at(ordinal, id, native_id, status, title, started_ms, body)
+    }
+
+    /// [Self::item] at an ordinal taken before (a tool shown running keeps its place).
+    #[allow(clippy::too_many_arguments)]
+    fn item_at(
+        &self,
+        ordinal: u32,
+        id: ItemId,
+        native_id: Option<String>,
+        status: TurnItemStatus,
+        title: Option<String>,
+        started_ms: Option<i64>,
+        body: TurnItemBody,
+    ) -> TurnItem {
+        let now = now_ms();
         TurnItem {
             id,
             thread_id: self.thread_id.clone(),
@@ -665,18 +706,58 @@ impl TurnProjector {
         let id = self.tool_item_id(&state.tool_call_id);
         let status = tool_status(&state, turn_end);
         let title = state.title.clone();
-        let item = self.item(
-            id,
-            Some(state.tool_call_id.clone()),
-            status,
-            title,
-            Some(state.started_ms),
-            tool_body(&state),
-        );
+        let native_id = Some(state.tool_call_id.clone());
+        let body = tool_body(&state);
+        // A tool shown running keeps the ordinal it took then (v1 resolveItemOrdinal).
+        let item = match self.tool_ordinals.remove(&state.tool_call_id) {
+            Some(ordinal) => self.item_at(
+                ordinal,
+                id,
+                native_id,
+                status,
+                title,
+                Some(state.started_ms),
+                body,
+            ),
+            None => self.item(id, native_id, status, title, Some(state.started_ms), body),
+        };
         out.push(self.completed(item));
     }
 
+    /// Show a tool that is still running (v1 emitTool's running `turn_item.updated`,
+    /// adapter.ts:2648-2843): once per call, never for a call already completed or failed
+    /// (written), with the id, kind and title its completion uses and without output.
+    fn start_tool(&mut self, index: usize, out: &mut Vec<EngineEvent>) {
+        let state = &self.tools[index];
+        if state.is_terminal()
+            || self.written_tools.contains(&state.tool_call_id)
+            || self.tool_ordinals.contains_key(&state.tool_call_id)
+        {
+            return;
+        }
+        let state = state.clone();
+        let ordinal = self.take_ordinal();
+        self.tool_ordinals
+            .insert(state.tool_call_id.clone(), ordinal);
+        let mut item = self.item_at(
+            ordinal,
+            self.tool_item_id(&state.tool_call_id),
+            Some(state.tool_call_id.clone()),
+            TurnItemStatus::Running,
+            state.title.clone(),
+            Some(state.started_ms),
+            started_tool_body(&state),
+        );
+        item.completed_at = None;
+        out.push(EngineEvent::ItemStarted {
+            turn_id: self.turn_id.clone(),
+            item: Box::new(item),
+        });
+    }
+
     /// Track a tool call seen outside `session/update` (a permission request's `toolCall`).
+    /// It is not shown running here: v1 `beginApprovalRequest` (adapter.ts:4148-4215) projects the
+    /// request, not the tool; the call's next `tool_call` / `tool_call_update` shows it.
     pub fn observe_tool_call(&mut self, tool_call: &Value) -> Option<ToolState> {
         let id = text_field(tool_call, "toolCallId")?;
         let index = match self.tools.iter().position(|t| t.tool_call_id == id) {
@@ -944,6 +1025,8 @@ impl TurnProjector {
         let Some(hooks) = self.hooks.clone() else {
             if tool.is_terminal() {
                 self.write_tool(index, None, out);
+            } else {
+                self.start_tool(index, out);
             }
             return;
         };
@@ -978,6 +1061,8 @@ impl TurnProjector {
         }
         if tool.is_terminal() {
             self.write_tool(index, None, out);
+        } else {
+            self.start_tool(index, out);
         }
     }
 
@@ -1084,7 +1169,9 @@ impl TurnProjector {
         false
     }
 
-    /// Close everything at the end of the prompt. Open tools take `open_tool_status`.
+    /// Close everything at the end of the prompt. Open tools take `open_tool_status`, and a tool
+    /// shown running is closed under its id (v1 `terminalizeOpenRunOwnedItems`,
+    /// adapter.ts:6301-6311).
     pub fn finish(&mut self, open_tool_status: TurnItemStatus, out: &mut Vec<EngineEvent>) {
         self.close_segments(out);
         for index in 0..self.tools.len() {

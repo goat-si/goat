@@ -36,6 +36,8 @@ struct T {
     batches: Batches,
     /// Makes the store's latest-run lookup fail (a log read error).
     fail_run_lookup: Arc<std::sync::atomic::AtomicBool>,
+    /// The next this-many conditional appends fail (a store error).
+    fail_append_if: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// Log reads through the store seam, per thread, since the host opened.
@@ -57,6 +59,8 @@ struct CountingStore {
     after_create: Hook,
     batches: Batches,
     fail_run_lookup: Arc<std::sync::atomic::AtomicBool>,
+    /// The next this-many conditional appends fail (a store error).
+    fail_append_if: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl CountingStore {
@@ -106,6 +110,19 @@ impl ThreadStore for CountingStore {
         let hook = self.before_append_if.lock().unwrap().take();
         if let Some(hook) = hook {
             hook(&self.inner, id);
+        }
+        if self
+            .fail_append_if
+            .fetch_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |n| n.checked_sub(1),
+            )
+            .is_ok()
+        {
+            return Err(goat2_host::store::StoreError::ThreadMissing(format!(
+                "{id} (injected write failure)"
+            )));
         }
         let out = self.inner.append_if(id, expected, events);
         self.record(id, &out);
@@ -225,6 +242,7 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
     let after_create: Hook = Arc::default();
     let batches: Batches = Arc::default();
     let fail_run_lookup: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    let fail_append_if: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
     let host = Host::open(
         opts(path, generation, auto_settle_after),
         Arc::new(CountingStore {
@@ -235,6 +253,7 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
             after_create: after_create.clone(),
             batches: batches.clone(),
             fail_run_lookup: fail_run_lookup.clone(),
+            fail_append_if: fail_append_if.clone(),
         }),
         Arc::new(fake.clone()),
         StallRecorder::open(path).unwrap(),
@@ -251,6 +270,7 @@ async fn open(path: &std::path::Path, generation: u64, auto_settle_after: Option
         after_create,
         batches,
         fail_run_lookup,
+        fail_append_if,
     }
 }
 
@@ -294,6 +314,7 @@ async fn eventually(what: &str, f: impl Fn() -> bool) {
 async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             kind: ThreadKind::User,
@@ -1024,6 +1045,15 @@ async fn a_person_s_message_ends_the_snooze_whatever_its_request_id() {
     send_text(&t, &id, "continuation:not-really").await;
     assert_eq!(card(&t, &id).snoozed_until, None);
 }
+/// Wait until the wall clock is past the millisecond of `at` (an RFC 3339 card time), so the
+/// next log line's time is strictly later.
+async fn past(at: Option<&str>) {
+    let at = parse_ms(at.expect("a card time")).expect("RFC 3339");
+    while now_ms() <= at {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
 #[tokio::test]
 async fn the_host_s_snooze_wake_follows_the_card_s_own_times() {
     let dir = tempfile::tempdir().unwrap();
@@ -1062,10 +1092,13 @@ async fn the_host_s_snooze_wake_follows_the_card_s_own_times() {
         card(&t, &id).needs_you_at.is_some()
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    // The rules compare millisecond times strictly (v1 too): each next step waits until the
+    // clock is past the previous one's millisecond, never a fixed sleep.
+    past(card(&t, &id).needs_you_at.as_deref()).await;
     let snoozed = snooze(id.clone()).await;
     assert!(effective_snoozed(&snoozed, now_ms()));
     // A failure after the snooze wakes it.
+    past(snoozed.snoozed_at.as_deref()).await;
     t.fake.crash(&id, "boom");
     eventually("failed", || card(&t, &id).status == ThreadStatus::Failed).await;
     let failed = card(&t, &id);
@@ -1075,8 +1108,8 @@ async fn the_host_s_snooze_wake_follows_the_card_s_own_times() {
     // A question asked after the snooze wakes it.
     let id = start_thread(&t, "times-question-after", Some("go")).await;
     eventually("running", || running(&t, &id)).await;
-    snooze(id.clone()).await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    let snoozed = snooze(id.clone()).await;
+    past(snoozed.snoozed_at.as_deref()).await;
     ask(&id, "after");
     eventually("question on the card", || {
         card(&t, &id).needs_you_at.is_some()
@@ -1105,7 +1138,7 @@ async fn a_question_asked_after_the_snooze_wakes_it_even_with_an_older_one_open(
     };
     ask("a");
     eventually("question A", || card(&t, &id).open_asks == 1).await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    past(card(&t, &id).needs_you_at.as_deref()).await;
     let snoozed = t
         .host
         .organize(
@@ -1120,7 +1153,7 @@ async fn a_question_asked_after_the_snooze_wakes_it_even_with_an_older_one_open(
         effective_snoozed(&snoozed, now_ms()),
         "A was asked before the snooze"
     );
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    past(snoozed.snoozed_at.as_deref()).await;
     ask("b");
     eventually("question B", || card(&t, &id).open_asks == 2).await;
     assert!(
@@ -1865,4 +1898,209 @@ async fn thread_organize_pins_its_own_thread_and_refuses_others() {
     assert!(card(&t, &other).archived_at.is_none());
     let out = mcp_organize(&t, &me, serde_json::json!({"action": "mark_unread"})).await;
     assert_eq!(out["error"]["reason"], "not_available", "{out}");
+}
+
+fn wake_writes(t: &T, id: &ThreadId, until: &str) -> usize {
+    changes(t, id)
+        .iter()
+        .filter(|c| c.last_snooze_wake_at == Some(Some(until.to_owned())))
+        .count()
+}
+
+async fn snooze_for(t: &T, id: &ThreadId, ms: i64) -> String {
+    let until = format_ms(now_ms() + ms);
+    t.host
+        .organize(
+            id,
+            OrganizeOp::Snooze {
+                snoozed_until: until.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    until
+}
+
+#[tokio::test]
+async fn an_expired_snooze_wakes_on_the_host_timer_and_reaches_card_subscribers() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "wake", None).await;
+    let mut rx = t.host.watch_cards();
+    let until = snooze_for(&t, &id, 300).await;
+    // A live card subscriber gets the wake: snoozedUntil cleared, lastSnoozeWakeAt = the expired
+    // snoozedUntil (v1 mark-unread retirement, Orchestrator.ts:3166-3180).
+    let woke = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(goat2_host::api::CardUpdate::Changed(card)) = rx.recv().await
+                && card.id == id
+                && card.snoozed_until.is_none()
+                && card.last_snooze_wake_at.is_some()
+            {
+                return card;
+            }
+        }
+    })
+    .await
+    .expect("wake reached the card subscriber");
+    assert_eq!(woke.last_snooze_wake_at.as_deref(), Some(until.as_str()));
+    assert_eq!(woke.snoozed_at, None);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(wake_writes(&t, &id, &until), 1, "one wake write");
+}
+
+#[tokio::test]
+async fn an_unsnooze_before_the_deadline_leaves_the_timer_nothing_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "unsnoozed", None).await;
+    let until = snooze_for(&t, &id, 300).await;
+    t.host.organize(&id, OrganizeOp::Unsnooze).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(wake_writes(&t, &id, &until), 0);
+    let c = card(&t, &id);
+    assert_eq!(c.snoozed_until, None);
+    assert_ne!(c.last_snooze_wake_at.as_deref(), Some(until.as_str()));
+}
+
+#[tokio::test]
+async fn a_write_landing_before_the_wake_commits_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "raced", None).await;
+    // Armed after the snooze commits (that write goes through the same seam): just before the
+    // timer's conditional write, the snooze is replaced by a later one.
+    let until = snooze_for(&t, &id, 300).await;
+    let later = format_ms(now_ms() + 3_600_000);
+    let replacement = later.clone();
+    *t.before_append_if.lock().unwrap() =
+        Some(Box::new(move |inner: &LaneAStore, id: &ThreadId| {
+            inner
+                .append(
+                    id,
+                    vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                        snoozed_until: Some(Some(replacement)),
+                        ..ThreadChanged::default()
+                    }))],
+                )
+                .unwrap();
+        }));
+    eventually("the hook ran", || {
+        t.before_append_if.lock().unwrap().is_none()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        wake_writes(&t, &id, &until),
+        0,
+        "the stale wake was not written"
+    );
+    assert_eq!(card(&t, &id).snoozed_until.as_deref(), Some(later.as_str()));
+}
+
+#[test]
+fn a_snooze_that_runs_out_while_the_host_is_down_wakes_at_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let (id, until) = generation(
+        &path,
+        1,
+        None,
+        Box::new(|t: T| {
+            Box::pin(async move {
+                let id = start_thread(&t, "restart-wake", None).await;
+                let until = snooze_for(&t, &id, 400).await;
+                (id, until)
+            })
+        }),
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    let woke = generation(
+        &path,
+        2,
+        None,
+        Box::new(move |t: T| {
+            Box::pin(async move {
+                eventually("woken after the restart", || {
+                    card(&t, &id).snoozed_until.is_none()
+                })
+                .await;
+                card(&t, &id)
+            })
+        }),
+    );
+    assert_eq!(woke.last_snooze_wake_at.as_deref(), Some(until.as_str()));
+}
+
+#[tokio::test]
+async fn a_wake_that_lost_a_race_is_decided_again_on_the_newer_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "redecide", None).await;
+    let until = snooze_for(&t, &id, 300).await;
+    // Just before the timer's write, the snooze is replaced by a slightly later one, written
+    // under the store seam (no broadcast): the stale wake loses and the timer drops that card.
+    let replacement = format_ms(now_ms() + 900);
+    let later = replacement.clone();
+    *t.before_append_if.lock().unwrap() =
+        Some(Box::new(move |inner: &LaneAStore, id: &ThreadId| {
+            inner
+                .append(
+                    id,
+                    vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                        snoozed_until: Some(Some(later)),
+                        ..ThreadChanged::default()
+                    }))],
+                )
+                .unwrap();
+        }));
+    eventually("the hook ran", || {
+        t.before_append_if.lock().unwrap().is_none()
+    })
+    .await;
+    // The next broadcast of the thread (any write) carries the newer card: it wakes at its own
+    // time.
+    t.host
+        .command(ClientFrame::RenameThread {
+            req_id: "r-rename".into(),
+            client_request_id: "rename-redecide".into(),
+            thread_id: id.clone(),
+            title: "renamed".into(),
+        })
+        .await
+        .unwrap();
+    eventually("woken at the replacement time", || {
+        card(&t, &id).last_snooze_wake_at.as_deref() == Some(replacement.as_str())
+    })
+    .await;
+    assert_eq!(wake_writes(&t, &id, &until), 0);
+    assert_eq!(wake_writes(&t, &id, &replacement), 1);
+    assert_eq!(card(&t, &id).snoozed_until, None);
+}
+
+#[tokio::test]
+async fn a_wake_whose_write_fails_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "retry", None).await;
+    let until = snooze_for(&t, &id, 200).await;
+    // Armed after the snooze committed (that write uses the same seam): the timer's first write
+    // fails with a store error; it tries again a second later.
+    t.fail_append_if
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    eventually("woken after the retry", || {
+        card(&t, &id).snoozed_until.is_none()
+    })
+    .await;
+    assert_eq!(
+        t.fail_append_if.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the first write failed"
+    );
+    assert_eq!(
+        card(&t, &id).last_snooze_wake_at.as_deref(),
+        Some(until.as_str())
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(wake_writes(&t, &id, &until), 1);
 }

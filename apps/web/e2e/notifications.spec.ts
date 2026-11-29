@@ -10,14 +10,14 @@ mkdirSync(out, { recursive: true });
 
 type Note = { title: string; body?: string; tag?: string; closed: boolean };
 
-async function open(page: Page) {
-  await page.addInitScript(() => {
+async function open(page: Page, permission: "granted" | "default" = "granted") {
+  await page.addInitScript((initial) => {
     const w = window as unknown as { __notes: unknown[]; __focus: boolean; Notification: unknown };
     w.__notes = [];
     w.__focus = true;
     class RecordedNotification extends EventTarget {
-      static permission = "granted";
-      static requestPermission = async () => "granted";
+      static permission = initial;
+      static requestPermission = async () => { RecordedNotification.permission = "granted"; return "granted"; };
       title: string;
       body?: string;
       tag?: string;
@@ -33,7 +33,7 @@ async function open(page: Page) {
     }
     w.Notification = RecordedNotification;
     document.hasFocus = () => w.__focus;
-  });
+  }, permission);
   await page.setViewportSize({ width: 1600, height: 1000 });
   await page.goto("/?fake=1NEM-1");
   await expect(page.locator('[data-sidebar-row="goat2-local:t-billing"]')).toBeVisible();
@@ -89,4 +89,49 @@ test("out of the box only what needs you notifies, as a banner; the thread on sc
   await card(page, "t-billing", { status: "needs_you", openAsks: 1, needsYou: { kind: "question", summary: "Which plan?" } });
   await page.waitForTimeout(300);
   expect(await notes(page)).toHaveLength(1);
+});
+
+test("with permission not given yet, Settings offers Allow notifications for the default banners, then banners show", async ({ page }) => {
+  await open(page, "default");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator("[data-settings-nav]").getByRole("button", { name: "Notifications" }).click();
+  await lookAway(page);
+  await card(page, "t-copy", { status: "needs_you", openAsks: 1, needsYou: { kind: "approval", summary: "Run it?" } });
+  await page.waitForTimeout(200);
+  expect(await notes(page)).toEqual([]);
+  await page.evaluate(() => { (window as unknown as { __focus: boolean }).__focus = true; });
+  await page.getByRole("button", { name: "Allow notifications", exact: true }).click();
+  // Allowed: the row has nothing left to ask and goes away.
+  await expect(page.getByRole("button", { name: "Allow notifications", exact: true })).toHaveCount(0);
+  await lookAway(page);
+  await card(page, "t-billing", { status: "needs_you", openAsks: 1, needsYou: { kind: "question", summary: "Which plan?" } });
+  await expect.poll(() => notes(page)).toEqual([{ title: "Input needed", body: "Which plan? · Refactor billing webhooks", closed: false }]);
+});
+
+test("the Allow notifications row follows a permission granted elsewhere when the window comes back", async ({ page }) => {
+  await open(page, "default");
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator("[data-settings-nav]").getByRole("button", { name: "Notifications" }).click();
+  await expect(page.getByRole("button", { name: "Allow notifications", exact: true })).toBeVisible();
+  // Granted in system settings while the app was in the background.
+  await page.evaluate(() => {
+    (window as unknown as { Notification: { permission: string } }).Notification.permission = "granted";
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByRole("button", { name: "Allow notifications", exact: true })).toHaveCount(0);
+});
+
+test("with the window hidden (no animation frames), the open thread's ask still notifies and the badge follows (S19 FAIL @ 55e2476)", async ({ page }) => {
+  await open(page);
+  // Chromium runs no animation frames for a hidden or covered window: from here none run, as S19 had it with Finder in
+  // front or the app hidden. The open thread (t-billing) is the one that asks, as in S19.
+  await page.evaluate(() => {
+    window.requestAnimationFrame = () => 0;
+    (window as unknown as { __focus: boolean }).__focus = false;
+  });
+  const before = await page.evaluate(() => document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? "");
+  await card(page, "t-billing", { status: "needs_you", openAsks: 1, needsYou: { kind: "question", summary: "Which plan?" } });
+  await expect.poll(() => notes(page)).toEqual([{ title: "Input needed", body: "Which plan? · Refactor billing webhooks", closed: false }]);
+  // The badge (in a browser, the favicon) changed without an animation frame.
+  await expect.poll(() => page.evaluate(() => document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? "")).not.toBe(before);
 });

@@ -29,6 +29,9 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly awaitingUser?: "approval" | "input" | null;
   /** The person's messages the host has not logged yet (GOAT 2's outbox), drawn as v1 optimistic user messages. */
   readonly pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
+  /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
+   * (ChatView.tsx isWorking counts phase "connecting"). */
+  readonly starting?: boolean;
 }
 
 const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
@@ -55,7 +58,7 @@ const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
-  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null, pending } = props;
+  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false } = props;
   const listRef = useRef<LegendListRef | null>(null);
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
@@ -85,7 +88,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     optimisticMessages,
   });
   const latestRun = latestRunOf(projected.runs);
-  const isWorking = projected.activeRunId !== null;
+  const isWorking = projected.activeRunId !== null || starting;
   const historyControls: MessagesTimelineHistoryControls | undefined = history
     ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: null, onLoadEarlier: () => history.onLoadOlder() }
     : undefined;

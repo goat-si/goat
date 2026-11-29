@@ -199,6 +199,15 @@ pub enum EngineEvent {
         stream_kind: goat2_contracts::ContentStreamKind,
         text: String,
     },
+    /// A tool item started and is still running (status `running`, body without output): Codex
+    /// `item/started`, Claude `tool_use`, ACP `tool_call` pending. Never stored. Contract for the
+    /// forwarding host (P3-R builds it; lane B emits this from Codex `item/started`; until then the host
+    /// drops it): show it live as `HostFrame::ItemStarted` until [EngineEvent::ItemCompleted] with the same
+    /// item id supersedes it. Output streams as [EngineEvent::ContentDelta] (`command_output`).
+    ItemStarted {
+        turn_id: String,
+        item: Box<TurnItem>,
+    },
     /// A finished item.
     ItemCompleted {
         turn_id: String,
@@ -397,6 +406,18 @@ pub trait EngineFactory: Send + Sync + 'static {
         let _ = target;
         self.probe().await
     }
+    /// [Self::probe_instance] with what the person asked of this check ([ProbeOptions]). The
+    /// host probes through this, so a driver that honours an option overrides it; one without
+    /// such a need keeps the default, which ignores the options and calls
+    /// [Self::probe_instance].
+    async fn probe_instance_with(
+        &self,
+        target: &ProviderTarget,
+        options: &ProbeOptions,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        let _ = options;
+        self.probe_instance(target).await
+    }
 
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
     // driver owns the provider-specific steps; the host routes commands, shows the latest state
@@ -520,6 +541,29 @@ impl std::fmt::Debug for ProviderTarget {
     }
 }
 
+/// What the person asked of one provider probe ([EngineFactory::probe_instance_with]).
+/// Background probes (the initial one, after a settings change, a sign-in or an install) use
+/// the default. `#[non_exhaustive]`: build it from [ProbeOptions::default] and the `with_*`
+/// methods, so a later option does not break drivers.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProbeOptions {
+    /// The person asked to reload the model catalog (`refresh_providers` with
+    /// `refreshModels: true`, Settings > Providers Refresh and the provider status banner): a
+    /// driver bypasses a cached catalog and starts a new background catalog check even if one
+    /// already finished. Drivers without a catalog ignore it. The host's refresh answer bound
+    /// still applies: a catalog check slower than it reports later, as any probe result does.
+    pub refresh_models: bool,
+}
+
+impl ProbeOptions {
+    /// These options with [ProbeOptions::refresh_models] set to `refresh_models`.
+    pub fn with_refresh_models(mut self, refresh_models: bool) -> Self {
+        self.refresh_models = refresh_models;
+        self
+    }
+}
+
 /// Controls one engine process.
 ///
 /// The host's thread actor awaits `start_turn`, `start_continuation`, `steer`, `interrupt` and
@@ -571,11 +615,14 @@ pub trait EngineSession: Send + Sync {
         Err(EngineError::Unsupported("read_item".into()))
     }
     /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn whose `start_turn`
-    /// carried a `run_id` (the host always fills it), before any other event of that turn, so
-    /// the host can bind the agent's GOAT calls to that run; the calls themselves can reach the
-    /// host just before the event (see [EngineEvent::TurnStarted]). false (default): no such
-    /// event; the host binds them when it starts the turn. This is an engine-api promise,
-    /// separate from the v1 `emitsTurnStarted` capability flag.
+    /// carried a `run_id` (the host always fills it) and that ran, before that turn's first
+    /// item, request, delta or subagent update, so the host can bind the agent's GOAT calls to
+    /// that run; a turn that ends without having run can finish with no TurnStarted, and the
+    /// calls themselves can reach the host just before the event (see
+    /// [EngineEvent::TurnStarted]). The host then holds a call that arrives while a start is in
+    /// flight (bounded) until the event binds the run or the start or turn ends. false
+    /// (default): no such event; the host binds calls when it starts the turn. This is an
+    /// engine-api promise, separate from the v1 `emitsTurnStarted` capability flag.
     fn reports_turn_started(&self) -> bool {
         false
     }
@@ -589,8 +636,50 @@ pub trait EngineSession: Send + Sync {
     fn process_group_id(&self) -> Option<i32> {
         None
     }
+    /// The program this session's process was started with, recorded at spawn (no I/O):
+    /// its display path (a path inside an instance's private home is redacted) and the version
+    /// the engine reported when it started. None (default): the driver does not track it. The
+    /// host aggregates it per provider instance for runningPrograms ("N threads still run
+    /// vX · Restart them").
+    fn running_program(&self) -> Option<RunningProgram> {
+        None
+    }
+    /// Whether a process started now would run another program than this session's: the
+    /// identity recorded at spawn (resolved path, canonical path, dev/inode/size/mtime of the
+    /// native target) against a fresh resolve. Cheap and synchronous: file metadata only, no
+    /// process spawn, no version read, nothing awaited. The host calls it right before
+    /// `start_turn` on a reused session whose thread has no active run; on `Stale` it stops the
+    /// session as the idle stop does and starts a new one (resume, new process_generation,
+    /// current provider settings) before the turn. A running turn is never interrupted for it,
+    /// and a steer is unaffected. `Unknown` (default; also when the program cannot be resolved
+    /// now, e.g. mid-update): the host keeps the session.
+    fn program_status(&self) -> ProgramStatus {
+        ProgramStatus::Unknown
+    }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);
+}
+
+/// What [EngineSession::running_program] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningProgram {
+    /// Display path of the program as resolved at spawn (redacted inside a private home).
+    pub path: String,
+    /// The version the engine reported at start (Codex: initialize.userAgent), when known.
+    pub version: Option<String>,
+}
+
+/// [EngineSession::program_status]: whether a new process would run the same program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramStatus {
+    /// A fresh resolve finds the program this session runs.
+    Current,
+    /// A fresh resolve finds another program (updated or replaced): restart before the next
+    /// turn.
+    Stale,
+    /// Cannot tell (the driver does not track it, or the program does not resolve now): keep
+    /// the session.
+    Unknown,
 }
 
 #[cfg(test)]

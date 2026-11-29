@@ -65,6 +65,8 @@ import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminal
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
+import { V1FilesSurface } from "../files/V1FilesSurface";
+import { V1ChangesSurface } from "../changes/V1ChangesSurface";
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -173,7 +175,8 @@ function PresentRightPanel(
   const state = useRightPanelStore((s) => selectThreadRightPanelState(s.byThreadKey, ref));
   const inlineSize = usePreviewPanelInlineSize({
     container: props.container,
-    widthStorageKey: `goat:preview-panel-width:${scopedThreadKey(ref)}`,
+    // One width for every thread (PRD part3/side-chat.md section 3: "스레드 상관없이 마지막 폭 기억"): v1's default key
+    // goat:preview-panel-width, where v1 ChatView.tsx:4119 keeps one per thread.
   });
   const store = useRightPanelStore.getState;
   const hasWorkspace = props.cwd !== null && props.cwd !== "";
@@ -201,7 +204,9 @@ function PresentRightPanel(
   const previewRuntimeTabId = useStableCallback((tabId: string) => goat2RuntimeTabId(ref, tabId));
   const getShortcutContext = useStableCallback(
     (): ShortcutMatchContext => ({
-      terminalFocus: getTerminalFocusOwner() === "right-panel",
+      // v1 ChatView.tsx:2741 (terminalFocus: getTerminalFocusOwner() !== null): any focused terminal, drawer or panel tab,
+      // keeps mod+t ("rightPanel.new" only when !terminalFocus, keybindings.ts:181).
+      terminalFocus: getTerminalFocusOwner() !== null,
       terminalOpen: terminalDrawer.open,
       previewFocus: false,
       previewOpen: activeSurface?.kind === "preview",
@@ -261,6 +266,19 @@ function PresentRightPanel(
       surfaces={state.surfaces}
       onAsk={props.onAsk}
     />
+  ) : activeSurface.kind === "files" && hasWorkspace ? (
+    // P3-F: the Files tab (tree at the right edge, file on the left). Every thread's Files tab has the id
+    // "files", so the thread scopes the tab's identity, and a new workspace mounts a fresh tree.
+    <V1FilesSurface
+      key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
+      cwd={props.cwd ?? ""}
+      surfaceId={`${scopedThreadKey(ref)}:${activeSurface.id}`}
+    />
+  ) : activeSurface.kind === "diff" && props.threadId !== null ? (
+    // P3-D: the Changes tab (seam goat2/changes/V1ChangesSurface.tsx).
+    <div data-right-panel="diff" className="flex min-h-0 flex-1 flex-col">
+      <V1ChangesSurface threadId={props.threadId} cwd={props.cwd} visible={open} />
+    </div>
   ) : (
     <PlannedSurface surface={activeSurface} />
   );

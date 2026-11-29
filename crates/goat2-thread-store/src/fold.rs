@@ -20,6 +20,7 @@ pub fn initial(
     at: &str,
 ) -> (ThreadCard, Fold) {
     let card = ThreadCard {
+        machine: None,
         id: id.clone(),
         kind: created.kind.clone(),
         title: clamp_chars(&created.title, CARD_TITLE_MAX_CHARS),
@@ -134,6 +135,22 @@ fn is_active(fold: &Fold, run: &RunId) -> bool {
 /// Apply one line. `thread.created` after seq 1 and `checkpoint` lines change nothing but
 /// `appliedSeq` / `updatedAt`: the store never restores its own state from a checkpoint.
 pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
+    apply_event(card, fold, line);
+    // Every input.delivered ends a start admission, whatever the outcome: a declined delivery
+    // puts the input back in the queue, waiting (lane C contract rule).
+    if let LogEvent::InputDelivered(e) = &line.event {
+        fold.starting_input_ids.retain(|id| id != &e.input_id);
+    }
+    // An input admitted to start stays in startingInputIds only while it is queued and not yet
+    // carried by a run (run.started, a steer, a delivery, a cancel or a hold all end it).
+    if !fold.starting_input_ids.is_empty() {
+        let (queued, active) = (&fold.queued_inputs, &fold.active_run_input_ids);
+        fold.starting_input_ids
+            .retain(|id| queued.iter().any(|q| &q.input_id == id) && !active.contains(id));
+    }
+}
+
+fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
         // The steer send boundary: the input leaves the queue and waits in pendingSteers until
@@ -219,9 +236,15 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     source: e.from.clone(),
                     attachments: e.attachments.clone(),
                 });
+                if e.starts_run {
+                    fold.starting_input_ids.push(e.input_id.clone());
+                }
             }
         }
         LogEvent::InputChanged(e) => {
+            if e.starts_run == Some(false) {
+                fold.starting_input_ids.retain(|id| id != &e.input_id);
+            }
             if e.cancelled == Some(true) {
                 take_queued(fold, &e.input_id);
             } else if let Some(pos) = fold

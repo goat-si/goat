@@ -10,7 +10,7 @@ import { SettingsNavFrame } from "./SettingsNavFrame";
 import { Goat2ModelPicker } from "./Goat2ModelPicker";
 import { BotModelSettings as BotModel } from "./BotModelSettings";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
-import { V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
+import { V1ThreadProjectScripts as ThreadProjectScripts, V1ThreadTerminal as ThreadTerminal, useThreadTerminalDrawer as useTerminalDrawer } from "./V1ThreadTerminal.tsx";
 import { V1ThreadRightPanel as ThreadRightPanel, useThreadRightPanel as useRightPanel } from "./rightPanel/V1ThreadRightPanel.tsx";
 import { Goat2BrowserHost as BrowserHost } from "./browser/Goat2BrowserHost.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
@@ -26,6 +26,8 @@ import { InboxScreen, useInboxSummary } from "./inbox/InboxScreen.tsx";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
 import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
+import { joinReviewComments, messageWithReviewComments, removeReviewComments, ReviewCommentChips, reviewCommentsSummary, splitReviewComments, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
+import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { v1Notifications as notificationKit } from "./notifications.ts";
 import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
@@ -53,6 +55,16 @@ export const V1SideChatSurface: typeof Api.V1SideChatSurface = SideChatSurface;
 export const V1SideChatToggle: typeof Api.V1SideChatToggle = SideChatToggle;
 export const V1SideChatCloseConfirm: typeof Api.V1SideChatCloseConfirm = SideChatCloseConfirm;
 export const sideChat: typeof Api.sideChat = SideChat;
+// The comments GOAT 2 code hands back are the ones useThreadComments gave it.
+export const reviewComments: typeof Api.reviewComments = {
+  useThreadComments: useThreadReviewComments,
+  messageWith: (text, comments) => messageWithReviewComments(text, comments as ReadonlyArray<ReviewCommentContext>),
+  remove: removeReviewComments,
+  Chips: ReviewCommentChips as unknown as typeof Api.reviewComments.Chips,
+  split: splitReviewComments,
+  join: joinReviewComments,
+  summary: reviewCommentsSummary,
+};
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
 export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
 
@@ -65,6 +77,7 @@ export const ModelPicker: typeof Api.ModelPicker = Goat2ModelPicker;
 export const BotModelSettings: typeof Api.BotModelSettings = BotModel;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
 export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
+export const V1ThreadProjectScripts: typeof Api.V1ThreadProjectScripts = ThreadProjectScripts;
 export const useThreadTerminalDrawer: typeof Api.useThreadTerminalDrawer = useTerminalDrawer;
 export const V1ThreadRightPanel: typeof Api.V1ThreadRightPanel = ThreadRightPanel;
 export const useThreadRightPanel: typeof Api.useThreadRightPanel = useRightPanel;

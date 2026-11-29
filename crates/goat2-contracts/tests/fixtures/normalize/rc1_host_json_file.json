@@ -1,0 +1,29 @@
+{
+  "root": "host_json_file",
+  "input": {
+    "pid": 1,
+    "port": 1234,
+    "generation": 1,
+    "token": "fixture-token",
+    "owner": "app",
+    "version": "1",
+    "pgid": 1,
+    "instance": "i",
+    "engineGroups": [],
+    "startedAtMs": 1,
+    "dataDir": "/tmp/goat"
+  },
+  "output": {
+    "pid": 1,
+    "port": 1234,
+    "generation": 1,
+    "token": "fixture-token",
+    "owner": "app",
+    "version": "1",
+    "pgid": 1,
+    "instance": "i",
+    "engineGroups": [],
+    "startedAtMs": 1,
+    "dataDir": "/tmp/goat"
+  }
+}

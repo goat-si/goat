@@ -11,9 +11,13 @@ import { v1Notifications } from "./notifications.ts";
 
 const T0 = "2026-11-29T00:00:00.000Z";
 const at = (minutes: number) => new Date(Date.parse(T0) + minutes * 60_000).toISOString();
+// Each card sent is a new write as the host makes one (a goat.jsonl line): appliedSeq moves, so the coordinator sees it
+// as changed; a test that needs "the same card again" pushes the very same object.
+let written = 0;
 const card = (id: string, patch: Partial<ThreadCard> = {}): ThreadCard => ({
   ...blankCard(id, "user", "Thread " + id, T0, { botId: null, parent: null, model: "m", cwd: "~" }),
   status: "idle",
+  appliedSeq: ++written,
   ...patch,
 });
 const ask = (kind: string, summary: string, n = 1): Partial<ThreadCard> => ({
@@ -74,12 +78,21 @@ function harness(opts: { mode?: string; threadAlerts?: ThreadAlerts; botAlerts?:
     snapshot = { ...snapshot, connection: state, state: { ...snapshot.state, cardsCaughtUp: state === "open" } };
     for (const l of listeners) l();
   };
+  const setBots = (bots: Record<string, BotProfile>) => {
+    snapshot = { ...snapshot, state: { ...snapshot.state, bots } };
+    for (const l of listeners) l();
+  };
+  const remove = (id: string) => {
+    const { [id]: _gone, ...rest } = snapshot.state.cards;
+    snapshot = { ...snapshot, state: { ...snapshot.state, cards: rest } };
+    for (const l of listeners) l();
+  };
   const resetting = (on: boolean) => {
     snapshot = { ...snapshot, state: { ...snapshot.state, cardsCaughtUp: !on } };
     for (const l of listeners) l();
   };
   const focus = () => { page.focused = true; for (const l of focusListeners) l(); };
-  return { push, connection, resetting, focus, page, prefs, shown, sounds, opened, spoken, get reveals() { return reveals; }, stop };
+  return { push, connection, resetting, setBots, remove, focus, page, prefs, shown, sounds, opened, spoken, get reveals() { return reveals; }, stop };
 }
 
 describe("thread notifications (P5-N)", () => {
@@ -150,6 +163,8 @@ describe("thread notifications (P5-N)", () => {
     h.push(limited(at(2)));
     h.connection("open");
     expect(h.shown).toHaveLength(2);
+    // The limit's text is not the ask's.
+    expect(h.shown[1]!.body).toBe("Thread a");
     // Replaced again during a cards reset, still behind the limit.
     h.resetting(true);
     h.push(limited(at(3)));
@@ -190,6 +205,22 @@ describe("thread notifications (P5-N)", () => {
     h.push(card("a", { status: "failed", latestRunCompletedAt: at(4) }));
     expect(h.shown.map((n) => [n.title, n.body])).toEqual([["Thread completed", "Thread a"], ["Thread failed", "Thread a"]]);
     expect(h.sounds).toEqual(["completion", "input"]);
+  });
+
+  it("a run that ended without completing stays quiet; completed, failed and an unknown outcome on an older card notify (v1 ProjectionRunNotification.ts:109-119)", () => {
+    const h = harness({ threadAlerts: "needs_you_and_results" });
+    h.push(card("a", { status: "running" }));
+    for (const [n, outcome] of [[1, "interrupted"], [2, "stopped_by_person"], [3, "unknown"], [4, "someday_new"]] as const) {
+      h.push(card("a", { latestRunCompletedAt: at(n), latestRunOutcome: outcome }));
+      h.push(card("a", { status: "running", latestRunCompletedAt: at(n), latestRunOutcome: outcome }));
+    }
+    expect(h.shown).toHaveLength(0);
+    h.push(card("a", { latestRunCompletedAt: at(5), latestRunOutcome: "completed" }));
+    h.push(card("a", { status: "running", latestRunCompletedAt: at(5), latestRunOutcome: "completed" }));
+    h.push(card("a", { status: "failed", latestRunCompletedAt: at(6), latestRunOutcome: "failed" }));
+    h.push(card("a", { status: "running", latestRunCompletedAt: at(6) }));
+    h.push(card("a", { latestRunCompletedAt: at(7) }));
+    expect(h.shown.map((n) => n.title)).toEqual(["Thread completed", "Thread failed", "Thread completed"]);
   });
 
   it("clicking a notification brings the window forward and opens that thread", () => {
@@ -268,6 +299,102 @@ describe("thread notifications (P5-N)", () => {
     expect(h.shown).toHaveLength(1);
   });
 
+  it("results from an outage collapse into one summary banner and one sound; asks still show one by one (owner)", () => {
+    const h = harness({ threadAlerts: "needs_you_and_results" });
+    h.push(card("a", { status: "running" }), card("b", { status: "running" }), card("c", { status: "running" }), card("d", { status: "running" }), card("q"));
+    h.connection("closed");
+    h.push(
+      card("a", { latestRunCompletedAt: at(1), latestRunOutcome: "completed" }),
+      card("b", { latestRunCompletedAt: at(2), latestRunOutcome: "completed" }),
+      card("c", { status: "failed", latestRunCompletedAt: at(3), latestRunOutcome: "failed" }),
+      card("d", { latestRunCompletedAt: at(4), latestRunOutcome: "completed" }),
+      card("q", ask("question", "Which branch?")),
+    );
+    h.connection("open");
+    expect(h.shown.map((n) => [n.title, n.body])).toEqual([
+      ["Input needed", "Which branch? · Thread q"],
+      ["3 threads finished, 1 failed", "Thread a, Thread b, Thread c and 1 more"],
+    ]);
+    expect(h.sounds).toEqual(["input", "completion"]);
+    h.shown[1]!.click();
+    expect(h.opened).toEqual(["a"]);
+    // One result after an outage shows as itself.
+    h.push(card("a", { status: "running", latestRunCompletedAt: at(1) }));
+    h.connection("closed");
+    h.push(card("a", { latestRunCompletedAt: at(9), latestRunOutcome: "completed" }));
+    h.connection("open");
+    expect(h.shown.at(-1)!.title).toBe("Thread completed");
+    // Live results (no outage) still show one per thread.
+    h.push(card("b", { status: "running", latestRunCompletedAt: at(2) }), card("d", { status: "running", latestRunCompletedAt: at(4) }));
+    h.push(card("b", { latestRunCompletedAt: at(10), latestRunOutcome: "completed" }), card("d", { latestRunCompletedAt: at(11), latestRunOutcome: "completed" }));
+    expect(h.shown.slice(-2).map((n) => n.title)).toEqual(["Thread completed", "Thread completed"]);
+  });
+
+  it("the outage summary judges each result's banner by its own rule (review P1 on fa50473)", () => {
+    const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
+    const work = (id: string, patch: Partial<ThreadCard> = {}) => card(id, { kind: "worker", title: "Work " + id, parent: { threadId: "bot" } as ThreadCard["parent"], ...patch });
+    // Focused on another thread: thread results only sound (v1: no thread banner while focused), bot results still show.
+    const h = harness({ bots, threadAlerts: "needs_you_and_results", botAlerts: "needs_you_and_results" });
+    h.push(card("bot", { kind: "bot", botId: "builder" }), work("w1", { status: "running" }), work("w2", { status: "running" }), card("u", { status: "running" }), card("x"));
+    h.connection("closed");
+    h.push(work("w1", { latestRunCompletedAt: at(1), latestRunOutcome: "completed" }), work("w2", { latestRunCompletedAt: at(2), latestRunOutcome: "completed" }), card("u", { latestRunCompletedAt: at(3), latestRunOutcome: "completed" }));
+    h.page.focused = true;
+    h.page.open = ["x"];
+    h.connection("open");
+    expect(h.shown.map((n) => [n.title, n.body])).toEqual([["2 threads finished", "Work w1, Work w2"]]);
+    expect(h.sounds).toEqual(["completion"]);
+    // Thread banners off and the window away: one bot result shows on its own, thread results are not pulled in.
+    const g = harness({ bots, mode: "sound", threadAlerts: "needs_you_and_results", botAlerts: "needs_you_and_results" });
+    g.push(card("bot", { kind: "bot", botId: "builder" }), work("w1", { status: "running" }), card("u1", { status: "running" }), card("u2", { status: "running" }));
+    g.connection("closed");
+    g.push(work("w1", { latestRunCompletedAt: at(1), latestRunOutcome: "completed" }), card("u1", { latestRunCompletedAt: at(2), latestRunOutcome: "completed" }), card("u2", { latestRunCompletedAt: at(3), latestRunOutcome: "completed" }));
+    g.connection("open");
+    expect(g.shown.map((n) => n.title)).toEqual(["Builder finished"]);
+    expect(g.sounds).toEqual(["completion"]);
+    g.shown[0]!.click();
+    expect(g.opened).toEqual(["w1"]);
+  });
+
+  it("routes follow a renamed bot and a removed bot thread for unchanged work (review P2 on fa50473)", () => {
+    const h = harness({ bots: { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile } });
+    const worker = card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"] });
+    h.push(card("bot", { kind: "bot", botId: "builder" }), worker);
+    h.setBots({ builder: { botId: "builder", name: "Shipper", sessionThreadId: "bot" } as BotProfile });
+    h.push(card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...ask("approval", "Push?") }));
+    expect(h.shown.map((n) => n.title)).toEqual(["Shipper needs approval"]);
+    // The bot's thread goes away: its unchanged work now alerts as a plain thread.
+    const other = card("w2", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"] });
+    h.push(other);
+    h.remove("bot");
+    h.push(card("w2", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...ask("approval", "Merge?") }));
+    expect(h.shown.at(-1)!.title).toBe("Approval needed");
+  });
+
+  it("the outage summary counts usage limits on their own (review P2 on ef7fe8a)", () => {
+    const h = harness({ threadAlerts: "needs_you_and_results" });
+    const limit = (id: string) => card(id, { status: "needs_you", needsYou: { kind: "usage_limit", summary: "Limit reached" } as ThreadCard["needsYou"], latestRunCompletedAt: at(5) });
+    h.push(card("a", { status: "running" }), card("b", { status: "running" }), card("c", { status: "running" }));
+    h.connection("closed");
+    h.push(limit("a"), limit("b"));
+    h.connection("open");
+    expect(h.shown.map((n) => n.title)).toEqual(["2 threads hit a usage limit"]);
+    // Live: a runs again; then an outage in which c finishes and a hits a new limit.
+    h.push(card("a", { status: "running", latestRunCompletedAt: at(5) }));
+    h.connection("closed");
+    h.push(card("c", { latestRunCompletedAt: at(6), latestRunOutcome: "completed" }), card("a", { status: "needs_you", needsYou: { kind: "usage_limit", summary: "Limit reached" } as ThreadCard["needsYou"], latestRunCompletedAt: at(7) }));
+    h.connection("open");
+    expect(h.shown.at(-1)!.title).toBe("1 thread finished, 1 hit a usage limit");
+  });
+
+  it("with results off, an outage's results stay silent and its asks still notify", () => {
+    const h = harness();
+    h.push(card("a", { status: "running" }), card("b", { status: "running" }), card("q"));
+    h.connection("closed");
+    h.push(card("a", { latestRunCompletedAt: at(1), latestRunOutcome: "completed" }), card("b", { latestRunCompletedAt: at(2), latestRunOutcome: "completed" }), card("q", ask("approval", "Run it?")));
+    h.connection("open");
+    expect(h.shown.map((n) => n.title)).toEqual(["Approval needed"]);
+  });
+
   it("window focus closes the system notifications still showing (v1 clearPending)", () => {
     const h = harness();
     h.push(card("a"));
@@ -298,6 +425,54 @@ describe("thread notifications (P5-N)", () => {
     expect(h.shown).toHaveLength(3);
   });
 
+  it("work first seen before its bot's thread arrives still alerts as bot work once the bot's card lands", () => {
+    const bots = { builder: { botId: "builder", name: "Builder", sessionThreadId: "bot" } as BotProfile };
+    const h = harness({ bots });
+    const worker = card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"] });
+    h.push(worker);
+    h.push(card("bot", { kind: "bot", botId: "builder" }));
+    h.push(card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...ask("approval", "Push?") }));
+    expect(h.shown.map((n) => n.title)).toEqual(["Builder needs approval"]);
+  });
+
+  it("work under a bot without a profile alerts with the bot thread's current title (review P2 on 6fafef4)", () => {
+    const h = harness({ bots: {} });
+    h.push(card("bot", { kind: "bot", botId: "builder", title: "Builder" }), card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"] }));
+    h.push(card("bot", { kind: "bot", botId: "builder", title: "Shipper" }));
+    h.push(card("w", { kind: "worker", parent: { threadId: "bot" } as ThreadCard["parent"], ...ask("approval", "Push?") }));
+    expect(h.shown.map((n) => n.title)).toEqual(["Shipper needs approval"]);
+  });
+
+  it("a thread recreated under the same id starts fresh: its first new ask notifies (review P2 on 99350ad)", () => {
+    const h = harness();
+    h.push(card("a", { epoch: "e1" }));
+    h.push(card("a", { epoch: "e1", ...ask("approval", "Run it?") }));
+    expect(h.shown).toHaveLength(1);
+    // Deleted, then recreated with a new log epoch: the old ask:1 must not hide the new thread's first ask.
+    h.remove("a");
+    h.push(card("a", { epoch: "e2" }));
+    h.push(card("a", { epoch: "e2", ...ask("approval", "Run it?") }));
+    expect(h.shown).toHaveLength(2);
+    // Recreated without a published gap (the id never left a snapshot).
+    h.push(card("a", { epoch: "e3" }));
+    h.push(card("a", { epoch: "e3", ...ask("approval", "Run it?") }));
+    expect(h.shown).toHaveLength(3);
+  });
+
+  it("a thread recreated during an outage whose first card already asks notifies once, and an old completion stays quiet (review P1 on ef7fe8a)", () => {
+    const h = harness({ threadAlerts: "needs_you_and_results" });
+    h.push(card("a", { epoch: "e1", latestRunCompletedAt: at(1), latestRunOutcome: "completed" }));
+    h.connection("closed");
+    h.push(card("a", { epoch: "e2", ...ask("approval", "Run it?"), needsYouAt: at(3) }));
+    h.connection("open");
+    expect(h.shown.map((n) => n.title)).toEqual(["Approval needed"]);
+    // Recreated with a finished run and nothing open: quiet (a first look at the new thread, not a result we saw happen).
+    h.connection("closed");
+    h.push(card("a", { epoch: "e3", latestRunCompletedAt: at(4), latestRunOutcome: "completed" }));
+    h.connection("open");
+    expect(h.shown).toHaveLength(1);
+  });
+
   it("speaks background status changes and keeps the open thread quiet (v1 announcer)", () => {
     const h = harness({ mode: "off" });
     h.push(card("a", { title: "Fix tests" }), card("b", { title: "Docs" }));
@@ -306,6 +481,14 @@ describe("thread notifications (P5-N)", () => {
     expect(h.spoken).toEqual(["Needs approval: Fix tests"]);
     h.push(card("a", { title: "Fix tests", latestRunCompletedAt: at(9) }));
     expect(h.spoken.at(-1)).toBe("Done: Fix tests");
+    // A stopped background run is announced as stopped, never done (bundle review P2); an unknown outcome says nothing.
+    h.push(card("a", { title: "Fix tests", status: "running", latestRunCompletedAt: at(9) }));
+    h.push(card("a", { title: "Fix tests", latestRunCompletedAt: at(10), latestRunOutcome: "stopped_by_person" }));
+    expect(h.spoken.at(-1)).toBe("Stopped: Fix tests");
+    const before = h.spoken.length;
+    h.push(card("a", { title: "Fix tests", status: "running", latestRunCompletedAt: at(10) }));
+    h.push(card("a", { title: "Fix tests", latestRunCompletedAt: at(11), latestRunOutcome: "unknown" }));
+    expect(h.spoken).toHaveLength(before);
   });
 });
 

@@ -1,0 +1,190 @@
+// P3-D Changes tab in Chromium: the lifted v1 DiffPanel over the host's vcs_diff / vcs_patch frames. The list comes
+// first and carries no patch; each file's patch is its own vcs_patch read for that file (PRD part3/diff.md section 5);
+// the scope menu holds This turn, Thread and Uncommitted (section 3).
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it } from "vitest";
+import { userEvent } from "vitest/browser";
+import { HostClient } from "../../../../host/client.ts";
+import { HostProvider } from "../../../../host/HostProvider.tsx";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import type { ConnectionState, Transport } from "../../../../host/transport.ts";
+import type { ClientFrame, DiffList, HostFrame } from "../../../../host/wire.ts";
+import { V1Boundary } from "../../V1Boundary";
+import { V1ChangesSurface } from "./V1ChangesSurface";
+
+const FROM = "1".repeat(40);
+const TO = "2".repeat(40);
+const FILES = [
+  { path: "src/a.ts", previousPath: null, changeType: "change", additions: 2, deletions: 1 },
+  { path: "src/new.ts", previousPath: null, changeType: "new", additions: 1, deletions: 0 },
+  { path: "old.md", previousPath: null, changeType: "deleted", additions: 0, deletions: 1 },
+];
+
+function patchFor(path: string) {
+  if (path === "src/new.ts") return "diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1 @@\n+export const fresh = 1;\n";
+  if (path === "old.md") return "diff --git a/old.md b/old.md\ndeleted file mode 100644\n--- a/old.md\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n";
+  return "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,3 @@\n-const a = 1;\n+const a = 2;\n+const b = 3;\n const c = 4;\n";
+}
+
+class VcsHost implements Transport {
+  state: ConnectionState = "open";
+  readonly sent: ClientFrame[] = [];
+  /** The commit range the next list names (a later run or new edits move it). */
+  range = { from: FROM, to: TO };
+  private frames = new Set<(frame: HostFrame) => void>();
+  send(frame: ClientFrame) {
+    this.sent.push(frame);
+    queueMicrotask(() => {
+      if (frame.type === "vcs_diff") {
+        const branch = frame.scope === "branch";
+        const diff: DiffList = {
+          scope: frame.scope, state: "ready", runId: "run-1", turn: 1, from: this.range.from, to: this.range.to, files: FILES,
+          ...(branch ? { baseRef: frame.baseRef ?? "origin/main", headRef: "feature" } : {}),
+          totals: { count: 3, additions: 3, deletions: 2 },
+          turns: [{ turn: 0, runId: null, status: "ready", capturedAt: "2026-11-29T00:00:00Z" },
+            { turn: 1, runId: "run-1", status: "ready", capturedAt: "2026-11-29T00:01:00Z" }],
+        };
+        this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff });
+      } else if (frame.type === "list_refs") {
+        const ref = (name: string, remote?: string) => ({
+          name, current: name === "feature", isDefault: name === "main", worktreePath: null,
+          ...(remote ? { isRemote: true, remoteName: remote } : {}),
+        });
+        const refs = frame.refKind === "remote" ? [ref("origin/main", "origin"), ref("origin/release", "origin")] : [ref("feature"), ref("main"), ref("release")];
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: true,
+          value: { listRefs: { refs, isRepo: true, hasPrimaryRemote: true, nextCursor: null, totalCount: refs.length } } } as HostFrame);
+      } else if (frame.type === "vcs_patch") {
+        this.emit({ type: "vcs_patch", reqId: frame.reqId, threadId: frame.threadId,
+          patch: { patch: frame.paths.map(patchFor).join(""), truncated: false } });
+      }
+    });
+  }
+  private emit(frame: HostFrame) { for (const cb of this.frames) cb(frame); }
+  onFrame(cb: (frame: HostFrame) => void) { this.frames.add(cb); return () => this.frames.delete(cb); }
+  private states = new Set<(state: ConnectionState) => void>();
+  onState(cb: (state: ConnectionState) => void) { this.states.add(cb); return () => this.states.delete(cb); }
+  setState(state: ConnectionState) { this.state = state; for (const cb of this.states) cb(state); }
+  close() {}
+}
+
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  localStorage.clear();
+});
+
+function mount(threadId = "t-changes", connection: ConnectionState = "open") {
+  const host = new VcsHost();
+  host.state = connection;
+  const client = new HostClient(host, { outbox: memoryStorage(), cache: null, demo: null });
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;flex-direction:column;width:900px;height:700px";
+  // Before the v1 portal root, as the app root is (an earlier test may have created the portal root).
+  document.body.prepend(row);
+  const root = createRoot(row);
+  cleanups.push(() => { root.unmount(); row.remove(); });
+  root.render(
+    <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+      <V1Boundary style={{ display: "flex", flexDirection: "column", flex: "1 1 0%", minHeight: 0 }}>
+        <V1ChangesSurface threadId={threadId} cwd="/work/repo" visible />
+      </V1Boundary>
+    </HostProvider>,
+  );
+  return { host, row };
+}
+
+const diffs = (host: VcsHost) => host.sent.filter((f): f is Extract<ClientFrame, { type: "vcs_diff" }> => f.type === "vcs_diff");
+const patches = (host: VcsHost) => host.sent.filter((f): f is Extract<ClientFrame, { type: "vcs_patch" }> => f.type === "vcs_patch");
+
+it("shows This turn's file list first and reads each file's patch on its own", async () => {
+  const { host, row } = mount();
+  // The panel is a lazy import: its first read waits for the chunk (review r2 P2).
+  await expect.poll(() => diffs(host).length, { timeout: 5000 }).toBeGreaterThan(0);
+  expect(diffs(host)[0]).toMatchObject({ scope: "turn", threadId: "t-changes", ignoreWhitespace: true });
+  expect(diffs(host)[0]!.runId).toBeUndefined();
+  await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("This turn");
+  // Every patch read names one file of the listed range.
+  await expect.poll(() => patches(host).length).toBe(3);
+  for (const frame of patches(host)) {
+    expect(frame).toMatchObject({ threadId: "t-changes", from: FROM, to: TO });
+    expect(frame.paths).toHaveLength(1);
+  }
+  expect(new Set(patches(host).map((f) => f.paths[0]))).toEqual(new Set(FILES.map((f) => f.path)));
+  // File headers live in the diff view's shadow root.
+  const shown = () => [...row.querySelectorAll("diffs-container")].map((c) => c.shadowRoot?.textContent ?? "").join(" ");
+  await expect.poll(shown).toContain("src/new.ts");
+  expect(shown()).toContain("old.md");
+  // Three files: the file tree starts open (PRD diff.md decision 8), on the panel's right edge.
+  await expect.poll(() => row.querySelector('aside[aria-label]:not([hidden])') !== null || row.querySelector("aside:not([hidden])") !== null).toBe(true);
+  expect(row.querySelector('[aria-label="Hide file tree"]')).not.toBeNull();
+  // 178px with a 0.5px line on its left (PRD part3/diff.md tree width).
+  const tree = row.querySelector<HTMLElement>('aside:not([hidden])');
+  expect(tree).not.toBeNull();
+  await expect.poll(() => Math.round(tree!.getBoundingClientRect().width)).toBe(178);
+  // Chromium draws a 0.5px border as one device pixel at a device pixel ratio of 1, so the class is what is checked.
+  expect(tree!.className).toContain("border-l-[0.5px]");
+});
+
+it("offers This turn, Thread and Uncommitted, and Thread reads the thread scope", async () => {
+  const { host, row } = mount();
+  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')).not.toBeNull()
+    .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  await userEvent.click(trigger);
+  const items = await expect.poll(() => [...document.querySelectorAll('[role="menuitemradio"]')].map((n) => n.textContent?.trim()))
+    .toEqual(expect.arrayContaining(["This turn", "Thread", "Uncommitted"]))
+    .then(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')]);
+  expect(items.map((n) => n.textContent?.trim()).slice(0, 3)).toEqual(["This turn", "Thread", "Uncommitted"]);
+  await userEvent.click(items.find((n) => n.textContent?.trim() === "Thread")!);
+  await expect.poll(() => diffs(host).some((f) => f.scope === "thread")).toBe(true);
+  await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Thread");
+});
+
+it("reads loaded patches again when a refreshed list names another commit range", async () => {
+  // Its own thread: the lists and patches read by the tests above stay cached for theirs.
+  const { host, row } = mount("t-changes-refresh");
+  await expect.poll(() => patches(host).length).toBe(3);
+  const NEXT = "3".repeat(40);
+  host.range = { from: TO, to: NEXT };
+  const refresh = row.querySelector<HTMLElement>('[aria-label="Refresh diff"]');
+  expect(refresh).not.toBeNull();
+  await userEvent.click(refresh!);
+  await expect.poll(() => diffs(host).length).toBeGreaterThan(1);
+  // Every file's patch is read again for the new range (v1's refresh on a new preview revision).
+  await expect.poll(() => new Set(patches(host).filter((f) => f.to === NEXT).map((f) => f.paths[0])), { timeout: 5000 })
+    .toEqual(new Set(FILES.map((f) => f.path)));
+  for (const frame of patches(host).filter((f) => f.to === NEXT)) expect(frame.from).toBe(TO);
+});
+
+it("reads the list once the connection opens, without a click", async () => {
+  // A Changes tab restored on a cold start, before the host connection is up.
+  const { host, row } = mount("t-changes-reconnect", "closed");
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(diffs(host)).toHaveLength(0);
+  host.setState("open");
+  await expect.poll(() => diffs(host).length, { timeout: 5000 }).toBeGreaterThan(0);
+  await expect.poll(() => patches(host).length, { timeout: 5000 }).toBe(3);
+  expect(row.textContent).not.toContain("Not connected to the host.");
+});
+
+it("Branch vs base reads the branch scope, names its base, and reads again with a picked base", async () => {
+  const { host, row } = mount("t-changes-branch");
+  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]'), { timeout: 5000 }).not.toBeNull()
+    .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  await userEvent.click(trigger);
+  const item = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "Branch vs base"))
+    .toBeDefined().then(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "Branch vs base")!);
+  await userEvent.click(item);
+  await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && f.baseRef === undefined)).toBe(true);
+  await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Branch vs base");
+  // The header names the comparison as v1 does: the branch against its base.
+  await expect.poll(() => row.querySelector('[aria-label="Comparing feature against origin/main"]') !== null, { timeout: 5000 }).toBe(true);
+  // The base picker lists the folder's branches (list_refs) and a pick reads the list again with that base.
+  const picker = row.querySelector<HTMLElement>('[aria-label^="Change comparison target."]');
+  expect(picker).not.toBeNull();
+  await userEvent.click(picker!);
+  const release = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((n) => n.textContent?.includes("release")), { timeout: 5000 })
+    .toBeDefined().then(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((n) => n.textContent?.includes("release"))!);
+  await userEvent.click(release);
+  await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && typeof f.baseRef === "string" && f.baseRef.includes("release")), { timeout: 5000 }).toBe(true);
+  expect(host.sent.some((f) => f.type === "list_refs")).toBe(true);
+});

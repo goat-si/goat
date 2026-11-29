@@ -5,6 +5,9 @@
       "~/*": [
         "./src/v1/*"
       ],
+      "@base-ui/react/alert-dialog": [
+        "./src/v1/seam/base-ui/alert-dialog.ts"
+      ],
       "@base-ui/react/autocomplete": [
         "./src/v1/seam/base-ui/autocomplete.ts"
       ],
@@ -43,6 +46,9 @@
       ],
       "@goat/client-runtime/connection": [
         "./src/v1/seam/packages/client-runtime/src/connection/index.ts"
+      ],
+      "@goat/client-runtime/diff-file-order": [
+        "./src/v1/packages/client-runtime/src/diffFileOrder.ts"
       ],
       "@goat/client-runtime/environment": [
         "./src/v1/seam/packages/client-runtime/src/environment/index.ts"
@@ -118,6 +124,9 @@
       ],
       "@goat/client-runtime/state/pull-requests": [
         "./src/v1/seam/packages/client-runtime/src/state/pullRequests.ts"
+      ],
+      "@goat/client-runtime/state/review": [
+        "./src/v1/seam/packages/client-runtime/src/state/review.ts"
       ],
       "@goat/client-runtime/state/runtime": [
         "./src/v1/seam/packages/client-runtime/src/state/runtime.ts"
@@ -299,6 +308,9 @@
       "@goat/shared/backgroundActivitySettings": [
         "./src/v1/packages/shared/src/backgroundActivitySettings.ts"
       ],
+      "@goat/shared/changedFileKind": [
+        "./src/v1/packages/shared/src/changedFileKind.ts"
+      ],
       "@goat/shared/chatList": [
         "./src/v1/packages/shared/src/chatList.ts"
       ],
@@ -322,6 +334,9 @@
       ],
       "@goat/shared/composerContextReferences": [
         "./src/v1/packages/shared/src/composerContextReferences.ts"
+      ],
+      "@goat/shared/composerTrigger": [
+        "./src/v1/packages/shared/src/composerTrigger.ts"
       ],
       "@goat/shared/favicon": [
         "./src/v1/packages/shared/src/favicon.ts"
@@ -481,6 +496,9 @@
       ],
       "@goat/shared/usageLimits": [
         "./src/v1/packages/shared/src/usageLimits.ts"
+      ],
+      "@goat/shared/usageMerge": [
+        "./src/v1/packages/shared/src/usageMerge.ts"
       ],
       "@goat/shared/video": [
         "./src/v1/packages/shared/src/video.ts"

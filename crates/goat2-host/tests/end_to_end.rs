@@ -464,3 +464,59 @@ async fn real_codex_provider_row_through_the_host() {
     ws.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// Jun's Dev report ("The host did not send its provider list for the refresh."): the web port
+/// reads the refresh answer as "the refreshed list is here", so a providers frame must reach the
+/// subscription before the command_result.
+#[tokio::test]
+async fn a_refresh_sends_the_list_before_its_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript::default());
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
+        .await
+        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_providers","subId":"providers"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    until(&mut ws, |f| f["type"] == "providers").await;
+    for round in 0..5 {
+        ws.send(Message::text(
+            json!({"type":"refresh_providers","reqId":format!("rf{round}"),"clientRequestId":format!("rf{round}")})
+                .to_string(),
+        ))
+        .await
+        .unwrap();
+        let (answer, before) = until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == format!("rf{round}")
+        })
+        .await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert!(
+            before
+                .iter()
+                .any(|f| f["type"] == "providers" && f["subId"] == "providers"),
+            "round {round}: no providers frame before the answer"
+        );
+    }
+    drop(running);
+}

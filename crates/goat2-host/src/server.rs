@@ -320,7 +320,9 @@ fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, Po
             Err(_) => {}
         }
     }
-    let listener = guard_socket(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?.listen(1024)?;
+    let socket = guard_socket(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    crate::ws::bound_send_buffer(&socket)?;
+    let listener = socket.listen(1024)?;
     Ok((listener, PortGuard { _sockets: sockets }))
 }
 
@@ -351,6 +353,7 @@ fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, Po
         return Err(std::io::Error::last_os_error());
     }
     socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    crate::ws::bound_send_buffer(&socket)?;
     Ok((
         socket.listen(1024)?,
         PortGuard {
@@ -479,7 +482,7 @@ fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
 
 /// Make the new staging folder private to this user (macOS: drop inherited ACL entries;
 /// Windows: an allow-list of exactly this user). Elsewhere the 0700 mode already does it.
-fn make_staging_private(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn make_staging_private(dir: &Path) -> std::io::Result<()> {
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = dir;
     // macOS ACLs sit beside the mode: drop entries the new folder inherited.
@@ -684,20 +687,23 @@ pub async fn start_with_engine(
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
     let host_json = data_dir.join("host.json");
-    let previous = read_host_json(&host_json);
     let ui_token = cfg.ui_token.clone().unwrap_or_else(crate::util::new_token);
 
     // The store lock comes first: a second host is refused here and signals or writes nothing.
+    // host.json is read only afterwards (P5-S review): opening can wait for a lock a previous
+    // host still held for a moment, and that host may have recorded engine groups meanwhile; the
+    // record read after the lock is the one whose leftovers must be cleaned up.
     let (store, report) = match LaneAStore::open(&data_dir) {
         Ok(opened) => opened,
         Err(crate::store::StoreError::Locked) => {
             return Err(StartError::AlreadyRunning {
                 data_dir,
-                holder: previous,
+                holder: read_host_json(&host_json),
             });
         }
         Err(e) => return Err(format!("thread store: {e}").into()),
     };
+    let previous = read_host_json(&host_json);
     let stall = StallRecorder::open(&data_dir).map_err(|e| format!("stall log: {e}"))?;
     let ticker = stall.spawn_ticker();
     if let Some(previous) = &previous {
@@ -748,6 +754,11 @@ pub async fn start_with_engine(
     let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;
+    // GOAT2_AUTO_SETTLE_AFTER_SECS: the auto-settle quiet time (lane D's restart scenarios, P5-T).
+    // Unset = HostOptions' v1 default (7 days); the sweep reads only HostOptions.
+    if let Some(after) = auto_settle_after_from_env()? {
+        opts.auto_settle_after = after;
+    }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
     if let Some(index) = search {
@@ -1281,6 +1292,35 @@ fn parse_max_runs(value: Option<&str>) -> Result<Option<usize>, String> {
     }
 }
 
+/// `GOAT2_AUTO_SETTLE_AFTER_SECS` parsed: unset or empty = None (keep the default); `off` =
+/// Some(None) (automatic settlement off); a positive whole number of seconds = that quiet time.
+fn auto_settle_after_from_env() -> Result<Option<Option<std::time::Duration>>, String> {
+    parse_auto_settle_after(std::env::var_os("GOAT2_AUTO_SETTLE_AFTER_SECS").as_deref())
+}
+
+/// A non-UTF-8 value is refused too (never read as unset).
+fn parse_auto_settle_after(
+    raw: Option<&std::ffi::OsStr>,
+) -> Result<Option<Option<std::time::Duration>>, String> {
+    let refuse = || {
+        format!(
+            "GOAT2_AUTO_SETTLE_AFTER_SECS: expected a positive number of seconds or off, got {raw:?}"
+        )
+    };
+    let value = match raw {
+        None => return Ok(None),
+        Some(raw) => raw.to_str().ok_or_else(refuse)?,
+    };
+    match value.trim() {
+        "" => Ok(None),
+        "off" => Ok(Some(None)),
+        v => match v.parse::<u64>() {
+            Ok(secs) if secs > 0 => Ok(Some(Some(std::time::Duration::from_secs(secs)))),
+            _ => Err(refuse()),
+        },
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::test_support::fake_cfg;
@@ -1297,6 +1337,24 @@ mod tests {
         assert!(parse_max_runs(Some("65")).is_err());
         assert!(parse_max_runs(Some("two")).is_err());
     }
+
+    #[test]
+    fn auto_settle_after_env_is_validated() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::time::Duration;
+        let parse = |v: &str| super::parse_auto_settle_after(Some(OsStr::new(v)));
+        assert_eq!(super::parse_auto_settle_after(None), Ok(None));
+        assert_eq!(parse(" "), Ok(None));
+        assert_eq!(parse("off"), Ok(Some(None)));
+        assert_eq!(parse("90"), Ok(Some(Some(Duration::from_secs(90)))));
+        for bad in ["0", "-1", "1.5", "7d", "OFF"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        // Not UTF-8: refused, never read as unset.
+        assert!(super::parse_auto_settle_after(Some(OsStr::from_bytes(b"9\xff"))).is_err());
+    }
+
     use std::os::unix::process::CommandExt;
 
     /// A process group whose leader's command name is `name` (a symlink to sleep).
@@ -1312,6 +1370,42 @@ mod tests {
 
     fn alive(child: &mut std::process::Child) -> bool {
         child.try_wait().unwrap().is_none()
+    }
+
+    /// Opening the store can wait for a lock the previous host still held for a moment; engine
+    /// groups that host recorded meanwhile are still cleaned up (host.json is read after the lock).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_that_waited_for_the_store_lock_kills_the_leftovers_recorded_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (held, _) = LaneAStore::open(dir.path()).unwrap();
+        let mut codex = group_named(dir.path(), "codex");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let data = dir.path().to_path_buf();
+        let starting = tokio::spawn(async move { start(fake_cfg(&data, 0)).await });
+        // The new host is waiting for the lock; the old one records its engine group, then goes.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let record = HostJson {
+            pid: 1,
+            pgid: 1,
+            engine_groups: vec![GroupRecord {
+                pgid: codex.id() as i32,
+                identity: process_identity(codex.id() as i32).unwrap(),
+            }],
+            ..HostJson::default()
+        };
+        std::fs::write(
+            dir.path().join("host.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        drop(held);
+        let running = starting.await.unwrap().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            !alive(&mut codex),
+            "the group recorded while the host waited is killed"
+        );
+        running.shutdown().await;
     }
 
     #[test]

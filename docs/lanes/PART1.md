@@ -18,6 +18,12 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - Paper boards follow the same rule: screens are drawn from v1 component code (structure, sizes, colors,
   copy), not re-imagined.
 
+- **Pin exception (owner 2026-11-29 ~22:20 KST, PRD perf.md #14):** these v1 files are lifted from `502ef3875c5`
+  (v1 PR #4028, the multi-machine focus-freeze fix) or later, never from `916b5ccc1b2`: `wakeups.ts`,
+  `desktopWakeups.ts`, `platform.ts`, `shell.ts`, `threadFamilies.ts`, `remoteLauncherFamilies.ts`,
+  `RemoteLauncherReads.tsx`, `threadShell.ts`. PROVENANCE rows for them name the commit. The gap audit flags any
+  copy that matches the 916b5cc version.
+
 ## structure/ (code-structure SSOT)
 - `structure/` on `goat2` is the single source of truth for where code lives and how parts talk
   (map, processes, data, wire, deps, lanes, gaps). Read it before adding a crate, module, frame or dependency.
@@ -63,7 +69,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - One shared Rust build cache: **kache** (global `rustc-wrapper = "kache"` in `~/.cargo/config.toml`). Never override
   `RUSTC_WRAPPER`, never re-enable `CARGO_INCREMENTAL`. Other hosts: `cargo install kache --locked && kache init &&
   kache doctor --probe` before building. Report `kache stats` hit rate in PRs.
-- Toolchain 1.95 (`rust-toolchain.toml`). `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test -p <crate>`.
+- Toolchain 1.95 (`rust-toolchain.toml`). `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings` (tests are linted too), `cargo test -p <crate>`.
 - **Disk (owner rule 2026-11-29): follow `AGENTS.md` "Worktrees, disk and caches"** at the repo root. Short form:
   no `.dSYM` (dev/test `debug = false`: kache bundles any debug info into .dSYM; one-off `CARGO_PROFILE_DEV_DEBUG=line-tables-only` then `cargo clean -p <crate>`); builds only in the fixed folders (merge `~/Developer/goat2`, your lane worktree,
   one reused review worktree `~/Developer/goat2_review` per machine, `~/Developer/goat2_devbuild`, scratch under
@@ -89,6 +95,19 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   other parts while waiting.
 
 ## Delivery (owner rule 2026-11-28: merge locally now, remote CI later)
+- **Speed rules (owner 2026-11-30 "squash, it is too slow"):**
+  1. **Squash only.** Every merge goes through `bash <(git show origin/goat2:scripts/lane-merge.sh) goat2_<lane> "<what>"`
+     (always the current script from goat2). No `git merge --no-ff` into goat2 any more; the manual block below is
+     for a broken script only, and then you squash by hand (`git merge --squash`).
+  2. **Gate = affected scope.** The script now tests only the crates your squash touches plus every workspace
+     crate that depends on them (`cargo clippy/test -p ...`); root `Cargo.toml`/`Cargo.lock`/toolchain changes
+     run the whole workspace; TS-only changes skip cargo and run `pnpm -r typecheck`; docs-only runs nothing but the
+     marker check. The full workspace still runs in lane G's Dev build gate after merges, so a miss shows within the
+     hour; `GOAT2_MERGE_FULL=1` forces the full gate.
+  3. **Small slices, merge often.** One reviewable change per slice (aim: under ~400 changed lines); merge it the
+     moment its review passes instead of stacking slices on one branch.
+  4. **At most two full review rounds per slice.** After round 2, P2/P3 findings are fixed forward in the next slice;
+     only a P0/P1 blocks, and then you split off and merge the part that passed.
 - **Fast merge = `scripts/lane-merge.sh` (owner rule 2026-11-29 ~21:00 KST, use it from now on).** From your clean lane
   worktree, after the fresh review PASS and with `goat2_<lane>` pushed:
   `scripts/lane-merge.sh goat2_<lane> "<what; review PASS sha>"`. It
@@ -138,7 +157,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   git merge --no-ff goat2_<lane> -m "merge goat2_<lane>: <what>"
   pnpm install --frozen-lockfile         # engine helpers' Node deps (goat2-engine-sdk tests need them)
   cargo fmt --check                      # one gate per line: in bash, a failing command that is not
-  cargo clippy --workspace -- -D warnings  # the last of an && chain does NOT fire the ERR trap
+  cargo clippy --workspace --all-targets -- -D warnings  # the last of an && chain does NOT fire the ERR trap; --all-targets lints tests too
   cargo test --workspace
   pnpm -r typecheck                      # the TS side must stay green too
   if git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design'; then cleanup; exit 1; fi   # no conflict markers (diff3 too); `! cmd` never fires ERR
@@ -151,6 +170,10 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   # Any code change on origin -> cleanup and rerun everything. (owner 2026-11-29)
   trap - ERR; release
   ```
+- **Both OSes before merging (owner rule 2026-11-29 ~21:30 KST):** a lane on Linux (lidge) runs its changed crates'
+  tests on a Mac too (`ssh mac-studio`, scratch worktree of its branch under GOAT's managed worktrees), and a lane on a
+  Mac that touches OS-facing code (file watching, sockets, processes, paths) runs them on lidge. P3-F's file watcher
+  passed on Linux and turned goat2 red on every Mac (FSEvents), blocking all Mac gates and the Dev build.
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
   cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2`,
   `~/Developer/goat2-design`, `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own
@@ -161,6 +184,9 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - **History restarted 2026-11-29**: public `goat2` began again as one clean commit (`3971402`); the old history and
   every old `goat2*` branch are in the private `goat-si/goat2-archive`. Never push a branch containing old-history
   commits to `goat-si/goat` (move work with `~/Developer/goat2-reset/rebase-lane.sh e7a5c79ecf5d6c14f4e7b19b3ad09bfe8dface31`).
+- **Stale-lock test (owner 2026-11-29):** a dead PID in a lock's `owner` file proves nothing (agent shells exit after
+  every command while the review keeps running). A review lock is stale only if `lsof +D ~/Developer/goat2_review`
+  shows no process AND its `owner` file is older than 30 minutes; write `<lane> <thread id> <date +%s>` into it.
 - The lock is a directory with an `owner` file. **Never `rmdir`/`rm` a lock you did not create** (a failed `mkdir`
   means someone else holds it). Builds never run in `~/Developer/goat2`; lane G builds in its own detached worktree.
 - Never leave an unpushed merge in `~/Developer/goat2` when you release the lock (a later lane would push it

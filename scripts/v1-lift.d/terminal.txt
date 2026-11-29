@@ -1,8 +1,8 @@
 # P3-T: Ghostty rendering, assets, and drawer helpers from the pinned GOAT v1 tree.
 dir:apps/web/src/terminal/ghostty
-# P3-T large paste adaptation (owner decision 2026-11-29, docs/PROVENANCE.md).
+# P3-T large paste adaptation (owner decision 2026-11-29, docs/PROVENANCE.md); surface.ts also the TUI hand-off grid lookup.
 adapted:apps/web/src/terminal/ghostty/core.ts 18cb6334b4fb6f2f0140638c2001fedc118a99fc86d93267a635cfa33703080a
-adapted:apps/web/src/terminal/ghostty/surface.ts 2f2671eed764be18c6da5f0f977e5b9c5808366c3281cc89ad5adc76e8b20337
+adapted:apps/web/src/terminal/ghostty/surface.ts 4079a6de334e8ed24e398d9c1c1235037351fe6240da01b0f900952c5708842e
 adapted:apps/web/src/terminal/ghostty/surface.test.ts aa7e90bed5f4d428a909b00ad22097920d5945f29bcf8ae9279c0559f0678a1d
 apps/web/src/terminal/ghostty/core.test.ts
 apps/web/src/terminal/ghostty/keyCodes.test.ts

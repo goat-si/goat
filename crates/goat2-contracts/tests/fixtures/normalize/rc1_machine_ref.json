@@ -1,0 +1,11 @@
+{
+  "root": "machine_ref",
+  "input": {
+    "nodeId": "node-1",
+    "name": " Mac "
+  },
+  "output": {
+    "nodeId": "node-1",
+    "name": "Mac"
+  }
+}

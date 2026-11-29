@@ -1,0 +1,7 @@
+{
+  "directories": [
+    "apps"
+  ],
+  "subId": "example",
+  "type": "workspace_changed"
+}

@@ -1,0 +1,19 @@
+# P3-T project script terminals (run side): v1's scripts control, its bundled editor dialog, and the run helpers.
+apps/web/src/components/ProjectScriptsControl.tsx
+apps/web/src/components/projectScriptEditor.tsx
+apps/web/src/components/chat/ThreadDetailsControl.tsx
+apps/web/src/components/chat/threadDetailsPanelStyles.ts
+apps/web/src/lib/projectScriptTerminal.ts
+apps/web/src/lib/projectScriptTerminal.test.ts
+apps/web/src/lib/projectScriptKeybindings.ts
+apps/web/src/lib/projectScriptKeybindings.test.ts
+apps/web/src/projectScripts.test.ts
+apps/web/src/components/settings/KeybindingsSettings.logic.ts
+apps/web/src/components/ui/alert-dialog.tsx
+apps/web/src/components/ui/group.tsx
+apps/web/src/components/ui/label.tsx
+# Pure closure of the editor's keybindingFromKeyboardEvent (KeybindingsSettings.logic.ts imports them).
+apps/web/src/components/settings/keybindingCommandLabels.ts
+apps/web/src/components/usage/usageShortcuts.ts
+apps/web/src/components/usage/UsageProviderChart.tsx
+apps/web/src/components/usage/usageProviders.ts

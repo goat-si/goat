@@ -155,7 +155,7 @@ it("starts no guest for a kept tab until its Browser tab is shown, and hides Ask
   openGoat2BrowserTab(ref, "kept-tab", "https://kept.test/");
   const store = useRightPanelStore.getState();
   store.openBrowser(ref, "kept-tab");
-  store.open(ref, "diff");
+  store.open(ref, "device");
   await mount();
   await expect.poll(() => document.querySelector("[data-planned-surface]")).not.toBeNull();
   expect(webviews()).toHaveLength(0);
@@ -167,7 +167,7 @@ it("starts no guest for a kept tab until its Browser tab is shown, and hides Ask
   expect(addressInput()?.value).toBe("https://kept.test/");
 
   // Another tab shown keeps the first guest hosted (offscreen), in the same fixed order.
-  useRightPanelStore.getState().activateSurface(ref, useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!.surfaces.find((surface) => surface.kind === "diff")!.id);
+  useRightPanelStore.getState().activateSurface(ref, useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.includes(THREAD))!]!.surfaces.find((surface) => surface.kind === "device")!.id);
   await expect.poll(() => document.querySelector("[data-planned-surface]")).not.toBeNull();
   expect(webviews()).toHaveLength(1);
   expect(webviews()[0]!.getAttribute("aria-hidden")).toBe("true");

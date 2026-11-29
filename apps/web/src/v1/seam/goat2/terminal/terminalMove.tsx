@@ -7,6 +7,7 @@
 // sidebar's header once there are two or more terminals) with that group's markup, without editing the lifted file.
 // Listed in docs/PROVENANCE.md (P3-T panel move).
 import type { ScopedThreadRef } from "@goat/contracts";
+import { scopedThreadKey } from "@goat/client-runtime/environment";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
@@ -16,8 +17,14 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/po
 import { focusTerminal } from "../../../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
+import { MAX_TERMINALS_PER_GROUP } from "../../../types";
 
 const NO_IDS: readonly string[] = [];
+
+/** The drawer split a terminal left for a panel tab: its group and the pane before it (null: it was first). */
+type DrawerOrigin = { readonly groupId: string; readonly after: string | null };
+const drawerOrigins = new Map<string, DrawerOrigin>();
+const originKey = (threadRef: ScopedThreadRef, terminalId: string) => `${scopedThreadKey(threadRef)}\0${terminalId}`;
 
 /** The thread's terminal ids that right-panel terminal tabs hold (v1 panelTerminalIds). */
 export function usePanelTerminalIds(threadRef: ScopedThreadRef | null): readonly string[] {
@@ -48,7 +55,13 @@ export function useReconcilePanelTerminals(threadRef: ScopedThreadRef, summaries
  * layout when its last terminal goes (terminalUiStateStore.ts:411-412), height included; a move keeps the height. */
 export function moveDrawerTerminalToPanel(threadRef: ScopedThreadRef, terminalId: string): void {
   const drawer = useTerminalUiStateStore.getState();
-  const { terminalHeight } = selectThreadTerminalUiState(drawer.terminalUiStateByThreadKey, threadRef);
+  const { terminalHeight, terminalGroups } = selectThreadTerminalUiState(drawer.terminalUiStateByThreadKey, threadRef);
+  // A pane of a split remembers its split, so moving it back rejoins it (S13 follow-up 4).
+  const group = terminalGroups.find(({ terminalIds }) => terminalIds.includes(terminalId));
+  if (group && group.terminalIds.length > 1) {
+    const index = group.terminalIds.indexOf(terminalId);
+    drawerOrigins.set(originKey(threadRef, terminalId), { groupId: group.id, after: group.terminalIds[index - 1] ?? null });
+  } else drawerOrigins.delete(originKey(threadRef, terminalId));
   drawer.closeTerminal(threadRef, terminalId);
   drawer.setTerminalHeight(threadRef, terminalHeight);
   useRightPanelStore.getState().openTerminal(threadRef, terminalId);
@@ -56,27 +69,71 @@ export function moveDrawerTerminalToPanel(threadRef: ScopedThreadRef, terminalId
 }
 
 /** Right-panel tab -> drawer: the tab lets the terminal go (the tab closes with its last terminal) and the drawer takes
- * it as a new group, opening the drawer (v1 newTerminal). */
+ * it back into the split it came from when that group is still there with room (after the pane it followed, else at the
+ * end, in the group's direction), otherwise as a new group (v1 newTerminal); either way the drawer opens. */
 export function movePanelTerminalToDrawer(threadRef: ScopedThreadRef, surfaceId: string, terminalId: string): void {
   useRightPanelStore.getState().closeTerminal(threadRef, surfaceId, terminalId);
-  useTerminalUiStateStore.getState().newTerminal(threadRef, terminalId);
+  const key = originKey(threadRef, terminalId);
+  const origin = drawerOrigins.get(key);
+  drawerOrigins.delete(key);
+  const drawer = useTerminalUiStateStore.getState();
+  const { terminalGroups } = selectThreadTerminalUiState(drawer.terminalUiStateByThreadKey, threadRef);
+  const group = origin && terminalGroups.find(({ id }) => id === origin.groupId);
+  if (group && group.terminalIds.length > 0 && group.terminalIds.length < MAX_TERMINALS_PER_GROUP) {
+    // v1's split inserts after the active pane of the active group and sets the group's direction.
+    const anchor = origin.after !== null && group.terminalIds.includes(origin.after) ? origin.after : group.terminalIds.at(-1)!;
+    drawer.setActiveTerminal(threadRef, anchor);
+    if (group.splitDirection === "vertical") drawer.splitTerminalVertical(threadRef, terminalId);
+    else drawer.splitTerminal(threadRef, terminalId);
+  } else drawer.newTerminal(threadRef, terminalId);
   focusTerminal(threadRef, terminalId);
 }
 
 export const MOVE_TO_PANEL_LABEL = "Move terminal to right panel";
 export const MOVE_TO_DRAWER_LABEL = "Move terminal to drawer";
 
-/** v1 ThreadTerminalDrawer.tsx:1077-1120 TerminalActionButton (hover tooltip with the label). */
-function ActionButton({ label, className, onClick, children }: { label: string; className: string; onClick: () => void; children: ReactNode }) {
+/** v1 ThreadTerminalDrawer.tsx:1077-1120 TerminalActionButton (hover tooltip with the label). A disabled button (P3-T TUI
+ * hand-off) stays focusable and hoverable so its tooltip and accessible description can say why. */
+export function ActionButton({ label, className, onClick, children, disabledReason = null, data }: {
+  label: string; className: string; onClick: () => void; children: ReactNode;
+  disabledReason?: string | null; data?: Record<`data-${string}`, string>;
+}) {
+  const disabled = disabledReason !== null;
   return (
     <Popover>
-      <PopoverTrigger openOnHover render={<button type="button" className={className} onClick={onClick} aria-label={label} />}>
+      <PopoverTrigger openOnHover render={<button type="button" className={disabled ? `${className} opacity-50` : className}
+        onClick={disabled ? undefined : onClick} aria-label={label} aria-disabled={disabled || undefined}
+        {...(disabled ? { "aria-description": disabledReason } : {})} {...data} />}>
         {children}
       </PopoverTrigger>
       <PopoverPopup tooltipStyle side="bottom" sideOffset={6} align="center" className="pointer-events-none select-none">
-        {label}
+        {disabled ? disabledReason : label}
       </PopoverPopup>
     </Popover>
+  );
+}
+
+/** The lifted drawer's action group inside root (the parent of its Split button), re-read after every render. */
+export function useDrawerActionGroup(root: HTMLElement | null): HTMLElement | null {
+  const [group, setGroup] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const split = root?.querySelector<HTMLElement>('button[aria-label^="Split Terminal Horizontally"]');
+    const next = split?.parentElement ?? null;
+    if (next !== group) setGroup(next);
+  });
+  return group;
+}
+
+/** The button markup of the drawer's action group: the terminal sidebar header's bordered full-height buttons, or the
+ * floating group's divider and padded button. */
+export function drawerActionButton(sidebar: boolean, props: Omit<Parameters<typeof ActionButton>[0], "className">): ReactNode {
+  return sidebar ? (
+    <ActionButton {...props} className="inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70" />
+  ) : (
+    <>
+      <div className="h-4 w-px bg-border/80" />
+      <ActionButton {...props} className="p-1 text-foreground/90 transition-colors hover:bg-accent" />
+    </>
   );
 }
 
@@ -86,24 +143,9 @@ function ActionButton({ label, className, onClick, children }: { label: string; 
  * (:1745-1790); otherwise the floating group's dividers and padded buttons (:1667-1715).
  */
 export function TerminalMoveAction({ root, sidebar, to, onMove }: { root: HTMLElement | null; sidebar: boolean; to: "panel" | "drawer"; onMove: () => void }) {
-  const [group, setGroup] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    const split = root?.querySelector<HTMLElement>('button[aria-label^="Split Terminal Horizontally"]');
-    const next = split?.parentElement ?? null;
-    if (next !== group) setGroup(next);
-  });
+  const group = useDrawerActionGroup(root);
   if (!group) return null;
   const label = to === "panel" ? MOVE_TO_PANEL_LABEL : MOVE_TO_DRAWER_LABEL;
   const icon = to === "panel" ? <PanelRightIcon className="size-3.25" /> : <PanelBottomIcon className="size-3.25" />;
-  return createPortal(sidebar ? (
-    <ActionButton label={label} onClick={onMove}
-      className="inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70">
-      {icon}
-    </ActionButton>
-  ) : (
-    <>
-      <div className="h-4 w-px bg-border/80" />
-      <ActionButton label={label} onClick={onMove} className="p-1 text-foreground/90 transition-colors hover:bg-accent">{icon}</ActionButton>
-    </>
-  ), group);
+  return createPortal(drawerActionButton(sidebar, { label, onClick: onMove, children: icon }), group);
 }

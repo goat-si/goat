@@ -6,6 +6,81 @@ use serde::de;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::LazyLock;
 use ts_rs::TS;
+
+/// MCP `thread.start` arguments. The host adopts this input in a later lane and must
+/// refuse remote targets as not_available until R-D is wired. With no machine the
+/// existing host input semantics apply.
+/// This mirrors the current `api.rs` decoder: its string fields have no per-field bound. The host
+/// refuses a task payload over 64 KiB in `core/mcp_ops.rs`; per-field bounds come when lane E
+/// switches its decode to this type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ThreadStartMcpInput {
+    pub task: String,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub model: Option<String>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub mode: Option<crate::StartMode>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub client_request_id: Option<String>,
+    /// Absent selects this host. An offline target remains queued in the UI; no automatic resend.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::MachineRef")]
+    pub machine: Option<crate::MachineRef>,
+}
+
+impl<'de> Deserialize<'de> for ThreadStartMcpInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            task: String,
+            #[serde(default)]
+            title: Option<String>,
+            #[serde(default)]
+            cwd: Option<String>,
+            #[serde(default)]
+            model: Option<String>,
+            #[serde(default)]
+            mode: Option<crate::StartMode>,
+            #[serde(default)]
+            timeout_ms: Option<u64>,
+            #[serde(default)]
+            client_request_id: Option<String>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            machine: Option<crate::MachineRef>,
+        }
+        let r = Raw::deserialize(deserializer)
+            .map_err(|_| de::Error::custom("invalid thread start input"))?;
+        Ok(Self {
+            task: r.task,
+            title: r.title,
+            cwd: r.cwd,
+            model: r.model,
+            mode: r.mode,
+            timeout_ms: r.timeout_ms,
+            client_request_id: r.client_request_id,
+            machine: r.machine,
+        })
+    }
+}
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
@@ -31,6 +106,16 @@ impl<'de> Deserialize<'de> for GitRefName {
             return Err(de::Error::custom("invalid git ref"));
         }
         Ok(Self(s.to_owned()))
+    }
+}
+impl GitRefName {
+    /// The name as the wire decoder reads it (ASCII whitespace trimmed, non-empty), or `None`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let s = raw.trim_matches(|c: char| c == ' ' || ('\u{9}'..='\u{d}').contains(&c));
+        (!s.is_empty()).then(|| Self(s.to_owned()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 crate::open_enum! { pub enum McpThreadStatus => McpThreadStatusKnown { Idle => "idle", Preparing => "preparing", Queued => "queued", Starting => "starting", Running => "running", Waiting => "waiting", Completed => "completed", Interrupted => "interrupted", Failed => "failed", Cancelled => "cancelled", RolledBack => "rolled_back", } }

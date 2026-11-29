@@ -147,11 +147,15 @@ const windowStateFile = join(app.getPath("userData"), "window-state.json");
 
 const logsDir = join(DATA_DIR, "logs");
 mkdirSync(logsDir, { recursive: true });
-// The shell's logs stay within 100 MB together (owner 2026-11-29, PRD perf.md): 10 MB files (v1
-// DESKTOP_LOG_FILE_MAX_BYTES); desktop.log keeps 1 rotated copy (20 MB), host.log, the host's own
-// stdout/stderr, keeps 7 (80 MB).
+// <dataDir>/logs has a 100 MB budget (owner 2026-11-29, PRD perf.md). This file sets the app's share:
+// desktop.log keeps 1 rotated copy and host.log (the host's stdout/stderr) 4, at 10 MiB each (v1
+// DESKTOP_LOG_FILE_MAX_BYTES), 70 MiB. The host's own logs are budgeted at 18 MiB (its rotation sizes:
+// stalls.ndjson 2 x 8 MiB in stall.rs, codex-diagnostics.ndjson 2 x 1 MiB in engine/codex.rs; how it
+// keeps to them is the host's). Budgeted total 88 MiB (about 92 MB); a fifth host.log copy would make
+// 98 MiB (102.8 MB). A budget, not a guarantee: e.g. an older rotation that cannot be deleted at start
+// is left in place (v1 prune rule).
 const desktopLog = new RotatingLogFile(join(logsDir, "desktop.log"), { maxFiles: 1 });
-const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 7 });
+const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 4 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
 
 // Lane P3-B: the built-in browser (structure/10_processes.md proposal: main also runs the browser manager, and

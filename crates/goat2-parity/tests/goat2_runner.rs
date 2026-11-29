@@ -113,3 +113,15 @@ fn side_chat_create_guards_passes_on_goat2() {
     let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
     assert!(report.passed(), "{report:?}");
 }
+
+/// Terminal frames through the real host: every bound refuses before the terminal core (the
+/// runner's core program does not exist), each error frame names its terminal, and the frames that
+/// pass the bounds are refused only for the unknown terminal and the missing folder.
+#[test]
+fn terminal_frame_bounds_passes_on_goat2() {
+    let dir = scenarios().join("terminal_frame_bounds");
+    let Some(trace) = run(&dir) else { return };
+    assert_eq!(trace.outcome, Outcome::Ok, "{trace:?}");
+    let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
+    assert!(report.passed(), "{report:?}");
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "properties": {
+    "identity": {
+      "type": "string"
+    },
+    "pgid": {
+      "format": "int32",
+      "maximum": 2147483647,
+      "minimum": -2147483648,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "pgid",
+    "identity"
+  ],
+  "title": "HostEngineGroup",
+  "type": "object"
+}

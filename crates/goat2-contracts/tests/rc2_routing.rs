@@ -1,0 +1,95 @@
+use goat2_contracts::ClientFrame;
+use serde_json::json;
+
+#[test]
+fn long_identifiers_and_future_interest_follow_shared_limits_without_error_echo() {
+    let long = "secret-sentinel".repeat(1000);
+    for kind in ["open_machine", "set_machine_interest"] {
+        let mut frame = json!({"type":kind,"reqId":long,"clientRequestId":long,"machine":{"nodeId":"n","name":"Mac"}});
+        if kind == "set_machine_interest" {
+            frame["level"] = json!(long);
+        }
+        let parsed: ClientFrame = serde_json::from_value(frame.clone()).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), frame);
+        frame["machine"]["nodeId"] = json!(long);
+        let error = serde_json::from_value::<ClientFrame>(frame)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "invalid client frame");
+        assert!(!error.contains("secret-sentinel"));
+    }
+}
+
+#[test]
+fn machine_interest_preserves_future_values() {
+    let input = json!({"type":"set_machine_interest","reqId":"r","clientRequestId":"c","machine":{"nodeId":"n1","name":"Mac"},"level":"future"});
+    let frame: ClientFrame = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), input);
+}
+
+#[test]
+fn machine_commands_are_closed_and_match_the_schema() {
+    let schema = goat2_contracts::codegen::schema_value::<ClientFrame>();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for (kind, levels) in [
+        ("open_machine", vec![None]),
+        (
+            "set_machine_interest",
+            vec![Some("focus"), Some("visible"), Some("summary")],
+        ),
+    ] {
+        for level in levels {
+            let mut good = json!({"type":kind,"reqId":"r","clientRequestId":"c","machine":{"nodeId":"n1","name":"Mac"}});
+            if let Some(level) = level {
+                good["level"] = json!(level);
+            }
+            let parsed: ClientFrame = serde_json::from_value(good.clone()).unwrap();
+            assert_eq!(parsed.client_request_id(), Some("c"));
+            assert_eq!(serde_json::to_value(parsed).unwrap(), good);
+            assert!(validator.is_valid(&good));
+            let mut bads = vec![];
+            for key in ["reqId", "clientRequestId", "machine"] {
+                let mut missing = good.clone();
+                missing.as_object_mut().unwrap().remove(key);
+                bads.push(missing);
+                let mut null = good.clone();
+                null[key] = json!(null);
+                bads.push(null);
+            }
+            let mut extra = good.clone();
+            extra["secret-sentinel"] = json!(true);
+            bads.push(extra);
+            let mut nested = good.clone();
+            nested["machine"]["secret-sentinel"] = json!(true);
+            bads.push(nested);
+            let mut nested = good.clone();
+            nested["machine"]["nodeId"] = json!("secret/sentinel");
+            bads.push(nested);
+            if level.is_some() {
+                let mut bad = good.clone();
+                bad["level"] = json!(null);
+                bads.push(bad);
+                let mut missing = good.clone();
+                missing.as_object_mut().unwrap().remove("level");
+                bads.push(missing);
+            }
+            for bad in bads {
+                assert!(!validator.is_valid(&bad), "schema accepted {bad}");
+                let err = serde_json::from_value::<ClientFrame>(bad)
+                    .unwrap_err()
+                    .to_string();
+                assert_eq!(err, "invalid client frame");
+            }
+        }
+    }
+}
+
+#[test]
+fn start_thread_routes_and_keeps_legacy_extra_field_behavior() {
+    let input = json!({"type":"start_thread","reqId":"r","clientRequestId":"c","kind":"worker","machine":{"nodeId":"n1","name":"Mac"}});
+    let frame: ClientFrame = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(serde_json::to_value(frame).unwrap(), input);
+    let mut invalid = input;
+    invalid["secret-sentinel"] = json!(true);
+    assert!(serde_json::from_value::<ClientFrame>(invalid).is_ok());
+}

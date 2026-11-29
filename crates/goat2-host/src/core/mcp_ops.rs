@@ -192,6 +192,10 @@ impl Host {
 
 #[async_trait]
 impl McpHost for Host {
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
+
     fn grant(&self, token: &str) -> Option<McpGrant> {
         let tokens = self.inner.tokens.lock().expect("tokens");
         tokens
@@ -209,14 +213,27 @@ impl McpHost for Host {
                 false,
             ));
         }
-        let rt = self.runtime_of(&grant.thread_id).unwrap_or_default();
-        if rt.process_generation != grant.process_generation || !rt.session_alive {
-            return Err(SurfaceError::new(
+        let stale = || {
+            SurfaceError::new(
                 ErrorCode::Unauthenticated,
                 "stale_process_generation",
                 "token from an older engine process of this thread",
                 false,
-            ));
+            )
+        };
+        let mut rt = self.runtime_of(&grant.thread_id).unwrap_or_default();
+        if rt.process_generation != grant.process_generation || !rt.session_alive {
+            return Err(stale());
+        }
+        // A start in flight on an engine that reports TurnStarted: the call may have raced
+        // ahead of the event, so it waits (bounded) for the turn to be bound or refused.
+        if rt.active_run.is_none() && rt.start_gate.is_some() {
+            self.await_start_gate(&grant.thread_id, grant.process_generation)
+                .await;
+            rt = self.runtime_of(&grant.thread_id).unwrap_or_default();
+            if rt.process_generation != grant.process_generation || !rt.session_alive {
+                return Err(stale());
+            }
         }
         let Some(run_id) = rt.active_run else {
             return Err(SurfaceError::new(
@@ -346,6 +363,23 @@ impl McpHost for Host {
             };
         }
         // Held until the child's first input made it busy, so parallel starts cannot pass the cap.
+        // G9c: the child runs on this thread's provider instance, so a model id another provider
+        // lists (and this one does not) would run under the wrong driver; refused before any
+        // write. Ids nobody lists (custom models) stay allowed.
+        if let (Some(model), Some(parent)) = (&args.model, self.inner.store.card(&caller.thread_id))
+        {
+            let instance = parent.engine.provider_instance_id.to_string();
+            if let Some(other) = self.inner.providers.model_elsewhere(&instance, model) {
+                let (own, theirs) = crate::core::commands::provider_names(self, &instance, &other);
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "model_provider",
+                    format!(
+                        "This thread runs on {own}, and {model} is a {theirs} model. Omit model to give the child this thread's model."
+                    ),
+                );
+            }
+        }
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(
                 ErrorCode::ResourceExhausted,

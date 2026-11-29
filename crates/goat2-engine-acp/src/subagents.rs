@@ -1104,6 +1104,46 @@ mod tests {
         tracker.turn_settled("turn-1", completed, false, out);
     }
 
+    /// P3-R running tool rows: a held provisional tool (v1 adapter.ts:2519-2526 projects nothing
+    /// for it) never shows as running; released when its turn ends, it is written with the
+    /// turn's status under its tool id only.
+    #[test]
+    fn a_held_tool_never_starts_and_closes_with_its_turn() {
+        let flavor = flavor("claude-acp");
+        let mut tracker = tracker();
+        let mut projector = projector();
+        let mut out = Vec::new();
+        {
+            let mut turn = Some(TurnRef {
+                turn_id: "turn-1",
+                projector: &mut projector,
+            });
+            let pending = json!({"sessionUpdate": "tool_call", "toolCallId": "toolu_9", "name": "Agent", "status": "pending"});
+            assert_eq!(
+                tracker.root_tool(&flavor, true, &pending, &mut turn, &mut out),
+                ToolRoute::Handled
+            );
+        }
+        tracker.release_held_tools(&mut projector);
+        projector.finish(TurnItemStatus::Interrupted, &mut out);
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e, EngineEvent::ItemStarted { .. })),
+            "{out:?}"
+        );
+        let closed: Vec<_> = out
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } => Some((item.id.as_str(), &item.status)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            closed,
+            vec![("turn-1:tool:toolu_9", &TurnItemStatus::Interrupted)]
+        );
+    }
+
     /// v1 adapter.ts:3741-3775 only updates a carried-over subagent's status after the turn; the
     /// report's tool never reaches a later turn (round 7 part 3.1).
     #[test]

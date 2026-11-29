@@ -1,0 +1,400 @@
+{
+  "$defs": {
+    "DirectRoute": {
+      "anyOf": [
+        {
+          "enum": [
+            "lan",
+            "tailscale"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostAdmission": {
+      "description": "waitingThreadIds lists threads whose next run is held by pressure, oldest first, capped at 1000.\nWaiting is the true count, so waitingThreadIds may be truncated.\nmaxRuns is null without a fixed cap, and is set only by GOAT2_MAX_RUNS or tests.",
+      "properties": {
+        "maxRuns": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "running": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waitingThreadIds": {
+          "items": {
+            "$ref": "#/$defs/ThreadId"
+          },
+          "maxItems": 1000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "running",
+        "waiting",
+        "waitingThreadIds",
+        "maxRuns"
+      ],
+      "type": "object"
+    },
+    "HostDiskPressure": {
+      "properties": {
+        "availableBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "level": {
+          "$ref": "#/$defs/HostPressureLevel"
+        },
+        "since": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "level",
+        "since",
+        "availableBytes",
+        "totalBytes"
+      ],
+      "type": "object"
+    },
+    "HostPressure": {
+      "properties": {
+        "eventLoopDelayMs": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "level": {
+          "$ref": "#/$defs/HostPressureLevel"
+        },
+        "loadPerCore": {
+          "format": "double",
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "reasons": {
+          "items": {
+            "$ref": "#/$defs/HostPressureReason"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "since": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "since",
+        "reasons",
+        "loadPerCore",
+        "eventLoopDelayMs"
+      ],
+      "type": "object"
+    },
+    "HostPressureLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "ok",
+            "elevated",
+            "critical"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostPressureReason": {
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/HostPressureReasonLevel"
+        },
+        "message": {
+          "maxLength": 500,
+          "minLength": 1,
+          "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*\\S[^\\r\\n\\u0085\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "signal": {
+          "$ref": "#/$defs/HostPressureSignal"
+        }
+      },
+      "required": [
+        "signal",
+        "level",
+        "message"
+      ],
+      "type": "object"
+    },
+    "HostPressureReasonLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "elevated",
+            "critical"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostPressureSignal": {
+      "anyOf": [
+        {
+          "enum": [
+            "load",
+            "cpu",
+            "memory",
+            "disk",
+            "event_loop"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostSample": {
+      "additionalProperties": false,
+      "properties": {
+        "admission": {
+          "$ref": "#/$defs/HostAdmission"
+        },
+        "cpuPercent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disk": {
+          "$ref": "#/$defs/HostDiskPressure"
+        },
+        "heavySlots": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "loadPerCore": {
+          "format": "double",
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maxThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memoryTotalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoryUsedBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pressure": {
+          "$ref": "#/$defs/HostPressure"
+        }
+      },
+      "required": [
+        "cpuPercent",
+        "memoryUsedBytes",
+        "memoryTotalBytes",
+        "loadPerCore",
+        "disk",
+        "maxThreads",
+        "heavySlots",
+        "pressure",
+        "admission"
+      ],
+      "type": "object"
+    },
+    "MachinePath": {
+      "anyOf": [
+        {
+          "enum": [
+            "direct",
+            "relay"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "MachineState": {
+      "anyOf": [
+        {
+          "enum": [
+            "online",
+            "goat_off",
+            "offline",
+            "blocked",
+            "update_needed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "directRoute": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastSeenAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachinePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/MachineState"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "machine",
+        "state"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "cached": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "sample": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HostSample"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status": {
+      "$ref": "#/$defs/MachineStatus"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "FleetMachine",
+  "type": "object"
+}

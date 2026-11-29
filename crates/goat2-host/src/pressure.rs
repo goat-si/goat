@@ -113,6 +113,9 @@ pub struct Sample {
     /// Whole-host CPU busy, 0 to 1.
     pub cpu_utilization: Option<f64>,
     pub memory_free_ratio: Option<f64>,
+    /// The bytes behind memory_free_ratio, for this machine's fleet sample (lane R-E).
+    pub memory_available_bytes: Option<u64>,
+    pub memory_total_bytes: Option<u64>,
     pub disk_available_bytes: Option<u64>,
     pub disk_total_bytes: Option<u64>,
     /// The longest host runtime stall since the previous sample.
@@ -120,6 +123,18 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// This reading as goat2-fleet's machine reading (fleet sample, lane R-E).
+    pub fn reading(&self) -> goat2_fleet::Reading {
+        goat2_fleet::Reading {
+            load_per_core: self.load_per_core,
+            cpu_utilization: self.cpu_utilization,
+            memory_available_bytes: self.memory_available_bytes,
+            memory_total_bytes: self.memory_total_bytes,
+            disk_available_bytes: self.disk_available_bytes,
+            disk_total_bytes: self.disk_total_bytes,
+        }
+    }
+
     fn disk_only(&self) -> Sample {
         Sample {
             disk_available_bytes: self.disk_available_bytes,
@@ -581,10 +596,9 @@ impl Monitor {
     }
 }
 
-/// This machine, read as v1's HostResources does: one-minute load per logical core, whole-host
-/// CPU busy over 200 ms, available memory (macOS: free + inactive + speculative pages, as v1
-/// reads vm_stat; Linux: MemAvailable), free space on the data folder's volume, and the host's
-/// own runtime stalls.
+/// This machine, read as v1's HostResources does (goat2_fleet::probe: one-minute load per logical
+/// core, whole-host CPU busy over 200 ms, available memory, free space on the data folder's
+/// volume), and the host's own runtime stalls.
 pub struct SystemSampler {
     data_dir: PathBuf,
     stall: Option<crate::stall::StallRecorder>,
@@ -609,23 +623,7 @@ impl SystemSampler {
 
 impl Sampler for SystemSampler {
     fn sample(&self) -> Sample {
-        let cpus = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(0);
-        let before = sys::cpu_ticks();
-        std::thread::sleep(Duration::from_millis(200));
-        let after = sys::cpu_ticks();
-        let cpu_utilization = match (before, after) {
-            (Some((idle0, total0)), Some((idle1, total1))) if total1 > total0 && idle1 >= idle0 => {
-                let busy = 1.0 - (idle1 - idle0) as f64 / (total1 - total0) as f64;
-                Some(busy.clamp(0.0, 1.0))
-            }
-            _ => None,
-        };
-        let (disk_available_bytes, disk_total_bytes) = match sys::disk(&self.data_dir) {
-            Some((free, total)) => (Some(free), Some(total)),
-            None => (None, None),
-        };
+        let reading = goat2_fleet::probe::read(&self.data_dir);
         let now = std::time::Instant::now();
         let since = self.last.lock().expect("sampler").replace(now);
         let event_loop_delay_ms = match (&self.stall, since) {
@@ -633,185 +631,22 @@ impl Sampler for SystemSampler {
             _ => None,
         };
         Sample {
-            load_per_core: sys::load_one()
-                .filter(|_| cpus > 0)
-                .map(|l| l / cpus as f64),
-            cpu_utilization,
-            memory_free_ratio: sys::memory().and_then(|(available, total)| {
-                (total > 0).then(|| available.min(total) as f64 / total as f64)
-            }),
-            disk_available_bytes,
-            disk_total_bytes,
+            load_per_core: reading.load_per_core,
+            cpu_utilization: reading.cpu_utilization,
+            memory_free_ratio: reading.memory_free_ratio(),
+            memory_available_bytes: reading.memory_available_bytes,
+            memory_total_bytes: reading.memory_total_bytes,
+            disk_available_bytes: reading.disk_available_bytes,
+            disk_total_bytes: reading.disk_total_bytes,
             event_loop_delay_ms,
         }
-    }
-}
-
-// libc marks the mach host calls deprecated in favour of the mach2 crate; they are the same
-// symbols, and structure/40_deps.md keeps the host on libc alone.
-#[allow(deprecated)]
-#[cfg(unix)]
-mod sys {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
-
-    pub fn load_one() -> Option<f64> {
-        let mut loads = [0f64; 3];
-        // SAFETY: getloadavg writes at most nelem doubles into the buffer.
-        let n = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
-        (n >= 1).then_some(loads[0])
-    }
-
-    /// (free bytes for an unprivileged user, volume size).
-    pub fn disk(path: &Path) -> Option<(u64, u64)> {
-        let c = CString::new(path.as_os_str().as_bytes()).ok()?;
-        // SAFETY: statvfs is plain data; zeroed is a valid value.
-        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-        // SAFETY: c is a valid NUL-terminated path and st a valid out pointer.
-        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-            return None;
-        }
-        let unit = st.f_frsize as u64;
-        Some((st.f_bavail as u64 * unit, st.f_blocks as u64 * unit))
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn cpu_ticks() -> Option<(u64, u64)> {
-        // SAFETY: host_cpu_load_info is plain data; zeroed is a valid value.
-        let mut info: libc::host_cpu_load_info = unsafe { std::mem::zeroed() };
-        let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
-        // SAFETY: info is a host_cpu_load_info and count its size in natural_t units.
-        #[allow(deprecated)]
-        let kr = unsafe {
-            libc::host_statistics(
-                host_port(),
-                libc::HOST_CPU_LOAD_INFO,
-                &mut info as *mut _ as libc::host_info_t,
-                &mut count,
-            )
-        };
-        if kr != libc::KERN_SUCCESS {
-            return None;
-        }
-        let t = info.cpu_ticks;
-        let total: u64 = t.iter().map(|v| *v as u64).sum();
-        Some((t[libc::CPU_STATE_IDLE as usize] as u64, total))
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn memory() -> Option<(u64, u64)> {
-        let mut total: u64 = 0;
-        let mut len = std::mem::size_of::<u64>();
-        // SAFETY: hw.memsize is a u64 and len holds its size.
-        let rc = unsafe {
-            libc::sysctlbyname(
-                c"hw.memsize".as_ptr(),
-                &mut total as *mut u64 as *mut libc::c_void,
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc != 0 {
-            return None;
-        }
-        // SAFETY: vm_statistics64 is plain data; zeroed is a valid value.
-        let mut vm: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
-        let mut count = libc::HOST_VM_INFO64_COUNT;
-        // SAFETY: vm is a vm_statistics64 and count its size in integer_t units.
-        let kr = unsafe {
-            libc::host_statistics64(
-                host_port(),
-                libc::HOST_VM_INFO64,
-                &mut vm as *mut _ as libc::host_info64_t,
-                &mut count,
-            )
-        };
-        if kr != libc::KERN_SUCCESS {
-            return None;
-        }
-        // SAFETY: sysconf has no preconditions.
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-        if page <= 0 {
-            return None;
-        }
-        // v1 darwinAvailableMemory reads vm_stat, whose "Pages free" excludes speculative pages
-        // (free_count includes them), then adds speculative once.
-        let free = (vm.free_count as u64).saturating_sub(vm.speculative_count as u64);
-        let pages = free + vm.inactive_count as u64 + vm.speculative_count as u64;
-        Some((pages * page as u64, total))
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn cpu_ticks() -> Option<(u64, u64)> {
-        let stat = std::fs::read_to_string("/proc/stat").ok()?;
-        let line = stat.lines().find(|l| l.starts_with("cpu "))?;
-        let v: Vec<u64> = line
-            .split_whitespace()
-            .skip(1)
-            .filter_map(|x| x.parse().ok())
-            .collect();
-        if v.len() < 7 {
-            return None;
-        }
-        // user nice system idle iowait irq softirq; v1 (Node os.cpus) sums user, nice, sys,
-        // idle and irq.
-        Some((v[3], v[0] + v[1] + v[2] + v[3] + v[5]))
-    }
-
-    /// The host port, taken once: every mach_host_self() call adds a send right.
-    #[cfg(target_os = "macos")]
-    fn host_port() -> libc::mach_port_t {
-        static PORT: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
-        // SAFETY: mach_host_self has no preconditions.
-        *PORT.get_or_init(|| unsafe { libc::mach_host_self() })
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn memory() -> Option<(u64, u64)> {
-        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
-        let kb = |key: &str| {
-            info.lines()
-                .find(|l| l.starts_with(key))
-                .and_then(|l| l.split_whitespace().nth(1))
-                .and_then(|v| v.parse::<u64>().ok())
-                .map(|v| v * 1024)
-        };
-        Some((kb("MemAvailable:")?, kb("MemTotal:")?))
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    pub fn cpu_ticks() -> Option<(u64, u64)> {
-        None
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    pub fn memory() -> Option<(u64, u64)> {
-        None
-    }
-}
-
-#[cfg(not(unix))]
-mod sys {
-    use std::path::Path;
-    pub fn load_one() -> Option<f64> {
-        None
-    }
-    pub fn disk(_: &Path) -> Option<(u64, u64)> {
-        None
-    }
-    pub fn cpu_ticks() -> Option<(u64, u64)> {
-        None
-    }
-    pub fn memory() -> Option<(u64, u64)> {
-        None
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goat2_fleet::probe::utilization;
 
     fn at(secs: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000 + secs)
@@ -955,6 +790,22 @@ mod tests {
             "{}",
             snap.busy_message()
         );
+    }
+
+    #[test]
+    fn cpu_utilization_takes_32_bit_wrapping_differences() {
+        // Counters that did not move give no reading.
+        assert_eq!(utilization((10, 100), (10, 100), false), None);
+        assert_eq!(utilization((10, 100), (10, 100), true), None);
+        // 30 idle of 120 ticks: 75% busy.
+        assert_eq!(utilization((10, 100), (40, 220), false), Some(0.75));
+        // macOS: idle and total both wrapped past 2^32 between the readings.
+        let (idle0, total0) = (u64::from(u32::MAX - 9), u64::from(u32::MAX - 99));
+        assert_eq!(utilization((idle0, total0), (20, 20), true), Some(0.75));
+        // Without wrapping arithmetic the same readings are refused (counter reset).
+        assert_eq!(utilization((idle0, total0), (20, 20), false), None);
+        // Idle cannot outgrow the total.
+        assert_eq!(utilization((0, 0), (50, 40), false), None);
     }
 
     #[test]

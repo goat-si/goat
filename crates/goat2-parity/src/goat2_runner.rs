@@ -11,7 +11,7 @@ use goat2_contracts::{
 use serde_json::Value;
 
 use crate::scenario::{RuntimeMode, SendMode, Step, ThreadDecl, ThreadKind};
-use crate::trace::RequestEnd;
+use crate::trace::{RequestEnd, TerminalRefusal};
 
 /// Replace placeholders in JSON frame values only, retaining all other record metadata.
 pub fn materialize_transcript(bytes: &[u8], workspace: &str) -> Result<Vec<u8>, String> {
@@ -125,6 +125,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             None => {
                 let decl = decl(alias)?;
                 ClientFrame::StartThread {
+                    machine: None,
                     req_id: id.clone(),
                     client_request_id: input.clone(),
                     kind: host_kind(&decl.kind),
@@ -157,6 +158,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             let side = side_chat_of.as_deref().map(thread).transpose()?;
             // A side chat sends no engine settings: the host copies the main thread's.
             ClientFrame::StartThread {
+                machine: None,
                 req_id: id.clone(),
                 client_request_id: input.clone().unwrap_or_else(|| id.clone()),
                 kind: host_kind(kind),
@@ -276,20 +278,196 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
         | Step::AwaitCall { .. }
         | Step::RestartHost { .. }
         | Step::AdvanceClock { .. }
-        | Step::ReleaseGate { .. } => {
+        | Step::ReleaseGate { .. }
+        | Step::TerminalInput { .. }
+        | Step::TerminalResize { .. }
+        | Step::TerminalSubscribe { .. }
+        | Step::TerminalOpen { .. } => {
             return Err("step is not supported by the GOAT 2 runner".into());
         }
     };
     Ok(Some(frame))
 }
 
+/// A terminal step as the frame the runner sends: its JSON (with any `malformed` field already
+/// replaced), its `type`, and the ids a reply carries (`reqId` of an open, `subId` of a
+/// subscribe).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TerminalFrame {
+    pub value: Value,
+    pub frame_type: String,
+    pub req_id: Option<String>,
+    pub sub_id: Option<String>,
+}
+
+/// Translate a terminal step (None for any other step). `threads` maps started aliases to host ids;
+/// an open's `cwd` is resolved under `workspace`.
+pub fn terminal_frame(
+    step: &Step,
+    threads: &BTreeMap<String, ThreadId>,
+    workspace: &str,
+) -> Result<Option<TerminalFrame>, String> {
+    let (frame, malformed) = match step {
+        Step::TerminalInput {
+            terminal,
+            data,
+            repeat,
+            malformed,
+            ..
+        } => (
+            ClientFrame::TerminalInput {
+                terminal_id: terminal.clone(),
+                data: data.repeat(repeat.unwrap_or(1) as usize),
+            },
+            malformed,
+        ),
+        Step::TerminalResize {
+            terminal,
+            cols,
+            rows,
+            malformed,
+            ..
+        } => (
+            ClientFrame::TerminalResize {
+                terminal_id: terminal.clone(),
+                cols: *cols,
+                rows: *rows,
+            },
+            malformed,
+        ),
+        Step::TerminalSubscribe {
+            id,
+            terminal,
+            cols,
+            rows,
+            malformed,
+            ..
+        } => (
+            ClientFrame::SubscribeTerminal {
+                sub_id: format!("term:{id}"),
+                terminal_id: terminal.clone(),
+                after: None,
+                cols: *cols,
+                rows: *rows,
+            },
+            malformed,
+        ),
+        Step::TerminalOpen {
+            id,
+            thread,
+            cols,
+            rows,
+            cwd,
+            malformed,
+        } => (
+            ClientFrame::TerminalOpen {
+                req_id: format!("term:{id}"),
+                client_request_id: id.clone(),
+                thread_id: threads
+                    .get(thread)
+                    .cloned()
+                    .ok_or_else(|| format!("thread {thread} has not started"))?,
+                cwd: cwd
+                    .as_ref()
+                    .map(|c| format!("{}/{c}", workspace.trim_end_matches('/'))),
+                shell: None,
+                cols: *cols,
+                rows: *rows,
+            },
+            malformed,
+        ),
+        _ => return Ok(None),
+    };
+    let mut value = serde_json::to_value(&frame).map_err(|e| e.to_string())?;
+    for (field, bad) in malformed.iter().flatten() {
+        let slot = value
+            .get_mut(field)
+            .ok_or_else(|| format!("the frame has no field {field}"))?;
+        *slot = bad.clone();
+    }
+    let text = |key: &str| value[key].as_str().map(str::to_owned);
+    Ok(Some(TerminalFrame {
+        frame_type: text("type").unwrap_or_default(),
+        req_id: text("reqId"),
+        sub_id: text("subId"),
+        value,
+    }))
+}
+
+/// What a host reply to a terminal frame says, and the terminal it names. The host's texts are its
+/// own constants (`goat2-host` terminal/ws.rs `input_problem`, `grid_problem`, terminal/service.rs
+/// `TerminalError`, `check_cwd`; ws/mod.rs `bad_frame_message`); any other reply is `other`.
+pub fn terminal_refusal(frame: &TerminalFrame, reply: &Value) -> (TerminalRefusal, Option<String>) {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    match reply["type"].as_str() {
+        Some("error") => {
+            if reply["subId"].is_string() && reply["subId"].as_str() != frame.sub_id.as_deref() {
+                return (TerminalRefusal::Other, None);
+            }
+            let message = text(&reply["message"]);
+            match reply["code"].as_str() {
+                // A frame the host could not read: the reply names only its type, never a field.
+                Some("bad_frame")
+                    if message == format!("not a valid {} frame", frame.frame_type) =>
+                {
+                    (TerminalRefusal::BadFrame, None)
+                }
+                Some("terminal_error") => {
+                    let Some((named, rest)) = message.split_once(": ") else {
+                        return (TerminalRefusal::Other, None);
+                    };
+                    let code = match rest {
+                        "terminal input is empty" => TerminalRefusal::InputEmpty,
+                        "terminal input is longer than 65536 characters; send it in parts" => {
+                            TerminalRefusal::InputTooLong
+                        }
+                        "cols and rows must be at least 1"
+                        | "cols must be at most 1000 and rows at most 500" => {
+                            TerminalRefusal::GridOutOfRange
+                        }
+                        _ if rest == format!("terminal {named} is not attached") => {
+                            TerminalRefusal::UnknownTerminal
+                        }
+                        _ => TerminalRefusal::Other,
+                    };
+                    (code, Some(named.to_owned()))
+                }
+                _ => (TerminalRefusal::Other, None),
+            }
+        }
+        Some("command_result")
+            if reply["ok"] == false && reply["reqId"].as_str() == frame.req_id.as_deref() =>
+        {
+            let message = text(&reply["error"]["message"]);
+            let code = match reply["error"]["reason"].as_str() {
+                Some("invalid_request")
+                    if message == "cols and rows must be at least 1"
+                        || message == "cols must be at most 1000 and rows at most 500" =>
+                {
+                    TerminalRefusal::GridOutOfRange
+                }
+                Some("invalid_request")
+                    if message.starts_with("Terminal folder does not exist: ") =>
+                {
+                    TerminalRefusal::CwdNotFound
+                }
+                _ => TerminalRefusal::Other,
+            };
+            (code, None)
+        }
+        _ => (TerminalRefusal::Other, None),
+    }
+}
+
 /// Drives one scenario through a real goat2-host process with the fake codex (see README).
 pub mod drive {
-    use super::{StepContext, command_for_step, materialize_transcript};
+    use super::{
+        StepContext, command_for_step, materialize_transcript, terminal_frame, terminal_refusal,
+    };
     use crate::{
         goat2_map::{AliasMap, alias_stamps},
-        scenario::{AwaitCond, LoadedScenario, SendMode, Step},
-        trace::{ObservedEvent, ObservedTrace, Outcome, StreamReport, TraceEvent},
+        scenario::{AwaitCond, LoadedScenario, SendMode, Step, step_id, terminal_step},
+        trace::{ObservedEvent, ObservedTrace, Outcome, StreamReport, TerminalRefusal, TraceEvent},
     };
     use goat2_contracts::{
         ParsedLine,
@@ -309,6 +487,10 @@ pub mod drive {
     use tungstenite::{Message, WebSocket, stream::MaybeTlsStream};
 
     const STEP_TIMEOUT: Duration = Duration::from_secs(60);
+    /// The host answers a refused terminal frame at once; this only bounds a missing answer.
+    const TERMINAL_REPLY: Duration = Duration::from_secs(10);
+    /// After a terminal frame's first reply, how long a second reply to it is waited for.
+    const TERMINAL_SETTLE: Duration = Duration::from_millis(300);
 
     /// A position in the host's global card order: (host generation, cardSeq). Every append
     /// changes its thread's card, and `cardSeq` orders card changes across threads, so a log
@@ -340,6 +522,15 @@ pub mod drive {
             thread: ThreadId,
             after: u64,
             key: Key,
+        },
+        /// A host reply to a terminal step (terminal.refused), after the thread's latest line.
+        Terminal {
+            thread: String,
+            after: Option<u64>,
+            key: Key,
+            step: String,
+            code: TerminalRefusal,
+            terminal: Option<String>,
         },
         /// The thread's card changed its needs-you counts once it had folded line `applied`.
         Needs {
@@ -459,6 +650,8 @@ pub mod drive {
         seen: Vec<Seen>,
         lines: BTreeSet<(ThreadId, u64)>,
         results: BTreeMap<String, Value>,
+        /// `error` frames since the last terminal step was sent.
+        errors: Vec<Value>,
         /// Host ids by scenario alias (started threads and absent ones).
         threads: BTreeMap<String, ThreadId>,
         latest: BTreeMap<ThreadId, u64>,
@@ -477,6 +670,10 @@ pub mod drive {
             &mut self.host.as_mut().expect("host is running").ws
         }
         fn send(&mut self, frame: &ClientFrame) -> Result<(), String> {
+            self.send_value(&serde_json::to_value(frame).map_err(|e| e.to_string())?)
+        }
+        /// A frame as JSON, so a terminal step can send fields its type cannot hold.
+        fn send_value(&mut self, frame: &Value) -> Result<(), String> {
             let text = serde_json::to_string(frame).map_err(|e| e.to_string())?;
             self.ws()
                 .send(Message::text(text))
@@ -571,6 +768,7 @@ pub mod drive {
                         self.results.insert(id.to_owned(), frame.clone());
                     }
                 }
+                Some("error") => self.errors.push(frame.clone()),
                 _ => {}
             }
         }
@@ -671,14 +869,48 @@ pub mod drive {
 
     /// The environment that keeps a parity host away from this machine's terminal core: the
     /// core socket and its state dir are in the run's folder, and the `hc` program that would
-    /// start a core does not exist (crates/goat2-host/src/terminal/paths.rs).
+    /// start a core is the run's sentinel (crates/goat2-host/src/terminal/paths.rs). No core
+    /// listens on the socket, so any core call starts `hc` (terminal/service.rs `client`), and
+    /// the sentinel records it ([install_core_sentinel], [core_contact]).
     pub fn terminal_isolation(base: &Path) -> Vec<(&'static str, PathBuf)> {
         vec![
             ("HC_SOCKET", base.join("hc/core.sock")),
             ("HC_SESSION", PathBuf::from("goat2-parity")),
             ("XDG_STATE_HOME", base.join("hc/state")),
-            ("GOAT2_HC_BIN", base.join("hc/absent-hc")),
+            ("GOAT2_HC_BIN", base.join(CORE_SENTINEL)),
         ]
+    }
+
+    /// The `hc` stand-in of a run, and the file it appends its arguments to when a host runs it.
+    const CORE_SENTINEL: &str = "hc/sentinel-hc";
+    const CORE_CONTACTED: &str = "hc/core-contacted";
+
+    /// Writes the run's `hc` stand-in: it records that it ran (one line of arguments per run) beside
+    /// itself and fails, so the host gets no core and the run can tell the core was asked for.
+    pub fn install_core_sentinel(base: &Path) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        let path = base.join(CORE_SENTINEL);
+        std::fs::write(
+            &path,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname \"$0\")/core-contacted\"\nexit 1\n",
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Why the run fails if a host has asked for a terminal core: no scenario step opens a
+    /// terminal, so every refused frame must be answered before the core. `after` is the last
+    /// step sent (None: before the first).
+    pub fn core_contact(base: &Path, after: Option<&str>) -> Option<String> {
+        let calls = std::fs::read_to_string(base.join(CORE_CONTACTED)).ok()?;
+        let calls: Vec<&str> = calls.lines().collect();
+        let when = after.map_or_else(|| "before the first step".to_owned(), str::to_owned);
+        Some(format!(
+            "{when}: the host contacted the terminal core (hc run {} time(s): {:?}); no step opens a terminal",
+            calls.len(),
+            calls
+        ))
     }
 
     fn start_host(base: &Path, transcript: Option<&Path>) -> Result<Host, String> {
@@ -860,6 +1092,7 @@ pub mod drive {
         std::fs::create_dir_all(base.join("workspace")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(base.join("fake")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(base.join("hc/state")).map_err(|e| e.to_string())?;
+        install_core_sentinel(&base)?;
         let result = run_in(&scenario, &base);
         // Diagnosis: keep the data dir, host stderr and fake reports of this run.
         if std::env::var_os("GOAT2_PARITY_KEEP_DIR").is_some() {
@@ -933,7 +1166,14 @@ pub mod drive {
                 .map(|(a, t)| (a.clone(), t.clone()))
                 .collect()
         };
+        let mut previous: Option<&str> = None;
         for step in &scenario.scenario.steps {
+            // A host that asked for a terminal core fails the run at the step it answered.
+            if let Some(contact) = core_contact(base, previous) {
+                failure = Some(contact);
+                break;
+            }
+            previous = Some(step_id(step));
             if let Step::RestartHost { .. } = step {
                 // A crash, as v1's restart scenarios model it (snapshot before teardown): kill the
                 // host without letting it settle anything, then start it on the same data dir.
@@ -977,6 +1217,55 @@ pub mod drive {
                 }) {
                     failure = Some(format!("timed out at {id}"));
                     break;
+                }
+                continue;
+            }
+            // A terminal frame: every reply to it is one terminal.refused; none is recorded when
+            // the host stays silent (the comparison then misses the refusal).
+            if let Some((step_id, step_thread, _)) = terminal_step(step) {
+                let frame = match terminal_frame(step, &session.threads, &workspace_text) {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => unreachable!("a terminal step"),
+                    Err(e) => {
+                        failure = Some(format!("{step_id}: {e}"));
+                        break;
+                    }
+                };
+                session.errors.clear();
+                session.send_value(&frame.value)?;
+                let req_id = frame.req_id.clone();
+                let replied = |s: &Session| {
+                    !s.errors.is_empty()
+                        || req_id.as_ref().is_some_and(|r| s.results.contains_key(r))
+                };
+                if session.pump(Instant::now() + TERMINAL_REPLY, replied) {
+                    session.pump(Instant::now() + TERMINAL_SETTLE, |_| false);
+                } else {
+                    eprintln!(
+                        "{step_id}: the host did not answer the {} frame",
+                        frame.frame_type
+                    );
+                }
+                let mut replies = std::mem::take(&mut session.errors);
+                replies.extend(req_id.as_ref().and_then(|r| session.results.remove(r)));
+                let after = session
+                    .threads
+                    .get(step_thread)
+                    .and_then(|t| session.latest.get(t).copied());
+                for reply in replies {
+                    let (code, terminal) = terminal_refusal(&frame, &reply);
+                    if code == TerminalRefusal::Other {
+                        // Host replies never repeat terminal input, so the reply is safe to show.
+                        eprintln!("{step_id}: unrecognised host reply {reply}");
+                    }
+                    session.seen.push(Seen::Terminal {
+                        thread: step_thread.clone(),
+                        after,
+                        key: session.max_key,
+                        step: step_id.clone(),
+                        code,
+                        terminal,
+                    });
                 }
                 continue;
             }
@@ -1140,6 +1429,9 @@ pub mod drive {
                 .all(Fold::idle)
                 && s.last_change.is_some_and(|t| t.elapsed() > quiet)
         });
+        if let Some(contact) = core_contact(base, previous) {
+            failure.get_or_insert(contact);
+        }
         if let Some(strays) = session.stray_threads() {
             failure.get_or_insert(strays);
         }
@@ -1184,6 +1476,9 @@ pub mod drive {
                 Seen::Restarted { thread, after, key } => {
                     (by_id.get(thread).cloned(), *after, 2, *key)
                 }
+                Seen::Terminal {
+                    thread, after, key, ..
+                } => (Some(thread.clone()), after.unwrap_or(0), 2, *key),
             };
             // Cards of threads the scenario does not name are not its evidence.
             let Some(alias) = alias else { continue };
@@ -1242,6 +1537,17 @@ pub mod drive {
                     }],
                     Seen::Restarted { .. } => vec![TraceEvent::HostRestarted {
                         thread: alias.clone(),
+                    }],
+                    Seen::Terminal {
+                        step,
+                        code,
+                        terminal,
+                        ..
+                    } => vec![TraceEvent::TerminalRefused {
+                        thread: alias.clone(),
+                        step,
+                        code,
+                        terminal,
                     }],
                 };
                 merged.push((floor, rank, i, events));
@@ -1338,8 +1644,28 @@ pub mod drive {
             for name in ["HC_SOCKET", "XDG_STATE_HOME", "GOAT2_HC_BIN"] {
                 assert!(env[name].starts_with(base), "{name}: {:?}", env[name]);
             }
-            assert!(!env["GOAT2_HC_BIN"].exists());
             assert_eq!(env["HC_SESSION"], PathBuf::from("goat2-parity"));
+        }
+
+        /// The run's `hc` stand-in fails like a missing core and leaves a mark the run reads back,
+        /// naming the step it followed; without a run of it there is no mark.
+        #[test]
+        fn the_hc_sentinel_records_a_core_contact() {
+            let base = std::env::temp_dir().join(format!("goat2-parity-sentinel-{}", token()));
+            std::fs::create_dir_all(base.join("hc")).unwrap();
+            install_core_sentinel(&base).unwrap();
+            assert_eq!(core_contact(&base, Some("open_wide")), None);
+            let env: BTreeMap<_, _> = terminal_isolation(&base).into_iter().collect();
+            let status = std::process::Command::new(&env["GOAT2_HC_BIN"])
+                .args(["server", "start"])
+                .status()
+                .unwrap();
+            let contact = core_contact(&base, Some("open_wide"));
+            let _ = std::fs::remove_dir_all(&base);
+            assert_eq!(status.code(), Some(1));
+            let contact = contact.expect("a contact");
+            assert!(contact.starts_with("open_wide: "), "{contact}");
+            assert!(contact.contains("server start"), "{contact}");
         }
 
         /// A card of a thread the scenario never named (a start the host refused but still made,
@@ -1696,6 +2022,210 @@ mod tests {
             change(&mut s);
             let err = load(s).expect_err(want);
             assert!(err.contains(want), "{want}: {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn step(value: Value) -> Step {
+        serde_json::from_value(value).unwrap()
+    }
+    fn frame(value: Value) -> TerminalFrame {
+        let threads = BTreeMap::from([("main".to_owned(), ThreadId::from("thr-main"))]);
+        terminal_frame(&step(value), &threads, "/work/")
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn terminal_steps_become_frames_with_malformed_fields_replaced() {
+        let input = frame(
+            json!({"do": "terminal_input", "id": "a", "thread": "main", "terminal": "t1", "data": "\u{1F600}", "repeat": 3}),
+        );
+        assert_eq!(
+            input.value,
+            json!({"type": "terminal_input", "terminalId": "t1", "data": "\u{1F600}\u{1F600}\u{1F600}"})
+        );
+        assert_eq!((input.req_id, input.sub_id), (None, None));
+        let resize = frame(
+            json!({"do": "terminal_resize", "id": "b", "thread": "main", "terminal": "t1", "cols": 80, "rows": 24, "malformed": {"cols": "80"}}),
+        );
+        assert_eq!(
+            resize.value,
+            json!({"type": "terminal_resize", "terminalId": "t1", "cols": "80", "rows": 24})
+        );
+        let subscribe = frame(
+            json!({"do": "terminal_subscribe", "id": "c", "thread": "main", "terminal": "t1", "cols": 0, "rows": 24}),
+        );
+        assert_eq!(subscribe.sub_id.as_deref(), Some("term:c"));
+        assert_eq!(subscribe.value["type"], "subscribe_terminal");
+        let open = frame(
+            json!({"do": "terminal_open", "id": "d", "thread": "main", "cols": 1000, "rows": 500, "cwd": "missing"}),
+        );
+        assert_eq!(open.req_id.as_deref(), Some("term:d"));
+        assert_eq!(open.value["clientRequestId"], "d");
+        assert_eq!(open.value["threadId"], "thr-main");
+        assert_eq!(open.value["cwd"], "/work/missing");
+        // An open's thread must have started; other steps are not terminal frames.
+        let unstarted = step(
+            json!({"do": "terminal_open", "id": "d", "thread": "other", "cols": 1, "rows": 1}),
+        );
+        assert!(terminal_frame(&unstarted, &BTreeMap::new(), "/w").is_err());
+        let archive = step(json!({"do": "archive", "id": "x", "thread": "main", "archived": true}));
+        assert_eq!(terminal_frame(&archive, &BTreeMap::new(), "/w"), Ok(None));
+    }
+
+    #[test]
+    fn host_replies_map_to_refusals_and_anything_else_is_other() {
+        let input = frame(
+            json!({"do": "terminal_input", "id": "a", "thread": "main", "terminal": "t1", "data": "x"}),
+        );
+        let err =
+            |code: &str, message: &str| json!({"type": "error", "code": code, "message": message});
+        let cases = [
+            (
+                err("terminal_error", "t1: terminal input is empty"),
+                TerminalRefusal::InputEmpty,
+                Some("t1"),
+            ),
+            (
+                err(
+                    "terminal_error",
+                    "t1: terminal input is longer than 65536 characters; send it in parts",
+                ),
+                TerminalRefusal::InputTooLong,
+                Some("t1"),
+            ),
+            (
+                err("terminal_error", "t1: cols and rows must be at least 1"),
+                TerminalRefusal::GridOutOfRange,
+                Some("t1"),
+            ),
+            (
+                err(
+                    "terminal_error",
+                    "t1: cols must be at most 1000 and rows at most 500",
+                ),
+                TerminalRefusal::GridOutOfRange,
+                Some("t1"),
+            ),
+            (
+                err("terminal_error", "t1: terminal t1 is not attached"),
+                TerminalRefusal::UnknownTerminal,
+                Some("t1"),
+            ),
+            // The name in the message is what the trace carries, so a wrong one fails the comparison.
+            (
+                err("terminal_error", "t2: terminal input is empty"),
+                TerminalRefusal::InputEmpty,
+                Some("t2"),
+            ),
+            (
+                err("terminal_error", "t1: terminal t2 is not attached"),
+                TerminalRefusal::Other,
+                Some("t1"),
+            ),
+            (
+                err("terminal_error", "t1: input dropped"),
+                TerminalRefusal::Other,
+                Some("t1"),
+            ),
+            (
+                err("terminal_error", "no terminal named"),
+                TerminalRefusal::Other,
+                None,
+            ),
+            (
+                err("bad_frame", "not a valid terminal_input frame"),
+                TerminalRefusal::BadFrame,
+                None,
+            ),
+            (
+                err("bad_frame", "not a valid terminal_resize frame"),
+                TerminalRefusal::Other,
+                None,
+            ),
+            (
+                err("not_available", "t1: terminals are not available"),
+                TerminalRefusal::Other,
+                None,
+            ),
+        ];
+        for (reply, code, terminal) in cases {
+            assert_eq!(
+                terminal_refusal(&input, &reply),
+                (code, terminal.map(str::to_owned)),
+                "{reply}"
+            );
+        }
+        let subscribe = frame(
+            json!({"do": "terminal_subscribe", "id": "c", "thread": "main", "terminal": "t1", "cols": 0, "rows": 1}),
+        );
+        let sub_err = |sub: &str| json!({"type": "error", "subId": sub, "code": "terminal_error", "message": "t1: cols and rows must be at least 1"});
+        assert_eq!(
+            terminal_refusal(&subscribe, &sub_err("term:c")).0,
+            TerminalRefusal::GridOutOfRange
+        );
+        assert_eq!(
+            terminal_refusal(&subscribe, &sub_err("term:other")).0,
+            TerminalRefusal::Other
+        );
+        let open = frame(
+            json!({"do": "terminal_open", "id": "d", "thread": "main", "cols": 1, "rows": 1}),
+        );
+        let result = |req: &str, ok: bool, reason: &str, message: &str| json!({"type": "command_result", "reqId": req, "ok": ok, "error": {"reason": reason, "message": message}});
+        let open_cases = [
+            (
+                result(
+                    "term:d",
+                    false,
+                    "invalid_request",
+                    "cols and rows must be at least 1",
+                ),
+                TerminalRefusal::GridOutOfRange,
+            ),
+            (
+                result(
+                    "term:d",
+                    false,
+                    "invalid_request",
+                    "Terminal folder does not exist: /w/m. Restore the folder at this path before retrying.",
+                ),
+                TerminalRefusal::CwdNotFound,
+            ),
+            (
+                result(
+                    "term:d",
+                    false,
+                    "not_available",
+                    "the terminal core is not running",
+                ),
+                TerminalRefusal::Other,
+            ),
+            (
+                result("term:d", false, "thread_not_found", "thread not found"),
+                TerminalRefusal::Other,
+            ),
+            (
+                result(
+                    "term:e",
+                    false,
+                    "invalid_request",
+                    "cols and rows must be at least 1",
+                ),
+                TerminalRefusal::Other,
+            ),
+            (
+                json!({"type": "command_result", "reqId": "term:d", "ok": true}),
+                TerminalRefusal::Other,
+            ),
+        ];
+        for (reply, code) in open_cases {
+            assert_eq!(terminal_refusal(&open, &reply), (code, None), "{reply}");
         }
     }
 }

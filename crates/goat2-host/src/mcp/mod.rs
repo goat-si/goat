@@ -193,12 +193,151 @@ fn describe(args: &Value) -> SurfaceResult {
     )
 }
 
+mod failure_classes;
+// Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
+#[cfg_attr(windows, allow(dead_code))]
+mod keys;
+
 type Reservation = (Value, watch::Receiver<Option<SurfaceResult>>);
 type Reservations = Arc<Mutex<HashMap<(String, String, String), Reservation>>>;
 #[derive(Clone)]
 struct Service {
     host: Arc<dyn McpHost>,
+    /// Keyed calls of this host start that are still running or just answered (waiters).
     reservations: Reservations,
+    /// Keyed outcomes kept across restarts.
+    keys: Keys,
+}
+
+#[derive(Clone)]
+#[cfg_attr(windows, allow(dead_code))]
+enum Keys {
+    /// A host without a data dir (tests): this start only.
+    Memory,
+    Durable(Arc<keys::KeyStore>),
+    /// The data dir's store could not be opened privately: keyed calls are refused (nothing
+    /// runs), never run unrecorded (review P1).
+    Unavailable,
+}
+
+/// v1 `settlementOf` (envelope.ts:393-408 @916b5ccc1b2): what happens to a keyed call's key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Settle {
+    /// Nothing ran: the key may be used again.
+    Release,
+    /// The outcome is kept and replayed.
+    Complete,
+    /// Effects are uncertain: the key stays taken for good and replays outcome_unknown.
+    Unknown,
+}
+
+/// v1 `settlementOf`: the failure's class comes from its reason (v1 `FAILURE_CLASSES`, with
+/// GOAT 2's own reasons), else from its code alone, which proves nothing ran for no failure.
+/// unknown_outcome stays unknown; a non-transient failure completes unless it releases the key;
+/// a transient one (unavailable, timeout, resource_exhausted, internal) releases the key only
+/// when it proves nothing ran, else its outcome is unknown. (Before: `retryable` stood in for
+/// nothing-ran; owner, gaps row E2-MCPKEYS.) As in v1, a known reason's class code wins over
+/// the code the failure was raised with (lane E read).
+fn settlement(result: &SurfaceResult) -> Settle {
+    let SurfaceResult::Error { error } = result else {
+        return Settle::Complete;
+    };
+    let failure =
+        failure_classes::class_of(&error.reason).unwrap_or(failure_classes::c(error.code));
+    if error.code == ErrorCode::UnknownOutcome || failure.code == ErrorCode::UnknownOutcome {
+        return Settle::Unknown;
+    }
+    let transient = matches!(
+        failure.code,
+        ErrorCode::Unavailable
+            | ErrorCode::Timeout
+            | ErrorCode::ResourceExhausted
+            | ErrorCode::Internal
+    );
+    if !transient {
+        return if failure.releases_key {
+            Settle::Release
+        } else {
+            Settle::Complete
+        };
+    }
+    if failure.nothing_ran {
+        Settle::Release
+    } else {
+        Settle::Unknown
+    }
+}
+
+fn storage_failed() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "storage_failed",
+        "The call could not be recorded, so nothing ran",
+        true,
+    )
+}
+
+fn idempotency_mismatch() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Conflict,
+        "idempotency_mismatch",
+        "Key already used with different arguments",
+        false,
+    )
+}
+
+fn outcome_unknown() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::UnknownOutcome,
+        "outcome_unknown",
+        "The original call did not complete",
+        false,
+    )
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Open the keyed-outcome store and prune it hourly. Never logs a row.
+fn open_keys(host: &dyn McpHost) -> Keys {
+    let Some(dir) = host.data_dir() else {
+        return Keys::Memory;
+    };
+    // Windows: a reopened folder can keep explicit grants for other accounts that the staging
+    // helper does not remove, so keyed outcomes stay in memory for this start, as before
+    // (lane E decision; gap: durable MCP keys on Windows need a verified ACL check).
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        tracing::info!("keyed MCP outcomes are kept in memory only on Windows");
+        return Keys::Memory;
+    }
+    #[cfg(not(windows))]
+    {
+        let store = match keys::KeyStore::open(&dir, now_ms()) {
+            Ok(store) => Arc::new(store),
+            Err(err) => {
+                tracing::warn!(%err, "keyed MCP outcome store unavailable: keyed calls are refused");
+                return Keys::Unavailable;
+            }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let weak = Arc::downgrade(&store);
+            runtime.spawn(async move {
+                let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+                every.tick().await;
+                loop {
+                    every.tick().await;
+                    let Some(store) = weak.upgrade() else { return };
+                    let _ = tokio::task::spawn_blocking(move || store.prune(now_ms())).await;
+                }
+            });
+        }
+        Keys::Durable(store)
+    }
 }
 async fn auth(
     axum::extract::State(host): axum::extract::State<Arc<dyn McpHost>>,
@@ -220,6 +359,7 @@ pub fn router(host: Arc<dyn McpHost>) -> Router {
     let server = Service {
         host: host.clone(),
         reservations: Arc::new(Mutex::new(HashMap::new())),
+        keys: open_keys(host.as_ref()),
     };
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
@@ -448,15 +588,78 @@ impl Service {
                     }
                 }
             }
+            // Not running in this start. The map entry goes in first (callers with this key now
+            // wait on it); the store lookup, the reservation, the call and its settlement all run
+            // in one detached task, so a caller that goes away can never leave a reserved key
+            // behind without its call (review r3 P2).
             let (tx, mut rx) = watch::channel(None);
             map.insert(key.clone(), (args.clone(), rx.clone()));
             drop(map);
             let svc = self.clone();
             let path = path.to_owned();
             tokio::spawn(async move {
-                let result = dispatch(svc.host.as_ref(), &caller, &path, args, e).await;
-                if matches!(&result,SurfaceResult::Error{error} if error.retryable) {
+                // An earlier start may have kept this key's outcome.
+                let early = match &svc.keys {
+                    Keys::Memory => None,
+                    Keys::Unavailable => Some(storage_failed()),
+                    Keys::Durable(store) => {
+                        let (store, k, a) = (store.clone(), key.clone(), args.clone());
+                        match tokio::task::spawn_blocking(move || store.reserve(&k, &a, now_ms()))
+                            .await
+                        {
+                            Ok(Ok(keys::Found::Reserved)) => None,
+                            Ok(Ok(keys::Found::Replay(result))) => Some(*result),
+                            Ok(Ok(keys::Found::Mismatch)) => Some(idempotency_mismatch()),
+                            Ok(Ok(keys::Found::Unknown)) => Some(outcome_unknown()),
+                            // v1 storage_failed: the key could not be recorded, so nothing ran.
+                            Ok(Err(_)) | Err(_) => Some(storage_failed()),
+                        }
+                    }
+                };
+                if let Some(answer) = early {
+                    // Nothing ran in this start: the answer is the store's (or a refusal).
                     svc.reservations.lock().await.remove(&key);
+                    tx.send_replace(Some(answer));
+                    return;
+                }
+                let held_args = args.clone();
+                let result = dispatch(svc.host.as_ref(), &caller, &path, args, e).await;
+                let settle = settlement(&result);
+                let release = settle == Settle::Release;
+                // Settled durably before anyone hears the outcome, so a retry after a restart
+                // replays what this call did. If that write fails, the caller still gets the
+                // outcome (as v1, ToolAdmission.ts settle: logged, receipt abandoned) and the
+                // row stays running, which a later start reads as outcome_unknown.
+                let kept = match &svc.keys {
+                    Keys::Durable(store) => {
+                        let (store, k, r) = (store.clone(), key.clone(), result.clone());
+                        let written = tokio::task::spawn_blocking(move || match settle {
+                            Settle::Release => store.release(&k),
+                            Settle::Complete => store.complete(&k, &r),
+                            Settle::Unknown => store.unknown(&k),
+                        })
+                        .await;
+                        let written = matches!(written, Ok(Ok(())));
+                        if !written {
+                            tracing::warn!(%path, "a keyed MCP outcome was not recorded");
+                        }
+                        written
+                    }
+                    Keys::Memory | Keys::Unavailable => false,
+                };
+                // Released keys go; a kept outcome is served by the store from now on (memory
+                // stays bounded); otherwise the map keeps replaying it for this start.
+                if release || kept {
+                    svc.reservations.lock().await.remove(&key);
+                } else if settle == Settle::Unknown {
+                    // Not kept durably (memory-only, or the write failed): later retries in this
+                    // start read outcome_unknown as a durable store would answer, while the
+                    // callers waiting now hear the outcome (review P2).
+                    let (_, unknown) = watch::channel(Some(outcome_unknown()));
+                    svc.reservations
+                        .lock()
+                        .await
+                        .insert(key.clone(), (held_args, unknown));
                 }
                 tx.send_replace(Some(result));
             });

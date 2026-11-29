@@ -4,12 +4,16 @@ import type { BotFace } from "./BotFace.ts";
 import type { BotId } from "./BotId.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
+import type { DiffScope } from "./DiffScope.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
 import type { GitRefName } from "./GitRefName.ts";
 import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
+import type { MachineInterest } from "./MachineInterest.ts";
+import type { MachineRef } from "./MachineRef.ts";
+import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
@@ -25,6 +29,7 @@ import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
+import type { VcsRefKind } from "./VcsRefKind.ts";
 import type { WorkspaceStrategy } from "./WorkspaceStrategy.ts";
 import type { JsonValue } from "./serde_json/JsonValue.ts";
 
@@ -33,11 +38,11 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
  * its result).
  */
-export type ClientFrame = { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */
-instructions?: string, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "write_bot_notes", reqId: string, clientRequestId: string, botId: BotId, text: string, expectedRevision?: string, } | { "type": "mark_read", reqId: string, clientRequestId: string, threadId: ThreadId, seq: number, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, refreshModels?: boolean, } | { "type": "update_provider", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "cancel_provider_update", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "restart_provider_sessions", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, operationId: string, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse, } | { "type": "provider_auth_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, } | { "type": "provider_auth_logout", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "accept_acp_registry_url_auth", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, elicitationId: string, } | { "type": "search_acp_registry", reqId: string, clientRequestId: string, query: string, limit?: number, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
+instructions?: string, } | { "type": "list_bot_notes", reqId: string, clientRequestId: string, botId: BotId, } | { "type": "write_bot_notes", reqId: string, clientRequestId: string, botId: BotId, text: string, expectedRevision?: string, } | { "type": "mark_read", reqId: string, clientRequestId: string, threadId: ThreadId, seq: number, } | { "type": "get_turn_item", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, } | { "type": "create_asset_url", reqId: string, clientRequestId: string, threadId: ThreadId, attachmentId: string, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, refreshModels?: boolean, } | { "type": "update_provider", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "cancel_provider_update", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "restart_provider_sessions", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "provider_install_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, operationId: string, } | { "type": "provider_auth_start", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, methodId?: string, } | { "type": "provider_auth_respond", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, interactionId: string, response: ProviderAuthResponse, } | { "type": "provider_auth_cancel", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, flowId: string, } | { "type": "provider_auth_logout", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, } | { "type": "accept_acp_registry_url_auth", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, elicitationId: string, } | { "type": "search_acp_registry", reqId: string, clientRequestId: string, query: string, limit?: number, } | { "type": "prepare_acp_registry_agent", reqId: string, clientRequestId: string, agentId: string, } | { "type": "set_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId, driver: string, acpAgentId?: string, enabled: boolean, displayName?: string,
 /**
  * v1 `ProviderUpdateInput.config`: driver settings merged key by key, `null` removes one.
  */
@@ -46,7 +51,34 @@ config?: ProviderConfigPatch,
  * v1 `EnvironmentPatch`: variables set or removed by name. Values are secrets: never
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
-environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, } | { "type": "terminal_input", terminalId: string, data: string, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown, attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
+/**
+ * `branch` scope: the base to compare with (a branch name such as `main` or
+ * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:
+ * the host picks it as v1 does (configured base, upstream, remote default, main/master).
+ */
+baseRef?: GitRefName, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, from: string, to: string, paths: Array<string>, ignoreWhitespace?: boolean, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
+/**
+ * Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).
+ */
+query?: string,
+/**
+ * Index of the first ref to return: a previous answer's `nextCursor`.
+ */
+cursor?: number,
+/**
+ * Keep `origin/x` next to a local `x` (v1 drops it by default).
+ */
+includeMatchingRemoteRefs?: boolean, refKind?: VcsRefKind, refresh?: boolean,
+/**
+ * 1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.
+ */
+limit?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, } | { "type": "terminal_input", terminalId: string, data: string, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown, attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+/**
+ * Destination machine; omitted for the local host. If offline, the UI keeps the send
+ * queued. It never automatically resends; `clientRequestId` makes execution at most once.
+ */
+machine?: MachineRef,
 /**
  * Required for ordinary threads. A side chat can inherit its parent's selection.
  */

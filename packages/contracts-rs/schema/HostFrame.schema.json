@@ -390,6 +390,26 @@
       ],
       "type": "object"
     },
+    "AssetUrl": {
+      "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`): a same-origin path on the host's\n127.0.0.1 port with a signed token. Re-mint before `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
+      "properties": {
+        "expiresAt": {
+          "description": "Unix time in milliseconds.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "relativeUrl": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relativeUrl",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
     "AssistantDelivery": {
       "anyOf": [
         {
@@ -1088,6 +1108,17 @@
             "null"
           ]
         },
+        "assetUrl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`create_asset_url`: the minted URL."
+        },
         "authState": {
           "anyOf": [
             {
@@ -1144,6 +1175,50 @@
               "type": "null"
             }
           ]
+        },
+        "listRefs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VcsListRefsResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of list_refs."
+        },
+        "mcpCallTool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppCallToolResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mcp_app_request` `call_tool`."
+        },
+        "mcpReadResource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppReadResourceResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mcp_app_request` `read_resource`."
+        },
+        "mcpToolInfo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppToolInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mcp_app_request` `tool_info`."
         },
         "notes": {
           "anyOf": [
@@ -1235,6 +1310,17 @@
               "type": "null"
             }
           ]
+        },
+        "workspaceListing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceListing"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`workspace_list_entries`: the folder's children."
         },
         "worktreeHandoff": {
           "anyOf": [
@@ -1497,6 +1583,10 @@
           ],
           "description": "Request kind for a projected pending request."
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin of a forwarded request; absent means this host."
+        },
         "options": {
           "items": {
             "$ref": "#/$defs/DecisionOption"
@@ -1676,6 +1766,199 @@
             "declined",
             "unknown",
             "refused"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "DiffFileStat": {
+      "description": "One changed file in a Changes tab list (v1 `ReviewDiffFileStat`,\n`packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,\n`rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "previousPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "DiffList": {
+      "description": "Answer to `vcs_diff`: the file list of one scope, without patches. Patches come one request per\nopened file (`vcs_patch`) between `from` and `to`.",
+      "properties": {
+        "baseRef": {
+          "description": "\\`branch\\` scope: the base the branch is compared with (v1 review source \\`baseRef\\`, e.g.\n\\`origin/main\\`); absent when no base was found (then the comparison is with HEAD, as v1).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/DiffFileStat"
+          },
+          "type": "array"
+        },
+        "from": {
+          "description": "Commit ids to pass to `vcs_patch`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headRef": {
+          "description": "\\`branch\\` scope: the folder's branch (v1 \\`headRef\\`); absent on a detached HEAD.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run whose turn is shown (`turn` scope)."
+        },
+        "scope": {
+          "$ref": "#/$defs/DiffScope"
+        },
+        "state": {
+          "$ref": "#/$defs/DiffListState"
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "totals": {
+          "$ref": "#/$defs/CheckpointFileTotals"
+        },
+        "turn": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "turns": {
+          "description": "The thread's turn checkpoints, oldest first.",
+          "items": {
+            "$ref": "#/$defs/TurnCheckpoint"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "scope",
+        "state",
+        "files",
+        "totals",
+        "turns"
+      ],
+      "type": "object"
+    },
+    "DiffListState": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "not_repository",
+            "no_checkpoint",
+            "waiting_for_checkpoint",
+            "unavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "DiffPatch": {
+      "description": "Answer to `vcs_patch`: the unified patch of the asked paths, cut at 10,000,000 bytes with v1's\n`\\n\\n[truncated]` marker (`checkpointDiff.ts:8`, `CheckpointDiffQuery.ts:236-267`).",
+      "properties": {
+        "patch": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "patch",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "DiffScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "turn",
+            "thread",
+            "uncommitted",
+            "staged",
+            "unstaged",
+            "branch",
+            "tool-call",
+            "pr"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "DirectRoute": {
+      "anyOf": [
+        {
+          "enum": [
+            "lan",
+            "tailscale"
           ],
           "type": "string"
         },
@@ -1878,6 +2161,49 @@
       ],
       "type": "object"
     },
+    "FleetMachine": {
+      "additionalProperties": false,
+      "properties": {
+        "cached": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sample": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostSample"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/MachineStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "FleetSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "machines": {
+          "items": {
+            "$ref": "#/$defs/FleetMachine"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "machines"
+      ],
+      "type": "object"
+    },
     "Fold": {
       "description": "Fold state beyond the card: what a reader (or the store after a crash) needs to continue\nfolding from a checkpoint without reading earlier lines.\n\nFold rules (lane A store): `input.accepted` queues; `input.delivered` accepted leaves the\nqueue, declined stays queued and leaves `activeRunInputIds`, unknown moves into the active\nrun's hold. At `run.finished`, run inputs still queued are delivered if\n`activeRunReachedEngine`, held if the outcome is `unknown`, else stay queued; an `unknown`\noutcome opens request `resend:<runId>` (kind `resend`) holding them.\n\nSteers: `input.delivered {as: steer, outcome: accepted}` moves the input from\n`queuedInputs` to `steeredInputs`. A later `{as: steer, outcome: declined}` for an input in\n`steeredInputs` (the engine dropped an accepted steer, `EngineEvent::SteerUpdated` Cancelled)\nmoves it back to the END of `queuedInputs` with mode `followup`, same inputId, text, source\nand attachments (v1 re-dispatches through the normal queue). A declined steer still queued is\nunchanged. `steeredInputs` is cleared at the next `run.started`, so a cancel that arrives as\nthe turn ends still requeues.\n\nSteer send boundary: `input.steering` (the input must be queued and `runId` the active run)\nmoves the input from `queuedInputs` to `pendingSteers`. For an input in `pendingSteers`,\n`input.delivered {as: steer}` settles it: `accepted` moves it to `steeredInputs`, `declined`\nputs it back at the FRONT of `queuedInputs` with its original mode, `refused` drops it,\n`unknown` holds it behind `resend:<runId>`. `run.finished` (any outcome, including the\nstore's restart settlement) moves every pending steer into the run's `resend:<runId>` hold,\nopening that request if needed: a host that dies between `input.steering` and the engine's\nanswer ends in resend-or-drop, never in an automatic second delivery. While a steer is pending\nthe card status follows the usual precedence (`running` unless a request is open); the input\nis in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as\nsending.",
       "properties": {
@@ -1949,6 +2275,13 @@
           "description": "Children started and not yet reported; `card.children.running` is its length.",
           "items": {
             "$ref": "#/$defs/ThreadId"
+          },
+          "type": "array"
+        },
+        "startingInputIds": {
+          "description": "Queued inputs the host admitted to start the next run right away (`input.accepted`\n`startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id\nleaves this list with `input.changed` `startsRun: false` or `cancelled`, the `run.started`\nthat carries it, and every transition that takes it out of `queuedInputs` (steering, a\nresend hold, its `input.delivered`). The store's restart settlement withdraws the ones\nwhose run never started with `input.changed` `startsRun: false` lines. Omitted when empty;\ncheckpoints written before this field read as empty.",
+          "items": {
+            "$ref": "#/$defs/InputId"
           },
           "type": "array"
         },
@@ -2372,6 +2705,73 @@
         }
       ]
     },
+    "HostSample": {
+      "additionalProperties": false,
+      "properties": {
+        "admission": {
+          "$ref": "#/$defs/HostAdmission"
+        },
+        "cpuPercent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disk": {
+          "$ref": "#/$defs/HostDiskPressure"
+        },
+        "heavySlots": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "loadPerCore": {
+          "format": "double",
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maxThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memoryTotalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoryUsedBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pressure": {
+          "$ref": "#/$defs/HostPressure"
+        }
+      },
+      "required": [
+        "cpuPercent",
+        "memoryUsedBytes",
+        "memoryTotalBytes",
+        "loadPerCore",
+        "disk",
+        "maxThreads",
+        "heavySlots",
+        "pressure",
+        "admission"
+      ],
+      "type": "object"
+    },
     "HostSettings": {
       "description": "Settings the host applies. Each field has a default, so a file written by an older build reads.",
       "properties": {
@@ -2434,6 +2834,10 @@
           "$ref": "#/$defs/InputMode",
           "description": "The mode the sender asked for. What reached the engine is in `input.delivered`."
         },
+        "startsRun": {
+          "description": "The host admitted this input to start the thread's next run right away: no active run\n(or the active run already has a Stop sent and only waits for the engine's answer), no\nStop hold, no resend hold, no collect window, and run admission open. A UI shows it as\nthe start of the next run, never as a queued message. Withdrawn by `input.changed`\n`startsRun: false` when that start does not happen now; confirmed by the `run.started`\nthat carries it. Omitted when false (lines written before it read as false = queued).",
+          "type": "boolean"
+        },
         "text": {
           "type": "string"
         }
@@ -2448,7 +2852,7 @@
       "type": "object"
     },
     "InputChanged": {
-      "description": "`input.changed`: a person edited an input that is still queued (`edit_queued`,\n`cancel_queued`, `reorder_queued`, `promote_to_steer`). Only the changed fields are present.",
+      "description": "`input.changed`: a person edited an input that is still queued (`edit_queued`,\n`cancel_queued`, `reorder_queued`, `promote_to_steer`), or the host withdrew its admission to\nstart (`startsRun: false`). Only the changed fields are present.",
       "properties": {
         "cancelled": {
           "description": "`cancel_queued`: the input leaves the queue and is never delivered.",
@@ -2478,6 +2882,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "startsRun": {
+          "description": "`false`: the host withdrew `input.accepted.startsRun`; the start it was admitted for does\nnot happen now (a Stop inside the start window, the run waiting for a slot, the session's\nterminal UI holding it) and the input waits in the queue. Only `false` is written.",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -2895,6 +3306,165 @@
         "v",
         "seq",
         "at"
+      ],
+      "type": "object"
+    },
+    "MachinePath": {
+      "anyOf": [
+        {
+          "enum": [
+            "direct",
+            "relay"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "MachineState": {
+      "anyOf": [
+        {
+          "enum": [
+            "online",
+            "goat_off",
+            "offline",
+            "blocked",
+            "update_needed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "directRoute": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastSeenAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachinePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/MachineState"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "machine",
+        "state"
+      ],
+      "type": "object"
+    },
+    "McpAppCallToolResult": {
+      "description": "v1 `McpAppCallToolResult`.",
+      "properties": {
+        "_meta": true,
+        "content": {
+          "items": true,
+          "type": "array"
+        },
+        "isError": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "structuredContent": true
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "McpAppReadResourceResult": {
+      "description": "v1 `McpAppReadResourceResult`.",
+      "properties": {
+        "contents": {
+          "items": true,
+          "type": "array"
+        }
+      },
+      "required": [
+        "contents"
+      ],
+      "type": "object"
+    },
+    "McpAppToolInfo": {
+      "description": "v1 `McpAppToolInfo`.",
+      "properties": {
+        "callable": {
+          "type": "boolean"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": true
+      },
+      "required": [
+        "callable",
+        "readOnly"
       ],
       "type": "object"
     },
@@ -6007,6 +6577,10 @@
           ],
           "description": "Absent on old cached cards or before a run finishes; absent means unknown."
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin set by a forwarding host; absent means this host. Never stored."
+        },
         "needsYou": {
           "anyOf": [
             {
@@ -6813,6 +7387,51 @@
         "supportsSteeringByInterruptRestart",
         "supportsQueuedMessages",
         "terminalStatusQuality"
+      ],
+      "type": "object"
+    },
+    "TurnCheckpoint": {
+      "description": "One turn checkpoint of a thread: turn `0` is the folder before the first run, turn `n` the folder\nwhen run `n` ended (v1 `checkpoint` turn items, `OrchestrationV2Checkpoint`).",
+      "properties": {
+        "capturedAt": {
+          "type": "string"
+        },
+        "files": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointFileTotals"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn's files against the checkpoint before it (none for turn 0 or a failed capture)."
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "description": "v1 checkpoint status: `ready`, `missing` (the folder cannot be checkpointed), `error`; GOAT 2 adds `running` (reserved when the run started; read as unavailable once the run ended without a capture), `pending` (the run ended and its capture is reserved; read as unavailable once no capture runs for it) and `cancelled` (the capture was still running when the next run started).",
+          "type": "string"
+        },
+        "turn": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turn",
+        "status",
+        "capturedAt"
       ],
       "type": "object"
     },
@@ -7808,6 +8427,92 @@
       ],
       "type": "object"
     },
+    "VcsListRefsResult": {
+      "description": "v1 `VcsListRefsResult` (git.ts:295-303). A folder that is not in a Git repository (or does not\nexist) answers `isRepo: false` with no refs.",
+      "properties": {
+        "hasPrimaryRemote": {
+          "type": "boolean"
+        },
+        "isAtRepositoryRoot": {
+          "type": "boolean"
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "description": "The `cursor` of the next page, `null` on the last page.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/VcsRef"
+          },
+          "type": "array"
+        },
+        "totalCount": {
+          "description": "Refs matching the kind and query, across all pages.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "refs",
+        "isRepo",
+        "hasPrimaryRemote",
+        "nextCursor",
+        "totalCount"
+      ],
+      "type": "object"
+    },
+    "VcsRef": {
+      "description": "v1 `VcsRef` (git.ts:84-94): one local branch or remote-tracking ref.",
+      "properties": {
+        "current": {
+          "type": "boolean"
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "isRemote": {
+          "type": "boolean"
+        },
+        "name": {
+          "$ref": "#/$defs/GitRefName",
+          "description": "`dev` for a local branch, `origin/dev` for a remote-tracking ref."
+        },
+        "remoteName": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "upstreamRef": {
+          "$ref": "#/$defs/GitRefName",
+          "description": "Full Git ref of a local branch's upstream, for example `refs/remotes/origin/feature`."
+        },
+        "worktreePath": {
+          "description": "The worktree this branch is checked out in (the asking checkout's root for the current\nbranch), `null` when none.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "current",
+        "isDefault",
+        "worktreePath"
+      ],
+      "type": "object"
+    },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",
       "properties": {
@@ -7830,6 +8535,58 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "WorkspaceEntry": {
+      "description": "v1 `ProjectEntry`: a child of the listed folder. A symbolic link is listed with the kind of\nits target, and only when that target is inside the workspace and outside `.git`.",
+      "properties": {
+        "ignored": {
+          "description": "True when git ignores this path (tracked paths never are); absent otherwise.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/WorkspaceEntryKind"
+        },
+        "path": {
+          "description": "Relative to the workspace root, `/`-separated (`src/main.rs`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "WorkspaceEntryKind": {
+      "description": "v1 `ProjectEntryKind`.",
+      "enum": [
+        "file",
+        "directory"
+      ],
+      "type": "string"
+    },
+    "WorkspaceListing": {
+      "description": "v1 `ProjectListEntriesResult` for one folder.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/WorkspaceEntry"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "Always false for a folder listing (v1 lists a folder whole); kept for v1's shape.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "entries",
+        "truncated"
+      ],
       "type": "object"
     },
     "WorkspaceNote": {
@@ -8152,6 +8909,27 @@
   "description": "Frames the host sends.",
   "oneOf": [
     {
+      "description": "Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/FleetSnapshot"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "fleet",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "snapshot"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Whole, live, non-persisted host status snapshot.",
       "properties": {
         "admission": {
@@ -8351,6 +9129,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8396,6 +9178,10 @@
         "epoch": {
           "$ref": "#/$defs/Epoch"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "reason": {
           "$ref": "#/$defs/ResetReason"
         },
@@ -8425,6 +9211,10 @@
         "line": {
           "$ref": "#/$defs/LogLine"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8447,6 +9237,10 @@
     {
       "description": "Live, non-stored usage; updated_at is host receipt time (v1 contextWindow.ts:46-90).",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8479,6 +9273,10 @@
         "cursor": {
           "$ref": "#/$defs/ThreadCursor"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8501,6 +9299,10 @@
     {
       "description": "Ephemeral cursor state, never written to goat.jsonl or the card: latest only per\n(threadId, snapshot.identity.targetId). Delivered to connections subscribed with\n`subscribe_thread`; after `thread_caught_up` the host sends each live target's current\nsnapshot so reconnects redraw, without a new subscription command. The host coalesces\neach target to at most one frame per animation tick (about 30/s). When a run or target\nends it sends a final `hidden` snapshot so stale cursors do not linger on reconnect.\nSurfaces own ordering by identity generation and sequence.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "snapshot": {
           "$ref": "#/$defs/AgentCursorSnapshot"
         },
@@ -8524,10 +9326,43 @@
       "type": "object"
     },
     {
+      "description": "A tool item that started and is still running (v1 turn item with status `running`), so its\nrow can show live output (`text_append` with `streamKind` `command_output`). Not stored.\nContract for the forwarding host (not sent yet; P3-R builds the forwarding, owner decision):\nsend it when a tool item starts, resend it for every still-running item on subscribe and\nresync, like streaming text; `item.completed` with the same item id supersedes it (the UI\ndrops the live item).",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/TurnItem"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "item_started",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "item"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16\ncode units (JavaScript `string.length`) of text already sent for this item; on\nreconnect the host first sends the whole text so far with offset 0. One append never\nsplits a UTF-16 surrogate pair.",
       "properties": {
         "itemId": {
           "$ref": "#/$defs/ItemId"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
         },
         "offset": {
           "format": "uint64",
@@ -8582,6 +9417,10 @@
           },
           "type": "array"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "reqId": {
           "type": "string"
         },
@@ -8599,6 +9438,64 @@
         "threadId",
         "lines",
         "hasMore"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsDiff] (lane P3-D).",
+      "properties": {
+        "diff": {
+          "$ref": "#/$defs/DiffList"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_diff",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "diff"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsPatch] (lane P3-D).",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "patch": {
+          "$ref": "#/$defs/DiffPatch"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_patch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "patch"
       ],
       "type": "object"
     },
@@ -8811,6 +9708,69 @@
         "subId",
         "terminalId",
         "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "`subscribe_workspace`: these folders are now watched (v1 `fileWatchResync` ready signal).\nA folder listed before this frame may have changed in between, so the client reads each\none again. `failed` names folders that could not be watched (gone, or not a folder).",
+      "properties": {
+        "directories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "failed": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_watching",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "directories"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Watched folders whose listing may have changed (an entry added, removed or renamed, or a\n`.gitignore` beside them edited), coalesced. `overflow`: the OS dropped events, so every\nwatched folder should be read again.",
+      "properties": {
+        "directories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "overflow": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_changed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "directories"
       ],
       "type": "object"
     }

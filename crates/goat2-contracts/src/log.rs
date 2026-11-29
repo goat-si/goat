@@ -350,10 +350,20 @@ pub struct InputAccepted {
     /// Idempotency key, kept so the host dedupes across restarts. Host-generated for child and
     /// system inputs.
     pub client_request_id: String,
+    /// The host admitted this input to start the thread's next run right away: no active run
+    /// (or the active run already has a Stop sent and only waits for the engine's answer), no
+    /// Stop hold, no resend hold, no collect window, and run admission open. A UI shows it as
+    /// the start of the next run, never as a queued message. Withdrawn by `input.changed`
+    /// `startsRun: false` when that start does not happen now; confirmed by the `run.started`
+    /// that carries it. Omitted when false (lines written before it read as false = queued).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(type = "true", optional)]
+    pub starts_run: bool,
 }
 
 /// `input.changed`: a person edited an input that is still queued (`edit_queued`,
-/// `cancel_queued`, `reorder_queued`, `promote_to_steer`). Only the changed fields are present.
+/// `cancel_queued`, `reorder_queued`, `promote_to_steer`), or the host withdrew its admission to
+/// start (`startsRun: false`). Only the changed fields are present.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InputChanged {
@@ -373,6 +383,12 @@ pub struct InputChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub position: Option<u32>,
+    /// `false`: the host withdrew `input.accepted.startsRun`; the start it was admitted for does
+    /// not happen now (a Stop inside the start window, the run waiting for a slot, the session's
+    /// terminal UI holding it) and the input waits in the queue. Only `false` is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub starts_run: Option<bool>,
 }
 
 crate::open_enum! {
@@ -785,6 +801,16 @@ pub struct Fold {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<QueuedInput>>")]
     pub pending_steers: Vec<QueuedInput>,
+    /// Queued inputs the host admitted to start the next run right away (`input.accepted`
+    /// `startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id
+    /// leaves this list with `input.changed` `startsRun: false` or `cancelled`, the `run.started`
+    /// that carries it, and every transition that takes it out of `queuedInputs` (steering, a
+    /// resend hold, its `input.delivered`). The store's restart settlement withdraws the ones
+    /// whose run never started with `input.changed` `startsRun: false` lines. Omitted when empty;
+    /// checkpoints written before this field read as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<InputId>>")]
+    pub starting_input_ids: Vec<InputId>,
     /// Requests still open (including `resend`), so the inbox renders without earlier lines.
     pub open_requests: Vec<RequestOpened>,
     /// Children started and not yet reported; `card.children.running` is its length.
@@ -899,4 +925,8 @@ fn nullable_rfc3339<'de, D: serde::Deserializer<'de>>(
         return Err(serde::de::Error::custom("not an RFC 3339 timestamp"));
     }
     Ok(Some(value))
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }

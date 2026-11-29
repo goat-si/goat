@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import type { FakeHost } from "../src/host/fakeHost.ts";
 
 interface TerminalTestWindow extends Window {
-  __goat2Fake?: Pick<FakeHost, "received" | "send" | "terminals">;
+  __goat2Fake?: Pick<FakeHost, "received" | "send" | "terminals" | "setEngineRef" | "world">;
   __terminalPaints?: string[];
 }
 
@@ -163,6 +163,161 @@ test("the drawer follows a replacement shell on its existing subscription until 
   await expect(terminal.locator(input)).toHaveCount(0);
   expect(await countFrames(page, "subscribe_terminal")).toBe(1);
   expect(await countFrames(page, "terminal_close")).toBe(1);
+});
+
+// S13 follow-up 2: text typed right after clicking (or keyboard-focusing) the other split pane reaches that pane whole,
+// before its Enter, whether it comes as key presses or as committed text.
+test("typing into the other split pane right after focusing it sends the text and then Enter to that pane", async ({ page }) => {
+  await openThreadPage(page);
+  await threadRow(page, "t-copy").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  const terminal = page.locator(drawer);
+  await terminal.getByRole("button", { name: /^Split Terminal Horizontally/ }).click();
+  await expect(terminal.locator(input)).toHaveCount(2);
+  const [first, second] = await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const window_ = window as TerminalTestWindow & { __typed?: string[][] };
+    window_.__typed = [];
+    const handleInput = fake.terminals.input;
+    fake.terminals.input = function (message) {
+      if (message.type === "terminal_input") window_.__typed!.push([message.terminalId, message.data]);
+      return handleInput.call(this, message);
+    };
+    return fake.terminals.list("t-copy").map(({ terminalId }) => terminalId);
+  });
+  // Read without draining: a poll that sees only part of the keys (a loaded machine) must not drop them from the next
+  // read. The exact sequence is still required; the buffer is cleared once it matched.
+  const typed = () => page.evaluate(() => [...(window as TerminalTestWindow & { __typed?: string[][] }).__typed!]);
+  const clearTyped = () => page.evaluate(() => { (window as TerminalTestWindow & { __typed?: string[][] }).__typed!.length = 0; });
+
+  await terminal.locator(input).first().focus();
+  const box = (await terminal.locator("canvas").nth(1).boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.type("abc");
+  await page.keyboard.press("Enter");
+  await expect.poll(typed).toEqual([[second, "a"], [second, "b"], [second, "c"], [second, "\r"]]);
+  await clearTyped();
+
+  await terminal.locator(input).first().focus();
+  await page.keyboard.insertText("xyz");
+  await page.keyboard.press("Enter");
+  await expect.poll(typed).toEqual([[first, "xyz"], [first, "\r"]]);
+});
+
+// P3-T TUI hand-off (seam goat2/terminal/tuiHandoff.tsx): the drawer's "Open session in terminal UI" button.
+const HELD = "This session is open in the terminal. Close it or send from there.";
+const handoffButton = (page: Page) => page.locator(drawer).locator("[data-tui-handoff]");
+// The TUI terminal's tab: hc reports no title until the CLI sets one, so the drawer names it by its id (v1 label
+// fallback; the demo host's ids are t<n>), unlike the shell's "Demo Terminal".
+const closeTui = /^Close t\d+$/;
+// The TUI's terminal_open_tui grid, and the terminal_resize grids the drawer sent for the TUI terminal.
+const tuiOpenGrid = (page: Page) => page.evaluate(() => {
+  const frame = (window as TerminalTestWindow).__goat2Fake!.received.find((entry) => entry.type === "terminal_open_tui")!;
+  return frame.type === "terminal_open_tui" ? { cols: frame.cols, rows: frame.rows } : null;
+});
+const tuiResizes = (page: Page) => page.evaluate(() => {
+  const fake = (window as TerminalTestWindow).__goat2Fake!;
+  const tui = fake.terminals.list("t-copy").find((summary) => summary.argv.some((arg) => arg.includes("codex")));
+  return fake.received.flatMap((frame) => frame.type === "terminal_resize" && frame.terminalId === tui?.terminalId
+    ? [{ cols: frame.cols, rows: frame.rows }] : []);
+});
+const setEngineRef = (page: Page, threadId: string, engineRef: { driver: string; id: string }) => page.evaluate(
+  ([threadId, engineRef]) => (window as TerminalTestWindow).__goat2Fake!.setEngineRef(threadId, engineRef as never),
+  [threadId, engineRef] as const);
+
+test("the TUI hand-off is disabled with the host's reason without a session, for other engines and for a running thread", async ({ page }) => {
+  await openThreadPage(page);
+  await threadRow(page, "t-copy").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  const handoff = handoffButton(page);
+  await expect(handoff).toHaveCount(1);
+  await expect(handoff).toHaveAttribute("aria-disabled", "true");
+  await expect(handoff).toHaveAccessibleName("Open session in terminal UI");
+  await expect(handoff).toHaveAccessibleDescription("Send a message in this thread to create an engine session first.");
+  await setEngineRef(page, "t-copy", { driver: "grok", id: "g-copy" });
+  await expect(handoff).toHaveAccessibleDescription("This engine has no terminal UI to resume");
+  await handoff.click({ force: true });
+
+  await setEngineRef(page, "t-mem", { driver: "codex", id: "019d-mem" });
+  await threadRow(page, "t-mem").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect(handoff).toHaveCount(1);
+  await expect(handoff).toHaveAttribute("aria-disabled", "true");
+  await expect(handoff).toHaveAccessibleDescription(
+    "Wait for the current run and queued or background work to finish before opening the session in the terminal.");
+  await handoff.click({ force: true });
+  expect(await countFrames(page, "terminal_open_tui")).toBe(0);
+});
+
+test("an idle Codex thread opens its session as a drawer terminal; sends are refused while it runs and go through once it is closed", async ({ page }) => {
+  page.on("dialog", (dialog) => { void dialog.accept(); });
+  await openThreadPage(page);
+  await setEngineRef(page, "t-copy", { driver: "codex", id: "019d-copy" });
+  await threadRow(page, "t-copy").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  const terminal = page.locator(drawer);
+  await expect.poll(() => painted(page, "GOAT demo terminal")).toBe(true);
+  const handoff = handoffButton(page);
+  await expect(handoff).not.toHaveAttribute("aria-disabled", "true");
+  await handoff.click();
+  // A new drawer tab, active (the drawer draws the active tab's panes): the TUI's screen, and the shell's tab beside it.
+  await expect.poll(() => painted(page, "GOAT demo terminal UI: /opt/homebrew/bin/codex resume 019d-copy")).toBe(true);
+  await expect(terminal.getByRole("button", { name: closeTui })).toHaveCount(1);
+  await expect(terminal.getByRole("button", { name: /^Close Demo Terminal/ })).toHaveCount(1);
+  expect(await page.evaluate(() => (window as TerminalTestWindow).__goat2Fake!.received
+    .filter((frame) => frame.type === "terminal_open_tui"))).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  expect(await countFrames(page, "terminal_open")).toBe(1);
+  // The TUI starts with the grid of a new drawer tab (Dev check: it got 25 columns): the one its surface then fits.
+  const opened = await tuiOpenGrid(page);
+  expect(opened).not.toEqual({ cols: 120, rows: 30 });
+  await expect.poll(() => tuiResizes(page)).toContainEqual(opened);
+  expect((await tuiResizes(page)).every((grid) => grid.cols === opened.cols && grid.rows === opened.rows)).toBe(true);
+
+  // The session's TUI is open: a second hand-off is the host's refusal in the drawer, a send is refused with its message.
+  await handoff.click();
+  await expect(page.getByRole("alert").filter({ hasText: HELD })).toHaveCount(1);
+  const message = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  await message.fill("while the TUI runs");
+  await message.press("Enter");
+  await expect(page.locator('[data-outbox="failed"]')).toContainText("Not sent · " + HELD);
+  const accepted = (text: string) => page.evaluate((text) => (window as TerminalTestWindow).__goat2Fake!.world.threads["t-copy"]!.lines
+    .some((line) => line.type === "input.accepted" && line.text === text), text);
+  expect(await accepted("while the TUI runs")).toBe(false);
+
+  await terminal.getByRole("button", { name: closeTui }).click();
+  await expect(terminal.getByRole("button", { name: closeTui })).toHaveCount(0);
+  expect(await countFrames(page, "terminal_close")).toBe(1);
+  await message.fill("after the TUI");
+  await message.press("Enter");
+  await expect.poll(() => accepted("after the TUI")).toBe(true);
+});
+
+test("a TUI that starts with a stale grid is resized to the drawer's grid once its surface mounts", async ({ page }) => {
+  await openThreadPage(page);
+  await setEngineRef(page, "t-copy", { driver: "codex", id: "019d-copy" });
+  await threadRow(page, "t-copy").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect.poll(() => painted(page, "GOAT demo terminal")).toBe(true);
+  // Another client's size (the Dev check's 25 columns) reaches the host instead of the drawer's.
+  await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const send = fake.send;
+    fake.send = function (frame) {
+      send.call(this, frame.type === "terminal_open_tui" ? { ...frame, cols: 25, rows: 10 } : frame);
+    };
+  });
+  await handoffButton(page).click();
+  await expect.poll(() => painted(page, "GOAT demo terminal UI: /opt/homebrew/bin/codex resume 019d-copy")).toBe(true);
+  expect(await tuiOpenGrid(page)).toEqual({ cols: 25, rows: 10 });
+  const tuiGrid = () => page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const tui = fake.terminals.list("t-copy").find((summary) => summary.argv.some((arg) => arg.includes("codex")))!;
+    return { cols: tui.cols, rows: tui.rows };
+  });
+  await expect.poll(() => tuiResizes(page)).not.toEqual([]);
+  const measured = (await tuiResizes(page)).at(-1)!;
+  expect(measured.cols).toBeGreaterThan(25);
+  await expect.poll(tuiGrid).toEqual(measured);
 });
 
 test("a drawer shortcut pressed during a large paste reaches the shell after the paste", async ({ page }) => {

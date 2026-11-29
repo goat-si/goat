@@ -1,0 +1,8 @@
+/* GOAT 2 seam (P3-T, S13 follow-up 3): a right-panel terminal tab starts its output below the lifted drawer's floating
+   action group (ThreadTerminalDrawer.tsx, "pointer-events-none absolute right-2 top-2"), which v1 draws over the first
+   output rows in both drawer and panel mode. Only the panel tab reserves the row: top-2 (8px) + the 23px group + 8px.
+   With two or more terminals the group moves into the terminal sidebar's header and nothing is reserved. The lifted
+   file stays verbatim. Listed in docs/PROVENANCE.md. */
+[data-panel-terminal] > [data-thread-terminal-drawer]:has(> .pointer-events-none.absolute) > .min-h-0.w-full.flex-1 {
+  padding-top: 39px;
+}

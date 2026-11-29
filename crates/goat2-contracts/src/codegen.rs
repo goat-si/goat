@@ -28,7 +28,22 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 76] = [
+pub const ROOTS: [&str; 92] = [
+    "MeshCache",
+    "MeshCacheEntry",
+    "ThreadStartMcpInput",
+    "MachineRef",
+    "MachineStatus",
+    "HostSample",
+    "FleetMachine",
+    "FleetSnapshot",
+    "FleetAlert",
+    "FleetSummary",
+    "MeshHello",
+    "HostJsonFile",
+    "ServerOwnerLogLine",
+    "HostEngineGroup",
+    "DirectRoute",
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -51,6 +66,7 @@ pub const ROOTS: [&str; 76] = [
     "LogEvent",
     "LogHeader",
     "LogLine",
+    "McpAppRequestErrorReason",
     "Project",
     "ProjectCloneInput",
     "ProjectCloneResult",
@@ -170,6 +186,22 @@ pub fn render_typescript() -> Result<Files, String> {
     let dir = unique_temp_dir("ts")?;
     let cfg = ts_config(&dir);
     let result = (|| {
+        export::<MemberRole>(&cfg)?;
+        export::<MeshCache>(&cfg)?;
+        export::<MeshCacheEntry>(&cfg)?;
+        export::<ThreadStartMcpInput>(&cfg)?;
+        export::<MachineRef>(&cfg)?;
+        export::<MachineStatus>(&cfg)?;
+        export::<HostSample>(&cfg)?;
+        export::<FleetMachine>(&cfg)?;
+        export::<FleetSnapshot>(&cfg)?;
+        export::<FleetAlert>(&cfg)?;
+        export::<FleetSummary>(&cfg)?;
+        export::<MeshHello>(&cfg)?;
+        export::<HostJsonFile>(&cfg)?;
+        export::<ServerOwnerLogLine>(&cfg)?;
+        export::<HostEngineGroup>(&cfg)?;
+        export::<DirectRoute>(&cfg)?;
         export::<BotProfile>(&cfg)?;
         export::<CardFile>(&cfg)?;
         export::<ChannelAttentionEvent>(&cfg)?;
@@ -223,6 +255,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SecretRequest>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
+        export::<McpAppRequestErrorReason>(&cfg)?;
         export::<WorktreesDirectoryStatus>(&cfg)?;
         export::<WorktreeMcpHandoffInput>(&cfg)?;
         export::<WorktreeMcpHandoffResult>(&cfg)?;
@@ -419,6 +452,21 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProjectReadResult>(&mut files, "ProjectReadResult");
     schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
     schema_file::<HostFrame>(&mut files, "HostFrame");
+    schema_file::<MeshCache>(&mut files, "MeshCache");
+    schema_file::<MeshCacheEntry>(&mut files, "MeshCacheEntry");
+    schema_file::<ThreadStartMcpInput>(&mut files, "ThreadStartMcpInput");
+    schema_file::<MachineRef>(&mut files, "MachineRef");
+    schema_file::<MachineStatus>(&mut files, "MachineStatus");
+    schema_file::<HostSample>(&mut files, "HostSample");
+    schema_file::<FleetMachine>(&mut files, "FleetMachine");
+    schema_file::<FleetSnapshot>(&mut files, "FleetSnapshot");
+    schema_file::<FleetAlert>(&mut files, "FleetAlert");
+    schema_file::<FleetSummary>(&mut files, "FleetSummary");
+    schema_file::<MeshHello>(&mut files, "MeshHello");
+    schema_file::<HostJsonFile>(&mut files, "HostJsonFile");
+    schema_file::<ServerOwnerLogLine>(&mut files, "ServerOwnerLogLine");
+    schema_file::<HostEngineGroup>(&mut files, "HostEngineGroup");
+    schema_file::<DirectRoute>(&mut files, "DirectRoute");
     schema_file::<HostPressureReason>(&mut files, "HostPressureReason");
     schema_file::<HostPressure>(&mut files, "HostPressure");
     schema_file::<HostDiskPressure>(&mut files, "HostDiskPressure");
@@ -441,6 +489,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SecretRequest>(&mut files, "SecretRequest");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
+    schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");
     schema_file::<WorktreesDirectoryStatus>(&mut files, "WorktreesDirectoryStatus");
     schema_file::<WorktreeMcpHandoffInput>(&mut files, "WorktreeMcpHandoffInput");
     schema_file::<WorktreeMcpHandoffResult>(&mut files, "WorktreeMcpHandoffResult");
@@ -494,6 +543,21 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut files = Files::new();
     for root in [
+        "mesh_cache",
+        "mesh_cache_entry",
+        "thread_start_mcp_input",
+        "machine_ref",
+        "direct_route",
+        "host_engine_group",
+        "server_owner_log_line",
+        "machine_status",
+        "host_sample",
+        "fleet_machine",
+        "fleet_snapshot",
+        "fleet_alert",
+        "fleet_summary",
+        "mesh_hello",
+        "host_json_file",
         "log_line",
         "log_header",
         "client_frame",
@@ -543,6 +607,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "secret_request",
         "secret_request_answer_input",
         "secret_request_failure_reason",
+        "mcp_app_request_error_reason",
         "worktrees_directory_status",
         "worktree_mcp_handoff_input",
         "worktree_mcp_handoff_result",

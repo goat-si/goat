@@ -673,3 +673,88 @@ async fn a_wake_before_a_queued_prompt_does_not_end_that_turn() {
     handle.session.shutdown().await;
     run.assert_replayed(1);
 }
+
+/// A root tool call shows running from its `tool_use` (v1 ensureToolCallStarted) and its
+/// completion supersedes that row under the same id, at the position taken at start.
+#[tokio::test]
+async fn a_tool_call_runs_live_until_its_result_completes_it() {
+    let run = Run::new("v1/tool_call_denied_write.ndjson");
+    let mut handle = run
+        .start("claude-sonnet-4-6", RuntimeMode::ApprovalRequired, None)
+        .await;
+    let turn = start_turn(&handle, &prompts(&run)[0], RuntimeMode::ApprovalRequired).await;
+    let events = until(&mut handle, |e| {
+        matches!(e, EngineEvent::RequestOpened { .. })
+    })
+    .await;
+    let started: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemStarted { turn_id, item } => Some((turn_id.clone(), item.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "{started:?}");
+    let (started_turn, running) = &started[0];
+    assert_eq!(*started_turn, turn);
+    assert_eq!(running.status, TurnItemStatus::Running);
+    assert_eq!(running.title.as_deref(), Some("Write"));
+    assert!(running.started_at.is_some() && running.completed_at.is_none());
+    assert!(
+        matches!(running.body, TurnItemBody::FileChange { .. }),
+        "{:?}",
+        running.body
+    );
+    let Some(EngineEvent::RequestOpened { key, .. }) = events.last().cloned() else {
+        unreachable!()
+    };
+    handle
+        .session
+        .answer_request(&key, answer(RequestOutcome::Decline))
+        .await
+        .unwrap();
+    let rest = until_finished(&mut handle).await;
+    let done = rest
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } if item.id == running.id => Some(item.clone()),
+            _ => None,
+        })
+        .expect("the running row is completed under its id");
+    assert_eq!(
+        done.status,
+        TurnItemStatus::Failed,
+        "the denied write failed"
+    );
+    assert_eq!(
+        done.ordinal, running.ordinal,
+        "the position taken at start is kept"
+    );
+    assert_eq!(done.started_at, running.started_at);
+    assert!(
+        !rest
+            .iter()
+            .any(|e| matches!(e, EngineEvent::ItemStarted { .. })),
+        "started once"
+    );
+    handle.session.shutdown().await;
+}
+
+/// A subagent launch is a subagent row (v1 never starts `Agent` as a tool call), and the
+/// subagents' own tool calls are not root rows.
+#[tokio::test]
+async fn subagent_launches_never_show_as_running_tools() {
+    let run = Run::new("v1/subagent.ndjson");
+    let mut handle = run
+        .start("claude-sonnet-4-6", RuntimeMode::FullAccess, None)
+        .await;
+    start_turn(&handle, &prompts(&run)[0], RuntimeMode::FullAccess).await;
+    let events = until_finished(&mut handle).await;
+    assert_eq!(outcome(&events), TurnOutcome::Done);
+    let started: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, EngineEvent::ItemStarted { .. }))
+        .collect();
+    assert!(started.is_empty(), "{started:?}");
+    handle.session.shutdown().await;
+}
