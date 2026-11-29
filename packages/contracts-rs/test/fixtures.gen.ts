@@ -1030,12 +1030,65 @@ export const client_frame__vcs_patch = {
   "type": "vcs_patch"
 } satisfies ClientFrame;
 
+export const client_frame__workspace_asset_url = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "relativePath": "docs/logo.png",
+  "reqId": "r",
+  "type": "workspace_asset_url"
+} satisfies ClientFrame;
+
 export const client_frame__workspace_list_entries = {
   "clientRequestId": "k1",
   "cwd": "/Users/jun/Developer/goat2",
   "directoryPath": "apps/web",
   "reqId": "r1",
   "type": "workspace_list_entries"
+} satisfies ClientFrame;
+
+export const client_frame__workspace_read_file = {
+  "allowMissing": true,
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "range": {
+    "length": 16384,
+    "offset": 16384
+  },
+  "relativePath": "src/main.rs",
+  "reqId": "r",
+  "type": "workspace_read_file"
+} satisfies ClientFrame;
+
+export const client_frame__workspace_read_file_minimal = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "relativePath": "README.md",
+  "reqId": "r",
+  "type": "workspace_read_file"
+} satisfies ClientFrame;
+
+export const client_frame__workspace_write_file = {
+  "clientRequestId": "c",
+  "contents": "fn main() {}\r\n",
+  "cwd": "/work/repo",
+  "expectedVersion": "v1:abc",
+  "relativePath": "src/main.rs",
+  "reqId": "r",
+  "textFormat": {
+    "bom": false,
+    "encoding": "utf-8",
+    "lineEnding": "crlf"
+  },
+  "type": "workspace_write_file"
+} satisfies ClientFrame;
+
+export const client_frame__workspace_write_file_minimal = {
+  "clientRequestId": "c",
+  "contents": "",
+  "cwd": "/work/repo",
+  "relativePath": "notes.md",
+  "reqId": "r",
+  "type": "workspace_write_file"
 } satisfies ClientFrame;
 
 export const client_frame__write_bot_notes = {
@@ -1791,6 +1844,87 @@ export const host_frame__command_result_terminal = {
         "title": "vim"
       }
     ]
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_workspace_asset_url = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "assetUrl": {
+      "expiresAt": 1764400000000,
+      "relativeUrl": "/assets/x?token=t"
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_workspace_file = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "workspaceFile": {
+      "byteLength": 13,
+      "contents": "fn main() {}\n",
+      "exists": true,
+      "relativePath": "src/main.rs",
+      "textFormat": {
+        "bom": false,
+        "encoding": "utf-8",
+        "lineEnding": "lf"
+      },
+      "truncated": false,
+      "version": "v1:abc"
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_workspace_file_missing = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "workspaceFile": {
+      "byteLength": 0,
+      "contents": "",
+      "exists": false,
+      "relativePath": "goat.json",
+      "truncated": false
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_workspace_file_page = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "workspaceFile": {
+      "byteLength": 1048576,
+      "contents": "line\n",
+      "nextOffset": 5,
+      "offset": 0,
+      "relativePath": "big.log",
+      "textFormat": {
+        "bom": true,
+        "encoding": "utf-16le",
+        "lineEnding": "nel"
+      },
+      "truncated": true
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_workspace_file_written = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "workspaceFileWritten": {
+      "relativePath": "src/main.rs",
+      "version": "v1:def"
+    }
   }
 } satisfies HostFrame;
 

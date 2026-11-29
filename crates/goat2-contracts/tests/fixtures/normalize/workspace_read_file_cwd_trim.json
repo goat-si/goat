@@ -1,0 +1,1 @@
+{"root": "client_frame", "input": {"type": "workspace_read_file", "reqId": "r", "clientRequestId": "c", "cwd": " /work/repo\t", "relativePath": "a.txt"}, "output": {"type": "workspace_read_file", "reqId": "r", "clientRequestId": "c", "cwd": "/work/repo", "relativePath": "a.txt"}}

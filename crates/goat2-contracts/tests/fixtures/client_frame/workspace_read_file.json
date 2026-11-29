@@ -1,0 +1,1 @@
+{"type": "workspace_read_file", "reqId": "r", "clientRequestId": "c", "cwd": "/work/repo", "relativePath": "src/main.rs", "allowMissing": true, "range": {"offset": 16384, "length": 16384}}

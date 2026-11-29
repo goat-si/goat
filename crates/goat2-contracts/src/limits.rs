@@ -76,6 +76,19 @@ pub const TERMINAL_INPUT_MAX_UTF16: usize = 65_536;
 /// `subscribe_workspace.directories`: open folders one Files tab may watch at once (lane P3-F).
 /// Each costs one OS watch (inotify, FSEvents path, ReadDirectoryChangesW handle).
 pub const WORKSPACE_WATCH_DIRS_MAX: usize = 1024;
+/// `workspace_read_file` / `workspace_write_file` / `workspace_asset_url` `relativePath`: at most
+/// this many UTF-16 code units (v1 `PROJECT_READ_FILE_PATH_MAX_LENGTH` and
+/// `PROJECT_WRITE_FILE_PATH_MAX_LENGTH`, project.ts:22-23 @916b5ccc1b2).
+pub const WORKSPACE_FILE_PATH_MAX_UTF16: usize = 512;
+/// Most UTF-8 bytes of file text one frame carries (lane P3-F): `workspace_write_file.contents`, a
+/// read's returned `contents` and a read range's `length`; also v1's whole-file read cap
+/// (`PROJECT_READ_FILE_MAX_BYTES`, WorkspaceFileSystem.ts:70). Worst case on the wire every byte is
+/// a control character JSON writes as six bytes (`\u0001`): 6 MiB plus the frame envelope stays
+/// under [WS_MAX_CLIENT_MESSAGE_BYTES] (8 MiB), for a write frame and a read answer alike. Larger
+/// files are read in pages (`range` / `nextOffset`).
+pub const WORKSPACE_FILE_CONTENTS_MAX_BYTES: usize = 1024 * 1024;
+/// A file `version` (and `expectedVersion`): opaque, at most this many bytes.
+pub const WORKSPACE_FILE_VERSION_MAX_BYTES: usize = 128;
 /// UI connection ping interval.
 pub const PING_INTERVAL_SECS: u64 = 30;
 /// Agent commands run under `nice -n` this value.

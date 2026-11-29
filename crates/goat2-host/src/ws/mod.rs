@@ -2221,7 +2221,11 @@ mod tests {
         let end = tokio::time::Instant::now() + Duration::from_secs(15);
         let mut seen = Vec::new();
         loop {
+            // Checked before each read: frames that are always ready cannot keep it past the deadline.
             let left = end.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                panic!("no expected workspace frame within 15 s; frames seen: {seen:?}");
+            }
             let Ok(msg) = tokio::time::timeout(left, ws.next()).await else {
                 panic!("no expected workspace frame within 15 s; frames seen: {seen:?}");
             };
@@ -2568,6 +2572,45 @@ mod tests {
         std::fs::write(root.join("new.rs"), "x").unwrap();
         let changed = read_ws_until(&mut ws, |f| f["type"] == "workspace_changed").await;
         assert_eq!(changed["directories"], json!([""]));
+    }
+
+    /// Lane P3-F slice 3: a read answers afresh for a reused clientRequestId (never replayed) and
+    /// asset URLs are refused until the asset service lands (saves go through the host command
+    /// path, tested in tests/workspace_files.rs).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn workspace_file_frames_read_afresh_and_refuse_assets_for_now() {
+        let work = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(work.path()).unwrap();
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        let cwd = root.to_str().unwrap().to_owned();
+        let (_dir, _host, url) = setup_with(None).await;
+        let mut ws = connect(&url).await;
+        let result =
+            |req: &'static str| move |f: &Value| f["type"] == "command_result" && f["reqId"] == req;
+        write(&mut ws, json!({"type":"workspace_read_file","reqId":"r1","clientRequestId":"k1","cwd":cwd,"relativePath":"a.txt"})).await;
+        let first = read_ws_until(&mut ws, result("r1")).await;
+        assert_eq!(
+            first["value"]["workspaceFile"]["contents"], "one",
+            "{first}"
+        );
+        std::fs::write(root.join("a.txt"), "two").unwrap();
+        write(&mut ws, json!({"type":"workspace_read_file","reqId":"r2","clientRequestId":"k1","cwd":cwd,"relativePath":"a.txt"})).await;
+        let second = read_ws_until(&mut ws, result("r2")).await;
+        assert_eq!(
+            second["value"]["workspaceFile"]["contents"], "two",
+            "{second}"
+        );
+        assert!(second["value"].get("deduped").is_none());
+        write(&mut ws, json!({"type":"workspace_read_file","reqId":"r3","clientRequestId":"k3","cwd":cwd,"relativePath":"../x"})).await;
+        let outside = read_ws_until(&mut ws, result("r3")).await;
+        assert_eq!(
+            outside["error"]["reason"], "workspace_path_outside_root",
+            "{outside}"
+        );
+        write(&mut ws, json!({"type":"workspace_asset_url","reqId":"u1","clientRequestId":"k5","cwd":cwd,"relativePath":"a.txt"})).await;
+        let asset = read_ws_until(&mut ws, result("u1")).await;
+        assert_eq!(asset["error"]["reason"], "not_available", "{asset}");
     }
 
     /// Lane P3-F: list a folder, watch it, hear a change, and drop the watch on unsubscribe.

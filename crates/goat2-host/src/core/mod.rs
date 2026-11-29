@@ -1667,4 +1667,68 @@ mod shutdown_tests {
             "an aborted task still holds the host"
         );
     }
+
+    /// Lane C review on be147f7 (P1): a file read's key reservation and a command's admission are
+    /// one atomic step. A command holding the command lock (admitted, still running) makes the read
+    /// wait and then see its key; reads and saves racing on one key never both get in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_read_reservation_and_a_command_never_both_take_one_key() {
+        use crate::api::WsHost;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let read = |key: &str| serde_json::json!({"type":"workspace_read_file","clientRequestId":key,"cwd":"/w","relativePath":"a.txt"});
+        // Order 1: a command is admitted and running under the lock; the read waits for it.
+        let held = host.inner.command_lock.lock().await;
+        let waiting = {
+            let host = host.clone();
+            tokio::spawn(async move { host.reserve_read("k1", read("k1")).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !waiting.is_finished(),
+            "the read waits for the running command"
+        );
+        host.inner.dedupe.lock().unwrap().insert(
+            "k1".into(),
+            commands::DedupeEntry {
+                args: Some(serde_json::json!("other")),
+                reply: Ok(Default::default()),
+                rerun: false,
+            },
+        );
+        drop(held);
+        assert_eq!(
+            waiting.await.unwrap().unwrap_err().reason,
+            "idempotency_conflict"
+        );
+        // Both orders at once: a read and a save racing on one key, many times.
+        for i in 0..50 {
+            let key = format!("race-{i}");
+            let save: goat2_contracts::ClientFrame = serde_json::from_value(serde_json::json!({
+                "type":"workspace_write_file","reqId":"r","clientRequestId":key,"cwd":"/w",
+                "relativePath":"a.txt","contents":"x"}))
+            .unwrap();
+            let (h1, h2) = (host.clone(), host.clone());
+            let k = key.clone();
+            let reading = tokio::spawn(async move { h1.reserve_read(&k, read(&k)).await });
+            let saving = tokio::spawn(async move { h2.command(save).await });
+            let read_in = reading.await.unwrap().is_ok();
+            let save_conflict = saving
+                .await
+                .unwrap()
+                .is_err_and(|e| e.reason == "idempotency_conflict");
+            assert!(
+                read_in == save_conflict,
+                "{key}: exactly one of the two got the key"
+            );
+        }
+        host.shutdown().await;
+    }
 }

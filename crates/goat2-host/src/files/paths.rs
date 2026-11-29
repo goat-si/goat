@@ -69,7 +69,7 @@ fn home_dir() -> Option<PathBuf> {
 
 /// v1 `expandHomePath` (provider-core pathExpansion.ts:5-12): `~`, `~/x` and `~\x` start at the home
 /// folder; like Node's `path.join` extra leading separators of the rest are dropped.
-fn expand_home(value: &str) -> PathBuf {
+pub(crate) fn expand_home(value: &str) -> PathBuf {
     let rest = if value == "~" {
         Some("")
     } else {
@@ -137,6 +137,20 @@ pub(crate) fn lexical(path: &Path) -> PathBuf {
 /// v1 `normalizeWorkspaceRoot` without `createIfMissing` (the Files tab never creates a root).
 /// GOAT 2 refuses a relative root: the host's own working folder means nothing to the person.
 pub fn normalize_root(cwd: &str) -> Result<PathBuf, FilesError> {
+    let root =
+        lexical_root(cwd).ok_or_else(|| FilesError::RootNotAbsolute(cwd.trim().to_owned()))?;
+    let shown = root.display().to_string();
+    match std::fs::metadata(&root) {
+        Ok(meta) if meta.is_dir() => Ok(root),
+        Ok(_) => Err(FilesError::RootNotDirectory(shown)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(FilesError::RootNotFound(shown)),
+        Err(e) => Err(FilesError::RootStat(shown, e)),
+    }
+}
+
+/// [normalize_root] without touching the disk: the absolute, lexically normalized root, or `None`
+/// for a relative one.
+pub(crate) fn lexical_root(cwd: &str) -> Option<PathBuf> {
     let trimmed = cwd.trim();
     // v1 `nativeWorkspacePath` (WorkspacePaths.ts:112-114): a Windows host driven from Git Bash or
     // Cygwin may be sent `/c/...` or `/cygdrive/c/...`.
@@ -147,16 +161,9 @@ pub fn normalize_root(cwd: &str) -> Result<PathBuf, FilesError> {
     };
     let expanded = expand_home(native.as_deref().unwrap_or(trimmed));
     if !expanded.is_absolute() {
-        return Err(FilesError::RootNotAbsolute(trimmed.to_owned()));
+        return None;
     }
-    let root = lexical(&expanded);
-    let shown = root.display().to_string();
-    match std::fs::metadata(&root) {
-        Ok(meta) if meta.is_dir() => Ok(root),
-        Ok(_) => Err(FilesError::RootNotDirectory(shown)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(FilesError::RootNotFound(shown)),
-        Err(e) => Err(FilesError::RootStat(shown, e)),
-    }
+    Some(lexical(&expanded))
 }
 
 /// v1 `resolveRelativePathWithinRoot`: the absolute path and the `/`-joined relative path, or

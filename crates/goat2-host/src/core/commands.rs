@@ -168,6 +168,8 @@ fn dedupe_args(frame: &Command) -> Value {
     let args = args_of(frame);
     let secret = match frame {
         Command::ProviderAuthRespond { .. } => true,
+        // A file save (lane P3-F): the cache never keeps the file's contents, only a digest.
+        Command::WorkspaceWriteFile { .. } => true,
         // Environment values are write-only secrets too.
         Command::SetProviderInstance { environment, .. } => {
             environment.iter().any(|e| e.value.is_some())
@@ -236,7 +238,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             ));
         }
         if !entry.rerun {
-            return entry.reply.map(|mut v| {
+            return with_saved_path(entry.reply, &frame).map(|mut v| {
                 v.deduped = Some(true);
                 v
             });
@@ -307,6 +309,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::TerminalOpenTui { .. }
+            | Command::WorkspaceWriteFile { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -328,6 +331,9 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         key: &key,
         answered,
     };
+    // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
+    // (lane C review on be147f7).
+    let pathless_cache = matches!(frame, Command::WorkspaceWriteFile { .. });
     let reply = execute(host, frame, arrived).await;
     let _guard = match guard {
         Some(guard) => guard,
@@ -342,13 +348,45 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             key.clone(),
             DedupeEntry {
                 args: Some(args),
-                reply: reply.clone(),
+                reply: if pathless_cache {
+                    without_saved_path(&reply)
+                } else {
+                    reply.clone()
+                },
                 rerun: false,
             },
         );
     }
     finish.answer(reply.clone());
     reply
+}
+
+/// A file save's reply without its path, for the dedupe cache.
+#[allow(clippy::result_large_err)]
+fn without_saved_path(reply: &CommandReply) -> CommandReply {
+    reply.clone().map(|mut value| {
+        if let Some(written) = value.workspace_file_written.as_mut() {
+            written.relative_path.clear();
+        }
+        value
+    })
+}
+
+/// A cached file save's reply with its path rebuilt from the retry's arguments (the same arguments,
+/// so the same path); any other reply unchanged.
+#[allow(clippy::result_large_err)]
+fn with_saved_path(reply: CommandReply, frame: &Command) -> CommandReply {
+    let Command::WorkspaceWriteFile { relative_path, .. } = frame else {
+        return reply;
+    };
+    reply.map(|mut value| {
+        if let Some(written) = value.workspace_file_written.as_mut()
+            && written.relative_path.is_empty()
+        {
+            written.relative_path = crate::files::file_io::relative_display(relative_path);
+        }
+        value
+    })
 }
 
 /// Serializes refresh_providers' dedupe check and in-flight registration, so two refreshes with
@@ -510,6 +548,59 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> CommandReply {
     let store = host.inner.store.clone();
     match frame {
+        // Lane P3-F: a Files tab save, on a blocking thread. Only into a workspace a thread here
+        // uses (v1 `knownWorkspaces.assertContains`, KnownWorkspaces.ts: a project, a managed
+        // worktree or a thread's worktree; GOAT 2 has no project registry yet, so a thread's root or
+        // worktree).
+        Command::WorkspaceWriteFile {
+            cwd,
+            relative_path,
+            contents,
+            expected_version,
+            text_format,
+            ..
+        } => {
+            // Every thread's workspace root and worktree; a plain working folder only for a thread a
+            // person started (a bot runs from the host's default folder, often home, and a worker's
+            // folder is an agent's choice: neither may open that folder to saves).
+            let known: Vec<std::path::PathBuf> = store
+                .cards()
+                .into_iter()
+                .flat_map(|card| {
+                    let person = card.kind == goat2_contracts::ThreadKind::User;
+                    let workspace = card
+                        .workspace
+                        .map(|w| std::iter::once(w.root).chain(w.worktree_path));
+                    person
+                        .then_some(card.engine.cwd)
+                        .into_iter()
+                        .chain(workspace.into_iter().flatten())
+                })
+                .filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from)
+                .collect();
+            let written = tokio::task::spawn_blocking(move || {
+                if !crate::files::file_io::known_workspace(cwd.as_str(), &known) {
+                    return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot);
+                }
+                crate::files::file_io::write(
+                    cwd.as_str(),
+                    &relative_path,
+                    &contents,
+                    expected_version.as_deref(),
+                    text_format.as_ref(),
+                )
+            })
+            .await
+            .map_err(|_| command_error(Reason::Internal, "the file save did not finish"))?;
+            match written {
+                Ok(written) => Ok(CommandValue {
+                    workspace_file_written: Some(written),
+                    ..Default::default()
+                }),
+                Err(failure) => Err(failure.to_command_error()),
+            }
+        }
         Command::OpenMachine { .. }
         | Command::SetMachineInterest { .. }
         | Command::StartThread {
@@ -1622,6 +1713,66 @@ impl WsHost for Host {
     fn ui_token(&self) -> String {
         self.inner.opts.ui_token.clone()
     }
+    fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
+    /// Lane P3-F reads (`workspace_read_file`, `workspace_asset_url`): the key is reserved with a
+    /// keyed digest of the arguments, as `handoff_take_over` reserves its key, and an identical
+    /// repeat runs again; nothing of the answer is cached. Admitted under the command lock (and the
+    /// refresh admission lock), as every command is: a command holding the lock has either cached
+    /// its key or registered it in flight before a read can look, so the two never both run on one
+    /// key (lane C review on be147f7).
+    #[allow(clippy::result_large_err)]
+    async fn reserve_read(
+        &self,
+        client_request_id: &str,
+        args: Value,
+    ) -> Result<(), crate::api::CommandError> {
+        if client_request_id.is_empty() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "clientRequestId is empty",
+            ));
+        }
+        let args = digest_of(&args);
+        let _admission = self.inner.command_lock.lock().await;
+        let _refresh = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+        let conflict = || {
+            Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            ))
+        };
+        if self
+            .inner
+            .in_flight
+            .lock()
+            .expect("in flight")
+            .get(client_request_id)
+            .is_some_and(|running| running.args != args)
+        {
+            return conflict();
+        }
+        let mut dedupe = self.inner.dedupe.lock().expect("dedupe");
+        match dedupe.get(client_request_id) {
+            Some(entry) if entry.rerun && entry.args.as_ref() == Some(&args) => Ok(()),
+            Some(_) => conflict(),
+            None => {
+                if dedupe.len() >= DEDUPE_KEEP {
+                    dedupe.clear();
+                }
+                dedupe.insert(
+                    client_request_id.to_owned(),
+                    DedupeEntry {
+                        args: Some(args),
+                        reply: Ok(CommandValue::default()),
+                        rerun: true,
+                    },
+                );
+                Ok(())
+            }
+        }
+    }
 
     fn store(&self) -> Arc<dyn ThreadStore> {
         self.inner.store.clone()
@@ -1772,6 +1923,48 @@ fn handoff_take_over(
 #[cfg(test)]
 mod dedupe_tests {
     use super::*;
+
+    /// Lane C review on be147f7: a save's cached reply holds no path; a replay rebuilds it from the
+    /// retry's arguments.
+    #[test]
+    fn a_cached_save_reply_keeps_no_path_and_a_replay_rebuilds_it() {
+        let reply: CommandReply = Ok(CommandValue {
+            workspace_file_written: Some(goat2_contracts::workspace_files::WorkspaceFileWritten {
+                relative_path: "notes/PATH-SENTINEL.md".into(),
+                version: Some("sha256:x".into()),
+            }),
+            ..Default::default()
+        });
+        let cached = without_saved_path(&reply);
+        assert!(!format!("{cached:?}").contains("PATH-SENTINEL"));
+        let retry: Command =
+            serde_json::from_value(serde_json::json!({"type":"workspace_write_file",
+            "reqId":"r","clientRequestId":"k","cwd":"/w","relativePath":"notes/./PATH-SENTINEL.md",
+            "contents":"x"}))
+            .unwrap();
+        let replayed = with_saved_path(cached, &retry).unwrap();
+        assert_eq!(
+            replayed.workspace_file_written.unwrap().relative_path,
+            "notes/PATH-SENTINEL.md"
+        );
+    }
+
+    /// Lane C review on 887b576: a file save's dedupe entry keeps a digest, never the contents.
+    #[test]
+    fn a_file_save_is_kept_only_as_a_keyed_digest() {
+        let save = |contents: &str| -> Command {
+            serde_json::from_value(
+                serde_json::json!({"type":"workspace_write_file","reqId":"r",
+                "clientRequestId":"k","cwd":"/w","relativePath":"a.txt","contents":contents}),
+            )
+            .unwrap()
+        };
+        let kept = dedupe_args(&save("CONTENTS-SENTINEL-1"));
+        assert!(kept.is_string(), "{kept}");
+        assert!(!kept.to_string().contains("CONTENTS-SENTINEL-1"));
+        assert_eq!(kept, dedupe_args(&save("CONTENTS-SENTINEL-1")));
+        assert_ne!(kept, dedupe_args(&save("CONTENTS-SENTINEL-2")));
+    }
 
     fn respond(secret: &str) -> Command {
         Command::ProviderAuthRespond {

@@ -3,6 +3,7 @@
 //! Ported from GOAT v1 `apps/server/src/workspace/{WorkspaceEntries,WorkspacePaths}.ts` @ 916b5ccc1b2;
 //! see `docs/PROVENANCE.md`.
 
+pub mod file_io;
 pub mod ignore_rules;
 pub mod list;
 pub mod paths;

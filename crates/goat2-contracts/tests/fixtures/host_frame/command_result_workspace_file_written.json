@@ -1,0 +1,1 @@
+{"type": "command_result", "reqId": "r", "ok": true, "value": {"workspaceFileWritten": {"relativePath": "src/main.rs", "version": "v1:def"}}}
