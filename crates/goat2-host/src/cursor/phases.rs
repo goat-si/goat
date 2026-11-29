@@ -468,10 +468,12 @@ impl PhaseState {
     /// v1 `HelperCursor.view`: enabled for the run, and visible when a live target shows a phase.
     fn view(&self, run_id: &str) -> CursorView {
         let enabled = !self.disabled_runs.contains(run_id);
-        let shown = self
-            .targets
-            .values()
-            .any(|s| s.owner.run_id == run_id && !s.ended && visible(s.last_phase.as_ref()));
+        let shown = self.targets.values().any(|s| {
+            s.owner.run_id == run_id
+                && !s.ended
+                && visible(s.last_phase.as_ref())
+                && s.point.is_some()
+        });
         CursorView {
             enabled,
             visible: enabled && shown,
@@ -499,8 +501,27 @@ impl PhaseState {
         Some(next_event(state, phase, None))
     }
 
-    /// Forget a run that ended: its cursor-off flag and anything left of its targets.
-    fn finish_run(&mut self, run_id: &str) {
+    /// Forget a run that ended: first hide every live target it still shows (reason Ended; nothing
+    /// for a run whose cursor is off, it is hidden already), then drop its cursor-off flag and state.
+    /// Returns the hides to deliver.
+    fn finish_run(&mut self, run_id: &str) -> Vec<CursorPhaseEvent> {
+        let mut hides = Vec::new();
+        if !self.disabled_runs.contains(run_id) {
+            for state in self.targets.values_mut() {
+                if state.owner.run_id == run_id
+                    && !state.ended
+                    && visible(state.last_phase.as_ref())
+                {
+                    state.ended = true;
+                    state.pending.clear();
+                    hides.push(next_event(
+                        state,
+                        AgentCursorPhase::Hidden,
+                        Some(CursorHideReason::Ended),
+                    ));
+                }
+            }
+        }
         self.disabled_runs.remove(run_id);
         self.targets.retain(|(_, run, _, _), _| run != run_id);
         self.terminal_generations
@@ -511,6 +532,7 @@ impl PhaseState {
             .retain(|((_, run, _, _), _), _| run != run_id);
         self.published_floor
             .retain(|(_, run, _, _), _| run != run_id);
+        hides
     }
 
     /// v1 `finishTurn` (`ScreenCursorPhases.ts:161-168`).
@@ -620,9 +642,15 @@ impl ScreenCursorPhases {
         self.apply(|s| s.pointed(r, point, acting));
     }
 
-    /// The run ended: drop its cursor-off flag and any state left for it.
+    /// The run ended: hide every cursor it still shows, then drop its cursor-off flag and state.
     pub fn finish_run(&self, run_id: &str) {
-        self.state().finish_run(run_id);
+        {
+            let mut state = self.state();
+            for event in state.finish_run(run_id) {
+                self.inner.dispatch.push(event);
+            }
+        }
+        self.inner.dispatch.drain();
     }
 
     /// The agent cursor of a run (`screen.cursor.state()`): enabled, and visible on a surface now.
@@ -1078,6 +1106,7 @@ mod tests {
         let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
         let r = target("target", 1);
         let call = p.track(&r, 1.into()); // thinking, still in flight
+        p.pointed(&r, AgentCursorPoint { fx: 0.5, fy: 0.5 }, false); // drawable from here on
         assert_eq!(
             p.view("run"),
             CursorView {
@@ -1091,7 +1120,7 @@ mod tests {
         {
             let events = events.lock().unwrap();
             let last = events.last().unwrap();
-            assert_eq!(events.len(), 2);
+            assert_eq!(events.len(), 3);
             assert_eq!(last.snapshot.phase, AgentCursorPhase::Hidden);
             assert_eq!(last.hide_reason, Some(CursorHideReason::Disabled));
             assert_eq!(last.snapshot.identity.generation, 1);
@@ -1105,7 +1134,7 @@ mod tests {
         );
         // Transitions while off are not delivered.
         p.host_call_started(&r, 2.into());
-        assert_eq!(events.lock().unwrap().len(), 2);
+        assert_eq!(events.lock().unwrap().len(), 3);
 
         p.set_enabled("run", true);
         {
@@ -1319,6 +1348,50 @@ mod tests {
         assert!(
             p.view("run").enabled,
             "a new run with the same id starts with the cursor on"
+        );
+    }
+    #[test]
+    fn the_cursor_counts_as_visible_only_once_it_has_a_point() {
+        let (p, _events) = recorder(phase);
+        let r = target("target", 1);
+        p.host_call_started(&r, 1.into()); // thinking, nowhere to draw it yet
+        assert_eq!(
+            p.view("run"),
+            CursorView {
+                enabled: true,
+                visible: false
+            }
+        );
+        p.pointed(&r, AgentCursorPoint { fx: 0.5, fy: 0.5 }, false);
+        assert_eq!(
+            p.view("run"),
+            CursorView {
+                enabled: true,
+                visible: true
+            }
+        );
+    }
+
+    #[test]
+    fn finishing_a_run_hides_what_it_still_shows_and_a_late_guard_stays_quiet() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        let r = target("target", 1);
+        let call = p.track(&r, 1.into());
+        p.pointed(&r, AgentCursorPoint { fx: 0.5, fy: 0.5 }, false);
+        p.finish_run("run");
+        let left = replay(&events.lock().unwrap());
+        assert_eq!(left.phase, AgentCursorPhase::Hidden);
+        let count = events.lock().unwrap().len();
+        drop(call); // the call ends after the run: nothing more is drawn
+        assert_eq!(events.lock().unwrap().len(), count);
+        assert_eq!(
+            p.view("run"),
+            CursorView {
+                enabled: true,
+                visible: false
+            }
         );
     }
 }
