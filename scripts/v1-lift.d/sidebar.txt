@@ -2,3 +2,24 @@
 apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
 apps/web/src/navigationHistory.ts
 apps/web/src/components/threadSidebarWidth.ts
+# structure/72 thread sidebar (owner 2026-11-29: v1 two-line rows, launch fold, priority ranks, settled shelf, motion)
+apps/web/src/components/sidebar/SidebarThreadRow.tsx
+apps/web/src/components/sidebar/SidebarLaunchGroup.tsx
+apps/web/src/components/sidebar/settledLaunchShelf.ts
+apps/web/src/components/Sidebar.motion.ts
+packages/client-runtime/src/state/launchFold.ts
+packages/client-runtime/src/state/threadListPriority.ts
+apps/web/src/components/RelativeTimeLabel.tsx
+apps/web/src/components/ThreadHistoryArchiveHint.tsx
+apps/web/src/components/ThreadHoverCard.tsx
+apps/web/src/components/ThreadSearchMatch.tsx
+apps/web/src/components/ThreadStatusIndicators.tsx
+apps/web/src/components/chat/workspaceFileDrop.ts
+apps/web/src/components/sidebar/SidebarJumpHintBadge.tsx
+apps/web/src/components/sidebar/sidebarSpinner.ts
+apps/web/src/components/sidebar/sidebarWorkingLabel.ts
+apps/web/src/hooks/useDeadline.ts
+apps/web/src/threadSelectionStore.ts
+packages/client-runtime/src/state/threadSearch.ts
+packages/client-runtime/src/state/threadSettled.ts
+packages/client-runtime/src/state/threadSort.ts
