@@ -3,5 +3,11 @@ import type { HandoffTarget } from "./HandoffTarget.ts";
 
 /**
  * The value-free card of a `handoff` request: what to do, where, and what is held.
+ *
+ * The host builds `title` and `location` from v1's fixed copy (`PreviewHandoffs.ts:485-523`:
+ * "Finish a step in ...", "Finish a step on this computer", "The agent's browser tab ...", "The
+ * computer this environment runs on ...") and never from page content; a tab title, if used, is
+ * the agent's own label. The contract refuses any text containing "://", so no URL is ever
+ * stored; page text in general cannot be detected reliably and is the host's rule.
  */
 export type RequestHandoff = { target: HandoffTarget, title: string, location: string, };

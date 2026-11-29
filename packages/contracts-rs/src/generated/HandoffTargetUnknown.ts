@@ -2,6 +2,7 @@
 import type { JsonValue } from "./serde_json/JsonValue.ts";
 
 /**
- * A target kind from a newer build, kept as written.
+ * A target kind from a newer build, kept as written. Its TypeScript `kind` is branded (as the
+ * C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.
  */
-export type HandoffTargetUnknown = { kind: string & {}, } & ({ [key in string]: number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null });
+export type HandoffTargetUnknown = { kind: string & { readonly __unknownHandoffTarget: unique symbol }, } & ({ [key in string]: number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null });

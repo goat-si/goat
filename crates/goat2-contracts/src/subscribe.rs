@@ -502,11 +502,13 @@ pub enum ClientFrame {
         thread_id: ThreadId,
     },
     /// A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,
-    /// v1 `PreviewHandoffs.ts` `taken`, :381-384). Repeatable; writes no log line and changes no
-    /// state. The host routes it to the lane that owns the target; handing the screen back is
-    /// `resolve_request {outcome: accept}`. Answered by `command_result`: ok, or
-    /// `thread_not_found`, `request_not_found` (not open), `invalid_request` (not a handoff
-    /// request) or `not_available` (no screen owner in this host build yet).
+    /// v1 `PreviewHandoffs.ts` `taken`, :381-384). Repeatable and state-free: it writes no log
+    /// line, keeps no dedupe entry (each call is checked afresh) and changes nothing in GOAT 2. The
+    /// host routes it to the lane that owns the target; handing the screen back is
+    /// `resolve_request {outcome: accept}`. Answered by `command_result`: ok, or the existing
+    /// command reasons: `thread_not_found` (no such thread), `request_not_found` (no such request,
+    /// or one that is no longer open: answered, expired, withdrawn), `invalid_request` (an open
+    /// request of another kind), `not_available` (no screen owner in this host build yet).
     #[serde(deserialize_with = "closed_handoff_take_over")]
     #[schemars(extend("additionalProperties" = false))]
     HandoffTakeOver {

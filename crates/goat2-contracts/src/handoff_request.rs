@@ -3,7 +3,9 @@
 //! An agent asks a person to finish a step on the browser tab or desktop it drives (GOAT v1
 //! `apps/server/src/preview/PreviewHandoffs.ts` @ 916b5ccc1b2). The request is
 //! `request.opened` kind [crate::RequestKind::Handoff] carrying a [RequestHandoff]; its expiry is
-//! `RequestOpened.expiresAt`, which the host sets 30 minutes out (v1 `REQUEST_MINUTES`, :44).
+//! `RequestOpened.expiresAt`, which the host sets 30 minutes out (v1 `REQUEST_MINUTES`, :45). v1's
+//! desktop target carried its control's own `expiresAt` (:514-517); GOAT 2 keeps one expiry, on the
+//! request.
 //!
 //! How it resolves (`request.resolved` outcome), from v1's handoff states (`handoff.ts:14-22`,
 //! `PreviewHandoffs.ts`):
@@ -18,31 +20,114 @@
 //! Value-free: no URL and no page text. Taking the screen over is `handoff_take_over` (no log
 //! line; v1 `opened`, :357-384, which records nothing GOAT 2 needs to keep).
 
-use std::sync::LazyLock;
+use std::borrow::Cow;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de};
 use ts_rs::TS;
 
-use crate::project::text_type;
+use crate::serde_util::is_ecmascript_whitespace;
 
-fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
+/// ECMAScript `\s` (WhiteSpace and LineTerminator) as literal characters, so the schema regex and
+/// serde's [is_ecmascript_whitespace] trim agree in every regex engine (Rust `\s` differs: it
+/// includes U+0085 and excludes U+FEFF).
+const ES_SPACE: &str = "\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
+
+/// One trimmed, non-blank line without "://" (value-free: never a URL). Shared by the text types.
+fn check_line(raw: &str, max: usize) -> Result<String, &'static str> {
+    let value = raw.trim_matches(is_ecmascript_whitespace);
+    if value.is_empty()
+        || value.contains(['\r', '\n'])
+        || value.contains("://")
+        || value.encode_utf16().count() > max
+    {
+        return Err("invalid handoff text");
+    }
+    Ok(value.to_owned())
 }
 
-text_type! {
-    /// What the person is asked to do there, one line of at most 200 UTF-16 units (v1 titles,
-    /// `PreviewHandoffs.ts:532-545`: "Finish a step in <tab title>").
-    HandoffTitle { max: Some(200), raw_max: false, pattern: Some(r"^\S(?:[^\r\n]*\S)?$") }
+fn line_schema(max: usize) -> schemars::Schema {
+    // Optional surrounding ECMAScript whitespace (serde trims it), then a non-space first and last
+    // character and no line break; "://" refused.
+    let pattern = format!("^[{ES_SPACE}]*[^{ES_SPACE}](?:[^\r\n]*[^{ES_SPACE}])?[{ES_SPACE}]*$");
+    schemars::json_schema!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": max,
+        "pattern": pattern,
+        "not": {"pattern": "://"},
+    })
 }
-text_type! {
-    /// Where the person finds it, one line of at most 300 UTF-16 units (v1 `human.location`,
-    /// `PreviewHandoffs.ts:533-546`), without the page URL.
-    HandoffLocation { max: Some(300), raw_max: false, pattern: Some(r"^\S(?:[^\r\n]*\S)?$") }
+
+macro_rules! handoff_text {
+    ($(#[$meta:meta])* $name:ident, $max:expr) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+        #[serde(transparent)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Trim and check, as the reader does.
+            pub fn parse(raw: &str) -> Result<Self, &'static str> {
+                check_line(raw, $max).map(Self)
+            }
+
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let raw = String::deserialize(d).map_err(|_| de::Error::custom("invalid handoff text"))?;
+                Self::parse(&raw).map_err(de::Error::custom)
+            }
+        }
+
+        impl TS for $name {
+            type WithoutGenerics = Self;
+            type OptionInnerType = Self;
+            fn name(_: &ts_rs::Config) -> String {
+                "string".to_owned()
+            }
+            fn inline(_: &ts_rs::Config) -> String {
+                "string".to_owned()
+            }
+            fn decl(_: &ts_rs::Config) -> String {
+                format!("type {} = string;", stringify!($name))
+            }
+            fn decl_concrete(cfg: &ts_rs::Config) -> String {
+                <Self as TS>::decl(cfg)
+            }
+        }
+
+        impl JsonSchema for $name {
+            fn inline_schema() -> bool {
+                true
+            }
+            fn schema_name() -> Cow<'static, str> {
+                stringify!($name).into()
+            }
+            fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                line_schema($max)
+            }
+        }
+    };
 }
-text_type! {
+
+handoff_text! {
+    /// What the person is asked to do there: one line of at most 200 UTF-16 units (v1
+    /// `resolveTarget` titles, `PreviewHandoffs.ts:485-523`: "Finish a step in <tab title>").
+    HandoffTitle, 200
+}
+handoff_text! {
+    /// Where the person finds it: one line of at most 300 UTF-16 units (v1 `location`,
+    /// `PreviewHandoffs.ts:485-523`), without the page URL.
+    HandoffLocation, 300
+}
+handoff_text! {
     /// A tab or computer use control id: one line of at most 256 UTF-16 units.
-    HandoffTargetId { max: Some(256), raw_max: false, pattern: Some(r"^\S(?:[^\r\n]*\S)?$") }
+    HandoffTargetId, 256
 }
 
 /// What the request holds (v1 `Target`, `PreviewHandoffs.ts:54-56`). Persisted, so open: a
@@ -71,11 +156,12 @@ pub enum HandoffTargetKnown {
 
 const KNOWN_TARGET_KINDS: [&str; 2] = ["browser", "desktop"];
 
-/// A target kind from a newer build, kept as written.
+/// A target kind from a newer build, kept as written. Its TypeScript `kind` is branded (as the
+/// C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[schemars(transform = unknown_target_schema)]
 pub struct HandoffTargetUnknown {
-    #[ts(type = "string & {}")]
+    #[ts(type = "string & { readonly __unknownHandoffTarget: unique symbol }")]
     kind: String,
     #[serde(flatten)]
     fields: std::collections::BTreeMap<String, serde_json::Value>,
@@ -131,6 +217,12 @@ impl<'de> Deserialize<'de> for HandoffTarget {
 }
 
 /// The value-free card of a `handoff` request: what to do, where, and what is held.
+///
+/// The host builds `title` and `location` from v1's fixed copy (`PreviewHandoffs.ts:485-523`:
+/// "Finish a step in ...", "Finish a step on this computer", "The agent's browser tab ...", "The
+/// computer this environment runs on ...") and never from page content; a tab title, if used, is
+/// the agent's own label. The contract refuses any text containing "://", so no URL is ever
+/// stored; page text in general cannot be detected reliably and is the host's rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestHandoff {
@@ -144,6 +236,11 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn schema_valid<T: JsonSchema>(value: &serde_json::Value) -> bool {
+        let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+        jsonschema::validator_for(&schema).unwrap().is_valid(value)
+    }
+
     #[test]
     fn known_and_unknown_targets_round_trip() {
         for value in [
@@ -153,6 +250,7 @@ mod tests {
         ] {
             let target: HandoffTarget = serde_json::from_value(value.clone()).unwrap();
             assert_eq!(serde_json::to_value(&target).unwrap(), value);
+            assert!(schema_valid::<HandoffTarget>(&value), "{value}");
         }
         let unknown: HandoffTarget =
             serde_json::from_value(json!({"kind": "phone", "deviceId": "p-1"})).unwrap();
@@ -160,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn malformed_targets_and_text_are_refused() {
+    fn malformed_targets_are_refused_by_serde_and_schema() {
         for value in [
             json!({"kind": "browser"}),
             json!({"kind": "browser", "tabId": "  "}),
@@ -174,26 +272,60 @@ mod tests {
                 serde_json::from_value::<HandoffTarget>(value.clone()).is_err(),
                 "{value}"
             );
+            assert!(
+                !schema_valid::<HandoffTarget>(&value),
+                "schema accepted {value}"
+            );
         }
-        let card = |title: &str, location: &str| {
-            serde_json::from_value::<RequestHandoff>(json!({
-                "target": {"kind": "browser", "tabId": "tab-1"},
-                "title": title,
-                "location": location,
-            }))
-        };
-        assert!(
-            card(
-                "Finish a step in Sign in",
-                "The agent's browser tab on this environment."
-            )
-            .is_ok()
-        );
-        assert!(card(" ", "x").is_err());
-        assert!(card("a\nb", "x").is_err());
-        assert!(card("x", "a\r\nb").is_err());
-        assert!(card(&"t".repeat(201), "x").is_err());
-        assert!(card(&"t".repeat(200), &"l".repeat(300)).is_ok());
-        assert!(card("x", &"l".repeat(301)).is_err());
+    }
+
+    /// Serde and the schema accept and refuse the same text (lane C review: whitespace parity,
+    /// "://" guard, one line, bounds).
+    #[test]
+    fn text_rules_agree_between_serde_and_schema() {
+        let cases: [(&str, bool); 16] = [
+            ("Finish a step in Sign in", true),
+            ("  padded  ", true),
+            ("\u{feff}x\u{feff}", true),
+            ("\u{3000}x", true),
+            // U+0085 is not ECMAScript whitespace: kept, so the text is not blank.
+            ("\u{85}x", true),
+            ("\u{85}", true),
+            (" ", false),
+            ("\u{feff}", false),
+            ("\u{2028}", false),
+            ("a\nb", false),
+            ("a\r\nb", false),
+            ("a\u{2028}", true),
+            ("see https://evil.example", false),
+            ("x://y", false),
+            ("file:/no-double-slash", true),
+            ("", false),
+        ];
+        for (text, ok) in cases {
+            assert_eq!(HandoffTitle::parse(text).is_ok(), ok, "serde {text:?}");
+            assert_eq!(
+                schema_valid::<HandoffTitle>(&json!(text)),
+                ok,
+                "schema {text:?}"
+            );
+        }
+        assert!(HandoffTitle::parse(&"t".repeat(200)).is_ok());
+        assert!(HandoffTitle::parse(&"t".repeat(201)).is_err());
+        assert!(!schema_valid::<HandoffTitle>(&json!("t".repeat(201))));
+        assert!(HandoffLocation::parse(&"l".repeat(300)).is_ok());
+        assert!(HandoffLocation::parse(&"l".repeat(301)).is_err());
+    }
+
+    #[test]
+    fn errors_never_quote_the_text() {
+        let error = serde_json::from_value::<RequestHandoff>(json!({
+            "target": {"kind": "browser", "tabId": "tab-1"},
+            "title": "marker://x",
+            "location": "l",
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(!error.contains("marker"), "{error}");
     }
 }

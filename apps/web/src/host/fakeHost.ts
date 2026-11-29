@@ -221,6 +221,11 @@ export class FakeHost implements Transport {
       this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
       return;
     }
+    // A take over is state-free and repeatable, like the real host: no dedupe entry, checked on each call.
+    if (frame.type === "handoff_take_over") {
+      this.emit({ ...this.run(frame), reqId: frame.reqId } as CommandResult);
+      return;
+    }
     const { reqId, clientRequestId, ...args } = frame;
     const key = JSON.stringify(args);
     const seen = this.results.get(clientRequestId);

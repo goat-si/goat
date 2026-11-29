@@ -6739,4 +6739,28 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
     );
     // Nothing was written for any of them.
     assert_eq!(count(&t, &id, "request.resolved"), 0);
+    // Not deduped: the same clientRequestId is checked again, before and after the request closes.
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![LogEvent::RequestResolved(
+                goat2_contracts::RequestResolved {
+                    request_id: "handoff:1".into(),
+                    outcome: RequestOutcome::Accept,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                },
+            )],
+        )
+        .unwrap();
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "request_not_found"
+    );
 }

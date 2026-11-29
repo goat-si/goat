@@ -2428,25 +2428,6 @@ export const log_event__request_opened_handoff_desktop = {
   "type": "request.opened"
 } satisfies LogEvent;
 
-export const log_event__request_opened_handoff_unknown_target = {
-  "expiresAt": "2026-11-28T10:30:00Z",
-  "handoff": {
-    "location": "The phone paired with this environment.",
-    "target": {
-      "deviceId": "phone-1",
-      "kind": "phone"
-    },
-    "title": "Finish a step on your phone"
-  },
-  "itemId": null,
-  "kind": "handoff",
-  "origin": "agent",
-  "requestId": "example",
-  "runId": "run-1",
-  "summary": "Finish a step in Sign in",
-  "type": "request.opened"
-} satisfies LogEvent;
-
 export const log_event__request_opened_runless_item = {
   "item": {
     "completedAt": null,
@@ -3572,28 +3553,6 @@ export const log_line__request_opened_handoff_desktop = {
       "kind": "desktop"
     },
     "title": "Finish a step on this computer"
-  },
-  "itemId": null,
-  "kind": "handoff",
-  "origin": "agent",
-  "requestId": "example",
-  "runId": "run-1",
-  "seq": 1,
-  "summary": "Finish a step in Sign in",
-  "type": "request.opened",
-  "v": 1
-} satisfies LogLine;
-
-export const log_line__request_opened_handoff_unknown_target = {
-  "at": "2026-11-28T10:00:00Z",
-  "expiresAt": "2026-11-28T10:30:00Z",
-  "handoff": {
-    "location": "The phone paired with this environment.",
-    "target": {
-      "deviceId": "phone-1",
-      "kind": "phone"
-    },
-    "title": "Finish a step on your phone"
   },
   "itemId": null,
   "kind": "handoff",

@@ -851,7 +851,10 @@
             "tabId": {
               "maxLength": 256,
               "minLength": 1,
-              "pattern": "^\\s*(?:\\S(?:[^\\r\\n]*\\S)?)\\s*$",
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
               "type": "string"
             }
           },
@@ -868,7 +871,10 @@
             "controlId": {
               "maxLength": 256,
               "minLength": 1,
-              "pattern": "^\\s*(?:\\S(?:[^\\r\\n]*\\S)?)\\s*$",
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
               "type": "string"
             },
             "kind": {
@@ -886,7 +892,7 @@
     },
     "HandoffTargetUnknown": {
       "additionalProperties": true,
-      "description": "A target kind from a newer build, kept as written.",
+      "description": "A target kind from a newer build, kept as written. Its TypeScript `kind` is branded (as the\nC5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.",
       "properties": {
         "kind": {
           "minLength": 1,
@@ -1548,12 +1554,15 @@
       "type": "object"
     },
     "RequestHandoff": {
-      "description": "The value-free card of a `handoff` request: what to do, where, and what is held.",
+      "description": "The value-free card of a `handoff` request: what to do, where, and what is held.\n\nThe host builds `title` and `location` from v1's fixed copy (`PreviewHandoffs.ts:485-523`:\n\"Finish a step in ...\", \"Finish a step on this computer\", \"The agent's browser tab ...\", \"The\ncomputer this environment runs on ...\") and never from page content; a tab title, if used, is\nthe agent's own label. The contract refuses any text containing \"://\", so no URL is ever\nstored; page text in general cannot be detected reliably and is the host's rule.",
       "properties": {
         "location": {
           "maxLength": 300,
           "minLength": 1,
-          "pattern": "^\\s*(?:\\S(?:[^\\r\\n]*\\S)?)\\s*$",
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
           "type": "string"
         },
         "target": {
@@ -1562,7 +1571,10 @@
         "title": {
           "maxLength": 200,
           "minLength": 1,
-          "pattern": "^\\s*(?:\\S(?:[^\\r\\n]*\\S)?)\\s*$",
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
           "type": "string"
         }
       },
