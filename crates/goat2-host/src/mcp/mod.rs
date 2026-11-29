@@ -197,6 +197,7 @@ mod failure_classes;
 // Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
 #[cfg_attr(windows, allow(dead_code))]
 pub mod keys;
+mod key_domains;
 use keys::{Keys, now_ms};
 
 type Reservation = (Value, watch::Receiver<Option<SurfaceResult>>);

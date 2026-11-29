@@ -2020,3 +2020,28 @@ PRD part4/plan.md §1 fleet row ("시도마다 키와 대상 고정, unknown은 
 | apps/desktop/src/preview/automation/cookieValues.ts | apps/server/src/preview/cookieValues.ts:1-236 | verbatim |
 | apps/desktop/src/preview/automation/secretForms.ts | apps/server/src/preview/secretForms.ts:1-233 | verbatim |
 | apps/desktop/src/preview/automation/pageSecrets.ts | apps/server/src/preview/pageSecrets.ts:21, 84-110, 117-146, 361-385 | adapted excerpt: pure maskers verbatim (dottedSpans, maskSecrets, protectedNumbers, redactValue, dottedPattern) except in dottedPattern: values shorter than four characters mask anywhere, every value also matches URL- and form-encoded, percent escapes match in either hex case, and a value with an unpaired surrogate also matches its well-formed form; all over-mask, never under-mask; Playwright readers dropped |
+| `crates/goat2-host/src/mcp/catalog.rs`, `mod.rs` | `packages/contracts/src/agentSurface/registry.ts`, `surfaceEntries.ts:55-95` | Adapted to Rust: one ordered list of embedded JSON sources, length-delimited FNV-1a versioning, and v1's explicit core listing. Group loading and fingerprinting are new for GOAT 2. |
+| `crates/goat2-host/src/mcp/tests/registry_contract.rs` | `packages/contracts/src/agentSurface/{descriptionBudget.test.ts,descriptionBudget.ts,signature.ts,capabilities.test.ts,idempotency.test.ts}`; `packages/contracts/src/permissionProfiles.ts:6-20` | Ported metadata invariants and budgets to Rust, with no description grandfather list; signature bytes use GOAT 2's existing renderer. Part 1's retained optional-key and repeat-current-state paths are named explicitly. |
+| `crates/goat2-host/src/mcp/registry.json` | `packages/contracts/src/agentSurface/surfaceEntries.ts:75-95`, `entries/task.ts:4-13,60-67`, `entries/thread.ts:236-281,353-384,681-725`, `entries/decision.ts:39-89` | Adapted capability declarations for dispatcher, child delegation, send, stop, reporting, and `request.ask` (closest v1 path: `decision.request`). GOAT 2's `user.send` has no corresponding v1 registry entry or profile capability. Metadata does not implement profile enforcement; future required-key routes must enforce their key at admission. |
+
+### P5-M: signed operation handles
+
+| GOAT 2 | GOAT v1 at `916b5ccc1b2` | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/mcp/catalog/operation.json` | `packages/contracts/src/agentSurface/{operations.ts,operation.ts,entries/operation.ts}` | Adapted the read/wait/cancel metadata, schemas, annotations and guidance for authenticated local threads; cancel adds the required domain key and current-state reread. |
+| `crates/goat2-host/src/mcp/operations.rs` | `apps/server/src/mcp/operations/OperationTokens.ts`, `apps/server/src/mcp/toolkits/agentSurface/operations.ts`, `packages/contracts/src/agentSurface/operation.ts` | Ported signed `op1` tokens, principal binding, operation states, expiry and bounded wait. GOAT 2 adds a canonical data-directory digest, a private local key, and an in-process registry of dispatch futures. New local kinds are `project_clone` and `worktree_cleanup`; neither has a cooperative cancel implementation in this slice. |
+| `crates/goat2-host/src/mcp/key_domains/operation_cancel.rs` | `packages/contracts/src/agentSurface/entries/operation.ts` | GOAT 2 durable domain fingerprints bind caller, key and normalized request; repeats reauthorize and observe current state rather than replay an old cancel response. |
+| `crates/goat2-host/src/api/envelope.rs` | `packages/contracts/src/agentSurface/envelope.ts:40-88` | Ported optional success metadata, including `meta.operation`, through serialization and keyed outcome replay. Error and human-handoff shapes remain unchanged. |
+| `crates/goat2-host/src/mcp/tests/operation.rs`, `tests.rs`, `tests/registry_contract.rs` | `apps/server/src/mcp/operations/OperationTokens.ts`, `apps/server/src/mcp/toolkits/agentSurface/operations.ts`, `packages/contracts/src/agentSurface/operation.ts` | New Rust service/HTTP and SQLite tests for token identity, expiry, replay, timeout, cancellation and registry admission. |
+
+Operation review repair: `crates/goat2-host/src/core/mcp_ops.rs` ports the caller-thread handoff
+read semantics of v1 `apps/server/src/mcp/operations/handoffReads.ts` at `916b5ccc1b2` to the
+GOAT 2 request store. Open requests come from the fold; closed requests are read from the log
+without the actor. GOAT 2 maps a rejected or withdrawn request to cancelled and an approval
+without a persisted execution result to unknown. No existing request-id history index was found.
+
+### P5-M: durable approval storage
+
+| GOAT 2 | Reference | Treatment |
+|---|---|---|
+| `crates/goat2-host/src/mcp/key_domains/approval.rs` | `crates/goat2-host/src/mcp/key_domains/operation_cancel.rs`, `keys.rs` | New GOAT 2 domain using E2's existing private SQLite store and salted digests; approval generations and crash recovery are new behavior. The v1 `origin/dev` ref was unavailable in this checkout. |
