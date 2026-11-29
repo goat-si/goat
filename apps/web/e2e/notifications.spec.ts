@@ -120,3 +120,18 @@ test("the Allow notifications row follows a permission granted elsewhere when th
   });
   await expect(page.getByRole("button", { name: "Allow notifications", exact: true })).toHaveCount(0);
 });
+
+test("with the window hidden (no animation frames), the open thread's ask still notifies and the badge follows (S19 FAIL @ 55e2476)", async ({ page }) => {
+  await open(page);
+  // Chromium runs no animation frames for a hidden or covered window: from here none run, as S19 had it with Finder in
+  // front or the app hidden. The open thread (t-billing) is the one that asks, as in S19.
+  await page.evaluate(() => {
+    window.requestAnimationFrame = () => 0;
+    (window as unknown as { __focus: boolean }).__focus = false;
+  });
+  const before = await page.evaluate(() => document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? "");
+  await card(page, "t-billing", { status: "needs_you", openAsks: 1, needsYou: { kind: "question", summary: "Which plan?" } });
+  await expect.poll(() => notes(page)).toEqual([{ title: "Input needed", body: "Which plan? · Refactor billing webhooks", closed: false }]);
+  // The badge (in a browser, the favicon) changed without an animation frame.
+  await expect.poll(() => page.evaluate(() => document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? "")).not.toBe(before);
+});

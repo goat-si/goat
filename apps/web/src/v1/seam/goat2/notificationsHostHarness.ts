@@ -6,7 +6,8 @@
 // cards_caught_up with {epoch, cardSeq} = the newest cardSeq covered. Used by the reconnect test (unit suite) and the
 // 10,000-card perf gate (perf project, PRD perf.md #14).
 import { blankCard } from "../../../host/fakeHost.ts";
-import { HostClient } from "../../../host/client.ts";
+import { HostClient, type CardChanges } from "../../../host/client.ts";
+import { watchNeedsYouCount } from "../../../notifications/needsYouBadge.ts";
 import { memoryStorage } from "../../../host/outbox.ts";
 import type { ConnectionState, Transport } from "../../../host/transport.ts";
 import type { BotProfile, CardCursor, ClientFrame, HostFrame, ThreadCard } from "../../../host/wire.ts";
@@ -89,15 +90,41 @@ function fill(index: FakeIndex, n: number) {
   }
 }
 
-export function connectedDesk(n: number) {
+export function connectedDesk(n: number, opts: { wake?: "frame" | "watch"; intervalMs?: number; badge?: (count: number) => void; countPasses?: boolean } = {}) {
   const index = new FakeIndex();
   fill(index, n);
   const transport = new ScriptTransport();
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const shown: Array<{ title: string; body?: string }> = [];
+  /** Card-watcher wakes (coordinator and badge), the ms spent in them, and the coordinator's passes over every card
+   * (Object.values on the cards map, seen through a proxy when countPasses is set). */
+  const watch = { wakes: 0, ms: 0, fullPasses: 0 };
+  const timed = (cb: (c: CardChanges) => void) => (c: CardChanges) => {
+    const t0 = performance.now();
+    watch.wakes++;
+    cb(c);
+    watch.ms += performance.now() - t0;
+  };
+  const proxies = new WeakMap<object, Record<string, ThreadCard>>();
+  const counted = (cards: Record<string, ThreadCard>) => {
+    let p = proxies.get(cards);
+    if (!p) {
+      p = new Proxy(cards, { ownKeys: (t) => { watch.fullPasses++; return Reflect.ownKeys(t); } });
+      proxies.set(cards, p);
+    }
+    return p;
+  };
+  const getSnapshot = opts.countPasses
+    ? () => { const s = client.getSnapshot(); return { ...s, state: { ...s.state, cards: counted(s.state.cards) } }; }
+    : client.getSnapshot;
   startThreadNotifications({
     kit: { ...v1Notifications, mode: () => "notifications", playSound: async () => {} },
-    source: client,
+    // "watch" is how the app wires it (ThreadNotifications.tsx: the client's watchCards); "frame" (the default) is the
+    // animation-frame wake, run at once here (no requestAnimationFrame in node), every card looked at per wake.
+    source:
+      opts.wake === "watch"
+        ? { getSnapshot, subscribe: client.subscribe, watchCards: (cb: (c: CardChanges) => void) => client.watchCards(timed(cb), { intervalMs: opts.intervalMs }) }
+        : { getSnapshot: client.getSnapshot, subscribe: client.subscribe },
     env: { now: () => Date.parse(at(60)), focused: () => false, windows: () => false, permission: () => "granted", show: (title, o) => { shown.push({ title, body: o.body }); return { close() {} }; }, reveal() {}, onFocus: () => () => {} },
     threadAlerts: () => "needs_you_and_results",
     botAlerts: () => "needs_you_and_results",
@@ -105,6 +132,7 @@ export function connectedDesk(n: number) {
     open() {},
     announce() {},
   });
+  if (opts.badge) watchNeedsYouCount({ getSnapshot: client.getSnapshot, watchCards: (cb) => client.watchCards(timed(cb), { intervalMs: opts.intervalMs }) }, opts.badge);
   let lastCursor: CardCursor | undefined;
   /** Connects and answers the client's subscribe_cards as goat2-host does. Returns what the client asked for, whether
    * the host reset, and the milliseconds the cards_caught_up frame took (store fold + the coordinator's re-check). */
@@ -138,6 +166,12 @@ export function connectedDesk(n: number) {
     for (const bot of index.bots) transport.emit({ type: "bot_changed", subId: sub.subId, bot: { ...bot } } as HostFrame);
     transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: index.epoch, cardSeq: index.max } } as HostFrame);
   };
+  /** A live card change the host pushes on the open subscription (card_changed), as a run finishing. */
+  const live = (id: string, patch: Partial<ThreadCard>) => {
+    const sub = [...transport.sent].reverse().find((f) => f.type === "subscribe_cards") as Extract<ClientFrame, { type: "subscribe_cards" }>;
+    const card = change(id, patch);
+    transport.emit({ type: "card_changed", subId: sub.subId, card: { ...card } } as HostFrame);
+  };
   const drop = () => transport.setState("closed");
   /** A card change as the host writes it (a goat.jsonl line): new fields, appliedSeq + 1, a new updatedAt, a new cardSeq.
    * sameStamp keeps appliedSeq and updatedAt, as the frozen-clock demo host can (fakeHost.ts touch). */
@@ -145,5 +179,5 @@ export function connectedDesk(n: number) {
     const card = index.cards.get(id)!;
     return index.put(opts.sameStamp ? { ...card, ...patch } : { ...card, ...patch, appliedSeq: card.appliedSeq + 1, updatedAt: at(30 + card.appliedSeq) });
   };
-  return { index, shown, connect, lagReset, drop, change, client, cursor: () => lastCursor };
+  return { index, shown, connect, lagReset, live, drop, change, client, watch, cursor: () => lastCursor };
 }

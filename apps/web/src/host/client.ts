@@ -29,6 +29,26 @@ export interface CacheStorage {
 }
 const CACHE_LINES = 60;
 
+/** What changed in the cards since a card watcher last ran (HostClient.watchCards): the ids of cards the host changed or
+ * removed one by one, or all = true when anything else moved (a reset, a full sync, the bots, the connection or the
+ * catch-up state), after which the reader looks at everything again. */
+export interface CardChanges {
+  readonly all: boolean;
+  readonly ids: ReadonlySet<string>;
+}
+/** At most one card-watcher wake per this many ms (owner 2026-11-30: background wakes are coalesced, so a thread
+ * streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
+export const CARD_WATCH_INTERVAL_MS = 250;
+interface CardWatcher {
+  readonly cb: (changes: CardChanges) => void;
+  readonly intervalMs: number;
+  all: boolean;
+  ids: Set<string>;
+  scheduled: boolean;
+  last: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
 export const localStorageCache = (key = "goat2.cards.v1"): CacheStorage => ({
   load() { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch { return null; } },
   save(s) { try { localStorage.setItem(key, JSON.stringify(s)); } catch { /* ignore */ } },
@@ -144,10 +164,62 @@ export class HostClient {
 
   getSnapshot = () => this.snapshot;
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
+  /** Watches the cards, woken from the host frames themselves (a microtask), never from an animation frame: Chromium
+   * runs no animation frames for a hidden or covered window, and the readers that must act while the app is in the
+   * background (P5-N notifications and the dock badge, S19) would otherwise hear nothing until the person comes back.
+   * Wakes are coalesced: the first change after a quiet spell wakes the watcher at once, later ones at most once per
+   * intervalMs (one timer), each with what changed since the last wake, so a reader can look at those cards only. Thread
+   * lines (a streamed answer) never wake it unless the host also changed the thread's card. */
+  watchCards = (cb: (changes: CardChanges) => void, opts: { intervalMs?: number } = {}) => {
+    const w: CardWatcher = { cb, intervalMs: opts.intervalMs ?? CARD_WATCH_INTERVAL_MS, all: true, ids: new Set(), scheduled: false, last: -Infinity, timer: null };
+    this.cardWatchers.add(w);
+    this.wakeCardWatcher(w); // a first look at everything
+    return () => {
+      this.cardWatchers.delete(w);
+      if (w.timer !== null) clearTimeout(w.timer);
+    };
+  };
+  private cardWatchers = new Set<CardWatcher>();
+  /** The card the frame being applied changes or removes, so a card watcher hears its id (undefined: no single card). */
+  private cardFrameId: string | undefined;
+  private wakeCardWatcher(w: CardWatcher) {
+    if (w.scheduled) return;
+    w.scheduled = true;
+    const run = () => {
+      w.scheduled = false;
+      w.timer = null;
+      if (!this.cardWatchers.has(w)) return;
+      w.last = Date.now();
+      const changes: CardChanges = { all: w.all, ids: w.ids };
+      w.all = false;
+      w.ids = new Set();
+      w.cb(changes);
+    };
+    const wait = w.last + w.intervalMs - Date.now();
+    if (wait <= 0) queueMicrotask(run);
+    else w.timer = setTimeout(run, wait);
+  }
 
   private notifyScheduled = false;
   private set(patch: Partial<HostSnapshot>) {
+    const before = this.snapshot;
     this.snapshot = { ...this.snapshot, ...patch };
+    if (this.cardWatchers.size > 0) {
+      const a = before.state;
+      const b = this.snapshot.state;
+      const cards = a.cards !== b.cards;
+      const other =
+        a.bots !== b.bots || a.cardsCaughtUp !== b.cardsCaughtUp || a.cardsSubId !== b.cardsSubId || a.cardsResets !== b.cardsResets ||
+        before.connection !== this.snapshot.connection || before.fromCache !== this.snapshot.fromCache;
+      if (cards || other) {
+        const one = cards && !other ? this.cardFrameId : undefined;
+        for (const w of this.cardWatchers) {
+          if (one === undefined) w.all = true;
+          else if (!w.all) w.ids.add(one);
+          this.wakeCardWatcher(w);
+        }
+      }
+    }
     // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
     // getSnapshot always returns the latest state; only the listeners wait. Without requestAnimationFrame (tests),
     // listeners run at once.
@@ -204,6 +276,15 @@ export class HostClient {
   }
 
   private onFrame(frame: HostFrame) {
+    this.cardFrameId = frame.type === "card_changed" ? frame.card.id : frame.type === "card_removed" ? frame.threadId : undefined;
+    try {
+      this.applyFrame(frame);
+    } finally {
+      this.cardFrameId = undefined;
+    }
+  }
+
+  private applyFrame(frame: HostFrame) {
     if (frame.type === "vcs_diff" || frame.type === "vcs_patch" || (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))) {
       const reqId = frame.reqId!;
       const waiter = this.vcsPending.get(reqId);

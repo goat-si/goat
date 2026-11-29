@@ -10,6 +10,7 @@ import type { UiState, UiStore } from "../ui-state/uiState.ts";
 import { startThreadNotifications, type NotificationEnv } from "./coordinator.ts";
 import { notificationPrefs } from "./prefs.ts";
 import { setNotificationBadge } from "./badge.ts";
+import { watchNeedsYouCount } from "./needsYouBadge.ts";
 import { notificationRoute } from "./cards.ts";
 
 /** Threads on screen: thread mode's thread; in bot mode the bot's chat and the worker open in the right panel. */
@@ -67,7 +68,7 @@ function domEnv(): NotificationEnv {
 
 const HIDDEN = { position: "absolute", width: 1, height: 1, margin: -1, padding: 0, overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap", border: 0 } as const;
 
-export function ThreadNotifications({ ui, inboxCount }: { ui: UiStore; inboxCount: number }) {
+export function ThreadNotifications({ ui }: { ui: UiStore }) {
   const client = useClient();
   const region = useMemo(() => v1Notifications.createLiveRegion(), []);
   const mode = useSyncExternalStore(v1Notifications.subscribe, v1Notifications.mode, v1Notifications.mode);
@@ -78,6 +79,8 @@ export function ThreadNotifications({ ui, inboxCount }: { ui: UiStore; inboxCoun
     () =>
       startThreadNotifications({
         kit: v1Notifications,
+        // The client itself: watchCards wakes it from host frames, also while the window is hidden or covered (no
+        // animation frames then; S19), coalesced and with the changed cards only.
         source: client,
         env: domEnv(),
         threadAlerts: notificationPrefs.threadAlerts,
@@ -101,11 +104,18 @@ export function ThreadNotifications({ ui, inboxCount }: { ui: UiStore; inboxCoun
     };
   }, [mode]);
 
-  // The badge is the inbox number (PRD part6/health.md 알림), shown while desktop notifications are on (v1 ties its
-  // badge to them, :725-733).
+  // The badge (PRD part6/health.md 알림) is everything waiting on the person across all cards, the thread bell's rule
+  // (requests/needsYouCount.ts, structure/71 §5); the rail's inbox lists at most 200 waiting threads
+  // (inbox/InboxBridge.tsx), so on a very full desk the badge can be the larger number. Shown while desktop notifications
+  // are on (v1 ties its badge to them, :725-733). Kept from the card watcher, so it follows the cards while the app is
+  // hidden, when a dock badge matters most (S19: animation frames, and so React, stop then).
   useEffect(() => {
-    setNotificationBadge(v1Notifications.hasDesktopNotifications(mode) ? inboxCount : 0);
-  }, [mode, inboxCount]);
+    if (!v1Notifications.hasDesktopNotifications(mode)) {
+      setNotificationBadge(0);
+      return;
+    }
+    return watchNeedsYouCount(client, setNotificationBadge);
+  }, [client, mode]);
 
   // No role="status": Orca maps it to a status bar in Chromium and drops its updates (v1 BackgroundThreadAnnouncer.tsx:90).
   return <div ref={region.attach} aria-live="polite" data-thread-announcer="" style={HIDDEN} />;

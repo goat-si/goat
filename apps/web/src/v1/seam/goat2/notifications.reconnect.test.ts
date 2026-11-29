@@ -2,7 +2,8 @@
 // HostClient by a model of goat2-host's cards feed (resume from the client's cursor, reset after an index rebuild, bots
 // replayed each time), fires no banner by itself, and an ask that opened during the outage still notifies once. The
 // 16 ms budget is checked by the perf project (notifications.perf.test.ts, pnpm --filter @goat2/web test:perf).
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { needsYouCount } from "../../../requests/needsYouCount.ts";
 import type { ThreadCard } from "../../../host/wire.ts";
 import { at, connectedDesk } from "./notificationsHostHarness.ts";
 
@@ -99,6 +100,74 @@ describe("notifications across reconnects on the real client (P5-N)", () => {
   });
 });
 
+describe("notifications while the window is hidden (S19 FAIL @ 55e2476)", () => {
+  // A hidden or covered window gets no animation frames (Chromium): the stub queues them and never runs them. Timers
+  // and the clock are faked so the watcher's 250 ms coalescing is stepped by hand.
+  const hidden = () => {
+    (globalThis as { requestAnimationFrame?: (cb: () => void) => number }).requestAnimationFrame = () => 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  };
+  const finish = (d: ReturnType<typeof connectedDesk>, id: string, minute: number) => {
+    d.live(id, { status: "running" });
+    d.live(id, { status: "idle", latestRunCompletedAt: at(minute), latestRunOutcome: "completed" });
+  };
+
+  it("a thread finishing while the window is hidden or covered notifies from the card watcher; the animation-frame wake would not", async () => {
+    hidden();
+    const badge: number[] = [];
+    const w = connectedDesk(300, { wake: "watch", badge: (n) => badge.push(n) });
+    w.connect();
+    await vi.advanceTimersByTimeAsync(1_000);
+    // After a quiet spell the first change wakes the watcher at once (a microtask), no timer needed.
+    finish(w, "t31", 50);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(w.shown.map((n) => [n.title, n.body])).toEqual([["Thread completed", "Thread 31"]]);
+    // The dock badge follows while hidden: t31 is not waiting; a new ask on t32 adds one.
+    const before = badge.at(-1)!;
+    expect(before).toBe(needsYouCount(Object.values(w.client.getSnapshot().state.cards)));
+    w.live("t32", { status: "needs_you", openAsks: 1, needsYou: { kind: "question", summary: "Which branch?" } as ThreadCard["needsYou"], needsYouAt: at(51) });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(badge.at(-1)).toBe(before + 1);
+    expect(w.shown.map((n) => n.title)).toEqual(["Thread completed", "Input needed"]);
+    // The animation-frame wake (how 55e2476 was wired) hears nothing while hidden: this is what S19 saw.
+    const frame = connectedDesk(300, { wake: "frame" });
+    frame.connect();
+    finish(frame, "t31", 50);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(frame.shown).toEqual([]);
+  });
+
+  it("coalesces wakes (at most one per 250 ms) and looks only at the changed cards; anything a route reads forces a full look", async () => {
+    hidden();
+    const w = connectedDesk(300, { wake: "watch", countPasses: true });
+    w.connect();
+    await vi.advanceTimersByTimeAsync(0);
+    const passes = w.watch.fullPasses;
+    const wakes = w.watch.wakes;
+    // A streaming thread: 100 card changes in one second, then its run finishes, all while hidden.
+    for (let i = 0; i < 100; i++) {
+      w.live("t40", { status: "running" });
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    w.live("t40", { status: "idle", latestRunCompletedAt: at(52), latestRunOutcome: "completed" });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(w.watch.wakes - wakes).toBeLessThanOrEqual(6);
+    expect(w.watch.fullPasses).toBe(passes);
+    expect(w.shown.map((n) => [n.title, n.body])).toEqual([["Thread completed", "Thread 40"]]);
+    // A worker under a bot asking, looked at alone: the bot banner names its bot.
+    w.live("t33", { status: "needs_you", openAsks: 1, needsYou: { kind: "approval", summary: "Push?" } as ThreadCard["needsYou"], needsYouAt: at(53) });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(w.watch.fullPasses).toBe(passes);
+    expect(w.shown.at(-1)?.title).toContain("Bot 3");
+    // A new thread arriving is a card another route may read: one full look.
+    w.live("t40", { kind: "bot", botId: "b99" } as Partial<ThreadCard>);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(w.watch.fullPasses).toBe(passes + 1);
+  });
+});
+
 afterEach(() => {
+  vi.useRealTimers();
   delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
 });

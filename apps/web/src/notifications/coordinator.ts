@@ -13,6 +13,7 @@
 // - Bots' threads alert from card changes with v1's bot rules (needs_you / needs_you_and_results / off); the host
 //   attention feed (structure/71 I-2) is not served yet.
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
+import type { CardChanges } from "../host/client.ts";
 import type {
   V1BackgroundThreadMemory,
   V1BackgroundThreadSnapshot,
@@ -52,6 +53,9 @@ export interface NotificationSource {
     readonly state: { readonly cards: Readonly<Record<string, ThreadCard>>; readonly bots: Readonly<Record<string, BotProfile>>; readonly cardsCaughtUp: boolean; readonly cardsSubId?: string | null; readonly cardsResets?: number };
   };
   subscribe(listener: () => void): () => void;
+  /** HostClient.watchCards: coalesced wakes with the cards changed since the last one, also while the window is hidden.
+   * The app wires this (S19); a source without it (tests on the animation-frame wake) re-checks every card per wake. */
+  watchCards?(listener: (changes: CardChanges) => void): () => void;
 }
 
 export interface NotificationHandle {
@@ -169,6 +173,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
   // The background announcer's per-thread memory (v1 BackgroundThreadMemory entries), stepped per changed card.
   const announced = new Map<string, unknown>();
   let lastCards: object | null = null;
+  let lastBots: object | null = null;
   let lastSubId: string | null = null;
   let lastResets: number | null = null;
   let botIndexFor: object | null = null;
@@ -331,8 +336,32 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     announced.delete(threadId);
   };
 
+  /** The changed cards leave every other card's route as it was: each was seen before (no arrival, no departure of a
+   * card that notified) and kept its kind, parent, bot and, for a bot's own thread, its title (notificationRoute reads
+   * these of a worker's ancestors). A side chat never notifies and is never anyone's route, so it may come and go. */
+  const routeSafe = (ids: ReadonlySet<string>, cards: Readonly<Record<string, ThreadCard>>) => {
+    for (const id of ids) {
+      const card = cards[id];
+      const prior = previous.get(id);
+      if (!card) {
+        if (prior) return false;
+        continue;
+      }
+      if (!prior) {
+        if (card.sideChatOf) continue;
+        return false;
+      }
+      const was = prior.card;
+      if (was.kind !== card.kind || was.botId !== card.botId || was.parent?.threadId !== card.parent?.threadId || was.sideChatOf !== card.sideChatOf) return false;
+      if (card.kind === "bot" && was.title !== card.title) return false;
+    }
+    return true;
+  };
+
   // v1 observeThreads (:506-587) over cards; the host's cards are live only after cards_caught_up (v1: a live shell).
-  const observe = () => {
+  // changes: what HostClient.watchCards says changed since the last wake; absent (a plain subscribe), every card is
+  // looked at.
+  const observe = (changes?: CardChanges) => {
     if (stopped) return;
     const snapshot = source.getSnapshot();
     const { cards, bots } = snapshot.state;
@@ -342,17 +371,15 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       paused = true;
       return;
     }
-    if (cards === lastCards && !paused && (snapshot.state.cardsSubId ?? null) === lastSubId && (snapshot.state.cardsResets ?? 0) === lastResets) return;
+    if (cards === lastCards && bots === lastBots && !paused && (snapshot.state.cardsSubId ?? null) === lastSubId && (snapshot.state.cardsResets ?? 0) === lastResets) return;
     // After an outage every card is compared with what was last seen in one pass (v1 entry.reconnecting, :536-544). A
     // card the host did not change keeps its object across a cursor resume, so it is skipped by identity; a cards reset
     // sends fresh objects, which are looked at again and notify only for what really changed (PRD perf.md #14: O(T),
     // no JSON comparisons, no banners from re-evaluation itself). v1 re-observed every thread to restart paused
     // background-wake timers; GOAT 2 cards have no background wakes.
-    // A new cards subscription is a reconnect even when the client batched the outage away: HostClient wakes listeners
-    // once per animation frame, so a hidden window can go from one caught-up snapshot to the next without the
-    // disconnected one in between (review P1 on bfc8673).
-    // The same holds for a cards_reset the host sends on the same subscription after the client fell behind (ws/mod.rs
-    // cards_reset, too_far_behind): the client counts accepted resets (review P1 on 9203d13).
+    // A new cards subscription is a reconnect even when the wakes coalesced the outage away (review P1 on bfc8673), and
+    // so is a cards_reset the host sends on the same subscription after the client fell behind (ws/mod.rs cards_reset,
+    // too_far_behind): the client counts accepted resets (review P1 on 9203d13).
     const subId = snapshot.state.cardsSubId ?? null;
     const resets = snapshot.state.cardsResets ?? 0;
     const resubscribed = (lastSubId !== null && subId !== lastSubId) || (lastResets !== null && resets !== lastResets);
@@ -360,23 +387,19 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     lastResets = resets;
     const afterOutage = paused || resubscribed;
     paused = false;
+    const baseline = lastCards !== null;
+    const botsSame = bots === lastBots;
     lastCards = cards;
-    // One pass over the cards (PRD perf.md #14, reviews on fa50473, 6fafef4, 99350ad): each card's route is resolved
-    // against the current cards and bots (a renamed bot or bot thread, a parent that arrived or left, all read fresh);
-    // the card is skipped when the same object or every field the decision reads is unchanged; a changed card is
-    // observed, gated and stepped through the announcer. A card the pass meets is struck from the previous map, so what
-    // is left there is exactly what left the host, forgotten by key; nothing walks all cards or all gates again. No JSON
-    // comparisons.
+    lastBots = bots;
     const now = env.now();
     const open = new Set(deps.openThreadIds());
     const botsByThread = botIndex(bots);
-    const leaving = previous;
-    const next = new Map<string, State>();
     const changed: Array<[State | undefined, State, boolean]> = [];
     const spoken: string[] = [];
-    for (const card of Object.values(cards)) {
-      let prior = leaving.get(card.id);
-      if (prior) leaving.delete(card.id);
+    /** One card: its route resolved against the current cards and bots; skipped when the same object or every field the
+     * decision reads is unchanged; otherwise observed, queued for its gate and stepped through the announcer. Returns
+     * the state to keep, or null for a card that never notifies (a side chat). */
+    const visit = (card: ThreadCard, prior: State | undefined): State | null => {
       // The same id with another log epoch is a new thread (the store recreated it): nothing of the old one carries over,
       // but it is a thread the person was already shown, so an ask it opened (even before its first card reached us,
       // during an outage) still notifies once (review P1 on ef7fe8a).
@@ -387,17 +410,13 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         recreated = true;
       }
       const route = notificationRoute(card, cards, bots, botsByThread);
-      if (route === null) continue;
-      let state: State;
+      if (route === null) return null;
       if (prior && (prior.card === card || sameForNotifications(prior.card, card))) {
-        state = prior.card === card && sameRoute(prior.route, route) ? prior : { ...prior, card, route };
-        next.set(card.id, state);
-        continue;
+        return prior.card === card && sameRoute(prior.route, route) ? prior : { ...prior, card, route };
       }
       const seen = observeCard(card, asks.get(card.id));
       asks.set(card.id, seen.memory);
-      state = { ...seen.observation, card, route, status: seen.status };
-      next.set(card.id, state);
+      const state: State = { ...seen.observation, card, route, status: seen.status };
       changed.push([prior, state, recreated]);
       // The background announcer, stepped for this card only: v1's fold (backgroundThreadAnnouncement.ts:76-113) on
       // the thread's own memory; an unchanged card cannot announce, so it is not stepped (v1 refolded every thread).
@@ -409,10 +428,35 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         announced.set(card.id, step.memory.get(card.id));
         if (step.announcement !== null) spoken.push(step.announcement);
       }
+      return state;
+    };
+    // Live, between outages, the watcher names the cards that changed (owner 2026-11-30: a thread streaming next to
+    // 10,000 cards must not cost a pass over all of them per wake): only those are visited, when nothing another card's
+    // route reads moved (the bots, a card arriving or leaving, a card's own kind, parent, bot or a bot's title).
+    if (changes && !changes.all && !afterOutage && baseline && botsSame && routeSafe(changes.ids, cards)) {
+      for (const id of changes.ids) {
+        const card = cards[id];
+        if (!card) continue; // a side chat that left (onlyRouteSafe: nothing that notified)
+        const state = visit(card, previous.get(id));
+        if (state) previous.set(id, state);
+        else previous.delete(id);
+      }
+    } else {
+      // One pass over the cards (PRD perf.md #14, reviews on fa50473, 6fafef4, 99350ad): a card the pass meets is struck
+      // from the previous map, so what is left there is exactly what left the host, forgotten by key; nothing walks all
+      // cards or all gates again. No JSON comparisons.
+      const leaving = previous;
+      const next = new Map<string, State>();
+      for (const card of Object.values(cards)) {
+        const prior = leaving.get(card.id);
+        if (prior) leaving.delete(card.id);
+        const state = visit(card, prior);
+        if (state) next.set(card.id, state);
+      }
+      // What is left in the previous map left the host (deleted threads, a thread missing reset): forgotten by key.
+      for (const id of leaving.keys()) forget(id);
+      previous = next;
     }
-    // What is left in the previous map left the host (deleted threads, a thread missing reset): forgotten by key.
-    for (const id of leaving.keys()) forget(id);
-    previous = next;
     if (changed.length === 0) return;
     heldResults = afterOutage ? [] : null;
     for (const [prior, state, recreated] of changed) {
@@ -438,7 +482,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     if (spoken.length > 0) deps.announce(spoken.join(". "));
   };
 
-  const unsubscribe = source.subscribe(observe);
+  const unsubscribe = source.watchCards ? source.watchCards(observe) : source.subscribe(() => observe());
   const stopFocus = env.onFocus(clearPending);
   observe();
   return () => {
