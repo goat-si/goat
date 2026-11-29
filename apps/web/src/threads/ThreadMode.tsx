@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { NewThreadHero, ProjectAvatar, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer } from "@v1/surfaces";
+import { NewThreadHero, ProjectAvatar, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadProjectScripts, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -225,7 +225,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     />
   ) : null;
   return (
-    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp} sidebarWidth={ui.sidebarOpen ? sidebarWidth.width : 0} headerInset={ui.sidebarOpen ? undefined : sidebarWidth.collapsedInset}
+    // P3-T: v1's project scripts control (Run <script> + script menu) sits before the window controls, where v1's header
+    // actions put it, until P3-W's ≡ details popover takes it as its Workspace row (PRD part3/sidebar.md:69).
+    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={<>{stamp}<V1ThreadProjectScripts threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} /></>} sidebarWidth={ui.sidebarOpen ? sidebarWidth.width : 0} headerInset={ui.sidebarOpen ? undefined : sidebarWidth.collapsedInset}
       rowRef={setWorkspaceRow} panelInline={panelInline} chatAway={panelInline && rightPanel.maximized}
       rightPanel={<V1Boundary data-right-panel-column="" style={{ display: "flex", flex: panelInline && rightPanel.maximized ? "1 1 0%" : "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
         <V1ThreadRightPanel threadId={ui.threadId} cwd={selected?.engine.cwd ?? null} container={workspaceRow}

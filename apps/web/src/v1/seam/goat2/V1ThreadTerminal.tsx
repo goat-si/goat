@@ -12,6 +12,7 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../term
 import { V1Boundary } from "../V1Boundary";
 import { installTerminalHost } from "../state/terminal";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
+import { ThreadProjectScriptsControl, useProjectScriptRunError, useProjectScriptShortcuts } from "./terminal/projectScripts";
 
 const refOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 
@@ -51,6 +52,9 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
   const open = useTerminalUiStateStore((state) =>
     selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef).terminalOpen);
   useLayoutEffect(() => installTerminalHost(client), [client]);
+  // P3-T project scripts: script.<id>.run shortcuts for the thread's project, and a failed run's message.
+  useProjectScriptShortcuts(threadId, cwd);
+  const runError = useProjectScriptRunError(threadId);
 
   const toggle = useEffectEvent((event: KeyboardEvent) => {
     if (threadId === null || event.defaultPrevented || event.repeat || event.isComposing) return;
@@ -69,6 +73,12 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
   return (
     <div ref={root} style={{ flexShrink: 0 }}>
       <V1Boundary>
+        {runError.error !== null && (
+          <div role="alert" data-project-script-error="" className="flex items-center gap-2 px-3 py-1 text-xs text-destructive">
+            <span className="min-w-0 flex-1 truncate">{runError.error}</span>
+            <button type="button" className="text-muted-foreground hover:text-foreground" onClick={runError.dismiss}>Dismiss</button>
+          </div>
+        )}
         <AppAtomRegistryProvider>
           <ChatTerminalDrawers
             activeThreadKey={threadRef ? scopedThreadKey(threadRef) : null}
@@ -85,5 +95,20 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
         </AppAtomRegistryProvider>
       </V1Boundary>
     </div>
+  );
+}
+
+/** v1's ProjectScriptsControl for the thread's project (P3-T, seam terminal/projectScripts.tsx). */
+export function V1ThreadProjectScripts({ threadId, cwd, displayMode = "toolbar" }: {
+  threadId: string | null;
+  cwd: string | null;
+  displayMode?: "toolbar" | "panel";
+}) {
+  return (
+    <V1Boundary data-project-scripts="" style={{ display: "contents" }}>
+      <AppAtomRegistryProvider>
+        <ThreadProjectScriptsControl threadId={threadId} cwd={cwd} displayMode={displayMode} />
+      </AppAtomRegistryProvider>
+    </V1Boundary>
   );
 }

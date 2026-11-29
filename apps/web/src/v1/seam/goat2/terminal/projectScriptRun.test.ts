@@ -1,0 +1,137 @@
+import { ThreadId } from "@goat/contracts";
+import { scopeThreadRef } from "@goat/client-runtime/environment";
+import type { ProjectScript } from "@goat/contracts";
+import { compileResolvedKeybindingRule } from "@goat/shared/keybindings";
+import type { Project } from "@goat2/contracts-rs";
+import { describe, expect, it } from "vitest";
+import { HostClient } from "../../../../host/client.ts";
+import { memoryStorage } from "../../../../host/outbox.ts";
+import type { ConnectionState, Transport } from "../../../../host/transport.ts";
+import type { ClientFrame, HostFrame, TerminalSummary } from "../../../../host/wire.ts";
+import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
+import { installTerminalHost } from "../../state/terminal";
+import { GOAT2_ENVIRONMENT_ID } from "../environment";
+import { CANNOT_CHANGE_PROJECT_ACTIONS, projectScriptForShortcut, runProjectScriptInDrawer, threadProjectScriptsOf } from "./projectScriptRun";
+
+// P3-T project scripts, run side: the thread's project lookup, one new drawer terminal per run with v1's typed input,
+// the failures a run reports, and script.<id>.run shortcuts.
+
+function host(state: ConnectionState = "open") {
+  const sent: ClientFrame[] = [];
+  const receivers = new Set<(frame: HostFrame) => void>();
+  const transport: Transport = {
+    state,
+    send: (frame) => { sent.push(frame); },
+    onFrame(receive) { receivers.add(receive); return () => { receivers.delete(receive); }; },
+    onState: () => () => {},
+    close: () => {},
+  };
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const emit = (frame: HostFrame) => { for (const receive of receivers) receive(frame); };
+  const remove = installTerminalHost(client);
+  const reply = (type: ClientFrame["type"], answer: Record<string, unknown>) => {
+    const frame = sent.findLast((entry) => entry.type === type) as { reqId: string } | undefined;
+    if (!frame) throw new Error(`no ${type} sent`);
+    emit({ type: "command_result", reqId: frame.reqId, ...answer } as HostFrame);
+  };
+  return { client, sent, reply, remove };
+}
+
+/** Lets the run's awaited steps (list -> open -> input) go on; each step waits on one answered frame. */
+const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
+const summary = (threadId: string, terminalId: string, cwd: string): TerminalSummary =>
+  ({ terminalId, threadId, cwd, argv: ["zsh"], title: "zsh", cols: 120, rows: 30, live: true });
+const project = (id: string, scripts: Project["scripts"], o: Partial<Project> = {}): Project => ({
+  id, title: id, workspaceRoot: `/w/${id}`, defaultModelSelection: null, scripts,
+  createdAt: "2026-11-28T00:00:00.000Z", updatedAt: "2026-11-28T00:00:00.000Z", deletedAt: null, ...o,
+});
+const dev = { id: "dev", name: "Dev server", command: "pnpm dev", icon: "play", runOnWorktreeCreate: false } as const;
+
+describe("threadProjectScriptsOf", () => {
+  it("finds the thread's project by the card's projectId and reads its scripts", () => {
+    const feed = { projects: [project("web", [dev]), project("api", [])], unavailable: null };
+    expect(threadProjectScriptsOf("web", feed)).toMatchObject({ inProject: true, project: { id: "web" }, scripts: [dev] });
+    expect(threadProjectScriptsOf("api", feed)).toMatchObject({ inProject: true, project: { id: "api" }, scripts: [] });
+    expect(threadProjectScriptsOf(null, feed)).toMatchObject({ inProject: false, project: null, scripts: [] });
+  });
+
+  it("has no project for one the host does not list or archived, and carries the host's refusal", () => {
+    const archived = { projects: [project("web", [dev], { archivedAt: "2026-11-28T01:00:00.000Z" })], unavailable: null };
+    expect(threadProjectScriptsOf("web", archived)).toMatchObject({ inProject: true, project: null, scripts: [] });
+    const refused = { projects: [], unavailable: "this feed is not available yet" };
+    expect(threadProjectScriptsOf("web", refused)).toMatchObject({ inProject: true, project: null, unavailable: "this feed is not available yet" });
+    expect(CANNOT_CHANGE_PROJECT_ACTIONS).toBe("This connection cannot change project actions.");
+  });
+});
+
+describe("runProjectScriptInDrawer", () => {
+  it("opens one new drawer terminal in the thread's folder at v1's script grid and types the command with v1's leading space", async () => {
+    const { client, sent, reply, remove } = host();
+    const threadId = "t-run";
+    const threadRef = scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+    try {
+      const run = runProjectScriptInDrawer({ client, threadId, cwd: "/w/web", script: dev });
+      reply("terminal_list", { ok: true, value: { terminals: [summary(threadId, "old", "/w/web")] } });
+      await settle();
+      expect(sent.filter((frame) => frame.type === "terminal_open")).toEqual([
+        expect.objectContaining({ threadId, cwd: "/w/web", cols: 120, rows: 30 }),
+      ]);
+      reply("terminal_open", { ok: true, value: { terminal: summary(threadId, "new", "/w/web") } });
+      expect(await run).toBeNull();
+      expect(sent.filter((frame) => frame.type === "terminal_input")).toEqual([{ type: "terminal_input", terminalId: "new", data: " pnpm dev\r" }]);
+      // A new drawer tab, active, and the drawer open: the idle "old" shell is never reused (v1 canReuseTerminal false).
+      const layout = selectThreadTerminalUiState(useTerminalUiStateStore.getState().terminalUiStateByThreadKey, threadRef);
+      expect(layout).toMatchObject({ terminalOpen: true, activeTerminalId: "new" });
+      expect(layout.terminalGroups.find((group) => group.terminalIds.includes("new"))?.terminalIds).toEqual(["new"]);
+    } finally {
+      remove();
+    }
+  });
+
+  it("reports the host's refusal of terminal_open and types nothing", async () => {
+    const { client, sent, reply, remove } = host();
+    try {
+      const run = runProjectScriptInDrawer({ client, threadId: "t-refused", cwd: "/gone", script: dev });
+      reply("terminal_list", { ok: true, value: { terminals: [] } });
+      await settle();
+      reply("terminal_open", { ok: false, error: { code: "terminal_error", message: "Terminal folder does not exist: /gone." } });
+      expect(await run).toBe("Terminal folder does not exist: /gone.");
+      expect(sent.some((frame) => frame.type === "terminal_input")).toBe(false);
+    } finally {
+      remove();
+    }
+  });
+
+  it("reports a failed run without waiting when the host is not connected", async () => {
+    const { client, sent, remove } = host("closed");
+    try {
+      expect(await runProjectScriptInDrawer({ client, threadId: "t-offline", cwd: "/w/web", script: dev }))
+        .toBe('Failed to run script "Dev server".');
+      expect(sent.some((frame) => frame.type === "terminal_open")).toBe(false);
+    } finally {
+      remove();
+    }
+  });
+});
+
+describe("projectScriptForShortcut", () => {
+  const scripts: ProjectScript[] = [dev, { ...dev, id: "test", name: "Test", command: "pnpm test", icon: "test" }];
+  const bound = [compileResolvedKeybindingRule({ key: "mod+shift+y", command: "script.test.run" })!];
+  const key = (o: Partial<KeyboardEvent>) => ({ key: "y", code: "KeyY", metaKey: true, shiftKey: true, ctrlKey: false, altKey: false, ...o }) as KeyboardEvent;
+
+  it("runs the script whose script.<id>.run binding matches (v1 ChatView fallback)", () => {
+    expect(projectScriptForShortcut(key({}), scripts, bound, { terminalFocus: false, terminalOpen: false }, "MacIntel")?.id).toBe("test");
+  });
+
+  it("runs nothing for another chord, a script the project lacks, or v1's defaults (no script bindings)", () => {
+    expect(projectScriptForShortcut(key({ shiftKey: false }), scripts, bound, { terminalFocus: false, terminalOpen: false }, "MacIntel")).toBeNull();
+    expect(projectScriptForShortcut(key({}), [dev], bound, { terminalFocus: false, terminalOpen: false }, "MacIntel")).toBeNull();
+    expect(projectScriptForShortcut(key({}), scripts, [], { terminalFocus: false, terminalOpen: false }, "MacIntel")).toBeNull();
+  });
+
+  it("leaves a chord v1 binds by default to its own command (v1 resolveChatShortcutCommand: primary first)", () => {
+    const onReopen = [compileResolvedKeybindingRule({ key: "mod+shift+t", command: "script.test.run" })!];
+    const reopen = key({ key: "t", code: "KeyT" });
+    expect(projectScriptForShortcut(reopen, scripts, onReopen, { terminalFocus: false, terminalOpen: false }, "MacIntel")).toBeNull();
+  });
+});
