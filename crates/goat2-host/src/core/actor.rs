@@ -256,8 +256,9 @@ struct ActiveRun {
     /// Interrupted on its own ([Host::interrupt_thread]): its wait-mode children are not stopped
     /// when it ends, only released from their waits.
     no_cascade: bool,
-    /// Why and by whom it was interrupted ([Host::interrupt_thread]), written on its
-    /// run.finished when it ends interrupted. Boxed: rare, and Phase stays small.
+    /// Why and by whom it was interrupted ([Host::interrupt_thread], or a person's Stop, which
+    /// records stoppedBy person), written on its run.finished only when it ends interrupted.
+    /// The only source of run.finished stoppedBy. Boxed: rare, and Phase stays small.
     interrupted_by: Option<Box<InterruptedBy>>,
 }
 
@@ -3241,10 +3242,13 @@ impl Actor {
         if hold {
             self.held = true;
         }
-        if let Phase::Running(run) = &mut self.phase {
-            run.stopping = true;
-        }
-        match &self.phase {
+        // Whether an earlier stop (a parent's thread.stop, the cascade to wait children, an
+        // interrupt) already reached this run: the person's Stop then marks nothing.
+        let already_stopping = match &mut self.phase {
+            Phase::Running(run) => std::mem::replace(&mut run.stopping, true),
+            _ => false,
+        };
+        match &mut self.phase {
             Phase::Idle => None,
             // Not running yet: do not start (v1 ChildNeedsStop.ts:10 counts queued, preparing and
             // starting work). Inputs stay queued under a hold; a late permit or process start is
@@ -3266,6 +3270,16 @@ impl Actor {
                 None
             }
             Phase::Running(run) => {
+                // `hold` is the person's Stop button (stop_thread); a parent's thread.stop and
+                // the cascade to wait children stop without it and are not marked. The first
+                // stopper wins: a Stop pressed while an earlier, unmarked stop is still ending
+                // the turn does not mark it, nor does it replace an interrupt's InterruptedBy.
+                if hold && !already_stopping && run.interrupted_by.is_none() {
+                    run.interrupted_by = Some(Box::new(InterruptedBy {
+                        reason: None,
+                        stopped_by: Some(goat2_contracts::StoppedBy::Person),
+                    }));
+                }
                 let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
                 self.stop_wait_children(&run_id);
                 if turn_id.is_empty() {
