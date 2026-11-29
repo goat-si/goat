@@ -115,6 +115,15 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
   const selectedLoaded = selected !== null;
+  // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
+  // keeps that draft on screen instead of blanking it (the blank pane is only for a card that has not arrived yet).
+  // Cleared once the card is there, so a thread whose card came after its start_thread result is never a draft again.
+  const [draftThreadId, setDraftThreadId] = useState<string | null>(null);
+  useEffect(() => {
+    if (selectedLoaded) setDraftThreadId(null);
+    else if (ui.threadId !== null && snap.cardsCaughtUp) setDraftThreadId(ui.threadId);
+  }, [ui.threadId, selectedLoaded, snap.cardsCaughtUp]);
+  const opening = ui.threadId !== null && !selectedLoaded && !snap.cardsCaughtUp && draftThreadId !== ui.threadId;
   useEffect(() => {
     const id = ui.threadId;
     if (!id) return;
@@ -243,12 +252,18 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={sideChats.toggleSideChat} shortcutLabel={sideChat.sideChatShortcutLabel} /> : null}
       header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
       main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
-        <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open}
+        {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
+            until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
+        {opening
+          ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "#8F8F8F", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
+              {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
+            </div>
+          : <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open}
           {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
             // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
             if (prompt === "") { sideChats.showSideChat(); return true; }
             return sideChats.newSideChat({ prompt });
-          }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />
+          }, notice: sideChats.notice === null ? null : { text: sideChats.notice, dismiss: sideChats.dismissNotice } } : {})} />}
         <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
       </div>} />
   );

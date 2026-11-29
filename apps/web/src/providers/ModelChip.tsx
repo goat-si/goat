@@ -164,21 +164,27 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   const toggle = (l: Layer) => setLayer((cur) => (cur === l ? null : l));
   const place = composer ? { bottom: 36, right: 0 } : { top: 36, left: 0 };
   const fieldStyle = { alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", display: "flex", gap: 6, height: 30, paddingInline: 10 } as const;
+  // v1 keeps the trigger on one line and truncates the name (ProviderModelPicker.tsx:284 "min-w-0 shrink
+  // whitespace-nowrap", label :340 "min-w-0 flex-1 overflow-hidden truncate" @916b5ccc1b2): every box from the chip to
+  // the label may shrink below its content, and the name ellipsizes instead of wrapping at its hyphens (gap G10). The
+  // chip's own box only shrinks: nowrap stays on the trigger, since the popovers inside the chip wrap their text.
+  const shrinkBox = { minWidth: 0, flexShrink: 1, whiteSpace: "nowrap" } as const;
+  const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
   return (
-    <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8 }}>
+    <div ref={ref} data-model-chip="" style={{ position: "relative", display: "flex", alignItems: "center", gap: composer ? 2 : 8, minWidth: 0, flexShrink: 1 }}>
       <button type="button" aria-label={`${label} model: ${selection.model}`} aria-haspopup="dialog" aria-expanded={layer === "model"} disabled={off}
-        onClick={() => toggle("model")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1 }}>
+        onClick={() => toggle("model")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, display: "flex", ...shrinkBox }}>
         {composer ? (
-          <span style={{ alignItems: "center", backgroundColor: modelBg, borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8 }}>
-            {logo}<span style={text(13, INK, 500)}>{short}</span>
+          <span style={{ alignItems: "center", backgroundColor: modelBg, borderRadius: 8, display: "flex", gap: 6, height: 28, paddingInline: 8, ...shrinkBox }}>
+            {logo}<span data-model-chip-label="" title={short} style={nameStyle}>{short}</span>
           </span>
         ) : (
-          <span style={fieldStyle}>{logo}<span style={text(13, INK, 500)}>{[entry ? title(entry) : selection.instanceId, short].join(" \u00b7 ")}</span></span>
+          <span style={{ ...fieldStyle, ...shrinkBox }}>{logo}<span data-model-chip-label="" title={[entry ? title(entry) : selection.instanceId, short].join(" \u00b7 ")} style={nameStyle}>{[entry ? title(entry) : selection.instanceId, short].join(" \u00b7 ")}</span></span>
         )}
       </button>
       {reasoning ? (
         <button type="button" aria-label={`${label} reasoning: ${effort ?? ""}`} aria-haspopup="dialog" aria-expanded={layer === "effort"} disabled={off}
-          onClick={() => toggle("effort")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1 }}>
+          onClick={() => toggle("effort")} style={{ all: "unset", cursor: off ? "default" : "pointer", opacity: off ? 0.6 : 1, flexShrink: 0, whiteSpace: "nowrap" }}>
           {composer ? (
             <span style={{ alignItems: "center", borderRadius: 8, display: "flex", height: 28, paddingInline: 8, ...(layer === "effort" ? { backgroundColor: "#EDEDED" } : {}) }}>
               <span style={text(13, MUTED)}>{effort}</span>

@@ -18,6 +18,11 @@ describe("sidebar projects (host projects -> v1 project snapshots)", () => {
   it("leaves archived and deleted projects out", () => {
     expect(environmentProjectsOf([project("a", { archivedAt: at }), project("b", { deletedAt: at }), project("c")]).map((p) => p.id)).toEqual(["c"]);
   });
+  it("reads a default model whose options are null as one without options (the wire allows null)", () => {
+    const out = environmentProjectsOf([project("api-server", { defaultModelSelection: { instanceId: "codex", model: "gpt-6.1-terra", options: null } })]);
+    expect(out.map((p) => p.id)).toEqual(["api-server"]);
+    expect(out[0]!.defaultModelSelection).toEqual({ instanceId: "codex", model: "gpt-6.1-terra" });
+  });
   it("groups projects and maps a chosen scope to their physical keys; no scope means every project", () => {
     const groups = sidebarProjectGroupsOf(environmentProjectsOf([project("api-server"), project("web")]));
     expect(groups.map((g) => g.displayName).sort()).toEqual(["api-server", "web"]);
