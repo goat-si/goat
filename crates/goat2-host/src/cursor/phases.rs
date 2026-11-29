@@ -8,6 +8,7 @@
 //! it stays host-internal (the wire carries only the snapshot).
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{AgentCursorOwner, AgentCursorPhase, AgentCursorSnapshot, RunId};
 
@@ -327,6 +328,39 @@ impl ScreenCursorPhases {
         self.turn_generations
             .retain(|(_, run, turn, _), _| !same(run, turn));
     }
+
+    /// v1 `track` (`ScreenCursorPhases.ts:116-121`): start the call now and settle it when the
+    /// returned guard drops, so a call that fails, panics or is cancelled (its future dropped) still
+    /// settles, as v1's `Effect.ensuring` does.
+    pub fn track(phases: &Arc<Mutex<Self>>, r: &ScreenTargetRef, call: CallKey) -> HostCallGuard {
+        lock(phases).host_call_started(r, call.clone());
+        HostCallGuard {
+            phases: phases.clone(),
+            target: r.clone(),
+            call,
+        }
+    }
+}
+
+fn lock(phases: &Mutex<ScreenCursorPhases>) -> std::sync::MutexGuard<'_, ScreenCursorPhases> {
+    // A panic inside a publish sink must not stop later cursor updates: every method finishes its
+    // map updates before it publishes, so the state stays consistent.
+    phases
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Settles its host call on drop (see [`ScreenCursorPhases::track`]).
+pub struct HostCallGuard {
+    phases: Arc<Mutex<ScreenCursorPhases>>,
+    target: ScreenTargetRef,
+    call: CallKey,
+}
+
+impl Drop for HostCallGuard {
+    fn drop(&mut self) {
+        lock(&self.phases).host_call_settled(&self.target, &self.call);
+    }
 }
 
 #[cfg(test)]
@@ -445,6 +479,38 @@ mod tests {
         assert_eq!(
             events.lock().unwrap().last().unwrap().snapshot.phase,
             AgentCursorPhase::Thinking
+        );
+    }
+
+    #[test]
+    fn a_tracked_call_settles_even_when_it_fails() {
+        let (p, events) = recorder(|e| phase(e).to_owned());
+        let p = Arc::new(Mutex::new(p));
+        let r = target("target", 1);
+        fn click(
+            p: &Arc<Mutex<ScreenCursorPhases>>,
+            r: &ScreenTargetRef,
+        ) -> Result<(), &'static str> {
+            let _call = ScreenCursorPhases::track(p, r, 1.into());
+            Err("click refused")
+        }
+        assert!(click(&p, &r).is_err());
+        assert_eq!(*events.lock().unwrap(), ["thinking", "resting"]);
+    }
+
+    #[test]
+    fn a_stale_ref_and_a_second_pending_call_keep_thinking() {
+        let (mut p, events) =
+            recorder(|e| format!("{}:{}", e.snapshot.identity.generation, phase(e)));
+        p.host_call_started(&target("target", 2), 1.into());
+        p.host_call_started(&target("target", 2), 2.into());
+        // A call on an older ref is ignored; the first settle leaves call 2 in flight.
+        p.host_call_started(&target("target", 1), 3.into());
+        p.host_call_settled(&target("target", 2), &1.into());
+        p.host_call_settled(&target("target", 2), &2.into());
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["2:thinking", "2:thinking", "2:resting"]
         );
     }
 }
