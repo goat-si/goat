@@ -1,0 +1,14 @@
+# owner new-thread brief part 1 slice 2 (2026-11-29): v1 BranchToolbar row and the thread details card
+apps/web/src/components/BranchToolbar.tsx
+apps/web/src/components/BranchToolbar.logic.ts
+apps/web/src/components/BranchToolbarBranchSelector.tsx
+apps/web/src/components/BranchToolbarEnvironmentSelector.tsx
+apps/web/src/components/BranchToolbarEnvModeSelector.tsx
+apps/web/src/components/WorkspaceMenuItems.tsx
+apps/web/src/components/ComposerContextLabel.tsx
+apps/web/src/components/ProjectScriptsControl.tsx
+apps/web/src/components/chat/ThreadDetailsControl.tsx
+apps/web/src/components/chat/ThreadDetailsPanel.tsx
+apps/web/src/components/chat/ThreadDetailsCard.tsx
+apps/web/src/components/chat/ThreadDetailsSection.tsx
+apps/web/src/components/chat/OpenInPicker.tsx
