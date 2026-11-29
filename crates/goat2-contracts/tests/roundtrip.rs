@@ -129,10 +129,26 @@ fn request_secret_input_schema_and_serde_reject_the_same_inputs() {
         json!({"label": "l", "reason": "r", "timeoutMs": 3_600_000}),
         json!({"label": "l", "reason": "r", "origin": "a".repeat(2048),
             "clientRequestId": "a".repeat(256), "kind": "secret", "delivery": "secretRef"}),
+        // Characters outside the BMP count once in the schema and in serde alike.
+        json!({"label": "l", "reason": "r", "clientRequestId": "\u{1F600}".repeat(256)}),
+        json!({"label": "l", "reason": "r", "origin": "\u{1F600}".repeat(2048)}),
     ] {
         assert!(schema.is_valid(&good), "schema rejects {good}");
         assert!(serde_json::from_value::<RequestSecretInput>(good).is_ok());
     }
+    for bad in [
+        json!({"label": "l", "reason": "r", "clientRequestId": "\u{1F600}".repeat(257)}),
+        json!({"label": "l", "reason": "r", "origin": "\u{1F600}".repeat(2049)}),
+    ] {
+        assert!(!schema.is_valid(&bad), "schema accepts {bad}");
+        assert!(serde_json::from_value::<RequestSecretInput>(bad).is_err());
+    }
+    // Padded input: the schema checks the untrimmed text, serde the trimmed one, so the schema is
+    // the stricter side and never accepts what serde refuses.
+    let padded =
+        json!({"label": "l", "reason": "r", "clientRequestId": format!(" {} ", "a".repeat(256))});
+    assert!(!schema.is_valid(&padded));
+    assert!(serde_json::from_value::<RequestSecretInput>(padded).is_ok());
 }
 
 #[test]

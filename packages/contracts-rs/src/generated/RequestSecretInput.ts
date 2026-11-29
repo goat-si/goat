@@ -5,7 +5,7 @@ import type { SecretRequestKindKnown } from "./SecretRequestKindKnown.ts";
 /**
  * v1 `OrchestratorMcpRequestSecretInput`. Reading applies v1's checks: `label`, `reason`,
  * `placeholder`, `origin` and `clientRequestId` are trimmed (JavaScript `trim`) and not blank,
- * `origin` is at most 2048 and `clientRequestId` at most 256 UTF-16 units, `timeoutMs` is 1 s to
+ * `origin` is at most 2048 and `clientRequestId` at most 256 characters, `timeoutMs` is 1 s to
  * 60 min. Unknown keys are ignored, as v1's decoder does. The host checks the rules between
  * fields (`origin` not with `file`; `wait: false` needs `clientRequestId`).
  */

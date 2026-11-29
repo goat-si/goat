@@ -33,7 +33,7 @@ pub const REQUEST_SECRET_MAX_TIMEOUT_MS: u64 = 60 * 60 * 1000;
 
 /// v1 `OrchestratorMcpRequestSecretInput`. Reading applies v1's checks: `label`, `reason`,
 /// `placeholder`, `origin` and `clientRequestId` are trimmed (JavaScript `trim`) and not blank,
-/// `origin` is at most 2048 and `clientRequestId` at most 256 UTF-16 units, `timeoutMs` is 1 s to
+/// `origin` is at most 2048 and `clientRequestId` at most 256 characters, `timeoutMs` is 1 s to
 /// 60 min. Unknown keys are ignored, as v1's decoder does. The host checks the rules between
 /// fields (`origin` not with `file`; `wait: false` needs `clientRequestId`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
@@ -98,13 +98,18 @@ struct RawInput {
     wait: Option<bool>,
 }
 
-fn trimmed(value: String, field: &str, max_units: Option<usize>) -> Result<String, String> {
+/// Trimmed and not blank. A length bound counts characters (Unicode scalar values), as the JSON
+/// Schema's `maxLength` does, so every input the published schema accepts is accepted here (the
+/// schema checks the untrimmed text, so it is the stricter one for padded input). v1 counts UTF-16
+/// units, so an id made of characters outside the BMP may be up to twice v1's length; these
+/// fields are an origin and an idempotency key.
+fn trimmed(value: String, field: &str, max_chars: Option<usize>) -> Result<String, String> {
     let t = value.trim_matches(crate::serde_util::is_ecmascript_whitespace);
     if t.is_empty() {
         return Err(format!("{field} is blank"));
     }
-    if let Some(max) = max_units
-        && t.encode_utf16().count() > max
+    if let Some(max) = max_chars
+        && t.chars().count() > max
     {
         return Err(format!("{field} is longer than {max}"));
     }
