@@ -117,6 +117,16 @@ fn screen_tool_payload_is_removed_before_size_checks_and_storage() {
             "mcp__goat__goat_call",
             json!({"path":"screen.run","args":{"code":code,"invocationToken":"TOKEN_CANARY"}}),
         ),
+        (
+            "grok-direct",
+            "use_tool",
+            json!({"server":"goat","tool":"goat_screen_run","arguments":{"code":code,"invocationToken":"TOKEN_CANARY"}}),
+        ),
+        (
+            "grok-dispatch",
+            "use_tool",
+            json!({"server":"goat","tool":"goat_call","arguments":{"path":"screen.run","args":{"code":code,"invocationToken":"TOKEN_CANARY"}}}),
+        ),
     ] {
         let event = item(
             "r1",

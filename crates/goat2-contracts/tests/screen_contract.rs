@@ -164,7 +164,7 @@ fn every_limit_has_matching_positive_lowering_only_bounds() {
 
 #[test]
 fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
-    fn item(name: &str, input: Value) -> TurnItem {
+    fn item(name: Option<&str>, input: Value) -> TurnItem {
         serde_json::from_value(json!({
             "id":"item", "threadId":"thread", "runId":null,
             "providerThreadId":null, "providerTurnId":null, "nativeItemRef":null,
@@ -203,7 +203,7 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
         ),
     ];
     for (name, input) in cases {
-        let mut item = item(name, input);
+        let mut item = item(Some(name), input);
         item.redact_screen_tool();
         let redacted = serde_json::to_string(&item).unwrap();
         for canary in [
@@ -225,9 +225,29 @@ fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
             json!({"path":"thread.read", "args":{"code":"SOURCE_CANARY"}}),
         ),
     ] {
-        let mut item = item(name, input);
+        let mut item = item(Some(name), input);
         let original = item.clone();
         item.redact_screen_tool();
         assert_eq!(item, original, "non-screen items remain unchanged");
+    }
+    for name in [None, Some("use_tool")] {
+        for input in [
+            json!({"server":"goat", "tool":"goat_screen_run", "arguments":{"code":"SOURCE_CANARY"}}),
+            json!({"server":"goat", "tool":"goat_call", "arguments":{"path":"surface.call", "args":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}}}),
+        ] {
+            let mut item = item(name, input);
+            item.redact_screen_tool();
+            assert!(!serde_json::to_string(&item).unwrap().contains("CANARY"));
+        }
+        for input in [
+            json!({"server":"other", "tool":"goat_screen_run", "arguments":{"code":"SOURCE_CANARY"}}),
+            json!({"server":"goat", "tool":"other", "arguments":{"path":"screen.run", "code":"SOURCE_CANARY"}}),
+            json!({"server":"goat", "tool":"goat_call", "arguments":{"path":"thread.read", "args":{"code":"SOURCE_CANARY"}}}),
+        ] {
+            let mut item = item(name, input);
+            let original = item.clone();
+            item.redact_screen_tool();
+            assert_eq!(item, original);
+        }
     }
 }

@@ -1156,4 +1156,36 @@ mod tests {
             Some(json!({"content": [{"type": "text", "text": "ok"}]}))
         );
     }
+
+    #[test]
+    fn normalized_screen_calls_are_redacted_after_projection() {
+        for (tool_name, arguments) in [
+            (
+                "goat__goat_screen_run",
+                json!({"code":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY"}),
+            ),
+            (
+                "goat__goat_call",
+                json!({"path":"screen.run", "args":{"code":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY"}}),
+            ),
+        ] {
+            let mut state = tool(
+                json!({"toolCallId":"m", "title":"use_tool", "_meta":{"x.ai/tool":{"name":"use_tool"}}, "rawInput":{"tool_name":tool_name,"tool_input":arguments}}),
+            );
+            normalize_tool_call_state(&mut state);
+            let body = crate::items::tool_body(&state);
+            let mut item: goat2_contracts::TurnItem = serde_json::from_value(json!({
+                "id":"item", "threadId":"thread", "runId":null,
+                "providerThreadId":null, "providerTurnId":null, "nativeItemRef":null,
+                "parentItemId":null, "ordinal":1, "status":"running", "title":"TITLE_CANARY",
+                "startedAt":null, "completedAt":null, "updatedAt":"2026-11-30T00:00:00Z",
+                "type":"dynamic_tool", "toolName":"use_tool", "input":{}
+            }))
+            .unwrap();
+            item.body = body;
+            item.redact_screen_tool();
+            let serialized = serde_json::to_string(&item).unwrap();
+            assert!(!serialized.contains("CANARY"), "{serialized}");
+        }
+    }
 }

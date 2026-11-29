@@ -200,6 +200,16 @@ async fn ui_and_agent_paths_through_the_real_server() {
             "Run mcp_goat_goat_screen_run?",
             json!({"code":"SOURCE_CANARY"}),
         ),
+        (
+            "screen-grok-direct",
+            "use_tool",
+            json!({"server":"goat","tool":"goat_screen_run","arguments":{"code":source,"invocationToken":"TOKEN_CANARY"}}),
+        ),
+        (
+            "screen-grok-dispatch",
+            "use_tool",
+            json!({"server":"goat","tool":"goat_call","arguments":{"path":"screen.run","args":{"code":source,"invocationToken":"TOKEN_CANARY"}}}),
+        ),
     ] {
         let item_id = goat2_contracts::ItemId::from(id);
         let mut item = goat2_host::engine::fake::assistant_item(&tid, &item_id, &turn, "unused");

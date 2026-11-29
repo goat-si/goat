@@ -417,9 +417,7 @@ impl TurnItem {
         else {
             return;
         };
-        let Some(name) = tool_name.as_deref() else {
-            return;
-        };
+        let name = tool_name.as_deref().unwrap_or_default();
         let parts = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
         let direct = parts.clone().any(|part| {
             matches!(
@@ -433,7 +431,13 @@ impl TurnItem {
                 "goat_call" | "mcp__goat__goat_call" | "mcp_goat_goat_call"
             )
         });
-        let is_screen = direct || (dispatcher && screen_call_input(input));
+        let grok_screen = input.get("server").and_then(serde_json::Value::as_str) == Some("goat")
+            && match input.get("tool").and_then(serde_json::Value::as_str) {
+                Some("goat_screen_run") => true,
+                Some("goat_call") => input.get("arguments").is_some_and(screen_call_input),
+                _ => false,
+            };
+        let is_screen = direct || (dispatcher && screen_call_input(input)) || grok_screen;
         if !is_screen {
             return;
         }
