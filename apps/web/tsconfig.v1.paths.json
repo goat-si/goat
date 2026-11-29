@@ -50,6 +50,9 @@
       "@goat/client-runtime/device/stream": [
         "./src/v1/seam/packages/client-runtime/src/device/stream.ts"
       ],
+      "@goat/client-runtime/diff-count": [
+        "./src/v1/packages/client-runtime/src/diffCount.ts"
+      ],
       "@goat/client-runtime/diff-file-order": [
         "./src/v1/packages/client-runtime/src/diffFileOrder.ts"
       ],
@@ -232,6 +235,9 @@
       ],
       "@goat/client-runtime/work-log/computer-use": [
         "./src/v1/packages/client-runtime/src/work-log/computerUse.ts"
+      ],
+      "@goat/client-runtime/work-log/embedded-scripts": [
+        "./src/v1/packages/client-runtime/src/work-log/embeddedScripts.ts"
       ],
       "@goat/client-runtime/work-log/file-change-diff": [
         "./src/v1/packages/client-runtime/src/work-log/fileChangeDiff.ts"

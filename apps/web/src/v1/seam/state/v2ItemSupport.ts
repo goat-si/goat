@@ -2,9 +2,11 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, ThreadId } from "@goat/contracts";
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type Goat2ItemSupport = { readonly providerSession?: { readonly capabilities?: any } | undefined };
-const NO_SUPPORT: Goat2ItemSupport = { providerSession: undefined };
+// P3-R 2b: the lifted V2ItemInspector also reads checkpoint / contextHandoff / contextTransfer, so the seam answers with
+// v1's own empty support (client-runtime state/itemSupport.ts EMPTY_V2_ITEM_SUPPORT, lifted verbatim).
+import { EMPTY_V2_ITEM_SUPPORT, type V2ItemSupport } from "../../packages/client-runtime/src/state/itemSupport";
+type Goat2ItemSupport = V2ItemSupport;
+const NO_SUPPORT: Goat2ItemSupport = EMPTY_V2_ITEM_SUPPORT;
 
 export function useV2ItemSupport(_input: {
   readonly environmentId: EnvironmentId;

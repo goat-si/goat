@@ -50,7 +50,7 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
 export function useServerConfigs(): ReadonlyMap<
   EnvironmentId,
   {
-    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean } };
+    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean; readonly commandOutputStreaming?: boolean } };
     // Lane F (details card, ThreadDetailsPanel.tsx:96-100, :257): v1 ServerConfig fields it reads; with no config the
     // card offers no git rows and no usage limits.
     readonly scratchWorkspaceRoot?: string;

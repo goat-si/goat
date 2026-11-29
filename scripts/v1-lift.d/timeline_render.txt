@@ -2,3 +2,10 @@
 apps/web/src/components/settings/ToolCallVisibilityRow.tsx
 # GOAT 2 adaptation (P3-R for P3-A, 2026-11-30): optional rowsFilter prop applied after row derivation (DECISIONS 2026-11-29: GOAT 2 rules as small recorded changes on the lifted file)
 adapted:apps/web/src/components/chat/MessagesTimeline.tsx b7ceaa10d140f3586ea928eb096ad28752d913efa36910b2815d81e9f85384f4
+apps/web/src/components/chat/V2ItemInspector.tsx
+apps/web/src/components/chat/CommandOutputPanel.tsx
+apps/web/src/components/chat/ToolCallCard.tsx
+apps/web/src/components/chat/V2ItemInspector.logic.ts
+apps/web/src/components/chat/ShellCommandBlock.tsx
+apps/web/src/components/chat/HighlightedTokens.tsx
+pkg:@goat/client-runtime/state/item-support
