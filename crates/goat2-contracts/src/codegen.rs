@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 32] = [
+pub const ROOTS: [&str; 34] = [
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -52,6 +52,8 @@ pub const ROOTS: [&str; 32] = [
     "ProviderUsageSnapshot",
     "PullRequestDetailTab",
     "PullRequestSummary",
+    "RequestSecretInput",
+    "RequestSecretResult",
     "RightPanelKind",
     "ScreenRunResult",
     "SecretRequest",
@@ -158,6 +160,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SecretRequest>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
+        export::<RequestSecretInput>(&cfg)?;
+        export::<RequestSecretResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -227,23 +231,35 @@ pub fn render_limits() -> String {
 }
 
 /// Bound every `uint64` to `maximum: 2^53-1` and every `int64` to `+/-(2^53-1)`, matching serde_util.
+/// A tighter bound a type declares (`#[schemars(range(..))]`) is kept.
 fn safe_integer(schema: &mut Schema) {
     let Some(obj) = schema.as_object_mut() else {
         return;
     };
+    fn tighten(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str, bound: i128) {
+        let keep = obj.get(key).and_then(|v| {
+            v.as_i64()
+                .map(i128::from)
+                .or_else(|| v.as_u64().map(i128::from))
+                .or_else(|| v.as_f64().map(|f| f as i128))
+        });
+        let tighter = match keep {
+            Some(existing) if key == "maximum" => existing.min(bound),
+            Some(existing) => existing.max(bound),
+            None => bound,
+        };
+        obj.insert(key.into(), serde_json::Value::from(tighter as i64));
+    }
     match obj.get("format").and_then(|f| f.as_str()) {
         Some("uint64") => {
-            obj.insert("maximum".into(), limits::MAX_SAFE_WIRE_INTEGER.into());
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
         }
         Some("uint32") => {
-            obj.insert("maximum".into(), u32::MAX.into());
+            tighten(obj, "maximum", u32::MAX as i128);
         }
         Some("int64") => {
-            obj.insert("maximum".into(), limits::MAX_SAFE_WIRE_INTEGER.into());
-            obj.insert(
-                "minimum".into(),
-                (-(limits::MAX_SAFE_WIRE_INTEGER as i64)).into(),
-            );
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
+            tighten(obj, "minimum", -(limits::MAX_SAFE_WIRE_INTEGER as i128));
         }
         _ => {}
     }
@@ -312,6 +328,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SecretRequest>(&mut files, "SecretRequest");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
+    schema_file::<RequestSecretInput>(&mut files, "RequestSecretInput");
+    schema_file::<RequestSecretResult>(&mut files, "RequestSecretResult");
     files
 }
 
@@ -367,6 +385,8 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "secret_request",
         "secret_request_answer_input",
         "secret_request_failure_reason",
+        "request_secret_input",
+        "request_secret_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }
