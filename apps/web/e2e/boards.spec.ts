@@ -1277,14 +1277,14 @@ test("new thread has v1's BranchToolbar and details card: New worktree goes out 
   const detailsToggle = page.getByRole("button", { name: "Toggle thread details panel" });
   await detailsToggle.click();
   await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(0);
-  await detailsToggle.click();
-  await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(1);
   // The default (Local, no ref) leaves the workspace to the host: no workspaceStrategy.
   await page.getByLabel("Message", { exact: true }).fill("on the checkout");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
   expect((await received(page, "start_thread"))[0]!.workspaceStrategy).toBeUndefined();
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  // The card hidden on the last draft opens again on the next one (v1 keys it by draft).
+  await expect(page.locator("[data-thread-details-panel='inline']")).toHaveCount(1);
   // Select ref: the host lists no refs yet (lane C list_refs); v1's picker shows its empty state (BranchPicker.tsx:194).
   await toolbar.getByText("Select ref").click();
   await expect(page.getByRole("status").filter({ hasText: "No refs found." })).toBeVisible();

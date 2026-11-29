@@ -166,4 +166,15 @@ describe("projectGoat2Thread", () => {
     expect(shape).toContain("message");
     expect(shape.some((k) => k === "work" || k === "turn-fold")).toBe(true);
   });
+  it("shows a failed workspace preparation as v1's preparation error, retryable only when it can be and its run failed (P5-W)", () => {
+    const prep = (seq: number, runId: string, canRetry: boolean): LogLine =>
+      line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: { ...item("t", runId, "prep-" + runId, at(seq), { type: "workspace_preparation", error: "Git made no progress for 2m 0s.", canRetry, log: "Fetching dev from its remote." }), status: "failed" } as unknown as import("../../../../host/wire.ts").TurnItem });
+    const failed = (seq: number, runId: string): LogLine => line(seq, at(seq), { type: "run.finished", runId, outcome: "failed" });
+    const p = project([started(1, "r1", []), prep(2, "r1", true), failed(3, "r1"), started(4, "r2", []), prep(5, "r2", false), failed(6, "r2")]);
+    expect(p.undecodable).toEqual([]);
+    expect(p.visibleTurnItems[0]?.item).toMatchObject({ type: "error", status: "failed", failure: { class: "unknown", code: "workspace_preparation_failed", message: "Git made no progress for 2m 0s.", retryable: true, log: "Fetching dev from its remote." } });
+    expect([...p.retryablePreparationRunIds]).toEqual(["r1"]);
+    // Still running: not retryable yet (v1 needs the run failed).
+    expect([...project([started(1, "r1", []), prep(2, "r1", true)]).retryablePreparationRunIds]).toEqual([]);
+  });
 });

@@ -12,6 +12,7 @@ import type { Project as WireProject, WorkspaceStrategy } from "@goat2/contracts
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { environmentProjectsOf } from "./sidebar/sidebarProjects";
 import { resolveNewDraftStartFromOrigin } from "../../lib/chatThreadActions";
+import { useRightPanelStore } from "../../rightPanelStore";
 
 export const GOAT2_NEW_THREAD_DRAFT_ID = "goat2-new-thread";
 /** The no-project folder: the host's default working folder (start_thread without cwd). */
@@ -89,8 +90,10 @@ export function chooseNewThreadEnvMode(envMode: "local" | "worktree") {
     ...(envMode === "worktree" ? { worktreePath: null } : {}),
   });
 }
-/** v1 drops the draft after a send: the next new thread starts on the project checkout again. */
+/** v1 drops the draft after a send: the next new thread starts on the project checkout again, and its details card
+ * opens again (v1 keys the card's visibility by draft, rightPanelStore.ts:1147 removeThread; GOAT 2 has one draft key). */
 export function resetNewThreadWorkspace() {
+  useRightPanelStore.getState().removeThread({ environmentId: GOAT2_ENVIRONMENT_ID, threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId });
   if (state.workspace !== LOCAL_WORKSPACE) set({ ...state, workspace: LOCAL_WORKSPACE });
 }
 /** v1 setDraftThreadContext for the new thread's workspace (only the keys given change). */

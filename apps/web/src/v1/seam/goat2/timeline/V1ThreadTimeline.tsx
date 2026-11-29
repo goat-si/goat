@@ -29,6 +29,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly awaitingUser?: "approval" | "input" | null;
   /** The person's messages the host has not logged yet (GOAT 2's outbox), drawn as v1 optimistic user messages. */
   readonly pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
+  /** P5-W: retry a failed workspace preparation (retry_thread; v1 retryWorkspacePreparation, useWorktreeSetup.ts:141-148). */
+  readonly onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
 }
 
 const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
@@ -55,7 +57,7 @@ const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
-  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null, pending } = props;
+  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null, pending, onRetryWorkspacePreparation } = props;
   const listRef = useRef<LegendListRef | null>(null);
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
@@ -102,6 +104,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       runningRunId={projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
       turnDiffSummaries={[]}
       runs={[]}
+      retryableWorkspacePreparationRunIds={projected.retryablePreparationRunIds as ReadonlySet<RunId>}
+      {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => onRetryWorkspacePreparation(runId) } : {})}
       routeThreadKey={threadKey}
       onOpenThread={(id) => onOpenThread(id)}
       onRollbackCheckpoint={noop}

@@ -522,6 +522,8 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(card.id) }}
             pending={pending}
+            // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
+            onRetryWorkspacePreparation={() => { void run({ type: "retry_thread", threadId: card.id }); }}
             // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
             footer={outbox.length > 0 ? <div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
               <div key={o.clientRequestId} data-outbox={o.status} className="flex justify-end gap-2 text-muted-foreground text-xs">
