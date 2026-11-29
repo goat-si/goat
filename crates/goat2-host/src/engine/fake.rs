@@ -35,6 +35,13 @@ pub struct FakeScript {
     /// Time `start_turn` takes to answer, whatever the answer (an agent can call GOAT's MCP in
     /// that window; an accepted turn has already started).
     pub turn_start_ms: u64,
+    /// Delay before an accepted turn's TurnStarted (0 = at once, before the answer).
+    pub turn_started_ms: u64,
+    /// Send no TurnStarted (a turn that ends before it ever ran).
+    pub skip_turn_started: bool,
+    /// What EngineSession::reports_turn_started answers (false: an engine without TurnStarted,
+    /// whose runs the host publishes when it starts the turn).
+    pub reports_turn_started: bool,
 }
 
 impl Default for FakeScript {
@@ -45,6 +52,9 @@ impl Default for FakeScript {
             start_ms: 0,
             fail_start: None,
             turn_start_ms: 0,
+            turn_started_ms: 0,
+            skip_turn_started: false,
+            reports_turn_started: true,
         }
     }
 }
@@ -646,7 +656,7 @@ impl EngineSession for FakeSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
-        let (result, script) = {
+        let (result, script, started) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             let result = shared
                 .turn_results
@@ -655,6 +665,7 @@ impl EngineSession for FakeSession {
                 .unwrap_or_else(|| TurnStartResult::Accepted {
                     turn_id: new_id("turn"),
                 });
+            let mut started = None;
             if let TurnStartResult::Accepted { turn_id } = &result {
                 shared.calls.push(FakeCall::Turn {
                     thread_id: self.thread_id.clone(),
@@ -669,7 +680,7 @@ impl EngineSession for FakeSession {
                 // Like Codex: the recorded turn is running, so its TurnStarted comes before any
                 // of its items (and possibly before this answer reaches the host).
                 if let Some(run_id) = &settings.run_id {
-                    let _ = self.tx.send(EngineEvent::TurnStarted {
+                    started = Some(EngineEvent::TurnStarted {
                         run_id: run_id.clone(),
                         turn: EngineTurnRef {
                             driver: shared.driver.clone().unwrap_or(EngineDriver::Codex),
@@ -678,8 +689,22 @@ impl EngineSession for FakeSession {
                     });
                 }
             }
-            (result, shared.script.clone())
+            (result, shared.script.clone(), started)
         };
+        if let Some(event) =
+            started.filter(|_| script.reports_turn_started && !script.skip_turn_started)
+        {
+            if script.turn_started_ms == 0 {
+                let _ = self.tx.send(event);
+            } else {
+                let tx = self.tx.clone();
+                let delay = Duration::from_millis(script.turn_started_ms);
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = tx.send(event);
+                });
+            }
+        }
         if script.turn_start_ms > 0 {
             tokio::time::sleep(Duration::from_millis(script.turn_start_ms)).await;
         }
@@ -817,6 +842,17 @@ impl EngineSession for FakeSession {
             key: key.to_owned(),
         });
         Ok(())
+    }
+
+    fn reports_turn_started(&self) -> bool {
+        // Like Codex by default: an accepted turn with a run id sends TurnStarted (FakeScript
+        // can delay or skip it, or play an engine without it).
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .script
+            .reports_turn_started
     }
 
     fn process_group_id(&self) -> Option<i32> {

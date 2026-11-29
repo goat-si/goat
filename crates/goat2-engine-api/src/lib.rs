@@ -548,11 +548,14 @@ pub trait EngineSession: Send + Sync {
         Err(EngineError::Unsupported("read_item".into()))
     }
     /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn whose `start_turn`
-    /// carried a `run_id` (the host always fills it), before any other event of that turn, so
-    /// the host can bind the agent's GOAT calls to that run; the calls themselves can reach the
-    /// host just before the event (see [EngineEvent::TurnStarted]). false (default): no such
-    /// event; the host binds them when it starts the turn. This is an engine-api promise,
-    /// separate from the v1 `emitsTurnStarted` capability flag.
+    /// carried a `run_id` (the host always fills it) and that ran, before that turn's first
+    /// item, request, delta or subagent update, so the host can bind the agent's GOAT calls to
+    /// that run; a turn that ends without having run can finish with no TurnStarted, and the
+    /// calls themselves can reach the host just before the event (see
+    /// [EngineEvent::TurnStarted]). The host then holds a call that arrives while a start is in
+    /// flight (bounded) until the event binds the run or the start or turn ends. false
+    /// (default): no such event; the host binds calls when it starts the turn. This is an
+    /// engine-api promise, separate from the v1 `emitsTurnStarted` capability flag.
     fn reports_turn_started(&self) -> bool {
         false
     }

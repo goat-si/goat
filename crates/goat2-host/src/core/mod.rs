@@ -67,6 +67,10 @@ pub struct HostOptions {
     /// How long a background subagent that reported its end keeps its origin turn and the
     /// engine's idle protection while its finished item is still on the way.
     pub subagent_item_grace: Duration,
+    /// How long an agent's GOAT call waits for a starting run's TurnStarted before it is
+    /// refused (engines that report TurnStarted). Calls racing just ahead of the event fit in
+    /// it; a call from an older turn early in a long start guard does not.
+    pub turn_started_hold: Duration,
 }
 
 impl HostOptions {
@@ -91,6 +95,7 @@ impl HostOptions {
             memory_sample: Duration::from_secs(ENGINE_MEMORY_SAMPLE_SECS),
             max_wait: Duration::from_secs(60),
             subagent_item_grace: Duration::from_secs(60),
+            turn_started_hold: Duration::from_secs(2),
         }
     }
 }
@@ -119,6 +124,48 @@ pub struct Runtime {
     pub run_slot: Option<Arc<sched::RunSlot>>,
     /// A write to the thread's log failed: no further write or run until the host restarts.
     pub fenced: bool,
+    /// A start in flight on an engine that reports TurnStarted: its run is published for the
+    /// agent's GOAT calls only once the engine says the turn GOAT started is running.
+    pub start_gate: Option<StartGate>,
+}
+
+/// The binding of a starting run to the agent's GOAT calls, for engines whose
+/// EngineSession::reports_turn_started is true (E-RACE, owner waiver 2026-11-29). Until the
+/// engine's TurnStarted names this run, a call is held (bounded) instead of being counted for
+/// it: during Codex's start guard an older turn GOAT stopped can still call GOAT with the same
+/// engine-process token.
+#[derive(Debug, Clone)]
+pub struct StartGate {
+    pub run_id: RunId,
+    pub process_generation: u64,
+    pub slot: Arc<sched::RunSlot>,
+    pub state: Arc<tokio::sync::watch::Sender<GateState>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateState {
+    /// The start is in flight and the engine has not said the turn runs.
+    Waiting,
+    /// TurnStarted named this run: it is the active run.
+    Bound,
+    /// The start ended without the turn running (declined, refused, unknown, finished first).
+    Refused,
+}
+
+impl StartGate {
+    pub fn current(&self) -> GateState {
+        *self.state.borrow()
+    }
+}
+
+/// Waiting becomes Refused; a bound gate stays bound. True when it changed.
+fn refuse(state: &mut GateState) -> bool {
+    if *state == GateState::Waiting {
+        *state = GateState::Refused;
+        true
+    } else {
+        false
+    }
 }
 
 /// The link an engine asked the person to open to sign in (`EngineEvent::AuthRequired.url`), kept
@@ -791,6 +838,84 @@ impl Host {
 
     pub(crate) fn runtime_of(&self, id: &ThreadId) -> Option<Runtime> {
         self.inner.runtime.lock().expect("runtime").get(id).cloned()
+    }
+
+    /// A starting run on an engine that reports TurnStarted: the session is live for this
+    /// process generation, but the run is not the active run for GOAT calls yet.
+    pub(crate) fn open_start_gate(
+        &self,
+        id: &ThreadId,
+        run_id: &RunId,
+        process_generation: u64,
+        slot: Arc<sched::RunSlot>,
+    ) {
+        self.runtime_update(id, |rt| {
+            if let Some(old) = rt.start_gate.take() {
+                old.state.send_if_modified(refuse);
+            }
+            rt.busy = true;
+            rt.session_alive = true;
+            rt.process_generation = process_generation;
+            rt.active_run = None;
+            rt.run_slot = None;
+            rt.start_gate = Some(StartGate {
+                run_id: run_id.clone(),
+                process_generation,
+                slot,
+                state: Arc::new(tokio::sync::watch::channel(GateState::Waiting).0),
+            });
+        });
+    }
+
+    /// The engine said the turn GOAT started for run_id runs: it becomes the active run. Only
+    /// for the waiting gate of this run and process generation; a duplicate or a stray id
+    /// changes nothing.
+    pub(crate) fn bind_start_gate(&self, id: &ThreadId, process_generation: u64, run_id: &RunId) {
+        self.runtime_update(id, |rt| {
+            let Some(gate) = rt.start_gate.clone() else {
+                return;
+            };
+            if gate.run_id != *run_id
+                || gate.process_generation != process_generation
+                || rt.process_generation != process_generation
+                || gate.current() != GateState::Waiting
+            {
+                return;
+            }
+            if rt.active_run.as_ref() != Some(run_id) {
+                rt.report = None;
+                rt.notified.clear();
+                rt.last_answer.clear();
+            }
+            rt.active_run = Some(run_id.clone());
+            rt.run_slot = Some(gate.slot.clone());
+            gate.state.send_replace(GateState::Bound);
+        });
+    }
+
+    /// The start of run_id ended without the turn running: held calls are refused.
+    pub(crate) fn refuse_start_gate(&self, id: &ThreadId, run_id: &RunId) {
+        self.runtime_update(id, |rt| {
+            if rt.start_gate.as_ref().is_some_and(|g| g.run_id == *run_id) {
+                let gate = rt.start_gate.take().expect("checked");
+                gate.state.send_if_modified(refuse);
+            }
+        });
+    }
+
+    /// For a GOAT call that found no active run: when a start is in flight for this process
+    /// generation, wait (at most turn_started_hold) for its TurnStarted or its end.
+    pub(crate) async fn await_start_gate(&self, id: &ThreadId, process_generation: u64) {
+        let gate = self.runtime_of(id).and_then(|rt| rt.start_gate);
+        let Some(gate) = gate.filter(|g| g.process_generation == process_generation) else {
+            return;
+        };
+        let mut rx = gate.state.subscribe();
+        let _ = tokio::time::timeout(
+            self.inner.opts.turn_started_hold,
+            rx.wait_for(|s| *s != GateState::Waiting),
+        )
+        .await;
     }
 
     /// Sign-in links of the open `signin` requests, oldest first (the order they were set in).

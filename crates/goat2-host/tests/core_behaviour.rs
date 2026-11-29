@@ -6396,6 +6396,8 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
     // turn/started). One call, no retry.
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate is tests/turn_binding.rs.
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6461,6 +6463,8 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
     // child the agent started in wait mode during that window must stop with the run.
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate is tests/turn_binding.rs.
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6519,6 +6523,8 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     // declined start must still hold the person's input for resend or drop, never drop it.
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate is tests/turn_binding.rs.
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6567,6 +6573,8 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
 async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate is tests/turn_binding.rs.
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6624,6 +6632,8 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
         Box::pin(async move {
             t.fake.set_script(FakeScript {
                 turn_start_ms: 5000,
+                // The early-publish path (an engine without TurnStarted); the gate is tests/turn_binding.rs.
+                reports_turn_started: false,
                 ..manual()
             });
             let bot = main_bot(&t);
@@ -6671,4 +6681,135 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
             .any(|r| r.kind == RequestKind::Question && r.run_id.is_none()),
         "the agent's question is still open"
     );
+}
+
+/// The engine-process MCP token of the thread's latest start (fake engine).
+fn latest_token(t: &T, id: &ThreadId) -> String {
+    t.fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if &thread_id == id => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap()
+}
+
+async fn turn_recorded(t: &T, id: &ThreadId) {
+    eventually("the engine recorded the turn", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == id))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_call_ahead_of_turn_started_waits_and_is_bound_to_the_run() {
+    // E-RACE: on an engine that reports TurnStarted, a GOAT call that races ahead of the event
+    // waits for it and then counts for the run the event names.
+    let t = setup(FakeScript {
+        turn_started_ms: 300,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "bind", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!call.is_finished(), "held until TurnStarted");
+    let me = call.await.unwrap().expect("bound once TurnStarted arrives");
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_call_waiting_for_a_start_the_engine_declines_is_refused() {
+    let t = setup(FakeScript {
+        turn_start_ms: 300,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &bot, "declined", "work", InputMode::Followup).await;
+    eventually("the engine started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let started = Instant::now();
+    let refused = t.host.caller(&grant).await.unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "refused at the decline, not at the hold bound"
+    );
+}
+
+#[tokio::test]
+async fn a_call_early_in_a_long_start_guard_is_refused_and_a_later_one_is_bound() {
+    // A call from an older turn the driver is still waiting out (here: TurnStarted 3 s late,
+    // past the 2 s hold) does not count for the new run.
+    let t = setup(FakeScript {
+        turn_started_ms: 3000,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "guard", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let refused = t.host.caller(&grant).await.unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+    // The refusal took the 2 s hold; TurnStarted comes at 3 s.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let me = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("bound after TurnStarted");
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_turn_that_finishes_without_turn_started_refuses_the_waiting_call() {
+    let t = setup(FakeScript {
+        skip_turn_started: true,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "never-ran", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!call.is_finished());
+    assert!(t.fake.finish_turn(&bot, "stopped before it ran"));
+    let refused = call.await.unwrap().unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
 }
