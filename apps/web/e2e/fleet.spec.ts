@@ -18,7 +18,7 @@ test("Fleet Table tab shows this device from the host's fleet feed", async ({ pa
   await expect(table.getByRole("row")).toHaveCount(2);
   const row = table.getByRole("row").nth(1);
   await expect(row).toContainText("This device");
-  await expect(row).toContainText("2");
+  await expect(row.locator("[data-fleet-running]")).toHaveText("2");
   await expect(row).toContainText("31%"); // load 0.31 per core
   await expect(row).toContainText("56%"); // 9 of 16 GiB
   await expect(row).toContainText("59%"); // 582 of 994 GiB used
