@@ -148,8 +148,9 @@ it("dedupes only terminal open, and lets repeated list and close see the current
   const id = "shared-id";
   const first = await client.command(open, id);
   const terminal = first.value!.terminal!;
+  expect(first.value).not.toHaveProperty("deduped");
   const second = await client.command({ ...open, cwd: world.threads[open.threadId]!.card.engine.cwd }, id);
-  expect(second.value).toEqual(first.value);
+  expect(second.value).toEqual({ ...first.value, deduped: true });
   expect((await client.command({ ...open, cols: 90 }, id)).error?.reason).toBe("idempotency_conflict");
   expect((await client.command({ type: "terminal_list", threadId: open.threadId }, id)).value?.terminals).toEqual([terminal]);
 
