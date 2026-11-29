@@ -320,16 +320,31 @@ impl KeyStore {
         })
     }
 
-    /// The call answered with an outcome to keep (anything but a release).
-    pub(crate) fn complete(&self, key: &Key, result: &SurfaceResult) -> rusqlite::Result<()> {
+    /// The call answered with an outcome to keep (anything but a release). Kept for
+    /// [KEY_LIFETIME_MS] from now, the completion: a call that ran longer than a day is still
+    /// replayed, never run again (P5-M review; v1 counts from the reservation,
+    /// ToolAdmission.ts:214, which lets such a key expire as it completes).
+    pub(crate) fn complete(
+        &self,
+        key: &Key,
+        result: &SurfaceResult,
+        now_ms: i64,
+    ) -> rusqlite::Result<()> {
         let result = serde_json::to_string(result)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         // Too large to keep: the key stays taken, and a replay says the outcome is unknown.
         let result = (result.len() <= MAX_RESULT_BYTES).then_some(result);
         let changed = self.db.lock().expect("mcp keys").execute(
-            "UPDATE mcp_keys SET state = 'completed', result = ?4
+            "UPDATE mcp_keys SET state = 'completed', result = ?4, expires_at = ?6
              WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3 AND boot = ?5",
-            params![key.0, key.1, key.2, result, self.boot],
+            params![
+                key.0,
+                key.1,
+                key.2,
+                result,
+                self.boot,
+                now_ms + KEY_LIFETIME_MS
+            ],
         )?;
         // This start's running row must still be there; otherwise the outcome was not kept.
         if changed == 1 {
@@ -489,7 +504,7 @@ mod tests {
         // one stay.
         first.reserve(&key("k"), &payload, 0).unwrap();
         first
-            .complete(&key("k"), &SurfaceResult::ok(json!({})))
+            .complete(&key("k"), &SurfaceResult::ok(json!({})), 0)
             .unwrap();
         assert_eq!(first.prune(KEY_LIFETIME_MS + 1).unwrap(), 2);
         drop(first);
@@ -509,6 +524,38 @@ mod tests {
         assert_ne!(reopened.boot(), "", "a boot id per start");
     }
 
+    /// P5-M review: a call that runs longer than the key lifetime is kept for a lifetime from
+    /// its completion, so a retry after it replays instead of running again.
+    #[test]
+    fn a_long_call_is_kept_a_lifetime_from_its_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeyStore::open(dir.path(), 0).unwrap();
+        let args = json!({"task": "long"});
+        assert!(matches!(
+            store.reserve(&key("long"), &args, 0).unwrap(),
+            Found::Reserved
+        ));
+        let done_at = KEY_LIFETIME_MS + 60_000;
+        store
+            .complete(&key("long"), &SurfaceResult::ok(json!({"ran": 1})), done_at)
+            .unwrap();
+        // Past the reservation's day, within the completion's: still replayed (prune included).
+        let later = done_at + 1;
+        assert_eq!(store.prune(later).unwrap(), 0);
+        assert!(matches!(
+            store.reserve(&key("long"), &args, later).unwrap(),
+            Found::Replay(_)
+        ));
+        // A day after the completion it expires as any completed key.
+        assert_eq!(store.prune(done_at + KEY_LIFETIME_MS).unwrap(), 1);
+        assert!(matches!(
+            store
+                .reserve(&key("long"), &args, done_at + KEY_LIFETIME_MS)
+                .unwrap(),
+            Found::Reserved
+        ));
+    }
+
     #[test]
     fn outcomes_replay_after_reopen_and_unfinished_calls_are_unknown() {
         let dir = tempfile::tempdir().unwrap();
@@ -520,7 +567,7 @@ mod tests {
                 store.reserve(&key("a"), &args, 0).unwrap(),
                 Found::Reserved
             ));
-            store.complete(&key("a"), &refusal).unwrap();
+            store.complete(&key("a"), &refusal, 0).unwrap();
             // Reserved, never answered: the host "stops" mid-call.
             assert!(matches!(
                 store.reserve(&key("b"), &args, 0).unwrap(),
@@ -536,7 +583,7 @@ mod tests {
                 store.reserve(&key("d"), &args, 0).unwrap(),
                 Found::Reserved
             ));
-            store.complete(&key("d"), &large).unwrap();
+            store.complete(&key("d"), &large, 0).unwrap();
         }
         let store = KeyStore::open(dir.path(), 1).unwrap();
         match store.reserve(&key("a"), &args, 1).unwrap() {
@@ -594,9 +641,9 @@ mod tests {
                 store.reserve(&key("done"), &ordered, 0).unwrap(),
                 Found::Reserved
             ));
-            store.complete(&key("done"), &ok).unwrap();
+            store.complete(&key("done"), &ok, 0).unwrap();
             // A completion whose running row is gone is not kept.
-            assert!(store.complete(&key("never-reserved"), &ok).is_err());
+            assert!(store.complete(&key("never-reserved"), &ok, 0).is_err());
         }
         let later = KEY_LIFETIME_MS * 3;
         let store = KeyStore::open(dir.path(), later).unwrap();
@@ -611,7 +658,7 @@ mod tests {
         let fresh = tempfile::tempdir().unwrap();
         let store = KeyStore::open(fresh.path(), 0).unwrap();
         store.reserve(&key("o"), &ordered, 0).unwrap();
-        store.complete(&key("o"), &ok).unwrap();
+        store.complete(&key("o"), &ok, 0).unwrap();
         assert!(matches!(
             store.reserve(&key("o"), &reordered, 0).unwrap(),
             Found::Replay(_)
