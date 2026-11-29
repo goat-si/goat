@@ -380,6 +380,16 @@ test("without host read state, a thread that first appears already answered is u
   expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
+test("a thread that arrives answered while the person is in bot home is unread in thread mode", async ({ page }) => {
+  await open(page, "2R-1");
+  await page.waitForTimeout(300); // first full sync done in bot home
+  await addChildCard(page, { id: "t-new", title: "Arrived while away", parent: null, status: "idle", latestAnswerExcerpt: "Here is the result." });
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  const row = page.locator('[data-sidebar-row="goat2-local:t-new"]').and(page.getByTestId("sidebar-row-card"));
+  await expect(row).toBeVisible();
+  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+});
+
 test("Mark all as read takes unread finished threads out of Priority", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "", unread: true });

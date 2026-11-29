@@ -1,0 +1,26 @@
+// Read baselines for thread read state (readState.ts), kept by the always-mounted workspace so they hold whatever mode the
+// person is in: a card flagged unread shows the host keeps read state (its card.unread then decides). Until then, the
+// fallback's baseline per thread: threads present at this client's first full card sync keep the answer they had then
+// (history is not news); a thread that first appears later starts from no answer, so the answer it arrives with is
+// unread, even if it arrived while the person was in bot home or settings.
+import { useEffect } from "react";
+import { useHostSelector } from "../host/HostProvider.tsx";
+import type { UiState, UiStore } from "../ui-state/uiState.ts";
+
+export function useReadBaselines(ui: UiState, setUi: UiStore["set"]): void {
+  const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache }));
+  useEffect(() => {
+    const cards = Object.values(snap.cards);
+    if (!ui.hostReadState && cards.some((c) => c.unread === true)) { setUi({ hostReadState: true }); return; }
+    if (ui.hostReadState) return;
+    const firstSync = !ui.readBaselineDone;
+    if (firstSync && !(snap.cardsCaughtUp && !snap.fromCache)) return;
+    const seen = ui.firstSeenAnswers ?? {};
+    const fresh = cards.filter((c) => c.kind !== "bot" && seen[c.id] === undefined && ui.readPositions?.[c.id] === undefined);
+    if (fresh.length === 0 && !firstSync) return;
+    setUi((st) => ({
+      readBaselineDone: true,
+      firstSeenAnswers: { ...st.firstSeenAnswers, ...Object.fromEntries(fresh.map((c) => [c.id, firstSync ? c.latestAnswerExcerpt : ""])) },
+    }));
+  }, [snap.cards, snap.cardsCaughtUp, snap.fromCache, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, ui.readBaselineDone, setUi]);
+}
