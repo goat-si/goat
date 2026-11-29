@@ -81,7 +81,7 @@ fn error(tx: &Tx, sub_id: Option<String>, terminal_id: &str, message: impl std::
 }
 
 /// v1's grid bounds; `None` when the size is acceptable.
-fn grid_problem(cols: u16, rows: u16) -> Option<&'static str> {
+pub(crate) fn grid_problem(cols: u16, rows: u16) -> Option<&'static str> {
     if cols == 0 || rows == 0 {
         Some("cols and rows must be at least 1")
     } else if cols > limits::TERMINAL_COLS_MAX || rows > limits::TERMINAL_ROWS_MAX {
@@ -105,7 +105,7 @@ fn input_problem(data: &str) -> Option<&'static str> {
     }
 }
 
-fn summary(info: TerminalInfo) -> TerminalSummary {
+pub(crate) fn summary(info: TerminalInfo) -> TerminalSummary {
     TerminalSummary {
         terminal_id: info.address,
         thread_id: ThreadId::from(info.thread_id),
@@ -131,7 +131,7 @@ fn command_err(e: TerminalError) -> CommandError {
         TerminalError::Core(super::HcError::Rpc { kind, .. }) if kind == "not_found" => {
             Reason::InvalidRequest
         }
-        TerminalError::Core(_) => Reason::Internal,
+        TerminalError::Core(_) | TerminalError::Tui(_) => Reason::Internal,
     };
     command_error(reason, e.to_string())
 }

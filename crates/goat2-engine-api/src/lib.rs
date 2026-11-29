@@ -91,6 +91,18 @@ impl std::fmt::Debug for LaunchSpec {
     }
 }
 
+/// An interactive resume command and its effective environment. Keep `args` and `env` out of
+/// logs, the terminal core and wire replies: a launch argument (`--settings` JSON, a `-c` override,
+/// an inline MCP config) or the environment may contain provider credentials.
+pub struct TerminalLaunch {
+    pub program: PathBuf,
+    pub args: Vec<std::ffi::OsString>,
+    pub env: BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+    /// What a terminal listing shows after the program: the resume subcommand or flag and the
+    /// session id, never other arguments.
+    pub display_args: Vec<String>,
+}
+
 /// One input handed to the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineInput {
@@ -356,6 +368,17 @@ impl std::fmt::Debug for EngineHandle {
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// Prepare the interactive CLI for an already-owned native session, without starting it.
+    /// `engine` is the thread's engine settings, so the CLI resumes with the configuration GOAT's
+    /// engine runs with. May touch the file system (an instance home): call it off the runtime.
+    fn terminal_resume(
+        &self,
+        _target: &ProviderTarget,
+        _session: &EngineRef,
+        _engine: &EngineConfig,
+    ) -> Result<TerminalLaunch, EngineError> {
+        Err(EngineError::Unsupported("terminal_resume".into()))
+    }
     /// v1 capability flags for this driver kind; the host chooses steer vs interrupt-restart and
     /// whether to call [EngineSession::set_config] from them.
     fn capabilities(&self) -> ProviderCapabilities;

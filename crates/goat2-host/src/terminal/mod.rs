@@ -11,12 +11,15 @@ pub mod frame;
 pub mod history;
 pub mod paths;
 pub mod service;
+pub mod tui;
 pub(crate) mod ws;
 
 #[cfg(all(test, unix))]
 pub(crate) mod fake_core;
 #[cfg(all(test, unix))]
 mod tests;
+#[cfg(all(test, unix))]
+mod tui_tests;
 
 pub use client::{HcClient, HcError, StreamEvent};
 pub use history::{BoundedHistory, HistoryRead};

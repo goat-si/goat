@@ -256,11 +256,12 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
-    // A registry search or install can take minutes (index fetch, npm, a download): it runs
-    // without the lock, so other commands are not held behind it.
+    // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
         frame,
-        Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
+        Command::SearchAcpRegistry { .. }
+            | Command::PrepareAcpRegistryAgent { .. }
+            | Command::TerminalOpenTui { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -362,6 +363,24 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 async fn execute(host: &Host, frame: Command) -> CommandReply {
     let store = host.inner.store.clone();
     match frame {
+        Command::TerminalOpenTui {
+            thread_id,
+            cols,
+            rows,
+            ..
+        } => {
+            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
+                return Err(command_error(Reason::InvalidRequest, problem));
+            }
+            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply))
+                .await
+                .map_err(refusal)?;
+            Ok(CommandValue {
+                thread_id: Some(thread_id),
+                terminal: Some(crate::terminal::ws::summary(info)),
+                ..Default::default()
+            })
+        }
         Command::SendInput {
             client_request_id,
             thread_id,
