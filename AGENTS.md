@@ -10,17 +10,38 @@ about 30 throw-away review/test build folders in `/tmp` (2-11 GB each), hundreds
 (~18 GB in the merge checkout alone) and a kache store at 2.5x its own limit. These rules exist so
 that never happens again. They are not optional.
 
-### 1. No `.dSYM`, line tables only
+### 1. No `.dSYM`: no debug info in dev and test builds
 
-- The workspace dev profile builds with `debug = "line-tables-only"`, `split-debuginfo = "unpacked"`
-  and `[profile.dev.package."*"] debug = false` (landed by lane A in the root `Cargo.toml`). Backtraces
-  keep file:line; debuggers lose local variables. Do not change these, and do not pass
-  `-C split-debuginfo=packed`, `CARGO_PROFILE_DEV_DEBUG`, `CARGO_PROFILE_DEV_SPLIT_DEBUGINFO` or
-  `RUSTFLAGS` that bring full debug info back. Need a debugger for one crate? Use
-  `CARGO_PROFILE_DEV_PACKAGE_<crate>_DEBUG=true` in that one shell, and `cargo clean -p <crate>` after.
+- The workspace dev profile (tests inherit it) builds with `debug = false`,
+  `split-debuginfo = "unpacked"` and `[profile.dev.package."*"] debug = false` (root `Cargo.toml`).
+  Release builds are unchanged.
+- Why not line tables: on macOS, for every test or bin executable whose rustc call has any debug
+  info (`line-tables-only` included), **rustc or kache writes a `.dSYM` that kache stores and
+  restores next to the binary**, unless `split-debuginfo` is `off` or debug is off. With
+  `unpacked` kache runs `dsymutil` itself; with `packed` (rustc's default) rustc writes the bundle
+  (kache 2.4.0 `wants_debug_bundle`, `compiler/platform.rs`). On macOS `off` leaves no line
+  tables anywhere, so it equals `debug = false`. Measured on 2026-11-29 (kache 2.4.0, rustc 1.95,
+  clean `cargo test -p goat2-host --no-run`, `.dSYM` count / their size / `target/debug`):
+
+  | dev profile | .dSYM | .dSYM size | target/debug | backtrace frames |
+  |---|---|---|---|---|
+  | full debug for workspace crates (deps already off) | 11 | 923 MB | 2.7 GB | file:line |
+  | line-tables-only, unpacked | 11 | 474 MB | 2.2 GB | file:line |
+  | line-tables-only, off | 0 | 0 | 1.5 GB | names only |
+  | **debug = false (chosen)** | 0 | 0 | 1.4 GB | names only |
+
+  Leftover `.rcgu.o` files (rust-lang/rust#161824) did not grow after a touch-and-rebuild in any
+  row; with `debug = false` only 61 small objects (5 MB) remain, against 263 (271 MB) with line tables.
+- Panic messages keep their `file:line:col` (`#[track_caller]` locations need no debug info), so
+  test failures still say where they failed. For file:line in **backtrace frames**, opt in for one run:
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p <crate>` (this run makes `.dSYM` bundles;
+  opt-in backtraces show `/kache/workspace/...` paths: kache's path remap),
+  then `cargo clean -p <crate>`. Never set it in a shell profile, a script or a config file, and do
+  not pass `-C split-debuginfo=packed` or `RUSTFLAGS` that bring debug info back.
 - Incremental compilation stays off (kache cannot cache incremental crates). Never set
   `CARGO_INCREMENTAL=1` and never override `RUSTC_WRAPPER`.
-- Check after a fresh `cargo test`: `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` must print 0.
+- Check after a fresh `cargo test`: `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` must print 0
+  on a clean target; old bundles stay until each lane's one-time `cargo clean`.
 
 ### 2. Where builds may live (fixed folders, never `mktemp`)
 
