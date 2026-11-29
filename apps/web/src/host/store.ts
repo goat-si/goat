@@ -30,6 +30,12 @@ export interface ThreadView {
    * set silently on interrupt / session drop).
    */
   running: Record<string, TurnItem>;
+  /**
+   * How many thread_reset frames this view has taken (P3-A request). A reset and its replay can reach listeners in one
+   * coalesced notification with the same epoch and cursor, so a controller that must drop state derived from the
+   * pre-reset history watches this instead. Kept across the reset itself; 0 for a new view.
+   */
+  resetCount: number;
   /** Latest live token usage (thread_usage frame, not stored by the host); the card's contextUsage is the fallback. */
   usage: { usage: ThreadTokenUsageSnapshot; updatedAt: string } | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
@@ -69,7 +75,7 @@ export const emptyState = (): HostState => ({
 
 export const emptyThread = (threadId: string, subId: string | null): ThreadView => ({
   threadId, subId, caughtUp: false, cursor: null, lines: [], hasOlder: false, pageReqId: null,
-  streaming: {}, streamKinds: {}, running: {}, usage: null, checkpointFold: null,
+  streaming: {}, streamKinds: {}, running: {}, resetCount: 0, usage: null, checkpointFold: null,
 });
 
 /** Merge lines by seq (dedupe, ascending). */
@@ -145,7 +151,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
-      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId) })), frame.threadId));
+      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1 })), frame.threadId));
     case "thread_event": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);

@@ -239,3 +239,18 @@ describe("running tool items (P3-R, HostFrame item_started)", () => {
     expect(s.threads.t!.running).toEqual({});
   });
 });
+
+describe("resetCount (P3-A: a reset is observable even when its replay keeps the same epoch and cursor)", () => {
+  it("counts each thread_reset of the subscription, keeps the count across the reset, ignores stale ones", () => {
+    const reset: HostFrame = { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e1" };
+    let s = withSub();
+    expect(s.threads.t!.resetCount).toBe(0);
+    s = run(s, ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })), reset);
+    expect(s.threads.t!.resetCount).toBe(1);
+    expect(s.threads.t!.lines).toEqual([]);
+    // Same epoch again (a coalesced reset + replay): still visible as a new reset.
+    s = run(s, ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })), reset);
+    expect(s.threads.t!.resetCount).toBe(2);
+    expect(apply(s, { ...reset, subId: "stale" } as HostFrame).state).toBe(s);
+  });
+});
