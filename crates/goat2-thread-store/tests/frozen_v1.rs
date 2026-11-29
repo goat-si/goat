@@ -23,8 +23,13 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
         assert_eq!(report.threads, 1, "{report:?}");
         assert!(report.corrupt.is_empty(), "{:?}", report.corrupt);
         let card = store.card(&id).unwrap().unwrap();
+        let mut old_shape = card.clone();
+        old_shape.needs_you_at = None;
+        old_shape.last_activity_at = None;
+        old_shape.latest_run_completed_at = None;
+        old_shape.last_snooze_wake_at = None;
         assert!(
-            same_card(&card, &file.card),
+            same_card(&old_shape, &file.card),
             "card.json present: {with_card_json}"
         );
         let read = store.read(&id, None).unwrap();
@@ -36,7 +41,14 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
     std::fs::create_dir_all(&thread_dir).unwrap();
     std::fs::write(thread_dir.join("goat.jsonl"), LOG).unwrap();
     let (card, fold) = replay(dir.path(), id.as_str());
-    assert!(same_card(&card, &file.card));
+    let mut old_shape = card.clone();
+    old_shape.needs_you_at = None;
+    old_shape.last_activity_at = None;
+    old_shape.latest_run_completed_at = None;
+    old_shape.last_snooze_wake_at = None;
+    assert!(same_card(&old_shape, &file.card));
+    assert!(card.last_activity_at.is_some());
+    assert!(card.latest_run_completed_at.is_some());
     assert_eq!(fold, file.fold);
 }
 

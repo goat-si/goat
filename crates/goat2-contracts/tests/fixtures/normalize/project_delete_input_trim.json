@@ -1,0 +1,13 @@
+{
+  "root": "project_delete_input",
+  "input": {
+    "projectId": "prj_goat",
+    "force": true,
+    "clientRequestId": "  delete-goat-1  "
+  },
+  "output": {
+    "projectId": "prj_goat",
+    "force": true,
+    "clientRequestId": "delete-goat-1"
+  }
+}

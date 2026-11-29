@@ -1,0 +1,37 @@
+{
+  "root": "project_create_input",
+  "input": {
+    "title": "x",
+    "defaultModelSelection": {
+      "instanceId": "p",
+      "model": " m ",
+      "options": [
+        {
+          "id": " i ",
+          "value": " v "
+        },
+        {
+          "id": "flag",
+          "value": true
+        }
+      ]
+    }
+  },
+  "output": {
+    "title": "x",
+    "defaultModelSelection": {
+      "instanceId": "p",
+      "model": "m",
+      "options": [
+        {
+          "id": "i",
+          "value": "v"
+        },
+        {
+          "id": "flag",
+          "value": true
+        }
+      ]
+    }
+  }
+}

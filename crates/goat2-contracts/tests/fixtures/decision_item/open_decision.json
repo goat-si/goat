@@ -29,5 +29,6 @@
   "createdAt": "2026-11-28T13:00:00Z",
   "updatedAt": "2026-11-28T13:00:00Z",
   "humanRequired": false,
-  "routedTo": "parent"
+  "routedTo": "parent",
+  "counted": false
 }

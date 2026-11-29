@@ -1,0 +1,7 @@
+{
+  "threadId": "t",
+  "title": "Title",
+  "status": "waiting",
+  "archived": false,
+  "busy": true
+}

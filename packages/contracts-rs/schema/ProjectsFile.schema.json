@@ -1,5 +1,61 @@
 {
   "$defs": {
+    "KnownProjectReceiptError": {
+      "description": "Why a recorded call was rejected (v1 `ProjectMutationError` causes).\nTags are snake_case like every GOAT 2 persisted tag; v1 encoded them as ProjectWorkspaceConflictError / ProjectCommandMissingProjectError / ProjectCommandInvariantError (ProjectService.ts:338-350).",
+      "oneOf": [
+        {
+          "description": "Another project already holds this workspace.",
+          "properties": {
+            "conflictingProjectId": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "type": {
+              "const": "workspace_conflict",
+              "type": "string"
+            },
+            "workspaceRoot": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "workspaceRoot",
+            "conflictingProjectId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "missing_project",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "type": {
+              "const": "invariant",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "detail"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
       "properties": {
@@ -74,6 +130,128 @@
             "string",
             "null"
           ]
+        },
+        "hasCustomTitle": {
+          "description": "Set once someone renames the project (v1 `OrchestrationProjectShell.hasCustomTitle`,\norchestrationProject.ts:11-13): a folder-default title can equal the repository name, so\ngrouped labels need this to tell a chosen name apart. The host sets it on a title update and\nkeeps it once set (v1 ProjectStore.ts:189-194, 262).",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "pinnedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "projectIcon": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectIcon"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "repositoryIdentity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RepositoryIdentity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scripts": {
+          "items": {
+            "$ref": "#/$defs/ProjectScript"
+          },
+          "type": "array"
+        },
+        "title": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "workspaceRoot": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "workspaceRoot",
+        "defaultModelSelection",
+        "scripts",
+        "createdAt",
+        "updatedAt",
+        "deletedAt"
+      ],
+      "type": "object"
+    },
+    "ProjectCreateResult": {
+      "description": "`project.create` success (tools.ts:102): the project; `commitError` explains a failed first commit\nof a title-only creation (the project exists either way).",
+      "properties": {
+        "archivedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "autoPull": {
+          "description": "Opt-in: background sync performs network I/O and may move the checkout.",
+          "type": "boolean"
+        },
+        "commitError": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "defaultModelSelection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "defaultThreadEnvMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadEnvMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deletedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "faviconPath": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasCustomTitle": {
+          "description": "Set once someone renames the project (v1 `OrchestrationProjectShell.hasCustomTitle`,\norchestrationProject.ts:11-13): a folder-default title can equal the repository name, so\ngrouped labels need this to tell a chosen name apart. The host sets it on a title update and\nkeeps it once set (v1 ProjectStore.ts:189-194, 262).",
+          "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/ProjectId"
@@ -268,6 +446,141 @@
     "ProjectId": {
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
+    },
+    "ProjectReceipt": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "accepted"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "result"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "rejected"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "result"
+              ]
+            },
+            "required": [
+              "error"
+            ]
+          }
+        }
+      ],
+      "description": "A keyed call receipt, atomically persisted with its effect. A retry with the same key,\ntool, project ID and args digest returns the stored result or rejection; any difference is\nrefused. The host prunes receipts after 24 hours and on each write to at most 200.",
+      "properties": {
+        "argsDigest": {
+          "description": "Lowercase SHA-256 of canonical normalized arguments with clientRequestId removed.",
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "at": {
+          "description": "RFC 3339 UTC.",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/ProjectReceiptError"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "result": {
+          "$ref": "#/$defs/ProjectCreateResult",
+          "description": "Success as first returned. Rejected calls must not carry a result."
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectReceiptStatus"
+        },
+        "tool": {
+          "$ref": "#/$defs/ProjectReceiptTool"
+        }
+      },
+      "required": [
+        "clientRequestId",
+        "tool",
+        "projectId",
+        "argsDigest",
+        "at",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ProjectReceiptError": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KnownProjectReceiptError"
+        },
+        {
+          "properties": {
+            "type": {
+              "not": {
+                "enum": [
+                  "workspace_conflict",
+                  "missing_project",
+                  "invariant"
+                ]
+              },
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A recorded rejection: a known cause, or one from a newer build kept as written."
+    },
+    "ProjectReceiptStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "accepted",
+            "rejected"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectReceiptTool": {
+      "anyOf": [
+        {
+          "enum": [
+            "project.create",
+            "project.update",
+            "project.delete"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProjectScript": {
       "description": "v1 ProjectScript (project.ts:35-50). Optional fields are absent when unset; v1 refuses null.",
@@ -513,6 +826,14 @@
       "items": {
         "$ref": "#/$defs/Project"
       },
+      "type": "array"
+    },
+    "receipts": {
+      "description": "Receipts of keyed project calls ([ProjectReceipt]); omitted when empty.",
+      "items": {
+        "$ref": "#/$defs/ProjectReceipt"
+      },
+      "maxItems": 200,
       "type": "array"
     },
     "version": {

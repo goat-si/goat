@@ -624,6 +624,7 @@ impl Actor {
                 let mut events = vec![delivered(DeliveryOutcome::KnownUnknown)];
                 if !self.is_open(&request_id) {
                     events.push(LogEvent::RequestOpened(RequestOpened {
+                        opened_at: None,
                         request_id,
                         run_id: Some(run_id.clone()),
                         item_id: None,
@@ -634,6 +635,9 @@ impl Actor {
                         options: None,
                         recommended: None,
                         item: None,
+                        origin: None,
+                        expires_at: None,
+                        secret: None,
                     }));
                 }
                 self.append(events);
@@ -868,6 +872,7 @@ impl Actor {
             item
         });
         let mut opened = RequestOpened {
+            opened_at: None,
             request_id: request_id.clone(),
             run_id: None,
             item_id: Some(item_id),
@@ -880,6 +885,9 @@ impl Actor {
             options: None,
             recommended: None,
             item,
+            origin: None,
+            expires_at: None,
+            secret: None,
         };
         // The store refuses a request.opened over the line limit, and a refused write fences
         // the thread: a card that large is left out and the summary alone is filed.
@@ -1227,6 +1235,26 @@ impl Actor {
         };
         let inputs =
             engine_inputs(&self.host.inner.store, card.side_chat_of.as_ref(), &batch).await;
+        // The engine can call GOAT's MCP as soon as its turn starts, before start_turn answers:
+        // publish this run (and the live session) for the MCP checks now, not only when this
+        // message is done. A start that is not accepted ends the run through end_unstarted_run
+        // (or finish_run for Unknown), which settles any MCP work done in the window.
+        // Known gap: the MCP token belongs to the engine process, so a call from an older turn
+        // the driver is still waiting out at this point (Codex's start guard: a turn GOAT
+        // stopped, up to its stop grace, or a native turn) counts for this run.
+        let (pgen, slot) = (self.pgen, permit.slot());
+        self.host.runtime_update(&self.id, |rt| {
+            if rt.active_run.as_ref() != Some(&run_id) {
+                rt.report = None;
+                rt.notified.clear();
+                rt.last_answer.clear();
+            }
+            rt.busy = true;
+            rt.active_run = Some(run_id.clone());
+            rt.run_slot = Some(slot);
+            rt.session_alive = true;
+            rt.process_generation = pgen;
+        });
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
@@ -1278,7 +1306,7 @@ impl Actor {
                     outcome: RunOutcome::Failed,
                     reason: Some(reason),
                 }));
-                self.append(events);
+                self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1305,7 +1333,7 @@ impl Actor {
                         position: None,
                     })
                 }));
-                self.append(events);
+                self.end_unstarted_run(&run_id_for_report, |_| events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1318,16 +1346,29 @@ impl Actor {
                 // Written like a start that failed (no input.delivered declined): a declined
                 // delivery takes the input off the run, and the store holds only the inputs still
                 // on the run when it finishes. The run's reason records the engine's answer.
+                // If an agent already acted for this run in the start window (its request counts
+                // as reaching the engine for the store), the start-failure request would hold
+                // nothing and the inputs would be lost: they are held as maybe delivered instead,
+                // behind the same resend:<runId> request.
                 let run_id_for_report = run_id.clone();
-                self.append(vec![
-                    start_failed_hold(&run_id),
-                    LogEvent::RunFinished(RunFinished {
+                self.end_unstarted_run(&run_id_for_report, |actor| {
+                    let fold = actor.host.inner.store.fold(&actor.id).unwrap_or_default();
+                    let reached = fold.active_run_id.as_ref() == Some(&run_id)
+                        && fold.active_run_reached_engine;
+                    let mut events = if reached {
+                        actor.unknown_deliveries(&run_id)
+                    } else {
+                        vec![start_failed_hold(&run_id)]
+                    };
+                    events.push(LogEvent::RunFinished(RunFinished {
                         token_usage: None,
                         run_id,
                         outcome: RunOutcome::Failed,
                         reason: Some(reason),
-                    }),
-                ]);
+                    }));
+                    events
+                })
+                .await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1487,6 +1528,7 @@ impl Actor {
                     })));
                 }
                 events.push(LogEvent::RequestOpened(RequestOpened {
+                    opened_at: None,
                     request_id,
                     run_id: Some(run_id),
                     item_id: Some(item_id),
@@ -1499,6 +1541,9 @@ impl Actor {
                     options: None,
                     recommended: None,
                     item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
                 }));
                 self.append(events);
             }
@@ -1841,6 +1886,7 @@ impl Actor {
             None => {
                 let request_id = RequestId::new(new_id("req"));
                 let recorded = self.append(vec![LogEvent::RequestOpened(RequestOpened {
+                    opened_at: None,
                     request_id: request_id.clone(),
                     run_id: run_id.clone(),
                     item_id: Some(goat2_contracts::ItemId::new(format!("signin:{request_id}"))),
@@ -1850,6 +1896,9 @@ impl Actor {
                     options: None,
                     recommended: None,
                     item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
                 })]);
                 if recorded.is_none() {
                     // Nobody can see or answer an unrecorded request: decline the engine's
@@ -1914,6 +1963,52 @@ impl Actor {
         events
     }
 
+    /// input.delivered {turn, unknown} for the active run's inputs that are still queued: the
+    /// store holds each behind resend:<runId> (maybe delivered, never re-sent by itself).
+    fn unknown_deliveries(&self, run_id: &RunId) -> Vec<LogEvent> {
+        let fold = self.host.inner.store.fold(&self.id).unwrap_or_default();
+        if fold.active_run_id.as_ref() != Some(run_id) {
+            return Vec::new();
+        }
+        fold.active_run_input_ids
+            .iter()
+            .filter(|id| fold.queued_inputs.iter().any(|q| &q.input_id == *id))
+            .map(|id| {
+                LogEvent::InputDelivered(InputDelivered {
+                    input_id: id.clone(),
+                    run_id: run_id.clone(),
+                    delivered_as: DeliveredAs::Turn,
+                    outcome: DeliveryOutcome::KnownUnknown,
+                })
+            })
+            .collect()
+    }
+
+    /// Ends a run whose turn never started (the engine declined or refused the start) the way
+    /// [Actor::finish_run] ends a running one. The run was published for MCP before the start
+    /// was answered, so an agent may have acted for it: a write in progress commits first under
+    /// the fence, later ones see the run ended, and wait-mode children it started stop.
+    async fn end_unstarted_run(
+        &mut self,
+        run_id: &RunId,
+        events: impl FnOnce(&Self) -> Vec<LogEvent>,
+    ) {
+        let fence = self.host.fence_lock(&self.id);
+        let fenced = fence.lock_owned().await;
+        // Built under the fence: MCP writes for the run in the start window are all in by now.
+        let events = events(self);
+        self.append(events);
+        self.host.runtime_update(&self.id, |rt| {
+            if rt.active_run.as_ref() == Some(run_id) {
+                rt.active_run = None;
+                rt.run_slot = None;
+            }
+        });
+        drop(fenced);
+        self.stop_wait_children(run_id);
+        self.host.forget_wait_mode(run_id);
+    }
+
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
     async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
         if !matches!(self.phase, Phase::Running(_)) {
@@ -1927,6 +2022,13 @@ impl Actor {
             return;
         };
         let mut events = Vec::new();
+        // A start whose answer was lost (its turn was never accepted): the inputs still queued
+        // are held as maybe delivered. Without this, an agent's request in the start window
+        // (which counts as reaching the engine) would let run.finished take them off the queue
+        // with nothing held.
+        if outcome == RunOutcome::KnownUnknown && run.turn_id.is_empty() {
+            events.extend(self.unknown_deliveries(&run.run_id));
+        }
         for (_, request_id) in &run.engine_requests {
             if self.is_open(request_id) {
                 events.push(LogEvent::RequestResolved(RequestResolved {
@@ -1956,6 +2058,7 @@ impl Actor {
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
+                opened_at: None,
                 request_id: crate::store::resend_request_id(&run.run_id),
                 run_id: Some(run.run_id.clone()),
                 item_id: None,
@@ -1966,6 +2069,9 @@ impl Actor {
                 options: None,
                 recommended: None,
                 item: None,
+                origin: None,
+                expires_at: None,
+                secret: None,
             }));
         }
         self.append(events);
@@ -2163,6 +2269,9 @@ impl Actor {
                     | RequestOutcome::Decline
             ),
             RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
+            // A secret is answered through answer_secret_request, and a usage limit is closed by
+            // the host when it clears (step 3h-2); resolve_request takes neither.
+            RequestKind::Secret | RequestKind::UsageLimit => false,
             RequestKind::Question => {
                 matches!(
                     r.outcome,
@@ -2629,6 +2738,7 @@ fn start_failure(error: &crate::engine::EngineError) -> String {
 /// chooses resend (safe, nothing was sent) or drop.
 fn start_failed_hold(run_id: &RunId) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        opened_at: None,
         request_id: crate::store::resend_request_id(run_id),
         run_id: Some(run_id.clone()),
         item_id: None,
@@ -2638,6 +2748,9 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         options: None,
         recommended: None,
         item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
     })
 }
 

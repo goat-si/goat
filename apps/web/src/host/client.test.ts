@@ -175,6 +175,23 @@ describe("client + fake host", () => {
     expect(JSON.stringify(fake.received)).not.toContain(secret);
     expect(JSON.stringify(recorded[0])).toContain("apiKey");
   });
+  it("a secret answer is refused and its value never reaches the received log or the dedupe cache", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const secret = "SECRET_SENTINEL_answer";
+    const body = { type: "answer_secret_request", threadId: "t-main", requestId: "rq-1", answer: { type: "save_login", username: secret, password: secret } } satisfies CommandBody<"answer_secret_request">;
+    const r = await client.command(body, "fixed-secret-id");
+    expect(r.ok).toBe(false);
+    expect(r.error?.reason).toBe("not_available");
+    // The same request id again still gets the refusal: nothing was cached under it.
+    const again = await client.command({ ...body, answer: { type: "decline" } }, "fixed-secret-id");
+    expect(again.error?.reason).toBe("not_available");
+    const cache = JSON.stringify([...(fake as unknown as { results: Map<string, unknown> }).results]);
+    for (const kept of [JSON.stringify(fake.received), cache]) {
+      expect(kept).not.toContain("SECRET_SENTINEL");
+    }
+    expect(JSON.stringify(fake.received)).toContain("save_login");
+  });
   it("provider environment values and config paths never reach the received log or the dedupe cache", async () => {
     const { client, fake } = setup();
     await tick(5);

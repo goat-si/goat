@@ -1,0 +1,7 @@
+{
+  "type": "set_auto_settle",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t",
+  "enabled": true
+}

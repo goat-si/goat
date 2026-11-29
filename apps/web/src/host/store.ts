@@ -154,6 +154,12 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "providers":
       // Terminal and provider subscriptions are handled directly by HostClient.
       return none(state);
+    case "inbox":
+    case "attention":
+    case "settings":
+    case "projects":
+      // Inbox, bot attention and host settings feeds (step 3h-2) belong to their own views; the thread store ignores them.
+      return none(state);
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":

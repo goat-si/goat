@@ -49,9 +49,14 @@ impl Run {
         let mut options = ClaudeEngineOptions::default();
         options.launch.binary = PathBuf::from(env!("CARGO_BIN_EXE_goat2-fake-claude"));
         options.launch.kill_grace = Duration::from_secs(2);
-        options.interrupt_settle_timeout = Duration::from_millis(300);
+        // A milestone wait too: under load Claude can take seconds to answer an interrupt or to stop;
+        // tests that need this deadline to pass set a short one.
+        options.interrupt_settle_timeout = Duration::from_secs(10);
         options.control_timeout = Duration::from_secs(5);
-        options.steer_ack_timeout = Duration::from_secs(2);
+        // A milestone wait, not a timing assumption: a loaded machine can take seconds to
+        // answer a steer (lane G saw this under load ~41); tests that need the deadline to pass set
+        // their own.
+        options.steer_ack_timeout = Duration::from_secs(60);
         options.launch.env = vec![
             (
                 "GOAT2_FAKE_CLAUDE_SCRIPT".into(),

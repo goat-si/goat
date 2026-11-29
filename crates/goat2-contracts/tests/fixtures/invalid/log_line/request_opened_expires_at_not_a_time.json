@@ -1,0 +1,12 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "itemId": null,
+  "requestId": "example",
+  "runId": null,
+  "seq": 1,
+  "summary": "example",
+  "type": "request.opened",
+  "v": 1,
+  "kind": "question",
+  "expiresAt": "tomorrow"
+}
