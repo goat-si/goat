@@ -7,6 +7,7 @@ import {
   DEFAULT_OBSERVATION_LIMITS,
   finalizeLogs,
   finalizeObservation,
+  MASK_LOOKAHEAD,
   OBSERVATION_VERSION,
   scrubLogUrl,
   TRUNCATION_MARKER,
@@ -22,6 +23,7 @@ const masking = {
   maskDynamic: maskSecrets(dottedPattern(["hunter2", "481516"]), [{ name: "sid", value: "s3ssionCookieValue42" }]),
   redactText,
   replacement: REDACTION_REPLACEMENT,
+  lookahead: MASK_LOOKAHEAD,
 };
 const main = { frameId: "F0", parentFrameId: null, url: "https://shop.example/checkout" };
 let next = 10;
@@ -208,7 +210,8 @@ test("bounded work: a huge text run is trimmed before masking, and a secret at t
   const out = finalizeObservation(draft([el({ role: "text", text: huge }), ...Array.from({ length: 50 }, () => el({ role: "text", text: "c".repeat(9000) }))]), masking, { ...DEFAULT_OBSERVATION_LIMITS, maxRunChars: 103, maxTextChars: 20_000 });
   assert.deepEqual(leaks(out, "hunter2", "hunte"), []);
   assert.ok(out.elements[0]?.text?.endsWith(TRUNCATION_MARKER));
-  assert.equal(out.elements.at(-1)?.text, TRUNCATION_MARKER);
+  // Past the total budget slots are emptied: one marker at the cut, not one per slot (review P2-4 on 13dc2f5).
+  assert.equal(out.elements.at(-1)?.text, "");
 });
 
 test("cookie values mask in their encoded forms, either hex case; short cookies do not mask ordinary text", () => {
@@ -228,4 +231,18 @@ test("cookie values mask in their encoded forms, either hex case; short cookies 
   );
   assert.deepEqual(leaks(out, "zebra"), []);
   assert.equal(out.elements[2]?.text, "Open in English");
+});
+
+test("collections are capped before copying: frames past maxFrames and selected labels past maxSelected (review P2-4 on 13dc2f5)", () => {
+  const frames = [main, ...Array.from({ length: 10 }, (_, index) => ({ frameId: "G" + index, parentFrameId: "F0", url: "https://f.example/" + index }))];
+  const out = finalizeObservation(
+    draft([el({ frameId: "G9", role: "text", text: "late frame" }), el({ role: "listbox", field: { kind: "select", filled: true, selected: Array.from({ length: 100 }, (_, i) => "opt" + i) } })], { frames }),
+    masking,
+    { ...DEFAULT_OBSERVATION_LIMITS, maxFrames: 3, maxSelected: 5 },
+  );
+  assert.equal(out.frames.length, 3);
+  assert.equal(out.elements.length, 1);
+  assert.equal(out.elements[0]?.field?.selected?.length, 5);
+  assert.equal(out.omitted.byReason.cap, 8 + 1);
+  assert.equal(out.truncated, true);
 });

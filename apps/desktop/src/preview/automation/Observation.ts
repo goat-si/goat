@@ -100,6 +100,10 @@ export interface ObservationLimits {
   readonly maxElements: number;
   /** All text slots together, counted after masking. */
   readonly maxTextChars: number;
+  /** Frames kept (each carries a URL slot); further frames and their elements count as "cap". */
+  readonly maxFrames: number;
+  /** Chosen option labels kept per select. */
+  readonly maxSelected: number;
   /** Per slot: names 1024, text runs 4096, URLs 8192 (v1 ScreenObservations.ts:511-596). */
   readonly maxNameChars: number;
   readonly maxRunChars: number;
@@ -109,6 +113,8 @@ export interface ObservationLimits {
 /** v1 screen observe caps: 4096 elements, tree <= 128 KB (ScreenObservations.ts:511-596, 619 @916b5ccc1b2). */
 export const DEFAULT_OBSERVATION_LIMITS: ObservationLimits = {
   maxElements: 4096,
+  maxFrames: 256,
+  maxSelected: 64,
   maxTextChars: 100_000,
   maxNameChars: 1024,
   maxRunChars: 4096,
@@ -133,6 +139,19 @@ export interface ObservationMasking {
   /** P3-V redactText. */
   readonly redactText: (text: string) => string;
   readonly replacement: string;
+  /**
+   * How far past a slot's cap the raw text is kept for masking: at least MASK_LOOKAHEAD and at least the longest form
+   * of any known value (review FAIL on 13dc2f5, P1-1), so a value that starts before a cut is always masked whole.
+   */
+  readonly lookahead: number;
+}
+
+/** The longest form dottedPattern matches for value (verbatim, JSON, URL- and form-encoded). */
+export function longestForm(value: string): number {
+  let longest = Math.max(value.length, JSON.stringify(value).length);
+  for (const encode of [encodeURIComponent, encodeURI, (text: string) => new URLSearchParams({ v: text }).toString().slice(2)])
+    longest = Math.max(longest, encode(value.toWellFormed()).length);
+  return longest;
 }
 
 /**
@@ -148,10 +167,12 @@ export function buildObservationMasking(input: {
   readonly replacement: string;
 }): ObservationMasking {
   const cookieForms = input.cookies.map((cookie) => cookie.value).filter((value) => value.length >= MIN_SECRET_LENGTH);
+  const values = [...input.fieldValues, ...input.cookies.map((cookie) => cookie.value)];
   return {
     maskDynamic: maskSecrets(dottedPattern([...input.fieldValues, ...cookieForms]), input.cookies),
     redactText: input.redactText,
     replacement: input.replacement,
+    lookahead: values.reduce((longest, value) => Math.max(longest, longestForm(value) + 16), MASK_LOOKAHEAD),
   };
 }
 
@@ -174,7 +195,13 @@ export function finalizeObservation(
   const count = (reason: OmitReason) => (byReason[reason] = (byReason[reason] ?? 0) + 1);
   let truncated = false;
 
-  const frames = draft.frames.map((frame): { -readonly [K in keyof ObservedFrame]: ObservedFrame[K] } => {
+  // Collections are capped before anything is copied (review FAIL on 13dc2f5, P2-4).
+  const cappedFrames = draft.frames.length - Math.min(draft.frames.length, limits.maxFrames);
+  if (cappedFrames > 0) {
+    truncated = true;
+    byReason.cap = (byReason.cap ?? 0) + cappedFrames;
+  }
+  const frames = draft.frames.slice(0, limits.maxFrames).map((frame): { -readonly [K in keyof ObservedFrame]: ObservedFrame[K] } => {
     if (frame.omitted !== undefined) {
       count(frame.omitted);
       return { frameId: frame.frameId, parentFrameId: frame.parentFrameId, omitted: frame.omitted };
@@ -183,10 +210,16 @@ export function finalizeObservation(
   });
   const omittedFrames = new Set(frames.filter((frame) => frame.omitted !== undefined).map((frame) => frame.frameId));
   const knownFrames = new Set(frames.map((frame) => frame.frameId));
+  const cappedFrameIds = new Set(draft.frames.slice(limits.maxFrames).map((frame) => frame.frameId));
 
   type Mutable = { -readonly [K in keyof ObservedElement]: ObservedElement[K] };
   const elements: Mutable[] = [];
   for (const element of draft.elements) {
+    if (elements.length >= limits.maxElements || cappedFrameIds.has(element.frameId)) {
+      truncated = true;
+      count("cap");
+      continue;
+    }
     if (!knownFrames.has(element.frameId) || omittedFrames.has(element.frameId)) {
       count(omittedFrames.has(element.frameId) ? "cross_origin" : "unresolved");
       continue;
@@ -228,18 +261,13 @@ export function finalizeObservation(
     if (element.href !== undefined) base.href = element.href;
     if (element.field) {
       const { kind, filled, required, checked, selected } = element.field;
-      base.field = { kind, filled, ...(required !== undefined ? { required } : {}), ...(checked !== undefined ? { checked } : {}), ...(selected ? { selected: [...selected] } : {}) };
+      base.field = { kind, filled, ...(required !== undefined ? { required } : {}), ...(checked !== undefined ? { checked } : {}), ...(selected ? { selected: selected.slice(0, limits.maxSelected) } : {}) };
+      if (selected && selected.length > limits.maxSelected) truncated = true;
     }
     elements.push(base);
   }
 
-  // Caps on element count first (whole elements, so no partial secret is left by a cut before masking).
-  const kept = elements.slice(0, limits.maxElements);
-  const dropped = elements.length - kept.length;
-  if (dropped > 0) {
-    truncated = true;
-    byReason.cap = (byReason.cap ?? 0) + dropped;
-  }
+  const kept = elements;
 
   const out: { url: string; title: string; dialog?: { type: ObservedDialog["type"]; message: string } } = { url: draft.url, title: draft.title };
   if (draft.dialog) out.dialog = { type: draft.dialog.type, message: draft.dialog.message };
@@ -264,7 +292,7 @@ export function finalizeObservation(
       labels.forEach((_, index) => slots.push({ get: () => labels[index] as string, set: (value) => (labels[index] = value), max: limits.maxNameChars }));
     }
   }
-  if (maskAndCapSlots(slots, masking, limits.maxTextChars)) truncated = true;
+  if (maskAndCapSlots(slots, masking, limits.maxTextChars).cut) truncated = true;
 
   const total = Object.values(byReason).reduce((sum, each) => sum + (each ?? 0), 0);
   return {
@@ -285,31 +313,42 @@ export function finalizeObservation(
 /**
  * Masks every slot (data URLs stripped, dynamic secrets, P3-V rules), runs the joined re-check, then cuts each slot to
  * its own cap and all slots together to totalChars, in output order. Cuts come after masking, so a cut never leaves
- * part of a secret the full text would have masked. Returns whether anything was cut.
+ * part of a secret the full text would have masked. Slots past the total budget are emptied (one marker in all, at
+ * the cut). Returns whether anything was cut and which slots were emptied.
  */
-export function maskAndCapSlots(slots: ReadonlyArray<Slot>, masking: ObservationMasking, totalChars: number): boolean {
+export function maskAndCapSlots(
+  slots: ReadonlyArray<Slot>,
+  masking: ObservationMasking,
+  totalChars: number,
+): { readonly cut: boolean; readonly emptied: ReadonlySet<Slot> } {
   const mask = (text: string) => masking.redactText(masking.maskDynamic(text));
-  // Bounded work: before masking each slot keeps its cap plus MASK_LOOKAHEAD (a secret that starts before the cap is
-  // still whole), and slots that start past the total budget plus MASK_LOOKAHEAD are dropped unread.
+  const lookahead = Math.max(MASK_LOOKAHEAD, masking.lookahead);
+  // Bounded work: before masking each slot keeps its cap plus lookahead (a known value that starts before the cap is
+  // still whole), and slots that start past the total budget plus lookahead are emptied unread.
   let cut = false;
   let raw = 0;
-  const dropped = new Set<Slot>();
+  const emptied = new Set<Slot>();
   for (const slot of slots) {
     const value = slot.get();
-    if (raw > totalChars + MASK_LOOKAHEAD) {
-      dropped.add(slot);
+    if (raw > totalChars + lookahead) {
+      emptied.add(slot);
       slot.set("");
       continue;
     }
-    const kept = value.length > slot.max + MASK_LOOKAHEAD ? value.slice(0, slot.max + MASK_LOOKAHEAD) : value;
+    const kept = value.length > slot.max + lookahead ? value.slice(0, slot.max + lookahead) : value;
     raw += kept.length;
     slot.set(mask(stripDataUrls(kept)));
   }
   maskAcrossSlots(slots, mask, masking.replacement);
   let budget = totalChars;
   for (const slot of slots) {
-    if (dropped.has(slot)) {
-      slot.set(TRUNCATION_MARKER);
+    if (emptied.has(slot)) {
+      cut = true;
+      continue;
+    }
+    if (budget === 0) {
+      emptied.add(slot);
+      slot.set("");
       cut = true;
       continue;
     }
@@ -319,13 +358,13 @@ export function maskAndCapSlots(slots: ReadonlyArray<Slot>, masking: Observation
       cut = true;
     }
     if (value.length > budget) {
-      value = budget > 0 ? value.slice(0, budget) + TRUNCATION_MARKER : TRUNCATION_MARKER;
+      value = value.slice(0, budget) + TRUNCATION_MARKER;
       cut = true;
-    }
-    budget = Math.max(0, budget - value.length);
+      budget = 0;
+    } else budget -= value.length;
     slot.set(value);
   }
-  return cut;
+  return { cut, emptied };
 }
 
 const MAX_JOIN_ROUNDS = 8;
@@ -448,14 +487,20 @@ export function finalizeLogs(
     return out;
   });
   const slots: Slot[] = [];
+  const entrySlots: Slot[] = [];
   for (const entry of entries) {
-    slots.push({ get: () => entry.text, set: (value) => (entry.text = value), max: limits.maxEntryChars });
+    const textSlot: Slot = { get: () => entry.text, set: (value) => (entry.text = value), max: limits.maxEntryChars };
+    entrySlots.push(textSlot);
+    slots.push(textSlot);
     const network = entry.network;
     if (network) slots.push({ get: () => network.url, set: (value) => (network.url = value), max: limits.maxUrlChars });
   }
-  const truncated = maskAndCapSlots(slots, masking, limits.maxTextChars) || omitted > 0;
-  // Entries whose text was cut to nothing by the total budget are left out and counted.
-  const kept = entries.filter((entry) => entry.text !== TRUNCATION_MARKER);
+  const textSlots = new Map<Mutable, Slot>();
+  entries.forEach((entry, index) => textSlots.set(entry, entrySlots[index] as Slot));
+  const capped = maskAndCapSlots(slots, masking, limits.maxTextChars);
+  const truncated = capped.cut || omitted > 0;
+  // Entries the total budget emptied are left out and counted; they come with the next call.
+  const kept = entries.filter((entry) => !capped.emptied.has(textSlots.get(entry) as Slot));
   omitted += entries.length - kept.length;
   // next is the last entry returned, so entries left out by the limit or the budget come with the next call.
   const last = kept.at(-1);

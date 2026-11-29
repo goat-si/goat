@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
-import { createDeliverySessions, fragmentTokens } from "./DeliverySession.ts";
+import { createDeliverySessions, DEFAULT_DELIVERY_LIMITS, fragmentTokens } from "./DeliverySession.ts";
 import { finalizeLogs, finalizeObservation, logsSlots, observationSlots, type ObservationDraft, type ObservationMasking } from "./Observation.ts";
 
 const sessions = () => createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
@@ -135,7 +135,7 @@ test("host restart with the desktop alive keeps the session (it lives in P3-B, n
 });
 
 test("caps fail closed: too many values or recipients answer redaction_history_lost", () => {
-  const small = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT, limits: { maxRecipients: 1, maxValues: 2, maxForms: 4096 } });
+  const small = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT, limits: { ...DEFAULT_DELIVERY_LIMITS, maxRecipients: 1, maxValues: 2 } });
   assert.equal(small.remember("t", ["aaaaaa1", "bbbbbb2"]), true);
   assert.equal(small.remember("t", ["cccccc3"]), false);
   assert.equal((small.masking("t") as { reason?: string }).reason, "redaction_history_lost");
@@ -164,4 +164,35 @@ test("strict mode (after a reset, until the tab navigates): fields and editable 
   assert.deepEqual(out.elements[1], { frameId: "F0", backendNodeId: 2, parentBackendNodeId: null, role: "textbox", omitted: "strict", field: { kind: "contenteditable", filled: true } });
   assert.deepEqual(out.elements[2]?.field, { kind: "select", filled: true });
   assert.equal(out.omitted.byReason.strict, 2);
+});
+
+test("a protected value longer than the default lookahead is masked whole, never its first part (review P1-1 on 13dc2f5)", () => {
+  const all = sessions();
+  const long = Array.from({ length: 600 }, (_, i) => "Kq" + (i % 97).toString(36) + "Zx9w").join("").slice(0, 6000);
+  assert.equal(all.remember("t", [long]), true);
+  const out = observe(all, { ...page("t", "a", ["body"]), title: long });
+  assert.ok("delivery" in out, JSON.stringify(out).slice(0, 200));
+  assert.ok(!out.title.includes(long.slice(0, 64)), out.title.slice(0, 80));
+});
+
+test("a value learned after its fragments were delivered still cannot be completed (review P1-2 on 13dc2f5)", () => {
+  const all = sessions();
+  assert.ok("delivery" in observe(all, page("t", "a", ["abcdef"])));
+  all.remember("t", ["abcdef123456"]);
+  assert.equal((observe(all, page("t", "a", ["123456"])) as { kind?: string }).kind, "refused");
+});
+
+test("when the delivered-token history is full, learning a new value fails closed", () => {
+  const all = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT, limits: { ...DEFAULT_DELIVERY_LIMITS, maxHistoryTokens: 3 } });
+  assert.ok("delivery" in observe(all, page("t", "a", ["alpha bravo charlie delta echo"])));
+  assert.equal(all.remember("t", ["Zq8Wn4Tr6Yp2"]), false);
+  assert.equal((all.masking("t") as { reason?: string }).reason, "redaction_history_lost");
+});
+
+test("value size caps are checked before encoding (review P2-3 on 13dc2f5)", () => {
+  const all = sessions();
+  assert.equal(all.remember("t", ["x".repeat(DEFAULT_DELIVERY_LIMITS.maxValueChars + 1)]), false);
+  assert.equal((all.masking("t") as { reason?: string }).reason, "redaction_history_lost");
+  const many = sessions();
+  assert.equal(many.remember("u", Array.from({ length: 100 }, (_, i) => "v".repeat(16_000) + i)), false);
 });

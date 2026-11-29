@@ -14,7 +14,9 @@
 //   positions it covers. A delivery that would complete a form's coverage is refused redaction_refused, and nothing
 //   of it is recorded (non-adjacent rule);
 // - P3-V prefix projection: a token that P3-V would redact once padded (token + 64 letters or digits) is masked.
-// Caps (recipients, values, forms) fail closed: that recipient answers redaction_history_lost from then on, in this
+// A value learned after text was delivered starts its coverage from the distinct tokens already delivered (bounded;
+// once that history is incomplete, learning a new value fails closed). Caps (recipients, values, value sizes, forms)
+// are checked before encoding and fail closed: that recipient answers redaction_history_lost from then on, in this
 // desktop process.
 //
 // Restart (owner decision 2026-11-30, option A): sessions live in memory only (no secrets at rest). After a desktop
@@ -44,9 +46,23 @@ export interface DeliveryLimits {
   readonly maxRecipients: number;
   readonly maxValues: number;
   readonly maxForms: number;
+  /** One value's length, and all of a recipient's values together (checked before encoding; review P2-3 on 13dc2f5). */
+  readonly maxValueChars: number;
+  readonly maxTotalValueChars: number;
+  /** Distinct delivered tokens kept to seed coverage for values learned later (review P1-2 on 13dc2f5). */
+  readonly maxHistoryTokens: number;
+  readonly maxHistoryChars: number;
 }
 
-export const DEFAULT_DELIVERY_LIMITS: DeliveryLimits = { maxRecipients: 512, maxValues: 512, maxForms: 4096 };
+export const DEFAULT_DELIVERY_LIMITS: DeliveryLimits = {
+  maxRecipients: 512,
+  maxValues: 512,
+  maxForms: 4096,
+  maxValueChars: 16_384,
+  maxTotalValueChars: 262_144,
+  maxHistoryTokens: 100_000,
+  maxHistoryChars: 4_000_000,
+};
 
 /** The forms a value is tracked in (lower case): verbatim, JSON, URL-encoded, form-encoded, digits of a numeric value. */
 export function coverageForms(value: string): string[] {
@@ -85,10 +101,29 @@ export function fragmentTokens(text: string): string[] {
 interface Session {
   readonly values: Set<string>;
   readonly cookies: Map<string, Cookies[number]>;
+  valueChars: number;
   /** form -> covered positions. */
   readonly coverage: Map<string, Uint8Array>;
+  /** Distinct tokens already delivered (lower case), to seed a later value's coverage. */
+  readonly history: Set<string>;
+  historyChars: number;
+  /** false once a delivered token could not be kept: a value learned afterwards cannot be checked (fail closed). */
+  historyComplete: boolean;
   tail: string;
   seq: number;
+}
+
+/** Marks every occurrence of every fragment in form; returns the new map or undefined when nothing matched. */
+function cover(form: string, covered: Uint8Array, fragments: Iterable<string>): Uint8Array | undefined {
+  let next: Uint8Array | undefined;
+  for (const fragment of fragments) {
+    if (fragment.length > form.length) continue;
+    for (let at = form.indexOf(fragment); at !== -1; at = form.indexOf(fragment, at + 1)) {
+      next ??= covered.slice();
+      next.fill(1, at, at + fragment.length);
+    }
+  }
+  return next;
 }
 
 export function createDeliverySessions(input: {
@@ -110,7 +145,17 @@ export function createDeliverySessions(input: {
         lost.add(recipient);
         return null;
       }
-      session = { values: new Set(), cookies: new Map(), coverage: new Map(), tail: "", seq: 0 };
+      session = {
+        values: new Set(),
+        cookies: new Map(),
+        valueChars: 0,
+        coverage: new Map(),
+        history: new Set(),
+        historyChars: 0,
+        historyComplete: true,
+        tail: "",
+        seq: 0,
+      };
       sessions.set(recipient, session);
     }
     return session;
@@ -125,17 +170,32 @@ export function createDeliverySessions(input: {
     remember(recipient: string, values: ReadonlyArray<string>, cookies: Cookies = []): boolean {
       const session = sessionFor(recipient);
       if (session === null) return false;
-      for (const value of values) if (value !== "") session.values.add(value);
-      for (const cookie of cookies) session.cookies.set(`${cookie.name}=${cookie.value}`, cookie);
-      if (session.values.size + session.cookies.size > limits.maxValues) {
-        fail(recipient);
-        return false;
+      // Every cap is checked before the value is encoded or anything is allocated for it.
+      const learn = (value: string): boolean => {
+        if (value.length > limits.maxValueChars || session.valueChars + value.length > limits.maxTotalValueChars) return false;
+        if (session.values.size + session.cookies.size >= limits.maxValues) return false;
+        session.valueChars += value.length;
+        for (const form of coverageForms(value)) {
+          if (session.coverage.has(form)) continue;
+          if (session.coverage.size >= limits.maxForms) return false;
+          // A value learned after text was delivered: its coverage starts from that text, or fails closed when the
+          // history is incomplete.
+          if (session.history.size > 0 && !session.historyComplete) return false;
+          const covered = new Uint8Array(form.length);
+          session.coverage.set(form, cover(form, covered, session.history) ?? covered);
+        }
+        return true;
+      };
+      for (const value of values) {
+        if (value === "" || session.values.has(value)) continue;
+        if (!learn(value)) return fail(recipient), false;
+        session.values.add(value);
       }
-      for (const value of [...session.values, ...[...session.cookies.values()].map((cookie) => cookie.value)])
-        for (const form of coverageForms(value)) if (!session.coverage.has(form)) session.coverage.set(form, new Uint8Array(form.length));
-      if (session.coverage.size > limits.maxForms) {
-        fail(recipient);
-        return false;
+      for (const cookie of cookies) {
+        const key = `${cookie.name}=${cookie.value}`;
+        if (session.cookies.has(key)) continue;
+        if (!learn(cookie.value)) return fail(recipient), false;
+        session.cookies.set(key, cookie);
       }
       return true;
     },
@@ -163,6 +223,7 @@ export function createDeliverySessions(input: {
       const masking = this.masking(recipient) as ObservationMasking;
       const mask = (text: string) => masking.redactText(masking.maskDynamic(text));
       const tail = session.tail;
+      const tailChars = Math.max(TAIL_CHARS, masking.lookahead);
       const tailSlot: Slot = { get: () => tail, set: () => undefined, max: Infinity, readOnly: true };
       maskAcrossSlots([tailSlot, ...slots], mask, input.replacement);
 
@@ -196,21 +257,23 @@ export function createDeliverySessions(input: {
       const pending = new Map<string, Uint8Array>();
       const fragments = new Set(slots.flatMap((slot) => fragmentTokens(slot.get())));
       for (const [form, covered] of session.coverage) {
-        let next: Uint8Array | undefined;
-        for (const fragment of fragments) {
-          if (fragment.length > form.length) continue;
-          for (let at = form.indexOf(fragment); at !== -1; at = form.indexOf(fragment, at + 1)) {
-            next ??= covered.slice();
-            next.fill(1, at, at + fragment.length);
-          }
-        }
+        const next = cover(form, covered, fragments);
         if (next === undefined) continue;
         if (next.every((bit) => bit === 1))
           return refusal("redaction_refused", "This page text together with text already sent would reveal a protected value.");
         pending.set(form, next);
       }
       for (const [form, next] of pending) session.coverage.set(form, next);
-      session.tail = (tail + slots.map((slot) => slot.get()).join("")).slice(-TAIL_CHARS);
+      for (const fragment of fragments) {
+        if (session.history.has(fragment)) continue;
+        if (session.history.size >= limits.maxHistoryTokens || session.historyChars + fragment.length > limits.maxHistoryChars) {
+          session.historyComplete = false;
+          break;
+        }
+        session.history.add(fragment);
+        session.historyChars += fragment.length;
+      }
+      session.tail = (tail + slots.map((slot) => slot.get()).join("")).slice(-tailChars);
       session.seq += 1;
       return { recipient, seq: session.seq, historyReset: session.seq === 1 };
     },
