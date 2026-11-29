@@ -1,7 +1,9 @@
-/* GOAT 2 seam (lane F, wp8 / thread sidebar): launch-group summary dots in GOAT 2 colours (structure/72: needs you =
-   the blue dot, nothing else is blue; running = grey ring; finished = green). The lifted SidebarLaunchGroup draws v1's
-   bg-warning / bg-info / bg-success dots on its summary button; only those dots are restyled. v1 has no failed dot
-   state, so a failed child shows as finished. Listed in docs/PROVENANCE.md. */
+/* GOAT 2 seam (lane F, wp8 / thread sidebar): GOAT 2 colour rules on v1's sidebar rows (structure/72; structure/71 O-4:
+   blue means needs you, nothing else; unread is a bold row, never a dot). Only these selectors are restyled; the lifted
+   files stay verbatim. Listed in docs/PROVENANCE.md. */
+
+/* Launch summary dots (SidebarLaunchGroup DOT_CLASS): needs you blue, running grey ring, finished green. v1 has no
+   failed dot state, so a failed child shows as finished. */
 :where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-warning {
   background-color: #0169cc;
 }
@@ -11,4 +13,25 @@
 }
 :where([data-goat2-thread-list]) [data-launch-group] > button > span[aria-hidden] > span.bg-success {
   background-color: #00bc7d;
+}
+
+/* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot; the title is bold instead. */
+:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.size-2.rounded-full.bg-info {
+  display: none;
+}
+:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"]:has(span.size-2.rounded-full.bg-info) span[dir] {
+  font-weight: 600;
+}
+
+/* A launcher whose folded child needs you carries the blue lift dot on its own row, before the status the child lifted
+   (v1 withSidebarChildRequest), so a collapsed group is never silent. */
+:where([data-goat2-thread-list]) li[data-thread-item]:has(> [data-launch-group] > button > span[aria-hidden] > span.bg-warning)
+  > [data-testid="sidebar-row-card"] span.inline-flex.items-center.gap-1.font-medium::before {
+  content: "";
+  display: inline-block;
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: #0169cc;
 }

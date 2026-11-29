@@ -43,4 +43,14 @@ describe("overlapping reads", () => {
     expect(v.settle("t", b, false, 7)).toEqual({ restore: true, position: 1 });
     expect(v.settle("t", a, true, 5)).toEqual({ restore: true, position: 5 });
   });
+  it("two successful visits settling in reverse order keep the newer position", () => {
+    const v = new ReadVisits<number>();
+    const a = v.begin("t", 1); // seq 5
+    const b = v.begin("t", 5); // seq 7
+    expect(v.settle("t", b, true, 7)).toEqual({ restore: false, position: undefined });
+    expect(v.settle("t", a, true, 5)).toEqual({ restore: false, position: undefined });
+    // A later refusal falls back to the newest confirmed position.
+    const c = v.begin("t", 7);
+    expect(v.settle("t", c, false, 9)).toEqual({ restore: true, position: 7 });
+  });
 });

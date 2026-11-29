@@ -30,10 +30,10 @@ export function isThreadUnread(
  * the baseline (and is restored when a newer visit was already refused).
  */
 export class ReadVisits<P> {
-  private readonly state = new Map<string, { gen: number; pending: number; baseline: P | undefined }>();
+  private readonly state = new Map<string, { gen: number; pending: number; baseline: P | undefined; confirmedGen: number }>();
 
   begin(id: string, current: P | undefined): number {
-    const st = this.state.get(id) ?? { gen: 0, pending: 0, baseline: current };
+    const st = this.state.get(id) ?? { gen: 0, pending: 0, baseline: current, confirmedGen: 0 };
     if (st.pending === 0) st.baseline = current;
     st.gen += 1;
     st.pending += 1;
@@ -47,7 +47,11 @@ export class ReadVisits<P> {
     if (!st) return { restore: false, position: undefined };
     st.pending -= 1;
     if (confirmed) {
+      // An older success never replaces a newer confirmed position.
+      if (gen < st.confirmedGen) return { restore: false, position: undefined };
+      st.confirmedGen = gen;
       st.baseline = applied;
+      // Shown already unless a newer visit was refused and restored an older baseline.
       return st.pending === 0 && gen !== st.gen ? { restore: true, position: applied } : { restore: false, position: undefined };
     }
     return gen === st.gen ? { restore: true, position: st.baseline } : { restore: false, position: undefined };

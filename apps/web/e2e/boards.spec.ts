@@ -266,6 +266,9 @@ test("a child that needs you lifts its launcher into Priority with the blue summ
   await expect(group.getByRole("button", { name: /1 needs you/ })).toBeVisible();
   const dot = group.locator("button > span[aria-hidden] > span").first();
   await expect(dot).toHaveCSS("background-color", "rgb(1, 105, 204)");
+  // The launcher's own row carries the blue lift dot too.
+  const liftDot = await page.locator('[data-sidebar-row="goat2-local:t-billing"] span.inline-flex.font-medium').first().evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
+  expect(liftDot).toBe("rgb(1, 105, 204)");
   // The launcher's row is in Priority (above the Threads fold header); the child is not listed on its own.
   const order = await page.locator('[data-testid=sidebar-priority-header], [data-sidebar-row="goat2-local:t-billing"], [data-testid=sidebar-settled-header]').evaluateAll((els) => els.map((e) => e.getAttribute("data-sidebar-row") ?? e.getAttribute("data-testid")));
   expect(order.indexOf("goat2-local:t-billing")).toBeGreaterThan(order.indexOf("sidebar-priority-header"));
@@ -302,6 +305,17 @@ test("Clear read takes an unread finished thread out of Priority and marks it re
   await page.getByRole("button", { name: "Clear read threads" }).click();
   await expect(row).toHaveCount(0);
   await expect.poll(() => received(page, "mark_read").then((f) => f.map((x) => x.threadId))).toContain("t-done");
+});
+
+test("an unread row is bold with no dot (blue is for needs-you only)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-done"]').and(page.getByTestId("sidebar-row-card"));
+  await expect(row).toBeVisible();
+  const dot = row.locator("span.size-2.rounded-full.bg-info");
+  await expect(dot).toHaveCount(1);
+  await expect(dot).toBeHidden();
+  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("Mark all as read takes unread finished threads out of Priority", async ({ page }) => {
