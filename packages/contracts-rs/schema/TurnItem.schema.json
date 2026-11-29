@@ -1550,7 +1550,7 @@
     },
     {
       "$ref": "#/$defs/TurnItemBodyUnknown",
-      "description": "An item from a newer host, preserved as the same JSON value (key order may change).\nRetained for replay, never admitted on append."
+      "description": "An item from a newer host, preserved as the same JSON value within GOAT 2's wire\nnumber rules (safe integers and f64 decimals); key order may change.\nRetained for replay, never admitted on append."
     }
   ],
   "description": "A finished item, as `item.completed` stores it and the chat renderer draws it.",

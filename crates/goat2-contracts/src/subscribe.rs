@@ -402,35 +402,37 @@ pub enum ClientFrame {
     },
     /// Put an input in a thread's mailbox. `mode` is the sender's request; `interrupt` only from
     /// the explicit "stop and send" button.
-    #[serde(deserialize_with = "closed_send_input")]
-    #[schemars(extend("additionalProperties" = false))]
     SendInput {
         req_id: String,
         client_request_id: String,
         thread_id: ThreadId,
         text: String,
+        #[serde(deserialize_with = "known_input_mode")]
         #[ts(as = "InputModeKnown")]
         #[schemars(with = "InputModeKnown")]
         mode: InputMode,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "known_attachments"
+        )]
         #[ts(optional, as = "Option<Vec<ChatAttachmentInput>>")]
         #[schemars(with = "Option<Vec<ChatAttachmentInput>>")]
         attachments: Option<Vec<ChatAttachment>>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "workspace_strategy_input"
         )]
         #[ts(optional)]
         #[schemars(with = "crate::WorkspaceStrategy")]
         workspace_strategy: Option<crate::WorkspaceStrategy>,
     },
     /// Create a thread, optionally with its first input.
-    #[serde(deserialize_with = "closed_start_thread")]
-    #[schemars(extend("additionalProperties" = false))]
     StartThread {
         req_id: String,
         client_request_id: String,
+        #[serde(deserialize_with = "known_thread_kind")]
         #[ts(as = "ThreadKindKnown")]
         #[schemars(with = "ThreadKindKnown")]
         kind: ThreadKind,
@@ -470,7 +472,7 @@ pub enum ClientFrame {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "workspace_strategy_input"
         )]
         #[ts(optional)]
         #[schemars(with = "crate::WorkspaceStrategy")]
@@ -1237,19 +1239,6 @@ closed_frame!(closed_handoff_worktree, (String, String, ThreadId, crate::GitRefN
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] run_setup_script: Option<bool>,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] continuation_prompt: Option<crate::ContinuationPrompt>
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.branch, r.base_ref, r.start_from_origin, r.run_setup_script, r.continuation_prompt));
-closed_frame!(closed_send_input, (String, String, ThreadId, String, InputMode, Option<Vec<ChatAttachment>>, Option<crate::WorkspaceStrategy>), {
-    req_id: String, client_request_id: String, thread_id: ThreadId, text: String, mode: InputModeKnown,
-    #[serde(default)] attachments: Option<Vec<ChatAttachmentInput>>,
-    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] workspace_strategy: Option<crate::WorkspaceStrategy>
-}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.text, r.mode.into(), r.attachments.map(|values| values.into_iter().map(Into::into).collect()), r.workspace_strategy));
-closed_frame!(closed_start_thread, (String, String, ThreadKind, Option<String>, Option<BotId>, Option<ThreadId>, Option<ThreadId>, Option<ModelSelection>, Option<RuntimeMode>, Option<String>, Option<String>, Option<StartMode>, Option<crate::WorkspaceStrategy>), {
-    req_id: String, client_request_id: String, kind: ThreadKindKnown,
-    #[serde(default)] title: Option<String>, #[serde(default)] bot_id: Option<BotId>,
-    #[serde(default)] parent: Option<ThreadId>, #[serde(default)] side_chat_of: Option<ThreadId>,
-    #[serde(default)] model_selection: Option<ModelSelection>, #[serde(default)] runtime_mode: Option<RuntimeModeKnown>,
-    #[serde(default)] cwd: Option<String>, #[serde(default)] text: Option<String>, #[serde(default)] mode: Option<StartMode>,
-    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] workspace_strategy: Option<crate::WorkspaceStrategy>
-}, |r: Raw| (r.req_id, r.client_request_id, r.kind.into(), r.title, r.bot_id, r.parent, r.side_chat_of, r.model_selection, r.runtime_mode.map(Into::into), r.cwd, r.text, r.mode, r.workspace_strategy));
 closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<RunId>), {
     req_id: String, client_request_id: String, thread_id: ThreadId,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
@@ -1328,6 +1317,19 @@ impl From<ChatAttachmentInput> for ChatAttachment {
         }
     }
 }
+fn known_attachments<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Vec<ChatAttachment>>, D::Error> {
+    Ok(Option::<Vec<ChatAttachmentInput>>::deserialize(d)?
+        .map(|values| values.into_iter().map(Into::into).collect()))
+}
+fn workspace_strategy_input<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::WorkspaceStrategy>, D::Error> {
+    crate::WorkspaceStrategy::deserialize(d)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("invalid client frame"))
+}
 macro_rules! known_field {
     ($name:ident, $open:ty, $known:ty) => {
         fn $name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<$open, D::Error> {
@@ -1342,6 +1344,8 @@ macro_rules! known_optional_field {
         }
     };
 }
+known_field!(known_input_mode, InputMode, InputModeKnown);
+known_field!(known_thread_kind, ThreadKind, ThreadKindKnown);
 known_field!(known_request_outcome, RequestOutcome, RequestOutcomeKnown);
 known_optional_field!(known_runtime_mode, RuntimeMode, RuntimeModeKnown);
 known_optional_field!(known_followup_mode, FollowUpMode, FollowUpModeKnown);

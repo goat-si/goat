@@ -34,11 +34,37 @@ fn workspace_strategy_is_closed_and_normalized() {
     }
     let mut extra = start(json!({"type":"root"}));
     extra["SECRET_SENTINEL"] = json!("do not echo");
-    let error = serde_json::from_value::<ClientFrame>(extra.clone())
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("invalid client frame") && !error.contains("SECRET_SENTINEL"));
-    assert!(!schema.is_valid(&extra));
+    assert!(serde_json::from_value::<ClientFrame>(extra.clone()).is_ok());
+    assert!(schema.is_valid(&extra));
+}
+
+#[test]
+fn existing_frames_accept_extra_fields_but_reject_bad_strategies_without_echo() {
+    let frames = [
+        json!({"type":"start_thread", "reqId":"r", "clientRequestId":"c", "kind":"user", "extra":"forward"}),
+        json!({"type":"send_input", "reqId":"r", "clientRequestId":"c", "threadId":"t", "text":"hello", "mode":"followup", "extra":"forward"}),
+    ];
+    let schema = schemars::schema_for!(ClientFrame);
+    let schema = jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap();
+    for mut input in frames {
+        assert!(serde_json::from_value::<ClientFrame>(input.clone()).is_ok());
+        assert!(schema.is_valid(&input));
+        for strategy in [
+            json!({"type":"SECRET_SENTINEL"}),
+            json!({"type":"root", "SECRET_SENTINEL":true}),
+            json!(null),
+        ] {
+            input["workspaceStrategy"] = strategy;
+            let error = serde_json::from_value::<ClientFrame>(input.clone())
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("invalid client frame") && !error.contains("SECRET_SENTINEL"),
+                "{error}"
+            );
+            assert!(!schema.is_valid(&input));
+        }
+    }
 }
 
 #[test]

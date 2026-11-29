@@ -627,7 +627,8 @@ pub enum TurnItemBody {
         #[schemars(with = "PreparationFailureReason")]
         reason: Option<PreparationFailureReason>,
     },
-    /// An item from a newer host, preserved as the same JSON value (key order may change).
+    /// An item from a newer host, preserved as the same JSON value within GOAT 2's wire
+    /// number rules (safe integers and f64 decimals); key order may change.
     /// Retained for replay, never admitted on append.
     #[serde(untagged)]
     Unknown(TurnItemBodyUnknown),

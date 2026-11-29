@@ -1763,7 +1763,6 @@
       "type": "object"
     },
     {
-      "additionalProperties": false,
       "description": "Put an input in a thread's mailbox. `mode` is the sender's request; `interrupt` only from\nthe explicit \"stop and send\" button.",
       "properties": {
         "attachments": {
@@ -1809,7 +1808,6 @@
       "type": "object"
     },
     {
-      "additionalProperties": false,
       "description": "Create a thread, optionally with its first input.",
       "properties": {
         "botId": {
