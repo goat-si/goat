@@ -131,6 +131,9 @@ struct Shared {
     probe: Option<Result<goat2_contracts::ProviderProbeResult, EngineError>>,
     /// How long a probe takes.
     probe_delay: Duration,
+    /// While set and not yet opened, probes wait for [ProbeHold::release] after their delay
+    /// ([FakeEngine::hold_probes]).
+    probe_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// How many probes ran.
     probes: usize,
     /// The provider instances probes and session starts were handed, in order.
@@ -260,6 +263,15 @@ impl FakeEngine {
     /// Make every probe take `delay`.
     pub fn set_probe_delay(&self, delay: Duration) {
         self.shared.lock().expect("fake").probe_delay = delay;
+    }
+
+    /// Hold every probe from now on until the returned [ProbeHold] is released (each still
+    /// counts in [FakeEngine::probes] when it starts): a test keeps a probe in flight across a
+    /// step without guessing a delay.
+    pub fn hold_probes(&self) -> ProbeHold {
+        let (open, held) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").probe_hold = Some(held);
+        ProbeHold(open)
     }
 
     /// Make start_continuation answer Declined (the engine no longer holds the key).
@@ -527,12 +539,17 @@ impl EngineFactory for FakeEngine {
     }
 
     async fn probe(&self) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
-        let (probe, delay) = {
+        let (probe, delay, hold) = {
             let mut shared = self.shared.lock().expect("fake");
             shared.probes += 1;
-            (shared.probe.clone(), shared.probe_delay)
+            (
+                shared.probe.clone(),
+                shared.probe_delay,
+                shared.probe_hold.clone(),
+            )
         };
         tokio::time::sleep(delay).await;
+        wait_for_release(hold).await;
         probe.unwrap_or_else(|| Err(EngineError::Unsupported("probe".into())))
     }
 
@@ -547,11 +564,12 @@ impl EngineFactory for FakeEngine {
                 .probe_for
                 .get(&target.instance_id.to_string())
                 .cloned()
-                .map(|probe| (probe, shared.probe_delay))
+                .map(|probe| (probe, shared.probe_delay, shared.probe_hold.clone()))
         };
         match own {
-            Some((probe, delay)) => {
+            Some((probe, delay, hold)) => {
                 tokio::time::sleep(delay).await;
+                wait_for_release(hold).await;
                 probe
             }
             None => self.probe().await,
@@ -974,5 +992,22 @@ impl EngineSession for FakeSession {
         if hangs {
             std::future::pending::<()>().await;
         }
+    }
+}
+
+/// Opens the probes held by [FakeEngine::hold_probes].
+pub struct ProbeHold(tokio::sync::watch::Sender<bool>);
+
+impl ProbeHold {
+    /// Let every held probe (and any later one under this hold) finish.
+    pub fn release(self) {
+        self.0.send_replace(true);
+    }
+}
+
+async fn wait_for_release(hold: Option<tokio::sync::watch::Receiver<bool>>) {
+    if let Some(mut hold) = hold {
+        // A dropped hold also opens: a test that ends early never strands a probe.
+        let _ = hold.wait_for(|open| *open).await;
     }
 }

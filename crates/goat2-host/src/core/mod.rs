@@ -777,6 +777,20 @@ impl Host {
             .push(task.abort_handle());
     }
 
+    /// How many tasks were tracked so far (tests: mark before a step that spawns some).
+    #[cfg(test)]
+    pub(crate) fn tracked_tasks(&self) -> usize {
+        self.inner.tasks.lock().expect("tasks").len()
+    }
+
+    /// Whether every task tracked after the first `from` has finished.
+    #[cfg(test)]
+    pub(crate) fn tracked_finished_since(&self, from: usize) -> bool {
+        self.inner.tasks.lock().expect("tasks")[from..]
+            .iter()
+            .all(|task| task.is_finished())
+    }
+
     /// The actor mailbox for a thread, spawning the actor if needed. `None` if the thread is
     /// not in the store.
     pub(crate) fn actor(&self, id: &ThreadId) -> Option<mpsc::UnboundedSender<Msg>> {
