@@ -1884,13 +1884,18 @@ pub enum HostFrame {
     },
     /// Drop every card held for this subscription; fresh cards follow. With `machine` (R-D): drop only that
     /// machine's cards and DROP that machine's `cursor.remotes` entry (the next `cards_caught_up` carries the
-    /// new one; a client that resubscribes before it sends none for that machine); the local cursor is
-    /// untouched. `epoch` is then the new generation of the host's projection of that machine. Sent only to a
-    /// subscription with `includeRemote`, never before its first `cards_caught_up`, and only when that
-    /// machine's entry cannot be served (another generation, ahead, or older than the host keeps). A machine
-    /// that left the mesh gets one such reset with no cards after it, and the next fleet frame no longer lists
-    /// it; one that leaves before the first `cards_caught_up` is simply left out. A machine's own store
-    /// changing epoch is never a reset: the host sends the differences as card_changed / card_removed.
+    /// new one; a client that resubscribes before it sends none for that machine); the local cards, the local
+    /// cursor and the client's caught-up state are untouched. `epoch` is then the new generation of the host's
+    /// projection of that machine. Sent only to a subscription with `includeRemote`, and only when that
+    /// machine's entry cannot be served (another generation, ahead, or older than the host keeps). A client
+    /// that sets `includeRemote` must apply it to that machine only; a client that treats every `cards_reset`
+    /// as a full reset must not set `includeRemote`. Order: never before the first `cards_caught_up` of a
+    /// cursorless subscription; a subscription that sent a cursor gets, for each unservable machine, this reset
+    /// first, then that machine's fresh cards, then its first `cards_caught_up` (local catch-up may interleave).
+    /// Per machine, no card from before the reset comes after it. A machine that left the mesh gets one such
+    /// reset with no cards after it, and the next fleet frame no longer lists it; one that leaves before the
+    /// first `cards_caught_up` of a cursorless subscription is simply left out. A machine's own store changing
+    /// epoch is never a reset: the host sends the differences as card_changed / card_removed.
     CardsReset {
         sub_id: String,
         reason: ResetReason,
