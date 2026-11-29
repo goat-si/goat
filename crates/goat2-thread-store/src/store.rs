@@ -77,6 +77,9 @@ pub struct Faults {
     /// Compaction stops after the segment is renamed into place, before `goat.jsonl` is swapped
     /// (as a crash there would).
     pub stop_compaction_before_swap: bool,
+    /// Raw line bytes per zstd frame in new segments (0: [crate::segment::FRAME_BYTES]); tests
+    /// lower it to get several frames out of a small segment.
+    pub segment_frame_bytes: usize,
 }
 
 fn injected(what: &str) -> std::io::Error {
@@ -2105,6 +2108,10 @@ impl Store {
                 plan.header_end,
                 plan.cut,
                 self.opts.fsync,
+                match self.faults().segment_frame_bytes {
+                    0 => segment::FRAME_BYTES,
+                    n => n,
+                },
             ) {
                 renamed = plan.dir.join(segment::file_name(hot_first, last)).exists();
                 return Err(e.into());
@@ -3079,40 +3086,68 @@ impl Store {
                 let budget = REPLAY_MAX_BYTES.saturating_sub(page_bytes);
                 let room = limit as usize - taken;
                 let mut window: std::collections::VecDeque<Vec<u8>> = Default::default();
-                let mut window_bytes = 0usize;
-                let mut trimmed = false;
+                let mut window_bytes: usize;
+                let mut trimmed: bool;
                 // Segment lines are contiguous from seg.first: a line's seq is its position, so only
                 // the lines that end up on the page are decoded.
-                let mut seq = seg.first;
+                let mut seq: u64;
                 let segment_error = |detail: String| StoreError::CorruptLog {
                     thread: id_text.clone(),
                     detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
                 };
-                segment::for_each_line(seg, segment_error, |raw| -> Result<bool> {
-                    if seq >= before {
-                        return Ok(false);
+                // Start at the frame holding the newest line the page wants and step back a frame
+                // at a time only while the page still has room: the window keeps the newest lines
+                // that fit, so lines older than a window that already had to drop some can never
+                // be on the page.
+                let frames = segment::frames(seg)?;
+                let wanted = before.min(seg.last + 1) - seg.first;
+                let mut k = frames
+                    .iter()
+                    .rposition(|&(line, _)| line < wanted)
+                    .unwrap_or(0);
+                loop {
+                    window.clear();
+                    window_bytes = 0;
+                    trimmed = false;
+                    seq = seg.first + frames[k].0;
+                    segment::for_each_line_from(
+                        seg,
+                        frames[k],
+                        segment_error,
+                        |raw| -> Result<bool> {
+                            if seq >= before {
+                                return Ok(false);
+                            }
+                            if seq > seg.last {
+                                return Err(segment_error(format!(
+                                    "more lines than seq {}",
+                                    seg.last
+                                )));
+                            }
+                            seq += 1;
+                            window_bytes += raw.len() + 1;
+                            window.push_back(raw.to_vec());
+                            while window.len() > room
+                                || (window_bytes > budget && (window.len() > 1 || taken > 0))
+                            {
+                                let dropped = window.pop_front().expect("window is not empty");
+                                window_bytes -= dropped.len() + 1;
+                                trimmed = true;
+                            }
+                            Ok(true)
+                        },
+                    )?;
+                    if seq < before.min(seg.last + 1) {
+                        return Err(segment_error(format!(
+                            "ends at seq {} instead of {}",
+                            seq - 1,
+                            seg.last
+                        )));
                     }
-                    if seq > seg.last {
-                        return Err(segment_error(format!("more lines than seq {}", seg.last)));
+                    if trimmed || k == 0 {
+                        break;
                     }
-                    seq += 1;
-                    window_bytes += raw.len() + 1;
-                    window.push_back(raw.to_vec());
-                    while window.len() > room
-                        || (window_bytes > budget && (window.len() > 1 || taken > 0))
-                    {
-                        let dropped = window.pop_front().expect("window is not empty");
-                        window_bytes -= dropped.len() + 1;
-                        trimmed = true;
-                    }
-                    Ok(true)
-                })?;
-                if seq < before.min(seg.last + 1) {
-                    return Err(segment_error(format!(
-                        "ends at seq {} instead of {}",
-                        seq - 1,
-                        seg.last
-                    )));
+                    k -= 1;
                 }
                 let newest = seq - 1;
                 for (i, raw) in window.iter().rev().enumerate() {
@@ -3212,8 +3247,16 @@ impl Store {
                     thread: slot.id.to_string(),
                     detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
                 };
-                let mut seen = 0u64;
-                segment::for_each_line(&seg, corrupt, |raw| -> Result<bool> {
+                // Skip whole frames before the first wanted line (the index gives each frame's first
+                // line), then count from there.
+                let skip = after.saturating_sub(index);
+                let frame = segment::frames(&seg)?
+                    .into_iter()
+                    .rfind(|&(line, _)| line <= skip)
+                    .unwrap_or((0, 0));
+                let mut seen = frame.0;
+                index += frame.0;
+                segment::for_each_line_from(&seg, frame, corrupt, |raw| -> Result<bool> {
                     seen += 1;
                     if seen > count {
                         return Err(corrupt(format!("more than {count} lines")));

@@ -489,3 +489,163 @@ fn a_damaged_segment_reads_as_corrupt_not_as_an_io_error() {
         );
     }
 }
+
+/// Number of zstd frames the segment's index lists (0: no index).
+fn indexed_frames(path: &Path) -> u32 {
+    let bytes = std::fs::read(path).unwrap();
+    let tail = &bytes[bytes.len() - 8..];
+    if &tail[4..] != b"G2SX" {
+        return 0;
+    }
+    u32::from_le_bytes(tail[..4].try_into().unwrap())
+}
+
+/// E2's finding 2: segments are written as several frames with an index, and paging and raw reads
+/// that start inside a segment decode from the frame they need; every read still sees the same
+/// thread as an uncompacted log, whatever the frame size.
+#[test]
+fn multi_frame_segments_read_like_the_uncompacted_log() {
+    for frame in [1usize, 700, 5_000, 1 << 20] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_with(
+            dir.path(),
+            SMALL,
+            Faults {
+                segment_frame_bytes: frame,
+                ..Default::default()
+            },
+        );
+        fill(&store, 40);
+        let segs = segments(dir.path());
+        assert!(!segs.is_empty(), "frame {frame}");
+        let frames = indexed_frames(&dir.path().join("threads/t").join(&segs[0]));
+        if frame < 5_000 {
+            assert!(frames > 2, "frame {frame}: {frames} frames");
+        }
+        assert!(frames >= 1, "frame {frame}: no index");
+        let (_r, reference) = reference(40);
+        same_thread(&store, &reference);
+        // Raw reads from every offset agree with the reference.
+        let (a, b) = (raw_all(&store), raw_all(&reference));
+        for after in [0u64, 1, 3, 17, 30, (a.len() / 2) as u64] {
+            let x = store.read_raw(&tid("t"), after, 9).unwrap();
+            let y = reference.read_raw(&tid("t"), after, 9).unwrap();
+            let seqs = |v: &[String]| -> Vec<u64> {
+                v.iter()
+                    .map(|l| {
+                        serde_json::from_str::<serde_json::Value>(l).unwrap()["seq"]
+                            .as_u64()
+                            .unwrap()
+                    })
+                    .collect()
+            };
+            assert_eq!(seqs(&x), seqs(&y), "frame {frame}, after {after}");
+        }
+        assert_eq!(a.len(), b.len());
+        // A restart reads the same segments.
+        drop(store);
+        let store = open_with(dir.path(), SMALL, Faults::default());
+        same_thread(&store, &reference);
+    }
+}
+
+/// A page that needs lines from several frames of one segment still keeps the 1 MiB budget and
+/// returns the newest lines that fit, contiguous up to the hot file.
+#[test]
+fn a_page_across_frames_keeps_the_budget_and_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_with(
+        dir.path(),
+        256 * 1024,
+        Faults {
+            segment_frame_bytes: 100_000,
+            ..Default::default()
+        },
+    );
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("big", "/w"))
+        .unwrap();
+    for n in 0..30 {
+        store
+            .append(
+                &t,
+                full_run(&format!("r{n}"), &format!("i{n}"), &"y".repeat(60_000)),
+            )
+            .unwrap();
+    }
+    let segs = segments(dir.path());
+    assert!(indexed_frames(&dir.path().join("threads/t").join(&segs[0])) > 1);
+    let hot = hot_first_line(dir.path());
+    let page = store.read_page(&t, hot.seq, 500).unwrap();
+    let bytes: usize = page
+        .lines
+        .iter()
+        .map(|l| serde_json::to_vec(l).unwrap().len() + 1)
+        .sum();
+    assert!(bytes <= 1024 * 1024, "page of {bytes} bytes");
+    assert!(page.lines.len() > 10, "{} lines", page.lines.len());
+    let seqs: Vec<u64> = page.lines.iter().map(|l| l.seq).collect();
+    assert_eq!(seqs, (seqs[0]..hot.seq).collect::<Vec<_>>());
+    let all = page_all(&store);
+    let head = store.card(&t).unwrap().unwrap().applied_seq;
+    assert_eq!(
+        all.iter().map(|l| l.seq).collect::<Vec<_>>(),
+        (1..=head).collect::<Vec<_>>()
+    );
+}
+
+/// Timing (run by hand: cargo test --release -p goat2-thread-store --test compaction -- --ignored
+/// --nocapture): paging a compacted thread from the head to seq 1 at limit 50, with one zstd frame
+/// per segment (the old layout) and with the default frames.
+#[test]
+#[ignore]
+fn paging_cost_with_and_without_frames() {
+    for (name, frame) in [("one frame", usize::MAX), ("indexed frames", 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_with(
+            dir.path(),
+            8 * 1024 * 1024,
+            Faults {
+                segment_frame_bytes: frame,
+                ..Default::default()
+            },
+        );
+        let t = tid("t");
+        store
+            .create_thread(Some(t.clone()), created("big", "/w"))
+            .unwrap();
+        for n in 0..1_200 {
+            let text: String = (0..4_000)
+                .map(|i| char::from(b'a' + ((i * 7 + n) % 26) as u8))
+                .collect();
+            store
+                .append(&t, full_run(&format!("r{n}"), &format!("i{n}"), &text))
+                .unwrap();
+        }
+        assert!(!segments(dir.path()).is_empty());
+        let head = store.card(&t).unwrap().unwrap().applied_seq;
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let mut before = head + 1;
+            let mut pages = 0;
+            loop {
+                let page = store.read_page(&t, before, 50).unwrap();
+                pages += 1;
+                before = page.lines[0].seq;
+                if !page.has_more {
+                    break;
+                }
+            }
+            times.push((start.elapsed().as_millis(), pages));
+        }
+        times.sort();
+        eprintln!(
+            "{name}: segments {:?}, median {} ms for {} pages",
+            segments(dir.path()),
+            times[1].0,
+            times[1].1
+        );
+    }
+}
