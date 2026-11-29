@@ -196,6 +196,10 @@ impl McpHost for Host {
         Some(self.inner.opts.data_dir.clone())
     }
 
+    fn keys(&self) -> Option<crate::mcp::keys::KeysHandle> {
+        Some(Host::keys(self))
+    }
+
     fn grant(&self, token: &str) -> Option<McpGrant> {
         let tokens = self.inner.tokens.lock().expect("tokens");
         tokens

@@ -336,6 +336,9 @@ pub(crate) struct Inner {
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
     publish_order: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
+    /// MCP router and the host's commands.
+    keys: Mutex<Option<crate::mcp::keys::KeysHandle>>,
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same
@@ -478,6 +481,7 @@ impl Host {
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 publish_order: Mutex::new(HashMap::new()),
+                keys: Mutex::new(None),
             }),
         };
         Ok(host)
@@ -793,6 +797,28 @@ impl Host {
             .entry(id.clone())
             .or_default()
             .clone()
+    }
+
+    /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s
+    /// (one file, one privacy check, one prune), opened on first use and kept for this host
+    /// start; an open that failed is tried again on the next use.
+    pub(crate) fn keys(&self) -> crate::mcp::keys::KeysHandle {
+        use crate::mcp::keys::{Keys, KeysHandle, open_handle};
+        let mut cached = self.inner.keys.lock().expect("keys");
+        // A store that could not be opened (no data dir yet, a passing filesystem error) is
+        // tried again on the next use; until then keyed calls are refused (review P2).
+        if let Some(handle) = cached
+            .as_ref()
+            .filter(|h| !matches!(h.0, Keys::Unavailable))
+        {
+            if let Some(store) = handle.durable() {
+                store.ensure_pruning();
+            }
+            return handle.clone();
+        }
+        let handle: KeysHandle = open_handle(Some(self.inner.opts.data_dir.clone()));
+        *cached = Some(handle.clone());
+        handle
     }
 
     pub(crate) fn track(&self, task: &tokio::task::JoinHandle<()>) {

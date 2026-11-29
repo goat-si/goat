@@ -344,6 +344,11 @@ pub trait McpHost: Send + Sync + 'static {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
+    /// The host's own keyed-record store, shared with its commands; None opens one from
+    /// [McpHost::data_dir] for the MCP router alone (tests).
+    fn keys(&self) -> Option<crate::mcp::keys::KeysHandle> {
+        None
+    }
     /// The caller for a grant: the thread's active run now. Refuses (no effect) when no run is
     /// active, or when the process or host generation is old.
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;
