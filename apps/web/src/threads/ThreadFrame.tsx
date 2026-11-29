@@ -37,31 +37,34 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu,
             <div style={{ backgroundColor: '#FFFFFF', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '0px', position: 'absolute', right: '0px', top: '40px' }}>
               {main}
             </div>
-            <div data-topbar="" style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingInline: '20px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
-              {header}
-            </div>
-            <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', height: '40px', position: 'absolute', right: '13px', top: '0px' }}>
-              {stamp}
-              {sideChat}
-              <div {...menu} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
-                  <path d="M20 7L4 7" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-                  <path d="M20 12L4 12" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-                  <path d="M20 17L4 17" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-                </svg>
+            <div data-topbar="" style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: '0px', paddingLeft: '20px', paddingRight: '13px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
+              {/* P3-W: the header shrinks (its title ellipsizes) beside the window controls instead of running under them. */}
+              <div data-header-slot="" style={{ display: 'flex', flex: '1 1 0%', minWidth: 0 }}>
+                {header}
               </div>
-              <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
-                  <path d="M13 2C16.771 2 18.657 2 19.828 3.172C21 4.343 21 6.229 21 10L21 14C21 17.771 21 19.657 19.828 20.828C18.657 22 16.771 22 13 22L11 22C7.229 22 5.343 22 4.172 20.828C3 19.657 3 17.771 3 14L3 10C3 6.229 3 4.343 4.172 3.172C5.343 2 7.229 2 11 2L13 2Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-                  <path d="M3 15L21 15" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-                </svg>
+              <div data-window-controls="" style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', flexShrink: 0, height: '40px', marginLeft: '8px' }}>
+                {stamp}
+                {sideChat}
+                <div {...menu} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
+                    <path d="M20 7L4 7" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M20 12L4 12" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M20 17L4 17" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                  </svg>
+                </div>
+                <div {...bottom} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
+                    <path d="M13 2C16.771 2 18.657 2 19.828 3.172C21 4.343 21 6.229 21 10L21 14C21 17.771 21 19.657 19.828 20.828C18.657 22 16.771 22 13 22L11 22C7.229 22 5.343 22 4.172 20.828C3 19.657 3 17.771 3 14L3 10C3 6.229 3 4.343 4.172 3.172C5.343 2 7.229 2 11 2L13 2Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M3 15L21 15" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                  </svg>
+                </div>
+                {!panelInline && <div {...panel} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
+                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
+                    <path d="M2 11C2 7.229 2 5.343 3.172 4.172C4.343 3 6.229 3 10 3H14C17.771 3 19.657 3 20.828 4.172C22 5.343 22 7.229 22 11V13C22 16.771 22 18.657 20.828 19.828C19.657 21 17.771 21 14 21H10C6.229 21 4.343 21 3.172 19.828C2 18.657 2 16.771 2 13V11Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                    <path d="M15 21L15 3" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
+                  </svg>
+                </div>}
               </div>
-              {!panelInline && <div {...panel} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
-                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
-                  <path d="M2 11C2 7.229 2 5.343 3.172 4.172C4.343 3 6.229 3 10 3H14C17.771 3 19.657 3 20.828 4.172C22 5.343 22 7.229 22 11V13C22 16.771 22 18.657 20.828 19.828C19.657 21 17.771 21 14 21H10C6.229 21 4.343 21 3.172 19.828C2 18.657 2 16.771 2 13V11Z" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-                  <path d="M15 21L15 3" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />
-                </svg>
-              </div>}
             </div>
           </div>
           {rightPanel}
