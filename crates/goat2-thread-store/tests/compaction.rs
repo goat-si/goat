@@ -445,3 +445,45 @@ fn deletes_wait_for_compactions_of_different_threads() {
         assert!(!dir.path().join("threads").join(name).exists());
     }
 }
+
+#[test]
+fn a_damaged_segment_reads_as_corrupt_not_as_an_io_error() {
+    // Review 25: a checksum mismatch or broken frame is CorruptLog, so callers do not retry it.
+    // Review 26: so is a segment cut short (a frame that ends early) or emptied.
+    type Damage = fn(&mut Vec<u8>);
+    let damages: [(&str, Damage); 3] = [
+        ("flipped byte", |b| {
+            let middle = b.len() / 2;
+            b[middle] ^= 0xff;
+        }),
+        ("cut in half", |b| b.truncate(b.len() / 2)),
+        ("emptied", |b| b.clear()),
+    ];
+    for (what, damage) in damages {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_with(dir.path(), SMALL, Faults::default());
+        fill(&store, 30);
+        let segs = segments(dir.path());
+        let path = dir.path().join("threads/t").join(&segs[0]);
+        let mut bytes = std::fs::read(&path).unwrap();
+        damage(&mut bytes);
+        std::fs::write(&path, bytes).unwrap();
+        let t = tid("t");
+        let raw = store.read_raw(&t, 0, 5);
+        assert!(
+            matches!(raw, Err(StoreError::CorruptLog { .. })),
+            "{what}: {raw:?}"
+        );
+        let mut before = store.card(&t).unwrap().unwrap().applied_seq + 1;
+        let out = loop {
+            match store.read_page(&t, before, 50) {
+                Ok(page) if page.has_more => before = page.lines[0].seq,
+                other => break other,
+            }
+        };
+        assert!(
+            matches!(out, Err(StoreError::CorruptLog { .. })),
+            "{what}: {out:?}"
+        );
+    }
+}

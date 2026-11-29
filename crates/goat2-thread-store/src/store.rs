@@ -2545,7 +2545,7 @@ impl Store {
                     thread: id_text.clone(),
                     detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
                 };
-                segment::for_each_line(seg, |raw| -> Result<bool> {
+                segment::for_each_line(seg, segment_error, |raw| -> Result<bool> {
                     if seq >= before {
                         return Ok(false);
                     }
@@ -2649,7 +2649,7 @@ impl Store {
                     detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
                 };
                 let mut seen = 0u64;
-                segment::for_each_line(&seg, |raw| -> Result<bool> {
+                segment::for_each_line(&seg, corrupt, |raw| -> Result<bool> {
                     seen += 1;
                     if seen > count {
                         return Err(corrupt(format!("more than {count} lines")));
