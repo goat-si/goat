@@ -8,6 +8,7 @@ pub mod identity;
 pub mod label;
 pub mod placement;
 pub mod probe;
+pub mod work;
 
 use goat2_contracts::{
     FleetMachine, FleetSnapshot, FleetSummary, HostAdmission, HostDiskPressure, HostPressure,
@@ -111,10 +112,12 @@ pub fn host_sample(
 
 /// The fleet as this host sees it in stage A: this device alone, online (it answers, since it
 /// is the one answering), reached locally (no path), with its host version.
+/// `work`: the host's counters ([work::WorkCounter]); None while they are not known yet.
 pub fn this_device(
     machine: MachineRef,
     version: &str,
     sample: Option<HostSample>,
+    work: Option<goat2_contracts::FleetMachineWork>,
 ) -> FleetSnapshot {
     FleetSnapshot {
         machines: vec![FleetMachine {
@@ -128,7 +131,7 @@ pub fn this_device(
             },
             sample,
             cached: None,
-            work: None,
+            work,
         }],
     }
 }
@@ -241,7 +244,12 @@ mod tests {
 
     #[test]
     fn this_device_is_one_online_machine() {
-        let snap = this_device(machine_ref("box-id", "Box").unwrap(), "0.0.0+abc", None);
+        let snap = this_device(
+            machine_ref("box-id", "Box").unwrap(),
+            "0.0.0+abc",
+            None,
+            None,
+        );
         assert_eq!(snap.machines.len(), 1);
         let status = &snap.machines[0].status;
         assert_eq!(status.state, MachineState::Online);

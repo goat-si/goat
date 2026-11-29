@@ -2033,3 +2033,13 @@ PRD part4/plan.md §1 fleet row ("시도마다 키와 대상 고정, unknown은 
 | apps/desktop/src/preview/automation/cookieValues.ts | apps/server/src/preview/cookieValues.ts:1-236 | verbatim |
 | apps/desktop/src/preview/automation/secretForms.ts | apps/server/src/preview/secretForms.ts:1-233 | verbatim |
 | apps/desktop/src/preview/automation/pageSecrets.ts | apps/server/src/preview/pageSecrets.ts:21, 84-110, 117-146, 361-385 | adapted excerpt: pure maskers verbatim (dottedSpans, maskSecrets, protectedNumbers, redactValue, dottedPattern) except in dottedPattern: values shorter than four characters mask anywhere, every value also matches URL- and form-encoded, percent escapes match in either hex case, and a value with an unpaired surrogate also matches its well-formed form; all over-mask, never under-mask; Playwright readers dropped |
+
+## Fleet work counters (lane R-E slice F, 2026-11-30), from goat-si/goat `916b5ccc1b2` (MIT)
+
+Lane C's FleetMachine.work (R-C3, goat2 11eba035101); owner perf criteria (PRD perf.md #14: counts from host counters, no O(E x T)).
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| `crates/goat2-fleet/src/work.rs` (`thread_work`, `WorkCounter`) | v1 packages/client-runtime/src/state/fleet.ts:116 (fleetThreadStates: a thread counts once, attention over running), :545-700 (buildFleet per-machine and per-agent counts) | ported to Rust as host counters: per-thread state keyed by cardSeq (older updates ignored), totals and per-provider-instance rows kept incrementally; attention = the inbox rule (openAsks + openResends > 0), running = status running; agent rows sorted running desc then instance id, at most 32, ids lane C refuses left out of the rows (still in the totals) so the frame always serializes. v1 walked every thread shell on each change in the client; here one card change is O(1) |
+| `crates/goat2-host/src/core/mod.rs` `spawn_fleet_work`, `fleet_work`; `core/commands.rs` fleet | crates/goat2-host/src/thread_actions/timers.rs wake_loop (subscribe, then seed from the store; a lagged feed starts over) | new: seeded once from the stored cards, updated per card change, rebuilt after a lag; the fleet feed wakes only when a count changes |
+| `apps/web/src/v1/seam/goat2/fleet/fleetAdapter.ts` runningKnown / runningKnownIds / attentionKnown | none | adapted (review of slice E2): a total is known only when every counted machine reports it; a machine without counters or a sample has an unknown running count, shown as a dash |

@@ -2268,6 +2268,7 @@ impl WsHost for Host {
             machine,
             &crate::server::version(),
             sample,
+            self.fleet_work(),
         )))
     }
 

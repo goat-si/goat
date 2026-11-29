@@ -58,7 +58,7 @@ function LaptopGlyph({ size, color = INK }: { readonly size: number; readonly co
 }
 
 /** "11 running", "Switched off", ... the second line of a machine everywhere (board copy). */
-function machineLine(view: Goat2FleetView, machine: FleetMachine, live: boolean): string {
+export function machineLine(view: Goat2FleetView, machine: FleetMachine, live: boolean): string {
   const state = view.records.get(machine.id)?.status.state;
   if (view.refused) return "Last known";
   if (!live) return "Reconnecting…";
@@ -66,7 +66,15 @@ function machineLine(view: Goat2FleetView, machine: FleetMachine, live: boolean)
   if (state === "offline") return "Offline";
   if (state === "update_needed") return "Update available";
   if (state === "blocked") return "Needs attention";
+  // Neither the host's counters nor a sample yet: unknown, never a measured 0.
+  if (!view.runningKnownIds.has(machine.id)) return "Reading…";
   return `${machine.running} running`;
+}
+
+/** The Overview badge: the need-you total only when every counted machine reports it (never a partial sum). */
+export function overviewAttention(view: Goat2FleetView | null): number | null {
+  if (view === null || !view.attentionKnown) return null;
+  return view.snapshot.totals.attention;
 }
 
 /** The header line: "1 online · 2 running · 1 need you" (board: online · reconnecting · off · running · need you). */
@@ -81,8 +89,9 @@ function summaryLine(view: Goat2FleetView, live: boolean): string {
   const parts = [`${online} online`];
   if (reconnecting > 0) parts.push(`${reconnecting} reconnecting`);
   if (off > 0) parts.push(`${off} off`);
-  parts.push(`${view.snapshot.totals.running} running`);
-  if (view.snapshot.totals.attention > 0) parts.push(`${view.snapshot.totals.attention} need you`);
+  // Unknown totals are left out, never shown as a measured 0.
+  if (view.runningKnown) parts.push(`${view.snapshot.totals.running} running`);
+  if (view.attentionKnown && view.snapshot.totals.attention > 0) parts.push(`${view.snapshot.totals.attention} need you`);
   return parts.join(" · ");
 }
 
@@ -133,7 +142,7 @@ function MachinesTable(props: {
                 <div style={{ ...text(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{machine.label}</div>
               </div>
               {/* A last-known count (disconnected or refused) is dimmed like the row's bars. */}
-              <div role="cell" data-fleet-running="" style={{ ...text(13, 18, INK), opacity: answering ? 1 : 0.55 }}>{machine.answering ? machine.running : "—"}</div>
+              <div role="cell" data-fleet-running="" style={{ ...text(13, 18, INK), opacity: answering ? 1 : 0.55 }}>{machine.answering && view.runningKnownIds.has(machine.id) ? machine.running : "—"}</div>
               {sample === undefined
                 ? <><div role="cell" style={text(12, 16, FAINT)}>{machineLine(view, machine, live)}</div><div role="cell" /><div role="cell" /></>
                 : <>
@@ -292,7 +301,7 @@ export function FleetSidebar(props: FleetSidebarProps) {
   const machines = (view?.snapshot.machines ?? []).filter((m) => q === "" || m.label.toLowerCase().includes(q));
   const current = machines.filter((m) => m.id === view?.currentMachineId);
   const others = machines.filter((m) => m.id !== view?.currentMachineId);
-  const attention = view?.snapshot.totals.attention ?? 0;
+  const attention = overviewAttention(view) ?? 0;
   const group = (label: string) => (
     <div style={{ boxSizing: "border-box", paddingBottom: 4, paddingInline: 8, paddingTop: 12 }}><div style={text(12, 16, FAINT, 500)}>{label}</div></div>
   );

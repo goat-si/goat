@@ -281,6 +281,9 @@ pub(crate) struct Inner {
     pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
     /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
     fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
+    /// This machine's work counters for the fleet feed (lane C's FleetMachineWork, R-C3): kept from card changes,
+    /// one thread at a time. None until seeded from the stored cards (the feed then sends no counts).
+    fleet_work: Mutex<Option<goat2_fleet::work::WorkCounter>>,
     /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
     machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
     pub stall: StallRecorder,
@@ -463,6 +466,7 @@ impl Host {
                 ))
                 .0,
                 fleet_reading: Mutex::new(None),
+                fleet_work: Mutex::new(None),
                 machine: OnceLock::new(),
                 opts,
                 store,
@@ -616,6 +620,7 @@ impl Host {
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
         self.spawn_pressure_monitor();
+        self.spawn_fleet_work();
         // Providers are probed on demand (first subscription or an explicit refresh), never at
         // startup: a probe runs the provider's CLI, which a host that nobody shows providers to
         // (tests, parity replays) must not do.
@@ -1482,6 +1487,62 @@ impl Host {
     /// Read this machine every pressure interval (v1 HostPressureMonitor: 30 s) and hand the
     /// level to run admission. The first reading is taken at once; a level only rises after
     /// the sustain time, so a fresh host admits runs as before.
+    /// Keep the fleet's work counters (R-E slice F): seeded from the stored cards, then updated per card change; a
+    /// lagged card feed starts over from the store (as the snooze wake loop does). Fleet subscribers wake only when
+    /// a count changes.
+    fn spawn_fleet_work(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let task = tokio::spawn(async move {
+            let mut rx = {
+                let Some(inner) = weak.upgrade() else { return };
+                // Subscribe before reading the index: no change falls between the two.
+                let rx = inner.cards_tx.subscribe();
+                let mut counter = goat2_fleet::work::WorkCounter::default();
+                counter.reset(inner.store.cards().iter());
+                *inner.fleet_work.lock().expect("fleet work") = Some(counter);
+                inner.sched.touch();
+                rx
+            };
+            loop {
+                let msg = rx.recv().await;
+                let Some(inner) = weak.upgrade() else { return };
+                let changed = {
+                    let mut guard = inner.fleet_work.lock().expect("fleet work");
+                    let Some(counter) = guard.as_mut() else {
+                        return;
+                    };
+                    match msg {
+                        Ok(CardUpdate::Changed(card)) => counter.update(&card),
+                        Ok(CardUpdate::Removed {
+                            thread_id,
+                            card_seq,
+                        }) => counter.remove(thread_id.as_str(), card_seq),
+                        Ok(_) => false,
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            counter.reset(inner.store.cards().iter());
+                            true
+                        }
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    }
+                };
+                if changed {
+                    inner.sched.touch();
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// This machine's work counters as lane C's FleetMachineWork; None until they are seeded.
+    pub fn fleet_work(&self) -> Option<goat2_contracts::FleetMachineWork> {
+        self.inner
+            .fleet_work
+            .lock()
+            .expect("fleet work")
+            .as_ref()
+            .map(|c| c.work())
+    }
+
     fn spawn_pressure_monitor(&self) {
         // This machine's id and name for the fleet feed, read once beside the first pressure
         // reading: the persisted device id (v1 environment-id, made once into the data dir) and
