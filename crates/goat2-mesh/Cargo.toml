@@ -13,7 +13,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 base64 = "0.22"
+hmac = "0.12"
 rand = "0.9"
+sha2 = "0.10"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -4,6 +4,8 @@
 mod control;
 mod home;
 mod key;
+mod proof;
+mod service;
 mod snapshot;
 
 pub use control::{
@@ -12,6 +14,11 @@ pub use control::{
 };
 pub use home::{NodeError, PenChannel, PenNode};
 pub use key::{ServiceKey, decode_key32, encode_key32, valid_service_name};
+pub use proof::{DELIVERY_DEADLINE, DeliveryPin, ProofError, ProvenDelivery, prove_delivery};
+pub use service::{
+    SERVICE_LINE1_CAP, SERVICE_LINE3_CAP, ServiceCaller, ServiceIdentity, ServiceLineError,
+    ServicePin, parse_service_hello, service_answer, verify_service_identity,
+};
 pub use snapshot::{
     SNAPSHOT_LINE_CAP, Snapshot, SnapshotMember, SnapshotRelay, SnapshotRevoked, SnapshotWatch,
     WatchStale, parse_snapshot, watch_snapshots,

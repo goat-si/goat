@@ -27,6 +27,15 @@ impl PenChannel {
             PenChannel::Dev => "dev",
         }
     }
+
+    /// The protocol tag every domain-separation string starts with (pen/internal/state/names.go Proto):
+    /// a Dev node proves no delivery to a release program and the other way round.
+    pub fn proto(self) -> &'static str {
+        match self {
+            PenChannel::Release => "goat2-pen",
+            PenChannel::Dev => "goat2-dev-pen",
+        }
+    }
 }
 
 /// One Pen 2 node on this machine: its state folder and the channel it must belong to.
