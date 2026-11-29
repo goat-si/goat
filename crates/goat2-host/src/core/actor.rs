@@ -3126,7 +3126,6 @@ impl Actor {
         let Phase::Running(run) = &mut self.phase else {
             unreachable!("matched a running run");
         };
-        run.stopping = true;
         run.no_cascade = true;
         // The first interrupt's reason and stopper win.
         if run.interrupted_by.is_none() {
@@ -3136,9 +3135,12 @@ impl Actor {
             }));
         }
         let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
-        if turn_id.is_empty() {
+        // A run a Stop or an earlier interrupt already reached is not interrupted again: a
+        // second engine interrupt that fails would stop the whole session.
+        let already = std::mem::replace(&mut run.stopping, true);
+        if !already && turn_id.is_empty() {
             self.finish_run(RunOutcome::Interrupted, reason).await;
-        } else {
+        } else if !already {
             self.interrupt_or_fence(&turn_id).await;
         }
         InterruptOutcome {

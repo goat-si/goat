@@ -343,3 +343,57 @@ async fn an_interrupt_never_stops_wait_mode_children() {
         .unwrap();
     eventually("queue resumed", || turns(&t, &bot).len() == 2).await;
 }
+
+/// C5-12: the reply is never shared. Two identical calls at once each run and re-read (neither is
+/// marked deduped), and the run gets one engine interrupt, not two.
+#[tokio::test]
+async fn identical_concurrent_stop_agents_each_re_read() {
+    let t = setup_with(manual(), |o| {
+        o.stop_agents_wait = Duration::from_millis(400)
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "s-1", "work", InputMode::Followup).await;
+    eventually("bot running", || running(&t, &bot)).await;
+    let me = caller(&t, &bot).await;
+    let child = async_child(&t, &me, "child").await;
+    let run = active(&t, &child).unwrap();
+    t.fake.hold_interrupts(true);
+    let target = vec![StopAgentTarget::Thread {
+        thread_id: child.clone(),
+        expected_run_id: run.clone(),
+    }];
+    let (a, b) = tokio::join!(
+        stop_agents(&t, "same-key", &bot, target.clone()),
+        stop_agents(&t, "same-key", &bot, target.clone())
+    );
+    for value in [a.unwrap(), b.unwrap()] {
+        assert_eq!(value.deduped, None, "never shared");
+        assert_eq!(
+            statuses(&value),
+            vec![(StopAgentStatus::Stopping, Some(run.clone()))]
+        );
+    }
+    let interrupts = t
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, FakeCall::Interrupt { thread_id, .. } if *thread_id == child))
+        .count();
+    assert_eq!(interrupts, 1, "one engine interrupt for the run");
+    // The key still reserves its arguments.
+    let conflict = stop_agents(
+        &t,
+        "same-key",
+        &bot,
+        vec![StopAgentTarget::Thread {
+            thread_id: child.clone(),
+            expected_run_id: RunId::new("run_other"),
+        }],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.reason, "idempotency_conflict");
+    t.fake.release_interrupts(&child);
+    eventually("run ended", || active(&t, &child).is_none()).await;
+}

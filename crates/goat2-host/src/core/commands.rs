@@ -367,6 +367,9 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         .expect("in flight")
         .get(&key)
         .map(|f| (f.args.clone(), f.reply.clone()));
+    // stop_agents never shares a reply (C5-12): an identical repeat while the first still runs
+    // runs too and re-reads; the first keeps the key's reservation until its dedupe entry does.
+    let mut alongside = false;
     if let Some((running_args, mut reply)) = running {
         if running_args != args {
             return Err(command_error(
@@ -374,18 +377,22 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
                 "clientRequestId was already used with different arguments",
             ));
         }
-        drop(guard);
-        let reply = match reply.wait_for(Option::is_some).await {
-            Ok(reply) => reply.clone().expect("checked"),
-            Err(_) => Err(command_error(
-                Reason::Internal,
-                "the command did not answer",
-            )),
-        };
-        return reply.map(|mut v| {
-            v.deduped = Some(true);
-            v
-        });
+        if matches!(frame, Command::StopAgents { .. }) {
+            alongside = true;
+        } else {
+            drop(guard);
+            let reply = match reply.wait_for(Option::is_some).await {
+                Ok(reply) => reply.clone().expect("checked"),
+                Err(_) => Err(command_error(
+                    Reason::Internal,
+                    "the command did not answer",
+                )),
+            };
+            return reply.map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
     }
     // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
     // arguments for conflict checks, but the reply is never replayed, so each call checks the
@@ -429,7 +436,11 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             // Waits up to stop_agents_wait for runs to end: never under the command lock.
             | Command::StopAgents { .. }
     );
-    let (guard, answered) = if unlocked {
+    let (guard, answered) = if alongside {
+        // Not registered: the first call's entry stays the one repeats see.
+        drop(guard);
+        (None, None)
+    } else if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
         host.inner.in_flight.lock().expect("in flight").insert(
             key.clone(),
