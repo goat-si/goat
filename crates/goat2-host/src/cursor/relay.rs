@@ -1,0 +1,269 @@
+//! From the host's cursor phases to the WebSocket: the `agent_cursor` frame's host rules (owner
+//! 2026-11-29, PRD part3/cursor.md 3-5). Written new for GOAT 2; the v1 analogue is the desktop
+//! preview's `cursor-state` events (`packages/contracts/src/desktopBrowser.ts:61-87` @ 916b5ccc1b2),
+//! which v1 sent per event without a rate cap.
+//!
+//! - Latest only, per (thread, target): a newer snapshot replaces a held one.
+//! - Coalesced: at most one frame per target per `min_gap` (one animation tick, about 30/s), so
+//!   motion never floods the socket. A held snapshot goes out at its deadline; nothing runs at rest.
+//! - A snapshot that hides the cursor (hidden or yielded: target or run ended, takeover, turned off)
+//!   is still delivered, then the target is forgotten, so a reconnect never redraws a stale cursor.
+//! - `current(thread)` is what a `subscribe_thread` gets after `thread_caught_up`: the latest
+//!   snapshot of each live target of that thread.
+//!
+//! Time is passed in (`now`), so the rules are tested without a clock; the host's socket task sleeps
+//! until `next_deadline()` and calls `flush_due`.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{AgentCursorPhase, AgentCursorSnapshot, ThreadId};
+
+/// One animation tick at 30 frames per second.
+pub const CURSOR_FRAME_GAP: Duration = Duration::from_millis(33);
+
+/// A frame to send: the snapshot for connections subscribed to `thread_id`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CursorFrame {
+    pub thread_id: ThreadId,
+    pub snapshot: AgentCursorSnapshot,
+}
+
+#[derive(Debug)]
+struct Slot {
+    last_sent: Option<Instant>,
+    /// The newest snapshot not sent yet, with its earliest send time.
+    held: Option<(AgentCursorSnapshot, Instant)>,
+    /// The newest snapshot sent (for the replay after `thread_caught_up`).
+    shown: Option<AgentCursorSnapshot>,
+}
+
+type SlotKey = (ThreadId, String);
+
+/// The coalescing, latest-only relay between [`super::ScreenCursorPhases`] and the socket.
+#[derive(Debug)]
+pub struct CursorRelay {
+    min_gap: Duration,
+    slots: HashMap<SlotKey, Slot>,
+}
+
+fn gone(snapshot: &AgentCursorSnapshot) -> bool {
+    matches!(
+        snapshot.phase,
+        AgentCursorPhase::Hidden | AgentCursorPhase::Yielded
+    )
+}
+
+impl CursorRelay {
+    pub fn new(min_gap: Duration) -> Self {
+        Self {
+            min_gap,
+            slots: HashMap::new(),
+        }
+    }
+
+    /// Take a snapshot for `thread_id` at `now`. Returns the frame to send now, or `None` when it
+    /// is held until the target's next tick (see [`Self::next_deadline`]).
+    pub fn push(
+        &mut self,
+        thread_id: ThreadId,
+        snapshot: AgentCursorSnapshot,
+        now: Instant,
+    ) -> Option<CursorFrame> {
+        let key = (thread_id.clone(), snapshot.identity.target_id.clone());
+        let slot = self.slots.entry(key.clone()).or_insert(Slot {
+            last_sent: None,
+            held: None,
+            shown: None,
+        });
+        let due = slot.last_sent.map_or(now, |sent| sent + self.min_gap);
+        if due <= now {
+            slot.held = None;
+            return Some(self.send(key, snapshot, now));
+        }
+        slot.held = Some((snapshot, due));
+        None
+    }
+
+    fn send(&mut self, key: SlotKey, snapshot: AgentCursorSnapshot, now: Instant) -> CursorFrame {
+        if gone(&snapshot) {
+            self.slots.remove(&key);
+        } else if let Some(slot) = self.slots.get_mut(&key) {
+            slot.last_sent = Some(now);
+            slot.shown = Some(snapshot.clone());
+        }
+        CursorFrame {
+            thread_id: key.0,
+            snapshot,
+        }
+    }
+
+    /// When the next held snapshot is due; `None` when nothing is held (sleep, no timer).
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.slots
+            .values()
+            .filter_map(|s| s.held.as_ref().map(|(_, due)| *due))
+            .min()
+    }
+
+    /// Send every held snapshot that is due at `now`.
+    pub fn flush_due(&mut self, now: Instant) -> Vec<CursorFrame> {
+        let due: Vec<SlotKey> = self
+            .slots
+            .iter()
+            .filter(|(_, s)| s.held.as_ref().is_some_and(|(_, at)| *at <= now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut frames = Vec::new();
+        for key in due {
+            let Some((snapshot, _)) = self.slots.get_mut(&key).and_then(|s| s.held.take()) else {
+                continue;
+            };
+            frames.push(self.send(key, snapshot, now));
+        }
+        frames
+    }
+
+    /// The latest sent snapshot of each live target of `thread_id`: the replay after
+    /// `thread_caught_up`. A held newer snapshot is not included; it follows as a frame.
+    pub fn current(&self, thread_id: &ThreadId) -> Vec<AgentCursorSnapshot> {
+        let mut out: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|((t, _), _)| t == thread_id)
+            .filter_map(|(_, s)| s.shown.clone())
+            .collect();
+        out.sort_by(|a, b| a.identity.target_id.cmp(&b.identity.target_id));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use goat2_contracts::{AgentCursorOwner, AgentCursorPoint, RunId};
+
+    use super::*;
+
+    fn snap(target: &str, sequence: u64, phase: AgentCursorPhase, fx: f64) -> AgentCursorSnapshot {
+        AgentCursorSnapshot {
+            identity: AgentCursorOwner {
+                environment_id: "env".into(),
+                run_id: RunId::new("run"),
+                turn_id: "turn".into(),
+                target_id: target.into(),
+                generation: 1,
+                sequence,
+            },
+            phase,
+            point: Some(AgentCursorPoint { fx, fy: 0.5 }),
+            label: None,
+            needs_you: None,
+        }
+    }
+
+    fn thread() -> ThreadId {
+        ThreadId::new("thread-1")
+    }
+
+    #[test]
+    fn a_burst_of_moves_sends_at_most_one_frame_per_tick_and_the_latest_wins() {
+        let mut relay = CursorRelay::new(CURSOR_FRAME_GAP);
+        let t0 = Instant::now();
+        let first = relay.push(thread(), snap("tab", 1, AgentCursorPhase::Moving, 0.1), t0);
+        assert_eq!(first.map(|f| f.snapshot.identity.sequence), Some(1));
+        // Ten more moves within one tick: all held, only the newest survives.
+        for (i, ms) in (2..=11).zip(1u64..) {
+            let at = t0 + Duration::from_millis(ms * 2);
+            assert!(
+                relay
+                    .push(
+                        thread(),
+                        snap("tab", i, AgentCursorPhase::Moving, 0.1 * i as f64),
+                        at
+                    )
+                    .is_none()
+            );
+        }
+        assert_eq!(relay.next_deadline(), Some(t0 + CURSOR_FRAME_GAP));
+        assert!(relay.flush_due(t0 + Duration::from_millis(32)).is_empty());
+        let sent = relay.flush_due(t0 + CURSOR_FRAME_GAP);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].snapshot.identity.sequence, 11);
+        // Nothing held: no deadline, no timer at rest.
+        assert_eq!(relay.next_deadline(), None);
+    }
+
+    #[test]
+    fn targets_are_paced_independently() {
+        let mut relay = CursorRelay::new(CURSOR_FRAME_GAP);
+        let t0 = Instant::now();
+        assert!(
+            relay
+                .push(thread(), snap("a", 1, AgentCursorPhase::Moving, 0.1), t0)
+                .is_some()
+        );
+        assert!(
+            relay
+                .push(thread(), snap("b", 1, AgentCursorPhase::Moving, 0.1), t0)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_hiding_snapshot_is_delivered_then_forgotten_so_a_reconnect_draws_nothing_stale() {
+        let mut relay = CursorRelay::new(CURSOR_FRAME_GAP);
+        let t0 = Instant::now();
+        relay.push(thread(), snap("tab", 1, AgentCursorPhase::Moving, 0.2), t0);
+        relay.push(
+            thread(),
+            snap("other", 1, AgentCursorPhase::Resting, 0.3),
+            t0,
+        );
+        assert_eq!(relay.current(&thread()).len(), 2);
+        // The end arrives inside the tick: held, then delivered at the deadline.
+        let held = relay.push(
+            thread(),
+            snap("tab", 2, AgentCursorPhase::Hidden, 0.2),
+            t0 + Duration::from_millis(5),
+        );
+        assert!(held.is_none());
+        let sent = relay.flush_due(t0 + CURSOR_FRAME_GAP);
+        assert_eq!(sent[0].snapshot.phase, AgentCursorPhase::Hidden);
+        let replay = relay.current(&thread());
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0].identity.target_id, "other");
+        // The next run's first report on that target is sent at once (fresh slot).
+        assert!(
+            relay
+                .push(
+                    thread(),
+                    snap("tab", 1, AgentCursorPhase::Thinking, 0.2),
+                    t0 + Duration::from_millis(40)
+                )
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_replay_is_per_thread_and_holds_back_unsent_snapshots() {
+        let mut relay = CursorRelay::new(CURSOR_FRAME_GAP);
+        let t0 = Instant::now();
+        relay.push(thread(), snap("tab", 1, AgentCursorPhase::Moving, 0.2), t0);
+        relay.push(
+            ThreadId::new("thread-2"),
+            snap("tab", 1, AgentCursorPhase::Acting, 0.9),
+            t0,
+        );
+        relay.push(
+            thread(),
+            snap("tab", 2, AgentCursorPhase::Moving, 0.4),
+            t0 + Duration::from_millis(1),
+        );
+        let replay = relay.current(&thread());
+        assert_eq!(replay.len(), 1);
+        assert_eq!(
+            replay[0].identity.sequence, 1,
+            "the held newer snapshot follows as a frame"
+        );
+    }
+}

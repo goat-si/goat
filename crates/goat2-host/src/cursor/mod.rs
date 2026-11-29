@@ -4,8 +4,10 @@
 //! call but can never publish cursor state (v1 `apps/server/src/cua/ScreenCursorPhases.ts:16`).
 
 pub mod phases;
+pub mod relay;
 
 pub use phases::{
     CallKey, CursorHideReason, CursorPhaseEvent, CursorSink, CursorView, HostCallGuard,
     ScreenCursorPhases, ScreenTargetKind, ScreenTargetRef,
 };
+pub use relay::{CURSOR_FRAME_GAP, CursorFrame, CursorRelay};
