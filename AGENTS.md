@@ -107,9 +107,31 @@ https://goat2.lidgeai.com/prd/worktree-disk), not by a lane deleting files.
 
 ### 7. What the machines need (owner, once per machine)
 
+Lane machines need kache 2.4.0+ with these settings; the product build and CI must still work without
+kache. kache is a tool of the lane machines, not a dependency of the product: the repo has no
+`.cargo/config.toml` with a rustc-wrapper and nothing in `Cargo.toml` names it, so a machine without
+kache (and CI, `CI` set) builds normally, only slower.
+
+- **kache 2.4.0 or newer**, with `kache-engine` beside it and the daemon running
+  (`kache daemon status`). kache 1.x is refused: it runs dsymutil and floods `target/` with `.dSYM`.
+- **`[cache]` settings** (`kache config list`):
+
+  | key | value |
+  |---|---|
+  | `local_max_size` | set, sized per machine (e.g. "30GiB") |
+  | `auto_recover_min_free_bytes` | set, sized per machine (e.g. "40GiB") |
+  | `auto_recover_targets` | `true` |
+  | `auto_clean_superseded_executables` | `2` |
+  | `auto_clean_unused_units_days` | `7` |
+  | `auto_clean_orphaned_targets` | `true` |
+
+- `scripts/dev-machine-check.sh` checks all of this and prints what is missing with the commands to
+  fix it. `scripts/disk-preflight.sh` runs it, so every heavy build, merge gate and Dev app build
+  (`scripts/build-dev-app.sh`, on its build host) stops on a machine that is not ready.
+
 Global user config is the owner's, not a lane's. Lanes never edit `~/.cargo/config.toml`, `~/.npmrc`
-or the kache config. The owner's checklist (kache upgrade, cleanup and free-space settings) is on the
-private PRD page above.
+or the kache config, and the check never changes them: it only reports. The owner's full checklist is on
+the private PRD page above.
 
 ### 8. iOS / Android builds (simulators, emulators, Xcode, Gradle) (owner 2026-11-29)
 
