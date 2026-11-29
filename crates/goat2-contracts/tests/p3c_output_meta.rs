@@ -82,3 +82,61 @@ fn absent_output_meta_and_newer_keys_are_kept_as_written() {
     let parsed: TurnItemBody = serde_json::from_value(newer.clone()).unwrap();
     assert_eq!(serde_json::to_value(&parsed).unwrap(), newer);
 }
+
+/// Slice 13 (pool review P2s on slice 12): the bound is measured on the object as read, so an
+/// unknown key nested anywhere counts; nested unknown keys round-trip; a key repeated through
+/// `extra` is refused on write; counts may be any JSON number in serde, schema and TS alike.
+#[test]
+fn nested_unknown_keys_count_round_trip_and_cannot_repeat_typed_keys() {
+    let schema = jsonschema::options()
+        .with_draft(jsonschema::Draft::Draft202012)
+        .build(&codegen::schema_value::<TurnItemBody>())
+        .unwrap();
+    for nested in [
+        json!({"thread": {"threadId": "t", "futureKey": "SENTINEL".repeat(1100)}}),
+        json!({"settle": {"outcome": "o", "reason": "r", "futureKey": "SENTINEL".repeat(1100)}}),
+        json!({"threads": [{"futureKey": "SENTINEL".repeat(1100)}]}),
+        json!({"goatMcpApp": {"attachmentId": "a", "server": "s", "tool": "t", "resourceUri": "u",
+            "csp": {"futureKey": "SENTINEL".repeat(1100)}}}),
+    ] {
+        let err = serde_json::from_value::<TurnItemBody>(body(nested))
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("SENTINEL"), "{err}");
+    }
+
+    let kept = body(json!({
+        "thread": {"threadId": "t", "futureA": 1},
+        "threads": [{"threadId": "c", "futureB": [2]}],
+        "settle": {"outcome": "o", "reason": "r", "futureC": "x"},
+        "goatMcpApp": {"attachmentId": "a", "server": "s", "tool": "t", "resourceUri": "u",
+            "csp": {"connectDomains": ["https://a.example"], "futureD": true},
+            "permissions": {"camera": {}, "futureE": {}}},
+        "linkedCount": 1.5,
+    }));
+    assert!(schema.is_valid(&kept), "schema rejects {kept}");
+    let parsed: TurnItemBody = serde_json::from_value(kept.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), kept);
+
+    // A typed key repeated through extra, at the top or nested, is refused on write.
+    let typed: TurnItemBody = serde_json::from_value(body(json!({"status": "rolled_back",
+        "htmlRender": {"attachmentId": "a", "title": "T", "height": 1}})))
+    .unwrap();
+    for (top, nested) in [(Some("status"), None), (None, Some("title"))] {
+        let mut built = typed.clone();
+        if let TurnItemBody::DynamicTool {
+            output_meta: Some(meta),
+            ..
+        } = &mut built
+        {
+            if let Some(key) = top {
+                meta.extra.insert(key.into(), json!("future"));
+            }
+            if let (Some(key), Some(html)) = (nested, meta.html_render.as_mut()) {
+                html.extra.insert(key.into(), json!("other"));
+            }
+        }
+        assert!(serde_json::to_value(&built).is_err(), "{top:?} {nested:?}");
+    }
+    assert!(serde_json::to_value(&typed).is_ok());
+}

@@ -83,10 +83,8 @@ fn item(item: &TurnItem) -> Option<&'static str> {
             output_meta: Some(meta),
             ..
         } => {
-            // The same bound serde checks on write, named here before anything is serialized.
-            if goat2_contracts::compact_tool_output_bytes(meta)
-                > goat2_contracts::COMPACT_TOOL_OUTPUT_MAX_BYTES
-            {
+            // The check serde makes on write (bound, no repeated keys), named before serializing.
+            if !goat2_contracts::compact_tool_output_is_writable(meta) {
                 return Some("item.outputMeta");
             }
             if let Some(status) = &meta.status {

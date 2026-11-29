@@ -87,9 +87,14 @@ pub struct McpAppCsp {
     #[ts(optional)]
     #[schemars(with = "Vec<String>")]
     pub base_uri_domains: Option<Vec<String>>,
+    /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-/// v1 `McpAppPermissions`: each granted permission is an empty object.
+/// v1 `McpAppPermissions`: v1 writes each granted permission as an empty object; any object is
+/// read, and TS and the schema say the same (`Record<string, unknown>`), so the surfaces agree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct McpAppPermissions {
@@ -98,7 +103,7 @@ pub struct McpAppPermissions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nonnull"
     )]
-    #[ts(optional, type = "Record<string, never>")]
+    #[ts(optional, type = "Record<string, unknown>")]
     #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub camera: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(
@@ -106,7 +111,7 @@ pub struct McpAppPermissions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nonnull"
     )]
-    #[ts(optional, type = "Record<string, never>")]
+    #[ts(optional, type = "Record<string, unknown>")]
     #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub microphone: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(
@@ -114,7 +119,7 @@ pub struct McpAppPermissions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nonnull"
     )]
-    #[ts(optional, type = "Record<string, never>")]
+    #[ts(optional, type = "Record<string, unknown>")]
     #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub geolocation: Option<serde_json::Map<String, serde_json::Value>>,
     #[serde(
@@ -122,9 +127,13 @@ pub struct McpAppPermissions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nonnull"
     )]
-    #[ts(optional, type = "Record<string, never>")]
+    #[ts(optional, type = "Record<string, unknown>")]
     #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub clipboard_write: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// v1 `McpAppReference`: an MCP App's resource, stored as a thread attachment.
@@ -170,6 +179,10 @@ pub struct McpAppReference {
 #[serde(rename_all = "camelCase")]
 pub struct CompactThreadRef {
     pub thread_id: String,
+    /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.
@@ -192,6 +205,10 @@ pub struct CompactThreadEntry {
     #[ts(optional)]
     #[schemars(with = "CompactToolStatus")]
     pub status: Option<CompactToolStatus>,
+    /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// v1 `ToolOutputSettle`.
@@ -200,6 +217,10 @@ pub struct CompactThreadEntry {
 pub struct ToolOutputSettle {
     pub outcome: String,
     pub reason: String,
+    /// Keys from a newer build, kept as written (they count toward the 8 KiB bound).
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// v1 `CompactToolOutput`. Built by the engines from a raw tool result (lane B's port of
@@ -295,7 +316,7 @@ pub struct CompactToolOutput {
         deserialize_with = "present_nonnull"
     )]
     #[ts(optional, type = "number")]
-    #[schemars(with = "i64")]
+    #[schemars(with = "f64")]
     pub linked_count: Option<serde_json::Number>,
     #[serde(
         default,
@@ -303,7 +324,7 @@ pub struct CompactToolOutput {
         deserialize_with = "present_nonnull"
     )]
     #[ts(optional, type = "number")]
-    #[schemars(with = "i64")]
+    #[schemars(with = "f64")]
     pub unlinked_count: Option<serde_json::Number>,
     #[serde(
         default,
@@ -313,7 +334,9 @@ pub struct CompactToolOutput {
     #[ts(optional)]
     #[schemars(with = "ToolOutputSettle")]
     pub settle: Option<ToolOutputSettle>,
-    /// Keys from a newer build, kept as written.
+    /// Keys from a newer build, kept as written. Writers (lane B's port of v1
+    /// `compactDynamicToolOutput`) emit only v1's keys, so extras appear only from a newer build;
+    /// they count toward the 8 KiB bound, and one that repeats a typed key is refused on write.
     #[serde(flatten)]
     #[ts(skip)]
     pub extra: BTreeMap<String, serde_json::Value>,
@@ -328,18 +351,36 @@ pub fn compact_tool_output_bytes(value: &CompactToolOutput) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// Whether a value may be written: within the byte bound, and no flattened `extra` key (at any
+/// level) repeats a typed key. A repeat would emit one JSON key twice, which a reader folds into
+/// one value, so it changes meaning; folding through `serde_json::Value` drops the repeat, and
+/// the compact length shows it (key order does not change the length).
+pub fn compact_tool_output_is_writable(value: &CompactToolOutput) -> bool {
+    let Ok(bytes) = serde_json::to_vec(value) else {
+        return false;
+    };
+    if bytes.len() > COMPACT_TOOL_OUTPUT_MAX_BYTES {
+        return false;
+    }
+    serde_json::to_value(value)
+        .and_then(|folded| serde_json::to_vec(&folded))
+        .is_ok_and(|folded| folded.len() == bytes.len())
+}
+
 /// `outputMeta` on read: absent or an object (never `null`), within the byte bound. One fixed
 /// message for every failure, so nothing from the input is echoed.
 pub(crate) fn read_output_meta<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Box<CompactToolOutput>>, D::Error> {
     let value = serde_json::Value::deserialize(d).map_err(|_| serde::de::Error::custom(INVALID))?;
-    if !value.is_object() {
+    // Measured as read, before typed parsing, so nothing is dropped before the bound is checked.
+    let read_bytes = serde_json::to_vec(&value).map_or(usize::MAX, |v| v.len());
+    if !value.is_object() || read_bytes > COMPACT_TOOL_OUTPUT_MAX_BYTES {
         return Err(serde::de::Error::custom(INVALID));
     }
     let parsed: CompactToolOutput =
         serde_json::from_value(value).map_err(|_| serde::de::Error::custom(INVALID))?;
-    if compact_tool_output_bytes(&parsed) > COMPACT_TOOL_OUTPUT_MAX_BYTES {
+    if !compact_tool_output_is_writable(&parsed) {
         return Err(serde::de::Error::custom(INVALID));
     }
     Ok(Some(Box::new(parsed)))
@@ -351,7 +392,7 @@ pub(crate) fn write_output_meta<S: serde::Serializer>(
     s: S,
 ) -> Result<S::Ok, S::Error> {
     if let Some(meta) = value
-        && compact_tool_output_bytes(meta) > COMPACT_TOOL_OUTPUT_MAX_BYTES
+        && !compact_tool_output_is_writable(meta)
     {
         return Err(serde::ser::Error::custom(INVALID));
     }

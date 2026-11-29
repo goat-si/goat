@@ -304,6 +304,7 @@
       ]
     },
     "CompactThreadEntry": {
+      "additionalProperties": true,
       "description": "v1 `CompactToolOutput.threads` entry: a thread id, a rollback flag, or both.",
       "properties": {
         "status": {
@@ -316,6 +317,7 @@
       "type": "object"
     },
     "CompactThreadRef": {
+      "additionalProperties": true,
       "description": "v1 `CompactToolOutput.thread`.",
       "properties": {
         "threadId": {
@@ -342,10 +344,8 @@
           "type": "boolean"
         },
         "linkedCount": {
-          "format": "int64",
-          "maximum": 9007199254740991,
-          "minimum": -9007199254740991,
-          "type": "integer"
+          "format": "double",
+          "type": "number"
         },
         "messageId": {
           "type": "string"
@@ -375,10 +375,8 @@
           "type": "array"
         },
         "unlinkedCount": {
-          "format": "int64",
-          "maximum": 9007199254740991,
-          "minimum": -9007199254740991,
-          "type": "integer"
+          "format": "double",
+          "type": "number"
         }
       },
       "type": "object"
@@ -526,6 +524,7 @@
       "type": "object"
     },
     "McpAppCsp": {
+      "additionalProperties": true,
       "description": "v1 `McpAppCsp`: origins the app frame may reach.",
       "properties": {
         "baseUriDomains": {
@@ -556,7 +555,8 @@
       "type": "object"
     },
     "McpAppPermissions": {
-      "description": "v1 `McpAppPermissions`: each granted permission is an empty object.",
+      "additionalProperties": true,
+      "description": "v1 `McpAppPermissions`: v1 writes each granted permission as an empty object; any object is\nread, and TS and the schema say the same (`Record<string, unknown>`), so the surfaces agree.",
       "properties": {
         "camera": {
           "additionalProperties": true,
@@ -933,6 +933,7 @@
       "type": "string"
     },
     "ToolOutputSettle": {
+      "additionalProperties": true,
       "description": "v1 `ToolOutputSettle`.",
       "properties": {
         "outcome": {
