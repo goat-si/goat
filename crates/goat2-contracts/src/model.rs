@@ -31,7 +31,7 @@ pub struct ModelSelection {
     pub instance_id: ProviderInstanceId,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional = nullable)]
     pub options: Option<Vec<ProviderOptionSelection>>,
 }
 

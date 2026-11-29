@@ -19,7 +19,7 @@ import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { FAINT, FONT, INK, LINE, Logo, MUTED, Toggle, text } from "./ui.tsx";
 import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
 
-export interface Selection { instanceId: string; model: string; options?: Array<{ id: string; value: string | boolean }> }
+export interface Selection { instanceId: string; model: string; options?: Array<{ id: string; value: string | boolean }> | null }
 
 /** What a thread without a card runs until the person picks (the GOAT 2 default since Part 1). */
 export const DEFAULT_SELECTION: Selection = { instanceId: "codex", model: "gpt-6.1-sol" };

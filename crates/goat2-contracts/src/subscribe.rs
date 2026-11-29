@@ -1326,7 +1326,7 @@ pub struct ChatAttachmentInput {
     #[schemars(with = "u64")]
     pub size_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[ts(optional = nullable)]
     pub blob: Option<BlobRef>,
 }
 impl From<ChatAttachmentInput> for ChatAttachment {
