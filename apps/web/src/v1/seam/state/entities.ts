@@ -42,10 +42,15 @@ export function useThreadShells(): ReadonlyArray<Goat2ThreadShell> {
 // thread links show the thread's title. Inside the thread sidebar rows read none (seam goat2/sidebar/inThreadSidebar.ts).
 export function useThreadShell(ref: ScopedThreadRef | null): EnvironmentThreadShell | null {
   const inSidebar = useContext(InThreadSidebar);
-  const cards = useHostSelector((snapshot) => snapshot.state.cards, Object.is);
-  if (inSidebar || ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
-  const card = cards[ref.threadId];
-  return card ? cardShell(card, cards) : null;
+  const threadId = inSidebar || ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID ? null : ref.threadId;
+  // Only this thread's card and its launcher's (for the parent title): other cards' frames do not re-render the caller.
+  const pair = useHostSelector((snapshot) => {
+    const card = threadId ? snapshot.state.cards[threadId] : undefined;
+    return { card, parent: card?.parent ? snapshot.state.cards[card.parent.threadId] : undefined };
+  });
+  if (!pair.card) return null;
+  const cards = pair.parent ? { [pair.card.id]: pair.card, [pair.parent.id]: pair.parent } : { [pair.card.id]: pair.card };
+  return cardShell(pair.card, cards);
 }
 
 // wp7 (MessagesTimeline): the shells the lifted rows read. GOAT 2 has no v1 thread/project shells, so they are null;

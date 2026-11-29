@@ -149,7 +149,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       nav={<>
         <P.RailActivity button={plannedProps("activity")} />
         <div style={{ position: "relative" }} data-rail-inbox="">
-          <P.RailInbox button={btn("Inbox", () => setUi({ mode: "inbox" }), { "data-active": ui.mode === "inbox", title: inbox.count > 0 ? `Inbox · ${inbox.count} waiting on you` : "Inbox" })} />
+          <P.RailInbox button={btn(inbox.count > 0 ? `Inbox, ${inbox.count} waiting on you` : "Inbox", () => setUi({ mode: "inbox" }),
+            { "data-active": ui.mode === "inbox", title: inbox.count > 0 ? `Inbox · ${inbox.count} waiting on you` : "Inbox", ...(ui.mode === "inbox" ? { "aria-current": "page" as const } : {}) })} />
           {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
         </div>
         <P.RailUsage button={plannedProps("usage")} />
@@ -178,7 +179,13 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     return (
       <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
         <P.Frame top={<P.TopBar>{topLeft}<P.TopRight>{inboxTop}<span /></P.TopRight></P.TopBar>} rail={rail} sidebar={null}
-          main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}><V1InboxScreen /></V1Boundary>} />
+          main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
+            {/* An item opens where it is answered (structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
+            <V1InboxScreen onOpenThread={(threadId) => {
+              const bot = rows.find((r) => r.threadId === threadId);
+              setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
+            }} />
+          </V1Boundary>} />
       </div>
     );
   }

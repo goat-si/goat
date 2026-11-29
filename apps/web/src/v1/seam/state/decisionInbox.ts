@@ -3,12 +3,13 @@
 // thread shells, presentations, thread details and decision feed (state/decisionInbox.ts:10-16). GOAT 2 gives it the same
 // inputs from the host (seam goat2/inbox/source.ts): one environment (this machine's host, connected while the client
 // is), thread shells from the cards (seam goat2/sidebar/cardShell.ts: a needs_you card is a thread with a pending
-// approval or input), and each waiting thread's open requests as v1 pending approvals / user inputs (the dock's
-// dockRequests, seam goat2/dock/requests.ts). No decision feed yet (lane C's inbox feed, structure/71 I-9): v1 then counts
-// waiting threads (decisionInbox.ts:383-405) and lists every open request routed to the person; GOAT 2 has no approval
-// handoffs, so pendingHandoffsAtom is empty.
+// approval or input; archived ones too, structure/71 §7), and each waiting thread's open requests as v1 pending
+// approvals / user inputs (the dock's dockRequests, seam goat2/dock/requests.ts). The feed is GOAT 2's open requests
+// (seam goat2/inbox/feed.ts), so the count is per request (structure/71 §5); until every waiting thread is loaded there
+// is none and v1 counts waiting threads (decisionInbox.ts:383-405). GOAT 2 has no approval handoffs: pendingHandoffsAtom
+// is empty. A thread the bridge does not watch (past its limit) has nothing pending here, so it never shows as loading.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
-import type { EnvironmentId, Handoff, ScopedThreadRef } from "@goat/contracts";
+import type { DecisionFeed, EnvironmentId, Handoff, ScopedThreadRef } from "@goat/contracts";
 import { createDecisionInboxAtoms } from "@goat/client-runtime/state/decision-inbox";
 import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import type { PendingThreadRequests } from "@goat/client-runtime/state/thread-requests";
@@ -22,6 +23,7 @@ import { GOAT2_ENVIRONMENT_ID, GOAT2_ENVIRONMENT_LABEL } from "../goat2/environm
 import { cardShell } from "../goat2/sidebar/cardShell";
 import { dockRequests } from "../goat2/dock/requests";
 import { inboxSourceAtom, type Goat2InboxThread } from "../goat2/inbox/source";
+import { goat2InboxFeed } from "../goat2/inbox/feed";
 
 const entry: ConnectionCatalogEntry = {
   target: { _tag: "PrimaryConnectionTarget", label: GOAT2_ENVIRONMENT_LABEL },
@@ -47,7 +49,6 @@ const threadShellsAtom = Atom.make((get): ReadonlyArray<EnvironmentThreadShell> 
   const cards = get(inboxSourceAtom).cards;
   const shells: EnvironmentThreadShell[] = [];
   for (const card of Object.values(cards)) {
-    if (card.archivedAt) continue;
     const shell = cardShell(card, cards);
     if (shell) shells.push(shell);
   }
@@ -73,7 +74,9 @@ const statusFamily = Atom.family((threadId: string) =>
   Atom.make((get): EnvironmentThreadStatus => {
     const source = get(inboxSourceAtom);
     if (!source.cards[threadId]) return "deleted";
-    return source.threads[threadId]?.caughtUp ? "live" : "synchronizing";
+    const thread = source.threads[threadId];
+    if (thread) return thread.caughtUp ? "live" : "synchronizing";
+    return source.waiting.includes(threadId) ? "synchronizing" : "live";
   }),
 );
 const NO_HANDOFFS = Atom.make<ReadonlyArray<Handoff>>([]);
@@ -82,7 +85,11 @@ const other = <A>(value: A) => Atom.make(value);
 const OTHER_PENDING = other<PendingThreadRequests | null>(null);
 const OTHER_STATUS = other<EnvironmentThreadStatus>("empty");
 
+const feedAtom = Atom.make((get) => goat2InboxFeed(get(inboxSourceAtom)));
+const NO_FEED = Atom.make<DecisionFeed | null>(null);
+
 export const decisionInbox = createDecisionInboxAtoms({
+  feedAtom: (environmentId: EnvironmentId) => (environmentId === GOAT2_ENVIRONMENT_ID ? feedAtom : NO_FEED),
   catalogValueAtom,
   threadShellsAtom,
   presentationAtom: presentationFamily,

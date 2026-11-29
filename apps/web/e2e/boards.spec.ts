@@ -947,29 +947,37 @@ test("thread composer is v1's footer: one model control, one effort control, att
   await expect.poll(() => received(page, "start_thread")).toEqual([expect.objectContaining({ runtimeMode: "auto" })]);
 });
 
-test("rail Inbox is v1's decision inbox: waiting requests count on the rail, list in the inbox, leave once answered (gap G6)", async ({ page }) => {
+test("rail Inbox lists what waits on the person, counted per request; an item opens its thread, where the dock answers it (gap G6)", async ({ page }) => {
   await open(page, "1NEM-1");
   const railInbox = page.locator("[data-rail-inbox]");
-  // 1NEM-1 waits on the person in four threads (structure/71: bot decisions and sign-in asks count too): the GOAT bot's
-  // decision, Browser Hand's sign-in code, t-auth's approval and t-csv's question.
-  await expect(railInbox).toContainText("4");
-  await railInbox.getByRole("button", { name: /^Inbox/ }).click();
+  // 1NEM-1's open requests (structure/71 §5: one count per request): the Reviewer bot's decision, t-auth's approval and
+  // t-csv's question. (Browser Hand's card waits on a sign-in but its demo log has no request line, so nothing is listed.)
+  await expect(railInbox).toContainText("3");
+  await expect(railInbox.getByRole("button", { name: "Inbox, 3 waiting on you" })).toBeVisible();
+  await railInbox.getByRole("button").click();
   const inbox = page.locator("[data-goat2-inbox]");
   await expect(inbox.getByRole("heading", { name: "Decisions" })).toBeVisible();
+  const items = inbox.getByRole("list", { name: "Waiting on you" }).getByRole("button");
+  await expect(items).toHaveCount(3);
+  // v1 order: oldest first (the Reviewer's decision, then t-csv, then t-auth).
+  expect(await items.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")?.split(":")[0]))).toEqual(["Reviewer", "Add CSV export to reports", "Fix flaky auth redirect test"]);
+  // The inbox never answers (structure/71): no answer controls on the page.
+  await expect(inbox.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
   await page.screenshot({ path: "e2e/out/inbox.png" });
-  // One request at a time, oldest first (v1 orderDecisionQueue); Skip moves to the next.
-  for (let i = 0; i < 4 && !(await inbox.getByRole("button", { name: "Approve", exact: true }).isVisible()); i++) {
-    await inbox.getByRole("button", { name: "Skip", exact: true }).click();
-  }
-  await expect(inbox).toContainText("bun run test:e2e");
-  await inbox.getByRole("button", { name: "Approve", exact: true }).click();
+  // An item opens its thread with the needs-you dock; answering there takes it out of the inbox.
+  await items.nth(2).click();
+  await expect(drawer(page)).toBeVisible();
+  await drawer(page).getByRole("button", { name: "Approve", exact: true }).click();
   await expect.poll(() => received(page, "resolve_request")).toEqual([expect.objectContaining({ threadId: "t-auth", requestId: "req-e2e", outcome: "accept" })]);
-  await expect(railInbox).toContainText("3");
-  await expect(inbox).not.toContainText("bun run test:e2e");
+  await expect(railInbox).toContainText("2");
   // The thread sidebar's row (v1 DecisionInboxSidebarRow) says how many wait and opens the inbox.
-  await page.getByRole("button", { name: "Threads", exact: true }).click();
-  const row = page.locator("[data-thread-sidebar-list]").getByRole("link", { name: "3 decisions waiting" });
+  const row = page.locator("[data-thread-sidebar-list]").getByRole("link", { name: "2 decisions waiting" });
   await expect(row).toBeVisible();
   await row.click();
-  await expect(page.locator("[data-goat2-inbox]")).toBeVisible();
+  await expect(items).toHaveCount(2);
+  // A bot's own ask opens in bot home, where its chat docks it.
+  await items.first().click();
+  await expect(page.getByRole("button", { name: "Inbox, 2 waiting on you" })).not.toHaveAttribute("aria-current", "page");
+  await expect(page.locator("[data-goat2-inbox]")).toHaveCount(0);
+  await expect(page.getByText("Merge PR #7712 into main?").first()).toBeVisible();
 });

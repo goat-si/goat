@@ -16,6 +16,8 @@ export interface Goat2InboxThread {
 
 export interface Goat2InboxSource {
   readonly connected: boolean;
+  /** The waiting threads the bridge watches (oldest first, up to its limit); each has an entry in threads once loaded. */
+  readonly waiting: ReadonlyArray<string>;
   readonly cards: Readonly<Record<string, ThreadCard>>;
   readonly threads: Readonly<Record<string, Goat2InboxThread>>;
 }
@@ -32,11 +34,12 @@ export interface Goat2InboxPort {
   resolve(body: Goat2InboxResolve): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }>;
 }
 
-const EMPTY: Goat2InboxSource = { connected: false, cards: {}, threads: {} };
+const EMPTY: Goat2InboxSource = { connected: false, waiting: [], cards: {}, threads: {} };
 let source: Goat2InboxSource = EMPTY;
 const listeners = new Set<() => void>();
 
-export function setGoat2InboxSource(next: Goat2InboxSource): void {
+export function setGoat2InboxSource(next: Goat2InboxSource | null): void {
+  next ??= EMPTY;
   if (next === source) return;
   source = next;
   for (const listener of listeners) listener();

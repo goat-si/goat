@@ -1,20 +1,22 @@
 // Lane F, gap G6 (structure/71): feeds v1's decision inbox (seam v1/seam/goat2/inbox/source.ts) from the host. Every
-// thread waiting on the person (a needs_you card, or one with open asks) is watched, so its open requests and their
-// items load like an open thread's; the inbox gets the cards, those threads and whether the host is connected. Answers
-// go back as resolve_request with the composer dock's bodies (the seam builds them; this only sends).
-import { useEffect, useMemo } from "react";
+// thread waiting on the person (a needs_you card, or one with open asks; archived ones too, structure/71 §7) is watched,
+// oldest first up to INBOX_WATCH_LIMIT, so its open requests and their items load like an open thread's. Watches change
+// one thread at a time (a thread that starts or stops waiting is the only one watched or released). The inbox gets the
+// cards, the watched threads and whether the host is connected. Answers are given in the thread (structure/70), so the
+// port only exists for v1's lifted answer commands (resolve_request with the dock's bodies).
+import { useEffect, useMemo, useRef } from "react";
 import { installGoat2InboxPort, setGoat2InboxSource } from "@v1/surfaces";
 import { deriveThreadCached, useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { ThreadView } from "../host/store.ts";
 
 /** Waiting threads watched at once (each keeps its log in memory while waiting); the oldest waits first. */
-export const INBOX_WATCH_LIMIT = 50;
+export const INBOX_WATCH_LIMIT = 200;
 
-export const waitsOnPerson = (card: ThreadCard): boolean =>
-  !card.archivedAt && (card.status === "needs_you" || (card.openAsks ?? 0) > 0);
+export const waitsOnPerson = (card: ThreadCard): boolean => card.status === "needs_you" || (card.openAsks ?? 0) > 0;
 
-type InboxThread = { readonly open: ReturnType<typeof deriveThreadCached>["openRequests"]; readonly items: ReturnType<typeof deriveThreadCached>["requestItems"]; readonly caughtUp: boolean };
+type Derived = ReturnType<typeof deriveThreadCached>;
+type InboxThread = { readonly open: Derived["openRequests"]; readonly items: Derived["requestItems"]; readonly caughtUp: boolean };
 // One entry per thread view, so an unchanged thread keeps its object (the seam caches v1's request lists by it).
 const entries = new WeakMap<ThreadView, InboxThread>();
 
@@ -22,15 +24,22 @@ export function InboxBridge(): null {
   const client = useClient();
   const cards = useHostSelector((s) => s.state.cards, Object.is);
   const connected = useHostSelector((s) => s.connection === "open", Object.is);
-  const waiting = useMemo(
-    () => Object.values(cards).filter(waitsOnPerson).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt)).slice(0, INBOX_WATCH_LIMIT).map((c) => c.id),
+  const waitingKey = useMemo(
+    () => Object.values(cards).filter(waitsOnPerson).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.id.localeCompare(b.id)).slice(0, INBOX_WATCH_LIMIT).map((c) => c.id).join("\n"),
     [cards],
   );
-  const key = waiting.join("\n");
+  const waiting = useMemo(() => (waitingKey ? waitingKey.split("\n") : []), [waitingKey]);
+  // Per-thread watches: only threads that start or stop waiting are watched or released.
+  const watches = useRef(new Map<string, () => void>());
   useEffect(() => {
-    const stops = key ? key.split("\n").map((id) => client.watchThread(id)) : [];
-    return () => { for (const stop of stops) stop(); };
-  }, [client, key]);
+    const keep = new Set(waiting);
+    for (const [id, stop] of watches.current) if (!keep.has(id)) { stop(); watches.current.delete(id); }
+    for (const id of waiting) if (!watches.current.has(id)) watches.current.set(id, client.watchThread(id));
+  }, [client, waiting]);
+  useEffect(() => () => {
+    for (const stop of watches.current.values()) stop();
+    watches.current.clear();
+  }, [client]);
   const views = useHostSelector((s) => Object.fromEntries(waiting.map((id) => [id, s.state.threads[id]])) as Record<string, ThreadView | undefined>);
   useEffect(() => {
     const threads: Record<string, InboxThread> = {};
@@ -45,8 +54,9 @@ export function InboxBridge(): null {
       }
       threads[id] = entry;
     }
-    setGoat2InboxSource({ connected, cards, threads });
+    setGoat2InboxSource({ connected, waiting, cards, threads });
   }, [connected, cards, views, waiting]);
+  useEffect(() => () => setGoat2InboxSource(null), []);
   useEffect(() => installGoat2InboxPort({
     resolve: async (body) => {
       const r = await client.command({ type: "resolve_request", ...body } as Parameters<typeof client.command>[0]);

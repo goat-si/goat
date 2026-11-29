@@ -200,19 +200,21 @@ export declare const V1ThreadComposer: ComponentType<{
 }>;
 
 /** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
-export declare const V1InboxScreen: ComponentType;
+/** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
+export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
 export declare const V1InboxSidebarRow: ComponentType;
 export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
 /** What the inbox reads from the host (seam goat2/inbox/source.ts); the workspace's InboxBridge publishes it. */
 export declare function setGoat2InboxSource(source: {
   readonly connected: boolean;
+  readonly waiting: ReadonlyArray<string>;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
   readonly threads: Readonly<Record<string, {
     readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;
     readonly items: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
     readonly caughtUp: boolean;
   }>>;
-}): void;
+} | null): void;
 /** A resolve_request body the inbox sends (the composer dock's bodies). */
 export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (
   | { readonly outcome: string }
