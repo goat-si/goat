@@ -54,6 +54,7 @@ import { ComputerUseCallApps } from "../cua/ComputerUseCallApps.ts";
 import { boundFileChangeForStorage } from "./WireProjection.ts";
 import { withFileChangeLineCounts } from "./fileChangeLineCounts.ts";
 import { withWriterFallback } from "./readerOverloadFallback.ts";
+import * as StreamingCheckpointIngestion from "./StreamingCheckpointIngestion.ts";
 export class ProviderEventNormalizeError extends Schema.TaggedError<ProviderEventNormalizeError>()(
   "ProviderEventNormalizeError",
   {
@@ -187,6 +188,9 @@ export interface ProviderEventIngestInput {
 }
 
 export interface ProviderEventIngestorV2Shape {
+  readonly flushCheckpoints: (
+    owner: import("effect/Deferred").Deferred<void, ProviderEventPublishError>,
+  ) => Effect.Effect<void, ProviderEventPublishError>;
   readonly normalize: (
     input: ProviderEventIngestInput,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error>;
@@ -237,6 +241,7 @@ export const layer: Layer.Layer<
     const usageLimitResets = yield* UsageLimitResetFallback;
     const scope = yield* Effect.scope;
     const completedTurnAnalytics = new Set<string>();
+    const checkpoints = yield* StreamingCheckpointIngestion.make();
 
     const makeDomainEvent =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
@@ -756,11 +761,13 @@ export const layer: Layer.Layer<
       );
 
     return ProviderEventIngestorV2.of({
+      flushCheckpoints: checkpoints.flushOwner,
       normalize,
       ingestNormalized:
         /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
         Effect.fnUntraced(
           function* (input) {
+            const { checkpointOwner, candidate } = yield* checkpoints.before(input);
             if (
               input.event.type === "app_thread.created" &&
               input.event.onlyIfDefaultTitle === true
@@ -788,6 +795,7 @@ export const layer: Layer.Layer<
             if (events.length === 0) {
               return [];
             }
+            if (yield* checkpoints.after(input, events, checkpointOwner, candidate)) return [];
             const mapWriteError = (cause: unknown) =>
               new ProviderEventPublishError({
                 providerSessionId: input.providerSessionId,

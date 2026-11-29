@@ -104,6 +104,13 @@ export function makeThreadTextAppendDecoder(): (
     if (target === null || held === undefined || held.length !== item.offset) return null;
     const text = held + target.text;
     memory.note({ ...target, text });
-    return { kind: "event", sequence: item.sequence, event: withText(item.event, text) };
+    return {
+      kind: "event",
+      sequence: item.sequence,
+      event: withText(item.event, text),
+      ...(item.checkpointRevision === undefined
+        ? {}
+        : { checkpointRevision: item.checkpointRevision }),
+    };
   };
 }

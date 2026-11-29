@@ -16,6 +16,7 @@ import { makeOmittableShellReaders } from "./orchestration-v2/ThreadFamilyLookup
 import { makeThreadFollowService } from "./channels/channelThreadFollowService.ts";
 import { channelBotWorkRpcHandlers } from "./channels/channelBotWorkRpc.ts";
 import * as Fiber from "effect/Fiber";
+import { subscribeThreadWithOverlays } from "./orchestration-v2/ThreadOverlaySubscription.ts";
 import { AgentWorkspaceTerminalPolicyThreadLookup } from "./AgentWorkspaceTerminalPolicy.ts";
 import * as HubRpcSocket from "./auth/HubRpcSocket.ts";
 import * as SettingsRpc from "./auth/SettingsRpc.ts";
@@ -459,7 +460,7 @@ export const enqueuePublicOrchestrationCommand = <A, E>(
     Effect.andThen(Effect.suspend(() => startup.enqueueCommand(work))),
   );
 
-export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
+const subscribeThreadDurable = Effect.fn("ws.orchestrationV2.subscribeThreadDurable")(
   function* (input: {
     readonly threadId: ThreadId;
     readonly afterSequence?: number;
@@ -471,7 +472,10 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptCompactIds?: boolean;
     readonly acceptTextAppends?: boolean;
     readonly acceptCompactVisits?: boolean;
+    readonly acceptLiveOverlays?: boolean;
+    readonly internalLiveOverlayMode?: boolean;
   }) {
+    const overlayMode = input.internalLiveOverlayMode === true;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
     const withLiveDedupe = withLiveWireTransforms(input);
@@ -568,7 +572,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         })
         .pipe(
           Stream.map(threadStreamEventItem),
-          coalesceThreadLiveStream,
+          (stream) => (overlayMode ? stream : coalesceThreadLiveStream(stream)),
           Stream.mapError(
             (cause) =>
               new OrchestrationV2GetThreadProjectionError({
@@ -644,9 +648,8 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       }
       const replayed = yield* loadReplayThrough(input.afterSequence, highWater);
       const deletion = replayed.findLastIndex((item) => item.event.type === "thread.deleted");
-      const replay = coalesceLiveUpdatedEvents(
-        deletion === -1 ? replayed : replayed.slice(deletion),
-      );
+      const retained = deletion === -1 ? replayed : replayed.slice(deletion);
+      const replay = overlayMode ? retained : coalesceLiveUpdatedEvents(retained);
       if (
         input.acceptCompactVisits !== true &&
         replay.some(({ event }) => event.type === "thread.visit-recorded")
@@ -670,6 +673,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     }
 
     return yield* snapshotThenLive();
+  },
+);
+
+export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
+  function* (input: Parameters<typeof subscribeThreadDurable>[0]) {
+    if (input.acceptLiveOverlays !== true) return yield* subscribeThreadDurable(input);
+    return yield* subscribeThreadWithOverlays(input, subscribeThreadDurable);
   },
 );
 

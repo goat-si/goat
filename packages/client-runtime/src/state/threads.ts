@@ -584,7 +584,9 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       return;
     }
 
-    yield* applyEventsLocked([item]);
+    if (item.kind === "event" || item.kind === "unknown-event") {
+      yield* applyEventsLocked([item]);
+    }
   });
 
   // Per-batch streaming does not need its own trace span.
