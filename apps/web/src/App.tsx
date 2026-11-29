@@ -100,7 +100,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const bot = rows.find((r) => r.botId === ui.botId) ?? main;
   /** The bot whose settings page is open (?botId=, else the main bot). */
   const settingsBot = rows.find((r) => r.botId === ui.settingsSearch?.botId) ?? main;
-  const needsCount = rows.filter((r) => r.state === "needs-you").length;
+  const needsCount = rows.filter((r) => railCount(r) > 0).length;
   const [railSearch, setRailSearch] = useState(false);
   const [newBot, setNewBot] = useState(scene === "2PU-1");
 

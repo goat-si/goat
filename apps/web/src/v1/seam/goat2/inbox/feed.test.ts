@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { goat2InboxFeed } from "./feed.ts";
+import { goat2InboxFeed, inboxDockRequests } from "./feed.ts";
 import type { Goat2InboxSource } from "./source.ts";
 
 type Card = Goat2InboxSource["cards"][string];
@@ -8,6 +8,13 @@ const approval = (requestId: string, at: string) => ({ type: "request.opened", r
 const count = (source: Goat2InboxSource) => goat2InboxFeed(source).items.length;
 
 describe("GOAT 2 inbox feed", () => {
+  it("leaves usage limits out of both the count and the rows (structure/71 §1: the needs-you strip only)", () => {
+    const limit = { ...approval("lim-1", "2026-11-29T00:02:00Z"), kind: "usage_limit", summary: "Limit reached" } as unknown as Goat2InboxSource["threads"][string]["open"][number];
+    const thread = { open: [approval("req-1", "2026-11-29T00:00:00Z"), limit], items: {}, caughtUp: true };
+    expect(goat2InboxFeed({ connected: true, waiting: ["a"], cards: { a: card("a") }, threads: { a: thread } }).items.map((i) => i.pending?.requestId)).toEqual(["req-1"]);
+    const rows = inboxDockRequests(thread);
+    expect([...rows.approvals, ...rows.userInputs].map((r) => r.requestId)).toEqual(["req-1"]);
+  });
   it("lists each open request of the waiting threads, so two approvals in one thread count two", () => {
     const source: Goat2InboxSource = {
       connected: true,

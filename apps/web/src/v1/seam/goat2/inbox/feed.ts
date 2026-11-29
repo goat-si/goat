@@ -12,6 +12,12 @@ import { dockRequests } from "../dock/requests.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import type { Goat2InboxSource, Goat2InboxThread } from "./source.ts";
 
+/** A waiting thread's requests as the inbox lists them: the dock's list without usage limits, which show in the bot's
+ * needs-you strip only (structure/71 §1). The feed's count and v1's inbox rows (seam state/decisionInbox.ts) both use it. */
+export function inboxDockRequests(thread: Goat2InboxThread) {
+  return dockRequests(thread.open.filter((r) => r.kind !== "usage_limit"), thread.items);
+}
+
 type FeedItem = DecisionFeed["items"][number];
 type Card = Goat2InboxSource["cards"][string];
 
@@ -55,8 +61,7 @@ function loadedItems(threadId: string, thread: Goat2InboxThread, from: FeedItem[
   const key = JSON.stringify(from);
   const hit = byThread.get(thread);
   if (hit && hit.key === key) return hit.items;
-  // A usage limit shows in the bot's needs-you strip only, never in the inbox (structure/71 §1).
-  const requests = dockRequests(thread.open.filter((r) => r.kind !== "usage_limit"), thread.items);
+  const requests = inboxDockRequests(thread);
   const summaries = new Map(thread.open.map((r) => [r.requestId, r.summary] as const));
   const items = [...requests.approvals, ...requests.userInputs].map((request) =>
     feedItem(JSON.stringify(["pending", threadId, request.requestId]), from, summaries.get(request.requestId) ?? "", request.createdAt, threadId, request.requestId));
