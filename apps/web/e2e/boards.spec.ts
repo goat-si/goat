@@ -904,4 +904,26 @@ test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrde
   const order = await page.locator('[data-testid=sidebar-pinned-header], [data-sidebar-row][data-testid=sidebar-row-card]').evaluateAll((els) => els.map((e) => e.getAttribute("data-sidebar-row") ?? e.getAttribute("data-testid")));
   const at = order.indexOf("sidebar-pinned-header");
   expect(order.slice(at + 1, at + 3)).toEqual(["goat2-local:t-cron", "goat2-local:t-copy"]);
+test("thread composer is v1's footer: one model control, one effort control, attachments Planned, runtime mode changes the thread", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const composer = page.locator("[data-goat2-composer]");
+  // Gap G5: exactly one effort control (GOAT 2's ModelChip, v1 ComposerTraitsPicker values); the Paper placeholder is gone.
+  await expect(composer.getByRole("button", { name: / reasoning:/ })).toHaveCount(1);
+  await expect(composer.locator('[data-planned="runtime-picker-change"]')).toHaveCount(0);
+  await expect(composer.locator('[data-planned="attachments"] button[aria-label="Attach files"]')).toHaveCount(1);
+  // v1 ComposerFooterModeControls: the open thread shows its own mode; a change goes to the host for its next turn.
+  const mode = composer.getByLabel("Runtime mode");
+  await expect(mode).toContainText("Full access");
+  await mode.click();
+  await page.getByRole("option", { name: /Supervised/ }).click();
+  await expect.poll(() => received(page, "change_thread")).toEqual([expect.objectContaining({ runtimeMode: "approval-required" })]);
+  await expect(mode).toContainText("Supervised");
+  // A new thread starts in Full access unless the person lowers it first.
+  await page.getByLabel("New thread").click();
+  await expect(mode).toContainText("Full access");
+  await mode.click();
+  await page.getByRole("option", { name: /^Auto Supported/ }).click();
+  await page.getByLabel("Message", { exact: true }).fill("Count the TODOs");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toEqual([expect.objectContaining({ runtimeMode: "auto" })]);
 });

@@ -7,11 +7,13 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
+import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1ThreadComposer, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
+import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
+import { plannedTooltip } from "../planned/registry.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
@@ -215,6 +217,22 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection);
   const [newSelection, setNewSelection] = useState<Selection>(DEFAULT_SELECTION);
+  // Runtime mode (v1 ComposerFooterModeControls): a new thread starts in Full access (owner 2026-11-29, goat2 2bcd4d9);
+  // an open thread shows its own mode, and a change applies from its next turn (change_thread runtimeMode).
+  const [newRuntimeMode, setNewRuntimeMode] = useState<RuntimeModeKnown>("full-access");
+  const [modePending, setModePending] = useState<{ threadId: string; mode: RuntimeModeKnown } | null>(null);
+  const cardMode = card?.engine.runtimeMode;
+  useEffect(() => { if (modePending && (modePending.threadId !== card?.id || modePending.mode === cardMode)) setModePending(null); }, [modePending, card?.id, cardMode]);
+  const runtimeMode = card ? (modePending?.threadId === card.id ? modePending.mode : card.engine.runtimeMode) : newRuntimeMode;
+  const changeRuntimeMode = (mode: RuntimeModeKnown) => {
+    if (!card) { setNewRuntimeMode(mode); return; }
+    if (mode === runtimeMode) return;
+    const threadId = card.id;
+    setModePending({ threadId, mode });
+    void run({ type: "change_thread", threadId, runtimeMode: mode }).then((r) => {
+      if (!r.ok) setModePending((p) => (p?.threadId === threadId && p.mode === mode ? null : p));
+    });
+  };
   const busy = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   // Needs-you dock (structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
@@ -245,7 +263,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
       setDraft((d) => (d.trim() === text ? "" : d));
       return;
     }
-    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: "full-access", text });
+    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: newRuntimeMode, text });
     // The person may have opened another thread while this one was being created.
     if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
   };
@@ -310,12 +328,12 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
-        <P.ThreadComposer banner={banner} drawer={dock.drawer}
+        <V1ThreadComposer banner={banner} drawer={dock.drawer}
           input={<textarea className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} />}
-          plus={plannedProps("attachments")} access={plannedProps("settings-accounts")} spinner={running ? <span data-spin="" style={{ display: "inline-flex" }}><P.ComposerSpinner /></span> : null}
-          picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} />} effort={plannedProps("runtime-picker-change")}
+          picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} />}
+          runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           send={dock.primary ?? sendButton} />
       </>
     </div>

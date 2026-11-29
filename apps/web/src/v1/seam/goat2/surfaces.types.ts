@@ -180,3 +180,20 @@ export declare function useV1RequestDock(input: {
   readonly missingItems: boolean;
   readonly error: string | null;
 };
+
+/**
+ * The thread composer from v1 (lane F, gap G5): v1 ChatComposer's frame and footer with v1's attach button (Planned)
+ * and runtime mode control; the GOAT 2 model + effort control and the send/dock action are passed in.
+ */
+export declare const V1ThreadComposer: ComponentType<{
+  readonly input: ReactNode;
+  readonly picker: ReactNode;
+  readonly send: ReactNode;
+  readonly banner?: ReactNode;
+  readonly drawer?: ReactNode;
+  /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. */
+  readonly runtimeMode: string;
+  /** null: the control is shown but disabled. */
+  readonly onRuntimeModeChange: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null;
+  readonly attachments: { readonly title: string };
+}>;
