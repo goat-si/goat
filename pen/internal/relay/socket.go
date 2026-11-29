@@ -90,6 +90,21 @@ func TraceOf(ctx context.Context) Trace {
 	return t
 }
 
+type controlKey struct{}
+
+// WithControl returns ctx under which Dial declares a control session to the relay (contract
+// "Relay metering"): mesh sync, joins, account sessions and the GOAT 2 control services. Every
+// other session is metered.
+func WithControl(ctx context.Context) context.Context {
+	return context.WithValue(ctx, controlKey{}, true)
+}
+
+// IsControl reports whether ctx declares a control session.
+func IsControl(ctx context.Context) bool {
+	on, _ := ctx.Value(controlKey{}).(bool)
+	return on
+}
+
 // Tracer stamps events with the time since it was made; a nil Trace makes it a no-op.
 func Tracer(t Trace) func(event, relayURL string) {
 	start := time.Now()
@@ -240,6 +255,9 @@ func Dial(ctx context.Context, relayURL, nodeID string) (Conn, error) {
 	u, err := wire.WebSocketURL(relayURL, "/v1/client/"+nodeID)
 	if err != nil {
 		return nil, err
+	}
+	if IsControl(ctx) {
+		u += "?" + wire.ChannelParam + "=" + wire.ChannelControl
 	}
 	ws, err := dialWS(ctx, u)
 	if err != nil {

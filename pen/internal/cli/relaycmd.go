@@ -184,11 +184,14 @@ type serveConfig struct {
 	trafficLog io.Writer
 	// trafficNodes are the node ids that get totals and session lines.
 	trafficNodes map[string]bool
+	// meter is the relay's metering (off unless --metered-cap-mib is set).
+	meter relayserver.Meter
 }
 
 func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	var c serveConfig
 	var trafficNodes string
+	var capMiB, controlRateKiB, controlBurstMiB int
 	fs := flag.NewFlagSet("goat2-pen relay serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":443", "address to listen on")
@@ -204,6 +207,9 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	fs.IntVar(&c.maxQueuedMiB, "max-queued-mib", relayserver.DefaultMaxQueued>>20, "most MiB all sockets' queued and partly read messages hold together; data past it ends its session 4408")
 	fs.IntVar(&c.maxShareMiB, "max-queued-per-source-mib", relayserver.DefaultMaxQueuedPerSource>>20, "most of --max-queued-mib one IPv4 address's or IPv6 /64's sockets hold; data past it ends the session that holds it 4408")
 	fs.StringVar(&trafficNodes, "traffic-nodes", "", "comma-separated node ids that get byte totals and session lines on stderr (relay-wide totals need none)")
+	fs.IntVar(&capMiB, "metered-cap-mib", 0, "metered MiB (terminal, files, tcp) one account may relay per UTC month; past it its metered sessions close 4430 and control keeps working (0: no metering)")
+	fs.IntVar(&controlRateKiB, "control-rate-kib", relayserver.DefaultControlRate>>10, "KiB per second of an account's free control allowance; control bytes past it count as metered")
+	fs.IntVar(&controlBurstMiB, "control-burst-mib", relayserver.DefaultControlBurst>>20, "MiB an account's free control allowance holds")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -218,6 +224,10 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	if c.maxSockets < 1 || c.maxPerIP < 1 || c.maxUnauth < 1 || c.maxQueuedMiB < 1 || c.maxShareMiB < 1 {
 		return c, errors.New("--max-sockets, --max-per-ip, --max-unauth-per-node, --max-queued-mib and --max-queued-per-source-mib must be at least 1")
 	}
+	if capMiB < 0 || controlRateKiB < 1 || controlBurstMiB < 1 {
+		return c, errors.New("--metered-cap-mib must be at least 0, --control-rate-kib and --control-burst-mib at least 1")
+	}
+	c.meter = relayserver.Meter{Cap: uint64(capMiB) << 20, ControlRate: float64(controlRateKiB << 10), ControlBurst: float64(controlBurstMiB << 20)}
 	modes := 0
 	for _, on := range []bool{c.autocertHost != "", c.certFile != "" || c.keyFile != "", c.plain} {
 		if on {
@@ -318,6 +328,7 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	rs.MaxQueuedPerSource = c.maxShareMiB << 20
 	rs.TrafficLog = c.trafficLog
 	rs.TrafficNodes = c.trafficNodes
+	rs.Meter = c.meter
 	rs.Hooks = hooks
 	readTimeout := 30 * time.Second
 	if c.readTimeout > 0 {

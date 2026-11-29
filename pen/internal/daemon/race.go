@@ -173,14 +173,33 @@ func nodeRefused(err error) bool {
 
 // openMember opens a kind 0x01 session with payload to the member nodeID whose Noise key is noise.
 func openMember(ctx context.Context, relays []string, id *ident.Identity, nodeID string, noise []byte, payload session.Payload) (*session.Secure, error) {
-	return OpenSession(ctx, relays, nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
-		return session.InitiateHandshake(ctx, conn, session.KindSession, nodeID, noise, id, nil, payload)
-	})
+	sec, _, err := openMemberVia(ctx, relays, id, nodeID, noise, payload)
+	return sec, err
 }
 
 // openMemberVia is openMember that also names the relay the session runs on.
 func openMemberVia(ctx context.Context, relays []string, id *ident.Identity, nodeID string, noise []byte, payload session.Payload) (*session.Secure, string, error) {
+	if ControlStream(payload) {
+		ctx = relay.WithControl(ctx)
+	}
 	return openSessionVia(ctx, relays, nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
 		return session.InitiateHandshake(ctx, conn, session.KindSession, nodeID, noise, id, nil, payload)
 	})
+}
+
+// ControlServices are the service streams a relay carries as control (contract "Relay metering"):
+// GOAT 2's commands, events and approvals, and its control record. Terminal and file bytes go on
+// other service names, which are metered.
+var ControlServices = map[string]bool{"goat2": true, "goat2.raft": true}
+
+// ControlStream reports whether a session with payload is control: mesh sync, a join, an account
+// session, a pairing or a control service. tcp and every other service are metered.
+func ControlStream(p session.Payload) bool {
+	switch p.Stream {
+	case "mesh", "join", "account", "service-pair":
+		return true
+	case "service":
+		return ControlServices[p.Name]
+	}
+	return false
 }

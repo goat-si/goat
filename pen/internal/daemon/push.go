@@ -119,6 +119,8 @@ var DialRetries = []time.Duration{300 * time.Millisecond, time.Second, 2 * time.
 // pong for a stale uplink, so when the handshake fails there it falls back to the remaining relays;
 // 4401 and 4400 are the node's answer and end the attempt.
 func OpenAny(ctx context.Context, relays []string, nodeID string, handshake func(relay.Conn) (*session.Secure, error)) (*session.Secure, error) {
+	// Its sessions are joins and account sessions: control.
+	ctx = relay.WithControl(ctx)
 	left := append([]string(nil), relays...)
 	var last error
 	for len(left) > 0 {

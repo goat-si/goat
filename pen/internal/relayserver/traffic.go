@@ -77,6 +77,8 @@ type nodeTally struct {
 type relayTally struct {
 	tally
 	unanswered, linesDropped uint64
+	// controlOver counts control sessions that ran past their account's allowance (meter.go).
+	controlOver uint64
 }
 
 // sessionTally is one session's delivered bytes. The writers of its client socket and of the
@@ -270,7 +272,8 @@ func (t *traffic) summarize(live []liveBytes) {
 	}
 	r := t.relay
 	t.emitLocked(relayLine{Event: "relay", ToNode: r.toNode, FromNode: r.fromNode, Sessions: r.sessions,
-		Unanswered: r.unanswered, LinesDropped: r.linesDropped, Nodes: len(t.nodes), Since: stamp(t.since), At: stamp(at)})
+		Unanswered: r.unanswered, LinesDropped: r.linesDropped, ControlOver: r.controlOver, Nodes: len(t.nodes),
+		Since: stamp(t.since), At: stamp(at)})
 }
 
 type sessionLine struct {
@@ -301,6 +304,7 @@ type relayLine struct {
 	Sessions     uint64 `json:"sessions"`
 	Unanswered   uint64 `json:"unanswered"`
 	LinesDropped uint64 `json:"linesDropped"`
+	ControlOver  uint64 `json:"controlOver,omitempty"`
 	Nodes        int    `json:"nodes"`
 	Since        string `json:"since"`
 	At           string `json:"at"`

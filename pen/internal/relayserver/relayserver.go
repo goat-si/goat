@@ -117,6 +117,9 @@ type Server struct {
 	// TrafficNodes are the node ids (full) that get totals and session lines in TrafficLog; the
 	// relay-wide totals count every session. Set it before the relay serves.
 	TrafficNodes map[string]bool
+	// Meter meters sessions per account (meter.go); the zero value meters nothing. Set it before
+	// the relay serves.
+	Meter Meter
 
 	queued, reading atomic.Int64
 	traffic         traffic
@@ -134,6 +137,10 @@ type Server struct {
 	perIP     map[string]int
 	shares    map[string]*source
 	unauth    map[string][]*sock // unauthenticated uplinks per node, oldest first
+
+	// meterMu guards accounts and each account's rooms; it is taken under s.mu, never the reverse.
+	meterMu  sync.Mutex
+	accounts map[string]*account
 }
 
 // Default caps.
@@ -246,6 +253,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	k := &sock{srv: s, nodeID: nodeID, ip: sourceKey(r.RemoteAddr)}
+	k.control = role == "client" && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl
 	ok, victim := s.reserve(k, role == "node")
 	if !ok {
 		http.Error(w, "too many sockets", http.StatusTooManyRequests)
@@ -291,6 +299,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rm := s.rooms[nodeID]
 	if rm == nil {
 		rm = &room{srv: s, nodeID: nodeID, clients: map[uint32]*sock{}}
+		if s.metering() {
+			rm.acct = s.accountLocked(nodeID)
+		}
 		s.rooms[nodeID] = rm
 	}
 	rm.refs++
@@ -427,6 +438,7 @@ func (s *Server) release(k *sock) {
 	delete(s.socks, k)
 	if k.room.refs--; k.room.refs == 0 && s.rooms[k.nodeID] == k.room {
 		delete(s.rooms, k.nodeID)
+		s.dropAccountLocked(k.nodeID, k.room.acct)
 	}
 }
 
@@ -573,6 +585,9 @@ type sock struct {
 	admitted, endedAt time.Time
 	endedBy           string
 	endCode           uint16
+	// control: the client declared a control session (meter.go), which is never metered;
+	// controlOver: it has run past its account's control allowance (counted once).
+	control, controlOver bool
 }
 
 // room is one node's uplink and its sessions.
@@ -580,6 +595,8 @@ type room struct {
 	srv    *Server
 	nodeID string
 	refs   int // guarded by srv.mu
+	// acct is the account its sessions are charged to; nil when metering is off. Set once at creation.
+	acct *account
 
 	mu      sync.Mutex
 	uplink  *sock
@@ -639,6 +656,13 @@ func (rm *room) acceptClient(k *sock) bool {
 		k.closed = true
 		rm.srv.ended(k, wire.CodeOffline)
 		k.out.close(wire.CodeOffline)
+		return false
+	}
+	// An account past its cap admits no metered session; control sessions still open.
+	if ok, code := rm.admit(k.control); !ok {
+		k.closed = true
+		rm.srv.ended(k, code)
+		k.out.close(code)
 		return false
 	}
 	// Admission pays: the session's OPEN and its CLOSE are reserved on the uplink's queue now, so
@@ -883,6 +907,9 @@ func (rm *room) toClient(c *sock, payload []byte) {
 		rm.endSession(c, wire.CodeTimeout)
 		return
 	}
+	if !rm.mayForward(c, len(payload)) {
+		return
+	}
 	// A full budget or source share ends the session whose client is not reading: its queue holds
 	// the memory.
 	if !c.out.offer(payload, 0) {
@@ -890,6 +917,7 @@ func (rm *room) toClient(c *sock, payload []byte) {
 		return
 	}
 	c.sent += uint64(len(payload))
+	rm.forwarded(c, len(payload), false)
 }
 
 func (rm *room) onClientData(c *sock, payload []byte) {
@@ -924,6 +952,10 @@ func (rm *room) onClientData(c *sock, payload []byte) {
 			return
 		}
 	}
+	// The node has answered, so the session's bytes count from here on.
+	if !c.pending && !rm.mayForward(c, len(payload)) {
+		return
+	}
 	// Data toward an uplink never ends another queue: when it does not fit, only its session ends.
 	if up.sent-up.acked+uint64(frameLen) > limit || qTotal+cost > qLimit || !up.out.offerFrame(c.sid, payload) {
 		rm.endSession(c, wire.CodeTimeout)
@@ -932,6 +964,9 @@ func (rm *room) onClientData(c *sock, payload []byte) {
 	up.sent += uint64(frameLen)
 	c.upEnd = up.sent
 	c.upUnacked = mine
+	if !c.pending {
+		rm.forwarded(c, len(payload), true)
+	}
 }
 
 // sendClose tells the node a client session ended, from the reservation made when it was

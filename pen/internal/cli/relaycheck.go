@@ -255,7 +255,8 @@ func checkSession(ctx context.Context, relayURL string, id *ident.Identity, up *
 // openCheckSession dials the check node as a client and waits for the node side to accept this
 // attempt's session and answer it.
 func openCheckSession(ctx context.Context, relayURL string, id *ident.Identity, up *relay.Uplink, attempt int) (node, client relay.Conn, err error) {
-	client, err = relay.Dial(ctx, relayURL, id.NodeID())
+	// A check is a few bytes of the operator's own: control, so a metering relay never charges it.
+	client, err = relay.Dial(relay.WithControl(ctx), relayURL, id.NodeID())
 	if err != nil {
 		return nil, nil, fmt.Errorf("client dial: %w", err)
 	}

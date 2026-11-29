@@ -21,6 +21,9 @@ const (
 	CodeTimeout       uint16 = 4408
 	CodeReplaced      uint16 = 4409
 	CodeCaps          uint16 = 4429
+	// CodeOverCap closes a metered session of an account that used up its monthly relay
+	// allowance (contract "Relay metering"); the account's control sessions stay open.
+	CodeOverCap uint16 = 4430
 	// CodeNotKept closes a mesh sync whose records the member could not keep (its state folder
 	// cannot be written).
 	CodeNotKept uint16 = 4507
@@ -30,6 +33,13 @@ const (
 	// CodeEpoch closes a mesh sync between a node of a mesh of the shared epoch (ADR-0026) and a
 	// peer that does not announce it.
 	CodeEpoch uint16 = 4509
+)
+
+// A client socket declares a control session with the query ChannelParam=ChannelControl on
+// /v1/client/<nodeId>; any other session is metered (contract "Relay metering").
+const (
+	ChannelParam   = "channel"
+	ChannelControl = "control"
 )
 
 // Mux frame types on the uplink.
