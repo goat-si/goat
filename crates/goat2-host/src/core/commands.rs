@@ -742,7 +742,7 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     if host.inner.store.card(thread_id).is_none() {
         return Err(command_error(Reason::ThreadNotFound, "thread not found"));
     }
-    host.append(thread_id, vec![LogEvent::ThreadChanged(changed)])
+    host.append(thread_id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .map_err(store_error)?;
     Ok(CommandValue {
         thread_id: Some(thread_id.clone()),

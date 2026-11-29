@@ -36,6 +36,15 @@ pub fn initial(
         archived_at: None,
         pinned_at: None,
         pin_order_key: None,
+        workspace: None,
+        snoozed_until: None,
+        snoozed_at: None,
+        settled_at: None,
+        unsettled_at: None,
+        settled_override: None,
+        auto_settle_disabled_at: None,
+        forked_from: None,
+        title_source: None,
         updated_at: at.to_owned(),
         epoch: epoch.clone(),
         applied_seq: seq,
@@ -128,6 +137,33 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
             if let Some(value) = &e.pin_order_key {
                 card.pin_order_key = value.clone();
+            }
+            if let Some(value) = &e.workspace {
+                card.workspace = value.clone();
+            }
+            if let Some(value) = &e.snoozed_until {
+                card.snoozed_until = value.clone();
+            }
+            if let Some(value) = &e.snoozed_at {
+                card.snoozed_at = value.clone();
+            }
+            if let Some(value) = &e.settled_at {
+                card.settled_at = value.clone();
+            }
+            if let Some(value) = &e.unsettled_at {
+                card.unsettled_at = value.clone();
+            }
+            if let Some(value) = &e.settled_override {
+                card.settled_override = value.clone();
+            }
+            if let Some(value) = &e.auto_settle_disabled_at {
+                card.auto_settle_disabled_at = value.clone();
+            }
+            if let Some(value) = &e.forked_from {
+                card.forked_from = value.clone();
+            }
+            if let Some(value) = &e.title_source {
+                card.title_source = value.clone();
             }
         }
         LogEvent::InputAccepted(e) => {
