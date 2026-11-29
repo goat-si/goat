@@ -12,7 +12,11 @@
       "types": "./src/dom/index.ts",
       "import": "./src/dom/index.ts"
     },
-    "./cursorSpec.json": "./src/cursorSpec.json"
+    "./cursorSpec.json": "./src/cursorSpec.json",
+    "./canvas": {
+      "types": "./src/canvas/index.ts",
+      "import": "./src/canvas/index.ts"
+    }
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

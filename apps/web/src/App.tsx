@@ -9,6 +9,7 @@ import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
+import { useReadBaselines } from "./threads/useReadBaselines.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
 import { Face } from "./bot-home/Face.tsx";
 import { BotFace, FaceGallery, faceFromId } from "@goat2/bot-face";
@@ -58,6 +59,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [ui, setUi] = useUi(store);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
+  // Thread read baselines in every mode (threads/readState.ts).
+  useReadBaselines(ui, setUi);
   // Cards and bots only: streamed text in an open thread does not re-render the workspace.
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards && a.bots === b.bots);
   const demo = useHostSelector((s) => s.demo, Object.is);
