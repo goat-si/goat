@@ -5,6 +5,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot,
 } from "./wire.ts";
 import { askAnswer } from "./askAnswer.ts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 
 export interface ThreadView {
   threadId: string;
@@ -201,6 +202,7 @@ export interface DerivedThread {
 
 function toolStep(item: TurnItem): WorkStep | null {
   const base = { key: item.id, status: item.status };
+  if (!isKnownTurnItem(item)) return { ...base, verb: "Item", detail: item.title ?? item.type };
   switch (item.type) {
     case "command_execution": {
       const failing = item.outputIndicatesFailure || (item.exitCode !== undefined && item.exitCode !== 0);
@@ -305,11 +307,11 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       }
       case "item.completed": {
         const item = line.item;
-        if (item.type === "approval_request" || item.type === "user_input_request") {
+        if (isKnownTurnItem(item) && (item.type === "approval_request" || item.type === "user_input_request")) {
           out.requestItems[item.requestId] = item;
           break;
         }
-        if (item.type === "assistant_message") {
+        if (isKnownTurnItem(item) && item.type === "assistant_message") {
           out.entries.push({ kind: "bot", key: item.id, text: item.text, at: line.at, streaming: false });
         } else {
           const step = toolStep(item);

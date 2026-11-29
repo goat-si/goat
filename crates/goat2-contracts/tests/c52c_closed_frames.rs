@@ -9,6 +9,7 @@ fn frames() -> Vec<Value> {
         json!({"type":"snooze_thread","reqId":"r","clientRequestId":"c","threadId":"t","snoozedUntil":"2024-02-29T00:00:00Z"}),
         json!({"type":"unsnooze_thread","reqId":"r","clientRequestId":"c","threadId":"t"}),
         json!({"type":"set_auto_settle","reqId":"r","clientRequestId":"c","threadId":"t","enabled":true}),
+        json!({"type":"handoff_take_over","reqId":"r","clientRequestId":"c","threadId":"t","requestId":"q"}),
     ]
 }
 

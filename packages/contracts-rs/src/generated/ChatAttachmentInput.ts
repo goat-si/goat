@@ -2,4 +2,4 @@
 import type { BlobRef } from "./BlobRef.ts";
 import type { ChatAttachmentTypeKnown } from "./ChatAttachmentTypeKnown.ts";
 
-export type ChatAttachmentInput = { type: ChatAttachmentTypeKnown, id: string, name: string, mimeType: string, sizeBytes: number, blob?: BlobRef, };
+export type ChatAttachmentInput = { type: ChatAttachmentTypeKnown, id: string, name: string, mimeType: string, sizeBytes: number, blob?: BlobRef | null, };

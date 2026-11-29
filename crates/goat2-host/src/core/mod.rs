@@ -190,7 +190,17 @@ pub type LiveSession = (u64, Arc<dyn EngineSession>);
 
 struct LiveThread {
     tx: broadcast::Sender<ThreadLive>,
-    streaming: Vec<(ItemId, ContentStreamKind, String)>,
+    streaming: Vec<StreamingText>,
+}
+
+/// Text of an unfinished item, with where its item began: the log head and the time of its first
+/// delta (a side chat places it among the parent's messages, side_chat.rs).
+struct StreamingText {
+    item_id: ItemId,
+    kind: ContentStreamKind,
+    text: String,
+    after_seq: u64,
+    at: String,
 }
 
 pub(crate) struct Inner {
@@ -246,6 +256,8 @@ pub(crate) struct Inner {
     pub providers: crate::providers::Providers,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
+    /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
+    pub search: OnceLock<Arc<crate::search::SearchIndex>>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
@@ -376,6 +388,7 @@ impl Host {
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 acp_registry: OnceLock::new(),
+                search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 publish_order: Mutex::new(HashMap::new()),
@@ -646,6 +659,11 @@ impl Host {
             task.abort();
         }
         self.inner.actors.lock().expect("actors").clear();
+        // The search backfill holds the store one thread at a time; stop and join it so it never
+        // keeps the store (and its lock) past this host.
+        if let Some(index) = self.search_index().cloned() {
+            let _ = tokio::task::spawn_blocking(move || index.stop_backfill()).await;
+        }
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
     }
@@ -685,6 +703,19 @@ impl Host {
 
     pub(crate) fn send(&self, id: &ThreadId, msg: Msg) -> bool {
         self.actor(id).is_some_and(|tx| tx.send(msg).is_ok())
+    }
+
+    /// Send to a thread's actor only if it is already running (never spawns one).
+    pub(crate) fn send_if_live(&self, id: &ThreadId, msg: Msg) -> bool {
+        let tx = self
+            .inner
+            .actors
+            .lock()
+            .expect("actors")
+            .get(id)
+            .filter(|tx| !tx.is_closed())
+            .cloned();
+        tx.is_some_and(|tx| tx.send(msg).is_ok())
     }
 
     /// Subscribe to the providers list; the first subscription starts the initial probes.
@@ -808,11 +839,26 @@ impl Host {
         kind: ContentStreamKind,
         text: &str,
     ) {
+        let started = {
+            let live = self.inner.live.lock().expect("live");
+            live.get(id)
+                .is_some_and(|entry| entry.streaming.iter().any(|s| &s.item_id == item_id))
+        };
+        // Only this thread's actor streams its items, so the item is still new below. Read before
+        // the live lock: the card takes the store's lock.
+        let start = (!started).then(|| {
+            let after_seq = self.inner.store.card(id).map_or(0, |card| card.applied_seq);
+            (after_seq, crate::util::now_rfc3339())
+        });
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
-        let (offset, stream_kind) = match entry.streaming.iter_mut().find(|(i, _, _)| i == item_id)
+        let (offset, stream_kind) = match entry.streaming.iter_mut().find(|s| &s.item_id == item_id)
         {
-            Some((_, first_kind, buf)) => {
+            Some(StreamingText {
+                kind: first_kind,
+                text: buf,
+                ..
+            }) => {
                 if *first_kind != kind {
                     tracing::debug!(
                         ?item_id,
@@ -826,9 +872,14 @@ impl Host {
                 (offset, *first_kind)
             }
             None => {
-                entry
-                    .streaming
-                    .push((item_id.clone(), kind, text.to_owned()));
+                let (after_seq, at) = start.unwrap_or_default();
+                entry.streaming.push(StreamingText {
+                    item_id: item_id.clone(),
+                    kind,
+                    text: text.to_owned(),
+                    after_seq,
+                    at,
+                });
                 (0, kind)
             }
         };
@@ -856,7 +907,7 @@ impl Host {
     pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
-            entry.streaming.retain(|(i, _, _)| i != item_id);
+            entry.streaming.retain(|s| &s.item_id != item_id);
             let _ = entry.tx.send(ThreadLive::TextDone {
                 item_id: item_id.clone(),
             });
@@ -866,7 +917,7 @@ impl Host {
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
-            for (item_id, _, _) in std::mem::take(&mut entry.streaming) {
+            for StreamingText { item_id, .. } in std::mem::take(&mut entry.streaming) {
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id });
             }
         }
@@ -881,10 +932,10 @@ impl Host {
         let snapshot = entry
             .streaming
             .iter()
-            .map(|(item_id, stream_kind, text)| StreamingItem {
-                stream_kind: *stream_kind,
-                item_id: item_id.clone(),
-                text: text.clone(),
+            .map(|s| StreamingItem {
+                stream_kind: s.kind,
+                item_id: s.item_id.clone(),
+                text: s.text.clone(),
             })
             .collect();
         (entry.tx.subscribe(), snapshot)

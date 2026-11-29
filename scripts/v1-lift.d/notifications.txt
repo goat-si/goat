@@ -1,0 +1,10 @@
+# lane P5-N (goat2_notifications): thread notifications (PRD part6/health.md 알림, structure/71 §6)
+apps/web/src/threadNotifications.ts
+apps/web/src/threadNotifications.test.ts
+apps/web/src/assets/notification-completion.mp3
+apps/web/src/assets/notification-input.mp3
+apps/web/src/components/ThreadNotificationCoordinator.logic.ts
+apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts
+apps/web/src/components/backgroundThreadAnnouncement.ts
+apps/web/src/components/backgroundThreadAnnouncement.test.ts
+apps/web/src/components/settings/NotificationSettings.tsx

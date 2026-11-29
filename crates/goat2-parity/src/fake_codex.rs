@@ -47,6 +47,14 @@ fn significant(m: &str) -> bool {
         "thread/start" | "thread/resume" | "turn/start" | "turn/steer" | "turn/interrupt"
     )
 }
+/// A client reply to a server request (an approval decision, a question's answers): an id and
+/// no method. Recorded replies must all be consumed, like the thread and turn requests.
+fn is_reply(frame: &Value) -> bool {
+    frame.get("method").is_none() && frame.get("id").is_some()
+}
+fn significant_exchange(frame: &Value) -> bool {
+    significant(method(frame)) || is_reply(frame)
+}
 fn skippable(m: &str) -> bool {
     matches!(
         m,
@@ -271,10 +279,19 @@ impl Replay {
             let owner = if *outbound {
                 let owner = if matches!(method(frame), "thread/start" | "thread/resume") {
                     opened(&frames, i)
+                } else if is_reply(frame) {
+                    // A reply belongs to the thread of the server request it answers.
+                    let id = frame.get("id");
+                    frames[..i]
+                        .iter()
+                        .rev()
+                        .find(|(o, f)| !o && f.get("method").is_some() && f.get("id") == id)
+                        .and_then(|(_, f)| thread_id(f))
+                        .map(str::to_owned)
                 } else {
                     thread_id(frame).map(str::to_owned)
                 };
-                if let Some(id) = frame.get("id") {
+                if let Some(id) = frame.get("id").filter(|_| !is_reply(frame)) {
                     request_owner.insert(id.to_string(), owner.clone());
                 }
                 current = owner.clone();
@@ -305,7 +322,7 @@ impl Replay {
         let total = exchanges
             .iter()
             .zip(&used)
-            .filter(|(e, u)| !**u && significant(method(&e.outbound)))
+            .filter(|(e, u)| !**u && significant_exchange(&e.outbound))
             .count();
         let replay = Self {
             exchanges,
@@ -374,8 +391,8 @@ impl Replay {
     pub fn handle(&mut self, frame: &Value) -> Result<Vec<Value>, String> {
         let m = method(frame);
         if m.is_empty() {
-            return Ok(Vec::new());
-        } // response to a server request
+            return self.reply(frame);
+        }
         self.report.outbound_checked += 1;
         let pos = self
             .exchanges
@@ -447,6 +464,62 @@ impl Replay {
                     .push(json!({"id":id,"error":{"code":-32601,"message":"method not recorded"}}));
             }
         }
+        self.write_report()?;
+        Ok(output)
+    }
+    /// The host's reply to a server request the replay emitted: it must be the next recorded
+    /// reply with that id, with the recorded result (or error), and then the frames recorded after
+    /// it follow (the rest of an approved turn). A reply nothing recorded is a mismatch.
+    fn reply(&mut self, frame: &Value) -> Result<Vec<Value>, String> {
+        let Some(id) = frame.get("id") else {
+            return Ok(Vec::new());
+        };
+        self.report.outbound_checked += 1;
+        let pos = self
+            .exchanges
+            .iter()
+            .enumerate()
+            .find(|(i, e)| {
+                !self.used[*i] && is_reply(&e.outbound) && e.outbound.get("id") == Some(id)
+            })
+            .map(|(i, _)| i);
+        let Some(pos) = pos else {
+            self.report
+                .mismatches
+                .push(format!("unrecorded reply to server request {id}"));
+            self.write_report()?;
+            return Ok(Vec::new());
+        };
+        if let Some(i) =
+            (0..pos).find(|i| !self.used[*i] && !skippable(method(&self.exchanges[*i].outbound)))
+        {
+            self.report.mismatches.push(format!(
+                "out of order reply to server request {id}; expected {}",
+                method(&self.exchanges[i].outbound)
+            ));
+            self.write_report()?;
+            return Ok(Vec::new());
+        }
+        for i in 0..pos {
+            if !self.used[i] {
+                self.used[i] = true;
+                self.report.consumed += 1;
+            }
+        }
+        let recorded = &self.exchanges[pos].outbound;
+        for field in ["result", "error"] {
+            if recorded.get(field) != frame.get(field) {
+                self.report.mismatches.push(format!(
+                    "reply to server request {id}: {field} differs: recorded {}, sent {}",
+                    recorded.get(field).unwrap_or(&Value::Null),
+                    frame.get(field).unwrap_or(&Value::Null)
+                ));
+            }
+        }
+        let output = self.emit(pos, None, false);
+        self.used[pos] = true;
+        self.report.consumed += 1;
+        self.report.significant_consumed += 1;
         self.write_report()?;
         Ok(output)
     }
@@ -775,6 +848,112 @@ mod tests {
         let err = transcript::parse(format!("{header}\n{rec}\n").as_bytes()).unwrap_err();
         assert!(err.to_string().contains("hostTextContains"), "{err}");
     }
+    /// The approval recording up to its server request: initialize, thread/start, turn/start.
+    fn approval_turn() -> (Replay, PathBuf, Vec<Value>) {
+        let (mut r, dir) = setup("inbox_approval_counted_then_answered");
+        r.handle(&json!({"id": 1, "method": "initialize", "params": {}}))
+            .unwrap();
+        r.handle(&json!({"method": "initialized"})).unwrap();
+        r.handle(&json!({"id": 2, "method": "thread/start", "params": {"model": "gpt-6-sol"}}))
+            .unwrap();
+        let thread = r.thread().to_owned();
+        let prompt = "Create or overwrite .codex-probe-write-action.txt with exactly this text: codex app-server approval fixture. Use a local shell command or file edit only, then briefly report what happened. Do not read package metadata, use GitHub, use web, or use MCP.";
+        let turn = r
+            .handle(&json!({"id": 3, "method": "turn/start", "params": {"threadId": thread, "model": "gpt-6-sol", "input": [{"type": "text", "text": prompt}]}}))
+            .unwrap();
+        (r, dir, turn)
+    }
+
+    /// H1: the turn stops at the recorded approval request; the host's matching reply is checked
+    /// against the recorded one and the rest of the turn follows it, so the stream is consumed.
+    #[test]
+    fn a_host_reply_to_an_approval_releases_the_rest_of_the_turn() {
+        let (mut r, dir, turn) = approval_turn();
+        let request = turn
+            .iter()
+            .find(|f| method(f) == "item/commandExecution/requestApproval")
+            .expect("the server request is emitted with the turn");
+        assert_eq!(request["id"], 0);
+        assert!(!turn.iter().any(|f| method(f) == "turn/completed"));
+        assert_ne!(r.report.significant_consumed, r.report.significant_total);
+        let rest = r
+            .handle(&json!({"id": 0, "result": {"decision": "accept"}}))
+            .unwrap();
+        let methods: Vec<&str> = rest.iter().map(method).collect();
+        assert_eq!(methods.first(), Some(&"serverRequest/resolved"));
+        assert_eq!(methods.last(), Some(&"turn/completed"));
+        assert!(r.report.mismatches.is_empty(), "{:?}", r.report.mismatches);
+        assert_eq!(r.report.significant_consumed, r.report.significant_total);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A reply with another decision, or to a request nothing recorded, is a mismatch.
+    #[test]
+    fn a_different_or_unrecorded_reply_is_a_mismatch() {
+        let (mut r, dir, _) = approval_turn();
+        r.handle(&json!({"id": 0, "result": {"decision": "decline"}}))
+            .unwrap();
+        assert!(
+            r.report
+                .mismatches
+                .iter()
+                .any(|m| m.contains("result differs")),
+            "{:?}",
+            r.report.mismatches
+        );
+        assert!(
+            r.handle(&json!({"id": 7, "result": {"decision": "accept"}}))
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            r.report
+                .mismatches
+                .iter()
+                .any(|m| m.contains("unrecorded reply to server request 7"))
+        );
+        fs::remove_dir_all(dir).unwrap();
+        // An error reply where the recording accepted (the host could not place the request).
+        let (mut r, dir, _) = approval_turn();
+        r.handle(
+            &json!({"id": 0, "error": {"code": -32603, "message": "No active Codex turn context"}}),
+        )
+        .unwrap();
+        assert!(
+            r.report
+                .mismatches
+                .iter()
+                .any(|m| m.contains("error differs")),
+            "{:?}",
+            r.report.mismatches
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A reply before the turn that carries its request is out of order and emits nothing.
+    #[test]
+    fn a_reply_before_its_request_is_out_of_order() {
+        let (mut r, dir) = setup("inbox_approval_counted_then_answered");
+        r.handle(&json!({"id": 1, "method": "initialize", "params": {}}))
+            .unwrap();
+        r.handle(&json!({"method": "initialized"})).unwrap();
+        r.handle(&json!({"id": 2, "method": "thread/start", "params": {"model": "gpt-6-sol"}}))
+            .unwrap();
+        let early = r
+            .handle(&json!({"id": 0, "result": {"decision": "accept"}}))
+            .unwrap();
+        assert!(early.is_empty());
+        assert!(
+            r.report
+                .mismatches
+                .iter()
+                .any(|m| m.contains("out of order reply")),
+            "{:?}",
+            r.report.mismatches
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// r14: completions are one budget for all fake processes of a run.
     #[test]
     fn the_completion_budget_is_shared_across_processes() {

@@ -102,6 +102,11 @@ async fn upgrade(
 /// results, errors, pings) never drops a frame; a subscription's sender ([Tx::for_subscription])
 /// drops its frames once the queue is over the cap and remembers it, so the subscription can
 /// start over when the client has caught up.
+/// Not a frame: put on a connection's queue after the first cards frames, it tells the socket
+/// writer to call [WsHost::cards_caught_up] once every frame before it was written (a failed
+/// write ends the connection first, so it never fires for frames that did not go out). Frames
+/// are JSON objects, so this text never collides with one.
+const AFTER_CARDS_SENT: &str = "\u{0}goat2:after-cards-caught-up";
 #[derive(Clone)]
 struct Tx {
     inner: mpsc::UnboundedSender<String>,
@@ -333,7 +338,12 @@ async fn connection(socket: WebSocket, app: App) {
                     _ => {}
                 }
             }
-            text = rx.recv() => { let Some(text)=text else { break }; let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; } }
+            text = rx.recv() => {
+                let Some(text)=text else { break };
+                // Not a frame (never counted in the queue): every frame before it is written.
+                if text == AFTER_CARDS_SENT { app.host.cards_caught_up(); continue; }
+                let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; }
+            }
             Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             Some(value) = terminal_ctrl_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             _ = timer.tick() => {
@@ -491,6 +501,8 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             },
         },
     );
+    // The writer calls cards_caught_up once these frames are on the socket (P5-S backfill).
+    let _ = full.inner.send(AFTER_CARDS_SENT.to_owned());
     tx.burst_done();
     loop {
         if tx.behind() {
@@ -1085,9 +1097,17 @@ mod tests {
         stalled_ms: std::sync::atomic::AtomicU64,
         terminals: Option<Arc<crate::terminal::TerminalService>>,
         cursor: Arc<crate::cursor::CursorHub>,
+        /// Calls of [WsHost::cards_caught_up].
+        caught_up: std::sync::atomic::AtomicUsize,
+        caught_up_signal: tokio::sync::Notify,
     }
     #[async_trait]
     impl WsHost for Fake {
+        fn cards_caught_up(&self) {
+            self.caught_up
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.caught_up_signal.notify_one();
+        }
         fn watch_cursor(
             &self,
             thread_id: &ThreadId,
@@ -1190,6 +1210,8 @@ mod tests {
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals,
             cursor: crate::cursor::CursorHub::new(),
+            caught_up: std::sync::atomic::AtomicUsize::new(0),
+            caught_up_signal: tokio::sync::Notify::new(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1346,6 +1368,24 @@ mod tests {
         assert_eq!(reset["type"], "cards_reset");
         // The store's reason for a cursor older than a deletion (lane A DESIGN.md cursor table).
         assert_eq!(reset["reason"], "thread_missing");
+    }
+
+    /// P5-S: background work held back from start-up (the search backfill) starts only once the
+    /// socket writer has written a cards subscription's first frames (every card, then
+    /// `cards_caught_up`); queueing them is not enough.
+    #[tokio::test]
+    async fn cards_caught_up_is_signalled_after_the_first_cards_frames() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        assert_eq!(host.caught_up.load(SeqCst), 0);
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        assert_eq!(read(&mut ws).await["type"], "card_changed");
+        assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
+        tokio::time::timeout(Duration::from_secs(2), host.caught_up_signal.notified())
+            .await
+            .expect("signalled once the frames were written");
+        assert_eq!(host.caught_up.load(SeqCst), 1);
     }
 
     /// Lane D, Part 1 demo criterion 2: cards are published after the store append, outside any
@@ -1679,6 +1719,7 @@ mod tests {
             .append(
                 &id,
                 vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    stopped_by: None,
                     run_id: run,
                     outcome: goat2_contracts::RunOutcome::Completed,
                     reason: None,
@@ -2105,6 +2146,8 @@ mod tests {
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals: None,
             cursor: crate::cursor::CursorHub::new(),
+            caught_up: std::sync::atomic::AtomicUsize::new(0),
+            caught_up_signal: tokio::sync::Notify::new(),
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2477,5 +2520,86 @@ mod tests {
         }
         assert_eq!(got, big);
         assert!(frames > 1, "sent in pieces");
+    }
+
+    // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails.
+    #[tokio::test]
+    async fn typing_into_an_ended_terminal_is_ignored_but_an_unknown_terminal_is_refused() {
+        let (core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        write(
+            &mut ws,
+            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
+        )
+        .await;
+        let exited = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
+        assert_eq!(exited["reason"], "killed");
+        for frame in [
+            json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
+            json!({"type":"terminal_resize","terminalId":id,"cols":100,"rows":30}),
+            // One queue serves the connection in order: this refusal comes after the two above.
+            json!({"type":"terminal_input","terminalId":"t999","data":"x"}),
+        ] {
+            write(&mut ws, frame).await;
+        }
+        let err = read_until(&mut ws, |f| f["type"] == "error").await;
+        assert_eq!(err["code"], "terminal_error");
+        assert_eq!(err["message"], "t999: terminal t999 is not attached");
+        assert!(
+            !core
+                .log()
+                .iter()
+                .any(|l| l.starts_with(&format!("input {id} ls"))),
+            "{:?}",
+            core.log()
+        );
+    }
+
+    // v1 Manager.ts:1401-1413 (assertValidCwd, run first by every open, :2162) and its messages
+    // (contracts terminal.ts:415-417, 426-428).
+    #[tokio::test]
+    async fn terminal_open_refuses_a_missing_folder_or_a_file_with_v1s_message() {
+        let (core, dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let missing = dir.path().join("gone").display().to_string();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        let file = file.display().to_string();
+        for (req, cwd, message) in [
+            (
+                "o1",
+                &missing,
+                format!(
+                    "Terminal folder does not exist: {missing}. Restore the folder at this path before retrying."
+                ),
+            ),
+            (
+                "o2",
+                &file,
+                format!("Terminal cwd is not a directory: {file}"),
+            ),
+        ] {
+            write(&mut ws, json!({"type":"terminal_open","reqId":req,"clientRequestId":req,"threadId":"t","cwd":cwd,"cols":80,"rows":24})).await;
+            let reply = read_until(&mut ws, |f| {
+                f["type"] == "command_result" && f["reqId"] == req
+            })
+            .await;
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert_eq!(reply["error"]["reason"], "invalid_request", "{reply}");
+            assert_eq!(reply["error"]["message"], message, "{reply}");
+        }
+        assert!(
+            !core.log().iter().any(|l| l.starts_with("run")),
+            "{:?}",
+            core.log()
+        );
+        let folder = dir.path().display().to_string();
+        write(&mut ws, json!({"type":"terminal_open","reqId":"o3","clientRequestId":"o3","threadId":"t","cwd":folder,"cols":80,"rows":24})).await;
+        let opened = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "o3"
+        })
+        .await;
+        assert_eq!(opened["value"]["terminal"]["cwd"], folder, "{opened}");
     }
 }

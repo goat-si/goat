@@ -1,0 +1,23 @@
+// GOAT v1 apps/desktop/src/ipc/channels.ts:14,102-123,144,150 @ 916b5ccc1b2: the channel values the slice-1
+// browser uses, unchanged. preload.cts inlines the same literals (a sandboxed preload can require only electron);
+// preview/preloadChannels.test.ts keeps the two equal.
+export const MENU_ACTION_CHANNEL = "desktop:menu-action";
+export const PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL = "desktop:preview-set-forwarded-shortcuts";
+export const PREVIEW_CREATE_TAB_CHANNEL = "desktop:preview-create-tab";
+export const PREVIEW_CLOSE_TAB_CHANNEL = "desktop:preview-close-tab";
+export const PREVIEW_REGISTER_WEBVIEW_CHANNEL = "desktop:preview-register-webview";
+export const PREVIEW_NAVIGATE_CHANNEL = "desktop:preview-navigate";
+export const PREVIEW_GO_BACK_CHANNEL = "desktop:preview-go-back";
+export const PREVIEW_GO_FORWARD_CHANNEL = "desktop:preview-go-forward";
+export const PREVIEW_REFRESH_CHANNEL = "desktop:preview-refresh";
+export const PREVIEW_STOP_LOADING_CHANNEL = "desktop:preview-stop-loading";
+export const PREVIEW_ZOOM_IN_CHANNEL = "desktop:preview-zoom-in";
+export const PREVIEW_ZOOM_OUT_CHANNEL = "desktop:preview-zoom-out";
+export const PREVIEW_RESET_ZOOM_CHANNEL = "desktop:preview-reset-zoom";
+export const PREVIEW_SET_ZOOM_FACTOR_CHANNEL = "desktop:preview-set-zoom-factor";
+export const PREVIEW_HARD_RELOAD_CHANNEL = "desktop:preview-hard-reload";
+export const PREVIEW_SET_AUDIO_MUTED_CHANNEL = "desktop:preview-set-audio-muted";
+export const PREVIEW_OPEN_DEVTOOLS_CHANNEL = "desktop:preview-open-devtools";
+export const PREVIEW_GET_CONFIG_CHANNEL = "desktop:preview-get-config";
+export const PREVIEW_STATE_CHANGE_CHANNEL = "desktop:preview-state-change";
+export const PREVIEW_OPEN_LINK_CHANNEL = "desktop:preview-open-link";
