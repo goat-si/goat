@@ -22,6 +22,8 @@ fn patterns() -> &'static [(Regex, &'static str)] {
         [
             (r"(?i)https?://\S*/pair#\S*", "[pairing-url]"),
             (r"(?i)https?://accounts\.google\.com\S*", "[sign-in-url]"),
+            // GOAT 2: device-code sign-in links (Cline 3.0.76 prints one while it signs in).
+            (r"(?i)https?://\S*(?:[?&]user_code=|/device\b)\S*", "[sign-in-url]"),
             (r"(?i)\bBearer\s+[A-Za-z0-9._\-+=/]+", "Bearer [redacted]"),
             (r"(?i)\bAuthorization:\s*Basic\s+\S+", "Authorization: Basic [redacted]"),
             (r"(?i)\bx-api-key:\s*\S+", "x-api-key: [redacted]"),
@@ -291,6 +293,17 @@ mod tests {
         assert_eq!(
             sanitize_stderr_excerpt(text, &["/home/me".into(), "/".into()]),
             "at ~/proj x-api-key: [redacted] Authorization: Basic [redacted] [redacted] [redacted] [redacted] [sign-in-url] [pairing-url]"
+        );
+    }
+
+    /// Fix round 2, finding 5: a device-code sign-in link (Cline 3.0.76) leaves no trace in
+    /// the tail.
+    #[test]
+    fn device_sign_in_links_are_replaced() {
+        let text = "[acp/auth] https://authkit.cline.bot/device?user_code=HFDJ-KZGB\nhttps://example.com/device then https://example.com/a?x=1&user_code=AB12\nsee https://example.com/devices-list";
+        assert_eq!(
+            sanitize_stderr_excerpt(text, &[]),
+            "[acp/auth] [sign-in-url]\n[sign-in-url] then [sign-in-url]\nsee https://example.com/devices-list"
         );
     }
 

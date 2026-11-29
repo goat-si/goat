@@ -342,6 +342,10 @@ struct Turn {
     /// queued is a background wake Claude ran first, not this turn's end.
     prompt_uuid: Option<String>,
     prompt_started: bool,
+    /// The run the host started this turn for (`TurnSettings.run_id`), echoed once in
+    /// `EngineEvent::TurnStarted` before any other event of the turn.
+    run_id: Option<goat2_contracts::RunId>,
+    started_reported: bool,
 }
 
 /// Whether this CLI reports `command_lifecycle` for prompts (2.1.332 does, right after reading
@@ -373,7 +377,12 @@ struct Wake {
 impl Turn {
     /// A new turn. `prompt_uuid` is the prompt GOAT wrote (None for a continuation of a turn
     /// Claude began on its own, which counts as started).
-    fn new(id: String, auto_compact_window: Option<u64>, prompt_uuid: Option<String>) -> Self {
+    fn new(
+        id: String,
+        auto_compact_window: Option<u64>,
+        prompt_uuid: Option<String>,
+        run_id: Option<goat2_contracts::RunId>,
+    ) -> Self {
         Self {
             id,
             confirmed: prompt_uuid.is_none(),
@@ -395,6 +404,8 @@ impl Turn {
             absorbed_result: false,
             prompt_started: prompt_uuid.is_none(),
             prompt_uuid,
+            run_id,
+            started_reported: false,
         }
     }
 }
@@ -1327,6 +1338,9 @@ impl Inner {
         if state.turn.is_none() && self.buffer_wake(state, kind, message) {
             return;
         }
+        if Self::is_turn_frame(state, kind, message) {
+            self.report_turn_started(state);
+        }
         // A uuid echo of the turn's own prompt shows Claude started it.
         if let Some(turn) = state.turn.as_mut()
             && let Some(prompt) = turn.prompt_uuid.as_deref()
@@ -1482,6 +1496,47 @@ impl Inner {
                 // Unknown. (An exit declines waiting steers before this, as nothing will run.)
                 waiters.remove(&uuid);
             }
+        }
+    }
+
+    /// `EngineEvent::TurnStarted` for the active turn, once, before any other event of it, when
+    /// the host gave it a run and GOAT is not stopping it.
+    fn report_turn_started(&self, state: &mut State) {
+        let Some(turn) = state.turn.as_mut() else {
+            return;
+        };
+        if turn.started_reported || turn.interrupted {
+            return;
+        }
+        let Some(run_id) = turn.run_id.clone() else {
+            return;
+        };
+        turn.started_reported = true;
+        self.emit(EngineEvent::TurnStarted {
+            run_id,
+            turn: goat2_contracts::EngineTurnRef {
+                driver: EngineDriver::ClaudeAgent,
+                id: turn.id.clone(),
+            },
+        });
+    }
+
+    /// A frame of the active turn itself: its prompt's lifecycle, `system:init`, or a root
+    /// assistant, stream, user or result frame (not background-task traffic of earlier turns).
+    fn is_turn_frame(state: &State, kind: &str, message: &Value) -> bool {
+        let Some(turn) = state.turn.as_ref() else {
+            return false;
+        };
+        let root = protocol::parent_tool_use_id(message).is_none();
+        match kind {
+            "command_lifecycle" => {
+                turn.prompt_uuid.is_some()
+                    && message.get("command_uuid").and_then(Value::as_str)
+                        == turn.prompt_uuid.as_deref()
+            }
+            "system" => message.get("subtype").and_then(Value::as_str) == Some("init"),
+            "assistant" | "stream_event" | "user" | "result" => root,
+            _ => false,
         }
     }
 
@@ -1668,6 +1723,8 @@ impl Inner {
                 let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
                     return;
                 };
+                // Its usage and item belong to the active turn: announce the turn first.
+                self.report_turn_started(state);
                 let id = protocol::str_field(message, "uuid").unwrap_or_else(util::uuid);
                 let metadata = message.get("compact_metadata");
                 let before = metadata
@@ -2491,6 +2548,9 @@ impl Inner {
             );
             return;
         };
+        // The request belongs to the active turn (also one the driver answers itself below), so
+        // the turn is announced first even if no frame of it was handled yet.
+        self.report_turn_started(state);
         if tool_name.starts_with("mcp__goat__") {
             drop(guard);
             self.allow(request_id, &tool_use_id, input);
@@ -3026,13 +3086,16 @@ impl EngineSession for ClaudeSession {
                 turn_id.clone(),
                 auto_compact_window,
                 Some(prompt_uuid.clone()),
+                settings.run_id.clone(),
             ));
             // A wake Claude began before this message is folded into this turn: its frames so far
             // are shown here and its result does not end the turn (Claude runs the message after it).
+            // They are this turn's first events, so the turn is announced before them.
             if let Some(wake) = state.wake.take() {
                 inner.emit(EngineEvent::ContinuationWithdrawn {
                     key: wake.key.clone(),
                 });
+                inner.report_turn_started(&mut state);
                 inner.replay_wake(&mut state, wake, true);
             }
         }
@@ -3047,6 +3110,8 @@ impl EngineSession for ClaudeSession {
         let ours = state.turn.as_ref().is_some_and(|t| t.id == turn_id);
         match delivery {
             Delivery::Written if ours => {
+                // The prompt reached Claude: the turn is under way (if no frame of it came first).
+                inner.report_turn_started(&mut state);
                 if let Some(turn) = state.turn.as_mut() {
                     turn.confirmed = true;
                 }
@@ -3085,7 +3150,7 @@ impl EngineSession for ClaudeSession {
         &self,
         key: &str,
         _inputs: Vec<EngineInput>,
-        _settings: &TurnSettings,
+        settings: &TurnSettings,
     ) -> TurnStartResult {
         let inner = &self.inner;
         let _gate = inner.stop_gate.lock().await;
@@ -3106,7 +3171,13 @@ impl EngineSession for ClaudeSession {
             };
         };
         let turn_id = format!("turn:{}", util::uuid());
-        state.turn = Some(Turn::new(turn_id.clone(), auto_compact_window, None));
+        state.turn = Some(Turn::new(
+            turn_id.clone(),
+            auto_compact_window,
+            None,
+            settings.run_id.clone(),
+        ));
+        inner.report_turn_started(&mut state);
         inner.replay_wake(&mut state, wake, false);
         TurnStartResult::Accepted { turn_id }
     }
@@ -3485,6 +3556,11 @@ impl EngineSession for ClaudeSession {
             }
         }
         Ok(())
+    }
+
+    /// Every GOAT-started turn with a run is announced once with `TurnStarted` before its events.
+    fn reports_turn_started(&self) -> bool {
+        true
     }
 
     fn group_rss_bytes(&self) -> Option<u64> {

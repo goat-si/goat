@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    AssistantMessagePhase, EngineDriver, EngineItemLocator, EngineRef, ItemId, MessageId, ThreadId,
-    TurnItem, TurnItemBody, TurnItemStatus,
+    AssistantMessagePhase, EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId,
+    MessageId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use tokio::sync::mpsc;
 
@@ -666,6 +666,17 @@ impl EngineSession for FakeSession {
                 shared
                     .active_turn
                     .insert(self.thread_id.clone(), turn_id.clone());
+                // Like Codex: the recorded turn is running, so its TurnStarted comes before any
+                // of its items (and possibly before this answer reaches the host).
+                if let Some(run_id) = &settings.run_id {
+                    let _ = self.tx.send(EngineEvent::TurnStarted {
+                        run_id: run_id.clone(),
+                        turn: EngineTurnRef {
+                            driver: shared.driver.clone().unwrap_or(EngineDriver::Codex),
+                            id: turn_id.clone(),
+                        },
+                    });
+                }
             }
             (result, shared.script.clone())
         };

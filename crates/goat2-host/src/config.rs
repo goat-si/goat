@@ -11,6 +11,7 @@
 //! aliases for manual runs. A relative data dir is made absolute against the host's working
 //! directory.
 //! `GOAT2_ENGINE=fake` runs the scripted fake engine (UI work without Codex).
+//! `GOAT2_MAX_RUNS` sets the global run cap (default 4; the Part 1 demo uses 2), read in `server.rs`.
 //! `GOAT2_CODEX_BIN` is the Codex program the driver starts (absolute path, e.g. a fake codex
 //! app-server for parity runs); unset = `codex` on the host's PATH. The engine process
 //! inherits the host's environment except host identity and the UI token.

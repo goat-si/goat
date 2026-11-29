@@ -1073,6 +1073,29 @@ export const host_disk_pressure__canonical = {
   "totalBytes": 200
 } satisfies HostDiskPressure;
 
+export const host_frame__agent_cursor = {
+  "snapshot": {
+    "identity": {
+      "environmentId": "juns-macbook-pro",
+      "generation": 2,
+      "runId": "run-1",
+      "sequence": 7,
+      "targetId": "tab-1",
+      "turnId": "turn-1"
+    },
+    "label": "GOAT",
+    "needsYou": false,
+    "phase": "acting",
+    "point": {
+      "fx": 0.25,
+      "fy": 0.75
+    }
+  },
+  "subId": "thread-sub-1",
+  "threadId": "thread-1",
+  "type": "agent_cursor"
+} satisfies HostFrame;
+
 export const host_frame__attention = {
   "events": [
     {

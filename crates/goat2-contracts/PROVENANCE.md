@@ -145,6 +145,8 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 
 ## Host status
 
+- `HostFrame::AgentCursor`: adapted from GOAT v1 `packages/contracts/src/desktopBrowser.ts:84-92` @ `916b5ccc1b2`: `type` is `cursor-state`, `tabId` selects the target, `cursor` carries the snapshot, with `sequence` and `createdAt` on the event. GOAT 2 routes via `subId` and `threadId`, and keeps target and ordering in `snapshot.identity` (`computerUseOverlay.ts:41-64`); its final phase is `hidden`.
+
 - `HostPressureLevel` and `HostPressureSignal`: `packages/contracts/src/hostPressure.ts:13-17` @ `916b5ccc1b2`. Open enums are a GOAT 2 forward-compatibility adaptation.
 - `HostPressureReason.signal`, `.level`, `.message`: same file lines 19-25. GOAT 2 bounds and trims the message and preserves unknown enum values.
 - `HostPressure.level`, `.since`, `.reasons`, `.loadPerCore`, `.eventLoopDelayMs`: same file lines 27-37; GOAT 2 caps reasons at 16 and validates the numeric and timestamp fields.

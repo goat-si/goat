@@ -844,6 +844,30 @@ impl Providers {
                     next.instance_id, other.instance_id
                 )));
             }
+            // An instance keeps its driver and agent: two windows can pick the same id for two
+            // different agents, and an update must never turn one agent's instance (its config,
+            // secrets and home) into another's.
+            if let Some(current) = state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == next.instance_id)
+            {
+                if current.driver != next.driver {
+                    return Err(ProviderRefusal::Invalid(format!(
+                        "{} uses driver {}; it cannot change to {}",
+                        current.instance_id, current.driver, next.driver
+                    )));
+                }
+                // Only a registry instance runs an agent; a built-in driver ignores the field.
+                if current.driver == ACP_REGISTRY && current.acp_agent_id != next.acp_agent_id {
+                    return Err(ProviderRefusal::Invalid(format!(
+                        "{} already runs agent {}; it cannot become {}",
+                        current.instance_id,
+                        current.acp_agent_id.as_deref().unwrap_or("none"),
+                        next.acp_agent_id.as_deref().unwrap_or("none")
+                    )));
+                }
+            }
             // Saved first: a failed save changes nothing.
             let mut instances = state.instances.clone();
             let existing = instances.iter().find(|i| i.instance_id == next.instance_id);
