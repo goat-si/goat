@@ -8,7 +8,7 @@ import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import { OrchestrationProjectShell, type ModelSelection, type ProjectId, type ScopedProjectRef, type ThreadId } from "@goat/contracts";
 import * as Schema from "effect/Schema";
 import { useSyncExternalStore } from "react";
-import type { Project as WireProject } from "@goat2/contracts-rs";
+import type { Project as WireProject, WorkspaceStrategy } from "@goat2/contracts-rs";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
 import { environmentProjectsOf } from "./sidebar/sidebarProjects";
 
@@ -103,4 +103,13 @@ export function newThreadDraftSession() {
 /** The new thread's project default model (v1 applies a project's default to a fresh draft, useHandleNewThread.ts:507-513). */
 export function newThreadDefaultModel(s: NewThreadDraftState = state): ModelSelection | null {
   return newThreadProject(s).defaultModelSelection ?? null;
+}
+/** start_thread's workspaceStrategy for the draft's BranchToolbar choice: the host default (nothing) for the project
+ * checkout on its current ref; root on a chosen ref; a new worktree from the chosen ref, else from HEAD. No project, no
+ * strategy (the no-project folder is not a repository). */
+export function newThreadWorkspaceStrategy(s: NewThreadDraftState = state): WorkspaceStrategy | undefined {
+  if (newThreadProject(s).id === GOAT2_SCRATCH_PROJECT_ID) return undefined;
+  const { envMode, branch, startFromOrigin } = s.workspace;
+  if (envMode === "worktree") return { type: "worktree", baseRef: branch ?? "HEAD", ...(startFromOrigin ? { startFromOrigin: true } : {}) };
+  return branch === null ? undefined : { type: "root", branch };
 }

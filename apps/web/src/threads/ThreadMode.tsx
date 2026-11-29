@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { NewThreadHero, ProjectAvatar, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer } from "@v1/surfaces";
+import { NewThreadHero, NewThreadToolbar, ProjectAvatar, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -409,7 +409,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
       if (await followUp(card, text)) setDraft((d) => (d.trim() === text ? "" : d));
       return;
     }
-    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}) });
+    const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
     // The person may have opened another thread while this one was being created.
     if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
   };
@@ -554,6 +554,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} />}
           picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
+          {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />
         {!card && <div aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />}
       </>

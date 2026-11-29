@@ -39,6 +39,8 @@ export declare const ThreadSidebarList: ComponentType<{
 }>;
 /** The new thread's hero: v1's draft hero (DraftHeroHeadline) with its project picker (owner new-thread brief part 1). */
 export declare const NewThreadHero: ComponentType;
+/** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
+export declare const NewThreadToolbar: ComponentType;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
@@ -48,6 +50,8 @@ export declare function useNewThreadTarget(): {
   readonly modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> } | null;
   /** The project and its default model by value: changes only when either really changes. */
   readonly modelKey: string;
+  /** start_thread's workspaceStrategy for the toolbar's choice (undefined: the host default). */
+  readonly workspaceStrategy: import("@goat2/contracts-rs").WorkspaceStrategy | undefined;
 };
 /** The thread sidebar's top row from v1 (SidebarThreadHeader + SidebarProjectScope): search, project filter, new thread.
  * Its search text and project scope are shared with ThreadSidebarList, which lists the results and applies the scope. */
@@ -312,6 +316,8 @@ export declare const V1ThreadComposer: ComponentType<{
   /** null: the control is shown but disabled. */
   readonly onRuntimeModeChange: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null;
   readonly attachments: { readonly title: string };
+  /** The new thread's toolbar under the composer (v1 context strip). */
+  readonly contextStrip?: ReactNode;
 }>;
 
 /** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */

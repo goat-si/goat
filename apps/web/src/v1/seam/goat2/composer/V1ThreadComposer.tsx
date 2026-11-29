@@ -28,6 +28,8 @@ export function V1ThreadComposer(props: {
   readonly runtimeMode: string;
   readonly onRuntimeModeChange: ((mode: RuntimeMode) => void) | null;
   readonly attachments: { readonly title: string };
+  /** The new thread's v1 BranchToolbar (context strip under the composer, ChatView.tsx:3907-3973). */
+  readonly contextStrip?: ReactNode;
 }) {
   // GOAT 2 provider entries report no supported modes, which v1 reads as "all" (runtimeModeConfig.ts:40-42).
   const { options } = resolveCompatibleRuntimeMode(props.runtimeMode as RuntimeMode, undefined);
@@ -71,6 +73,11 @@ export function V1ThreadComposer(props: {
               </div>
             </div>
           </ComposerSurface.Host>
+          {props.contextStrip ? (
+            <div className="min-h-0">
+              <div className="relative z-0">{props.contextStrip}</div>
+            </div>
+          ) : null}
         </ComposerSurface.Shell>
       </div>
     </V1Boundary>
