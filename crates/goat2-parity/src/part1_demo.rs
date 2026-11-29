@@ -1936,7 +1936,9 @@ fn owned_work_root(base: Option<PathBuf>) -> Result<PathBuf, String> {
     // an earlier run left (--keep-work, a crash) are removed first, only the ones this demo marked.
     for e in std::fs::read_dir(&base).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with("goat2-part1-demo-") {
+        // A dir whose run is still alive (another demo or a reviewer using the same base) is
+        // left alone (review r4).
+        if name.starts_with("goat2-part1-demo-") && !owner_alive(&e.path()) {
             remove_owned(&e.path());
         }
     }
@@ -1957,6 +1959,22 @@ fn default_work_base() -> PathBuf {
     std::env::var_os("HOME")
         .map(|h| PathBuf::from(h).join(".cache/goat2/scratch/goat2_parity/part1-demo"))
         .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Whether the run that made a marked work dir is still alive: the mark holds its PID.
+fn owner_alive(root: &Path) -> bool {
+    let Some(pid) = std::fs::read_to_string(root.join(OWNER_MARK))
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+    else {
+        return false;
+    };
+    pid == std::process::id()
+        || Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
 }
 
 /// Remove a work directory, only if owned_work_root made it.
@@ -2127,7 +2145,7 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
     let mut md = String::new();
     md.push_str("# Part 1 demo result\n\n");
     md.push_str(&format!("**{}**: {} of 7 done criteria (PRD part1/index.md \"완료 조건\") pass against a real goat2-host.\n\n", if all { "PASS" } else { "FAIL" }, results.iter().filter(|c| c.pass).count()));
-    md.push_str(&format!("Run: `scripts/part1-demo.sh --v1-root <v1 export>` (builds `goat2-host` and the parity binaries, then runs this demo) at `{}`, {:.0} s. The host is the real `goat2-host` binary with lane B's Codex driver; the Codex app-server is `goat2-parity-fake-codex` replaying GOAT v1 recordings (no model calls). Evidence per criterion: `docs/part1-demo/evidence/c<N>.json`.\n\n", tree, started.elapsed().as_secs_f64()));
+    md.push_str(&format!("Run: `scripts/part1-demo.sh --v1-root <v1 export>` (builds `goat2-host` and the parity binaries, then runs this demo) at `{}`, {:.0} s. The host is the real `goat2-host` binary with lane B's Codex driver; the Codex app-server is `goat2-parity-fake-codex` replaying GOAT v1 recordings (no model calls). Evidence per criterion: `evidence/c<N>.json` next to this file.\n\n", tree, started.elapsed().as_secs_f64()));
     md.push_str("| # | Criterion | Result | Numbers | Evidence |\n|---|---|---|---|---|\n");
     for c in &results {
         md.push_str(&format!(
@@ -2217,10 +2235,18 @@ mod tests {
         std::fs::create_dir_all(root.join("c1-10/data")).unwrap();
         assert!(!remove_owned(&base), "the base has no owner mark");
         assert!(!remove_owned(&base.join("keep")));
-        // The next run removes the work dir an earlier run left (scratch is overwritten), and only it.
+        // A run that is still alive keeps its work dir (here: this test process owns it).
+        let live = owned_work_root(Some(base.clone())).unwrap();
+        assert!(root.exists() && live.exists(), "a live run's dir stays");
+        // The next run removes the work dir an earlier, finished run left (scratch is overwritten),
+        // and only it: mark root as made by a process that has exited.
+        let mut done = Command::new("true").spawn().unwrap();
+        let dead = done.id();
+        done.wait().unwrap();
+        std::fs::write(root.join(OWNER_MARK), dead.to_string()).unwrap();
         let other = owned_work_root(Some(base.clone())).unwrap();
         assert_ne!(root, other);
-        assert!(!root.exists() && other.exists());
+        assert!(!root.exists() && other.exists() && live.exists());
         assert!(base.join("goat2-part1-demo-not-mine").exists());
         assert_eq!(
             std::fs::read_to_string(base.join("keep/user.txt")).unwrap(),
@@ -2228,6 +2254,7 @@ mod tests {
         );
         assert!(remove_owned(&other));
         assert!(!other.exists());
+        assert!(remove_owned(&live));
         std::fs::remove_dir_all(&base).unwrap();
     }
 
