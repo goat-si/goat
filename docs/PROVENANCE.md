@@ -1777,3 +1777,9 @@ Paper M7a-W (file 01M8J7ND26Y5SZHT62RK4X71JG, "Fleet — Analysis tab, light the
 |---|---|---|
 | `apps/web/src/v1/seam/goat2/fleet/FleetAnalysis.tsx` | v1 apps/web/src/components/fleet/fleetTelemetry.ts (fleetHostRows, hottestHost, hottestReading, signalTier, recordHostSamples, sparklinePath; lifted verbatim in slice C), FleetConsole.tsx (sample clock, Threads/Hosts sections) | new composition per the board with v1's telemetry logic. v1's FleetConsole.tsx itself is not lifted: it is a card above the graph reading v1 environment/server-config atoms and a throughput atom that walks every thread shell (O(T) per change, PRD perf.md #14). Board sections with no GOAT 2 source yet (mesh row, 1h throughput, quota, alerts, OpenCodex Home, events) are not drawn; v1's "Reported" (SSH launches) has no GOAT 2 equivalent. Load shows per core (the host sample carries no absolute load) |
 | `apps/web/src/v1/seam/goat2/fleet/fleetAdapter.ts` entries / observedAt / history | v1 apps/web/src/components/fleet/fleetConsoleTelemetry.ts:52-108 (reads, module-level history, observedAt) | adapted: the view keeps each machine's v1 host entry, receive time and the recordHostSamples history, kept by the adapter for as long as Fleet is open (across Table and Analysis). GOAT 2's sample has no time of its own, so a snapshot whose readings are unchanged (sent for a run-count change) reuses its entry and adds no point (slice D3) |
+
+### Timeline additions (lane P3-R, 2026-11-29)
+
+| GOAT 2 path | v1 source @916b5ccc1b2 | How / why |
+|---|---|---|
+| crates/goat2-host/src/core/{actor.rs,mod.rs}, src/api.rs, src/ws/mod.rs | packages/client-runtime/src/state/threadDetail.ts:62-82 | New host live channel and bounded running-item snapshot supports v1's distinction between running and completed tool items; GOAT 2 keeps starts ephemeral and lets the completed log item supersede them. |

@@ -250,6 +250,7 @@ pub type LiveSession = (u64, Arc<dyn EngineSession>);
 struct LiveThread {
     tx: broadcast::Sender<ThreadLive>,
     streaming: Vec<StreamingText>,
+    running_items: HashMap<ItemId, Arc<goat2_contracts::TurnItem>>,
 }
 
 /// Text of an unfinished item, with where its item began: the log head and the time of its first
@@ -929,8 +930,15 @@ impl Host {
     }
 
     pub(crate) fn publish(&self, id: &ThreadId, appended: &Appended) {
-        if let Some(live) = self.inner.live.lock().expect("live").get(id) {
+        if let Some(live) = self.inner.live.lock().expect("live").get_mut(id) {
             for line in &appended.lines {
+                match &line.event {
+                    LogEvent::ItemCompleted(done) => {
+                        live.running_items.remove(&done.item.id);
+                    }
+                    LogEvent::RunFinished(_) => live.running_items.clear(),
+                    _ => {}
+                }
                 let _ = live.tx.send(ThreadLive::Line(Arc::new(line.clone())));
             }
         }
@@ -938,6 +946,24 @@ impl Host {
             .inner
             .cards_tx
             .send(CardUpdate::Changed(Arc::new(appended.card.clone())));
+    }
+
+    /// Keep a bounded snapshot for late subscribers and broadcast without copying the item.
+    pub(crate) fn item_started(&self, id: &ThreadId, item: Box<goat2_contracts::TurnItem>) {
+        const MAX_RUNNING_ITEMS: usize = 4096;
+        let mut live = self.inner.live.lock().expect("live");
+        let entry = live.entry(id.clone()).or_insert_with(new_live);
+        if entry.running_items.len() >= MAX_RUNNING_ITEMS
+            && !entry.running_items.contains_key(&item.id)
+        {
+            tracing::warn!(thread = %id, "running item limit reached");
+            return;
+        }
+        let item: Arc<goat2_contracts::TurnItem> = Arc::from(item);
+        entry
+            .running_items
+            .insert(item.id.clone(), Arc::clone(&item));
+        let _ = entry.tx.send(ThreadLive::ItemStarted(item));
     }
 
     /// Streaming text for an unfinished item (never stored).
@@ -1023,9 +1049,16 @@ impl Host {
         }
     }
 
+    pub(crate) fn running_items_clear(&self, id: &ThreadId) {
+        if let Some(entry) = self.inner.live.lock().expect("live").get_mut(id) {
+            entry.running_items.clear();
+        }
+    }
+
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
+            entry.running_items.clear();
             for StreamingText { item_id, .. } in std::mem::take(&mut entry.streaming) {
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id });
             }
@@ -1624,6 +1657,7 @@ fn new_live() -> LiveThread {
     LiveThread {
         tx: broadcast::channel(1024).0,
         streaming: Vec::new(),
+        running_items: HashMap::new(),
     }
 }
 #[cfg(test)]
