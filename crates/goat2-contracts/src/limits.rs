@@ -60,6 +60,16 @@ pub const CHILD_WAKE_COALESCE_MS: u64 = 500;
 pub const REPLAY_MAX_EVENTS: usize = 128;
 /// Subscribers further behind than this many bytes get a checkpoint snapshot.
 pub const REPLAY_MAX_BYTES: usize = 1024 * 1024;
+/// Largest client WebSocket message (and frame) the host accepts. Client frames carry text only;
+/// attachment bytes travel as blob references, so this bounds a pasted prompt.
+pub const WS_MAX_CLIENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Terminal grid bounds for `terminal_open`, `subscribe_terminal` and `terminal_resize`
+/// (v1 `packages/contracts/src/terminal.ts:164-169` @916b5ccc1b2).
+pub const TERMINAL_COLS_MAX: u16 = 1000;
+pub const TERMINAL_ROWS_MAX: u16 = 500;
+/// `terminal_input.data`: non-empty and at most this many UTF-16 code units, as v1's
+/// `Schema.isMaxLength(65_536)` on a JavaScript string (`terminal.ts:230`).
+pub const TERMINAL_INPUT_MAX_UTF16: usize = 65_536;
 /// UI connection ping interval.
 pub const PING_INTERVAL_SECS: u64 = 30;
 /// Agent commands run under `nice -n` this value.

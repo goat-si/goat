@@ -315,11 +315,15 @@ pub enum ClientFrame {
     },
     /// Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a
     /// failure comes back as an `error` frame naming the terminal.
+    /// Non-empty, at most [crate::limits::TERMINAL_INPUT_MAX_UTF16] UTF-16 units; clients split
+    /// longer pastes across frames.
+    /// Contains secrets: never log or persist this frame (typed passwords reach the shell here).
     TerminalInput {
         terminal_id: String,
         data: String,
     },
-    /// The view's size in cells. No `command_result`, as `terminal_input`.
+    /// The view's size in cells (cols 1..=1000, rows 1..=500). No `command_result`, as
+    /// `terminal_input`.
     TerminalResize {
         terminal_id: String,
         cols: u16,
