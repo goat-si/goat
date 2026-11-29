@@ -360,3 +360,56 @@ fn restart_cancels_unknown_request_on_active_run_without_resending() {
         assert!(fold.held_inputs.is_empty());
     }
 }
+
+/// An unknown `as` is a turn, and a turn never settles a pending steer: whatever the outcome
+/// (known or newer), the steer stays in its send window until its own steer outcome or the run's
+/// end moves it (review P2 on 70ecdd0).
+#[test]
+fn future_delivery_kind_never_moves_a_pending_steer() {
+    let outcomes = [
+        DeliveryOutcome::Accepted,
+        DeliveryOutcome::Declined,
+        DeliveryOutcome::Refused,
+        DeliveryOutcome::KnownUnknown,
+        DeliveryOutcome::Unknown("future_outcome".into()),
+    ];
+    for outcome in outcomes {
+        let (mut card, mut fold) = goat2_thread_store::fold::initial(
+            &tid("t"),
+            &created("s", "/w"),
+            &Epoch::new("e"),
+            1,
+            "now",
+        );
+        let events = vec![
+            input("i", "x"),
+            started("r", &["i"]),
+            input_mode("s", "steer this", InputMode::Steer),
+            LogEvent::InputSteering(InputSteering {
+                input_id: InputId::new("s"),
+                run_id: RunId::new("r"),
+            }),
+            delivered(
+                "s",
+                "r",
+                DeliveredAs::Unknown("future_as".into()),
+                outcome.clone(),
+            ),
+        ];
+        for (i, event) in events.into_iter().enumerate() {
+            goat2_thread_store::fold::apply(
+                &mut card,
+                &mut fold,
+                &LogLine::new(i as u64 + 2, "now", event),
+            );
+        }
+        let pending: Vec<_> = fold
+            .pending_steers
+            .iter()
+            .map(|q| q.input_id.as_str())
+            .collect();
+        assert_eq!(pending, vec!["s"], "{outcome:?}");
+        assert!(fold.held_inputs.is_empty(), "{outcome:?}");
+        assert!(fold.steered_inputs.is_empty(), "{outcome:?}");
+    }
+}

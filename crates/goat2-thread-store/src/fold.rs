@@ -216,8 +216,13 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
             DeliveryOutcome::KnownUnknown | DeliveryOutcome::Unknown(_) => {
                 fold.active_run_input_ids.retain(|id| id != &e.input_id);
-                let taken = take_pending_steer(fold, &e.input_id)
-                    .or_else(|| take_queued(fold, &e.input_id));
+                // Only a steer outcome settles a pending steer; a turn (or an unknown 'as', folded
+                // as a turn) leaves it in its send window for its own outcome or the run's end.
+                let taken = if e.delivered_as == DeliveredAs::Steer {
+                    take_pending_steer(fold, &e.input_id).or_else(|| take_queued(fold, &e.input_id))
+                } else {
+                    take_queued(fold, &e.input_id)
+                };
                 if let Some(input) = taken {
                     let i = ensure_resend(fold, &e.run_id);
                     fold.held_inputs[i].inputs.push(input);
