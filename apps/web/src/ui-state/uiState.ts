@@ -16,8 +16,8 @@ export interface UiState {
   railBots: string[];
   readMarks: Record<string, string>;
   /** Settings page path in settings mode (v1 SettingsPath, e.g. "/settings/providers") and its search (?instanceId=). */
-  settingsPath?: string;
-  settingsSearch?: Record<string, string>;
+  settingsPath?: string | undefined;
+  settingsSearch?: Record<string, string> | undefined;
   /** Providers switched off from their detail page; they stay in the Providers list (providers/view.ts isAdded). */
   providersKeptOff?: string[];
   /** Providers removed from the list here (switched off; the wire has no delete) until added again. */

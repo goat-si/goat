@@ -99,6 +99,22 @@ pub(crate) fn create_thread(
 
 /// v1 `DEFAULT_RUNTIME_MODE` (`packages/contracts/src/providerPolicy.ts:32`).
 pub(crate) const DEFAULT_RUNTIME_MODE: RuntimeMode = RuntimeMode::FullAccess;
+
+/// The runtime mode a new thread starts with (owner decision 2026-11-29, docs/DECISIONS.md):
+/// the mode the start names, else the parent's when there is one (a child never starts above a
+/// parent a person lowered), else full-access. A parent mode this build does not know counts as
+/// approval-required, never as more.
+pub(crate) fn start_runtime_mode(
+    chosen: Option<RuntimeMode>,
+    parent: Option<&RuntimeMode>,
+) -> RuntimeMode {
+    match (chosen, parent) {
+        (Some(mode), _) => mode,
+        (None, Some(RuntimeMode::Unknown(_))) => RuntimeMode::ApprovalRequired,
+        (None, Some(parent)) => parent.clone(),
+        (None, None) => DEFAULT_RUNTIME_MODE,
+    }
+}
 /// v1 `DEFAULT_MODEL` for Codex (`packages/contracts/src/model.ts:126,143`).
 pub(crate) const DEFAULT_CODEX_MODEL: &str = "gpt-6-astra";
 
@@ -272,6 +288,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             let cwd = cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
             let title = title.unwrap_or_else(|| first_line_title(text.as_deref().unwrap_or("")));
             let mut reservation = None;
+            let mut parent_mode = None;
             let parent_ref = match (kind.clone(), parent) {
                 (ThreadKind::Worker, Some(parent)) => {
                     let parent_card = store
@@ -283,6 +300,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                             "a worker cannot have children (depth 1)",
                         ));
                     }
+                    parent_mode = Some(parent_card.engine.runtime_mode.clone());
                     reservation = host.reserve_child(&parent);
                     if reservation.is_none() {
                         return Err(command_error(
@@ -316,7 +334,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                     parent: parent_ref.clone(),
                     engine: engine_config(
                         &model_selection,
-                        runtime_mode.unwrap_or(DEFAULT_RUNTIME_MODE),
+                        start_runtime_mode(runtime_mode, parent_mode.as_ref()),
                         cwd,
                     ),
                 },
