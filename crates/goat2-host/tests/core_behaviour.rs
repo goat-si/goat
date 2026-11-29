@@ -3496,6 +3496,110 @@ async fn providers_are_probed_on_demand_and_once() {
     );
 }
 
+/// refresh_providers as the web sends it (`refreshModels` only when set).
+fn refresh_models(key: &str, instance: Option<&str>, refresh_models: Option<bool>) -> ClientFrame {
+    let mut v = serde_json::json!({"type":"refresh_providers","reqId":"r","clientRequestId":key});
+    if let Some(instance) = instance {
+        v["instanceId"] = instance.into();
+    }
+    if let Some(refresh_models) = refresh_models {
+        v["refreshModels"] = refresh_models.into();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+/// The (instance id, refresh_models) of each probe the host ran, in order.
+fn probe_options(t: &T) -> Vec<(String, bool)> {
+    t.fake
+        .probe_options()
+        .into_iter()
+        .map(|(id, options)| (id, options.refresh_models))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_named_refresh_with_refresh_models_asks_only_that_instance_to_reload_its_catalog() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host
+        .command(set_instance("models-1", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    t.host.command(refresh("models-full", None)).await.unwrap();
+    eventually("both instances probed", || {
+        let seen = probe_options(&t);
+        seen.iter().any(|(id, _)| id == "codex") && seen.iter().any(|(id, _)| id == "codex-2")
+    })
+    .await;
+    t.host
+        .command(refresh_models("models-named", Some("codex-2"), Some(true)))
+        .await
+        .unwrap();
+    eventually("codex-2 asked to reload", || {
+        probe_options(&t)
+            .iter()
+            .any(|(id, reload)| id == "codex-2" && *reload)
+    })
+    .await;
+    let seen = probe_options(&t);
+    assert_eq!(
+        seen.iter().filter(|(_, reload)| *reload).count(),
+        1,
+        "only the named refresh reloads: {seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .filter(|(id, _)| id == "codex")
+            .all(|(_, reload)| !reload),
+        "the other instance is never asked to reload: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_full_refresh_with_refresh_models_reaches_every_instance_and_no_other_probe_reloads() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host
+        .command(set_instance("reload-1", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    // The initial probe (first subscription) and the probe after the setting are background.
+    let _rx = t.host.watch_providers();
+    eventually("initial and setting probes", || {
+        let seen = probe_options(&t);
+        seen.iter().filter(|(id, _)| id == "codex").count() >= 1
+            && seen.iter().filter(|(id, _)| id == "codex-2").count() >= 2
+    })
+    .await;
+    let seen = probe_options(&t);
+    assert!(seen.iter().all(|(_, reload)| !reload), "{seen:?}");
+    // A refresh without refreshModels, or with it false, never asks for a reload.
+    for (key, flag) in [("reload-none", None), ("reload-false", Some(false))] {
+        let before = probe_options(&t).len();
+        t.host
+            .command(refresh_models(key, None, flag))
+            .await
+            .unwrap();
+        eventually("both probed", || probe_options(&t).len() >= before + 2).await;
+        let new = probe_options(&t).split_off(before);
+        assert_eq!(new.len(), 2, "{key}: {new:?}");
+        assert!(new.iter().all(|(_, reload)| !reload), "{key}: {new:?}");
+    }
+    // With refreshModels and no instance, every listed instance is asked to reload.
+    let before = probe_options(&t).len();
+    t.host
+        .command(refresh_models("reload-all", None, Some(true)))
+        .await
+        .unwrap();
+    eventually("both probed", || probe_options(&t).len() >= before + 2).await;
+    let mut new = probe_options(&t).split_off(before);
+    new.sort();
+    assert_eq!(
+        new,
+        vec![("codex".to_string(), true), ("codex-2".to_string(), true)]
+    );
+}
+
 #[tokio::test]
 async fn an_unsafe_instance_id_is_refused_before_any_folder_exists() {
     let t = setup(manual()).await;

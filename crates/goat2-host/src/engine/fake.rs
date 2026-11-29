@@ -131,6 +131,9 @@ struct Shared {
     probes: usize,
     /// The provider instances probes and session starts were handed, in order.
     probe_targets: Vec<crate::engine::ProviderTarget>,
+    /// The options each probe through [EngineFactory::probe_instance_with] received, with its
+    /// instance id, in order.
+    probe_options: Vec<(String, crate::engine::ProbeOptions)>,
     /// Per-instance probe results ([FakeEngine::set_probe_for]); others use `probe`.
     probe_for: std::collections::HashMap<
         String,
@@ -283,6 +286,12 @@ impl FakeEngine {
     /// The instances probes were run for, in order.
     pub fn probe_targets(&self) -> Vec<crate::engine::ProviderTarget> {
         self.shared.lock().expect("fake").probe_targets.clone()
+    }
+
+    /// The options each host probe (through [EngineFactory::probe_instance_with]) received, with
+    /// its instance id, in order.
+    pub fn probe_options(&self) -> Vec<(String, crate::engine::ProbeOptions)> {
+        self.shared.lock().expect("fake").probe_options.clone()
     }
 
     /// The instance each session start was handed, in order.
@@ -517,6 +526,19 @@ impl EngineFactory for FakeEngine {
             }
             None => self.probe().await,
         }
+    }
+
+    async fn probe_instance_with(
+        &self,
+        target: &crate::engine::ProviderTarget,
+        options: &crate::engine::ProbeOptions,
+    ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+        self.shared
+            .lock()
+            .expect("fake")
+            .probe_options
+            .push((target.instance_id.to_string(), options.clone()));
+        self.probe_instance(target).await
     }
 
     fn setup(&self) -> goat2_contracts::ProviderSetup {

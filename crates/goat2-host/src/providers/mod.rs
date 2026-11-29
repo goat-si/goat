@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::core::Host;
-use crate::engine::{EngineError, EngineFactory, ProviderTarget};
+use crate::engine::{EngineError, EngineFactory, ProbeOptions, ProviderTarget};
 
 /// The latest list, `None` until every enabled instance was probed once.
 pub type ProviderList = Option<Vec<ServerProviderEntry>>;
@@ -482,9 +482,11 @@ impl Providers {
 
     /// Probe one instance (or every listed one) again, publishing each result as it comes.
     /// Slow: callers that answer a command run it unlocked (it must never hold the command lock).
+    /// A background refresh: the probes get the default [ProbeOptions] (no catalog reload).
     pub async fn refresh(&self, host: &Host, only: Option<&str>) -> Result<(), ProviderRefusal> {
         let targets = self.begin_refresh(only)?;
-        self.probe_targets(host, targets, None).await;
+        self.probe_targets(host, targets, None, ProbeOptions::default())
+            .await;
         Ok(())
     }
 
@@ -533,14 +535,16 @@ impl Providers {
 
     /// Probe these instances concurrently; each result is written and published as soon as it
     /// comes (one slow provider never holds the others back). `pending` loses each id whose
-    /// result is in.
+    /// result is in. Every probe gets `options`.
     pub async fn probe_targets(
         &self,
         host: &Host,
         targets: Vec<(ProviderInstance, u64)>,
         pending: Option<Arc<Mutex<std::collections::HashSet<String>>>>,
+        options: ProbeOptions,
     ) {
         let pending = &pending;
+        let options = &options;
         let mut probes: futures_util::stream::FuturesUnordered<_> = targets
             .iter()
             .map(|(i, generation)| async move {
@@ -557,7 +561,7 @@ impl Providers {
                     )
                 } else {
                     match self.target_of(i) {
-                        Ok(target) => (probe(factory, &target).await, Some(target)),
+                        Ok(target) => (probe(factory, &target, options).await, Some(target)),
                         Err(why) => (status_only(ServerProviderState::Error, &why), None),
                     }
                 };
@@ -645,10 +649,12 @@ impl Providers {
     /// `deadline` (the command's arrival plus REFRESH_ANSWER_WITHIN, so time spent waiting for the
     /// command lock counts too); an instance still being checked then shows "The status check
     /// timed out." and its probe goes on, replacing that row when it finishes.
+    /// Each probe of this refresh gets `options` (`refreshModels` asks for a catalog reload).
     pub async fn refresh_for_command(
         &self,
         host: &Host,
         only: Option<&str>,
+        options: ProbeOptions,
         deadline: tokio::time::Instant,
         busy_deadline: tokio::time::Instant,
     ) -> Result<(), ProviderRefusal> {
@@ -682,7 +688,7 @@ impl Providers {
             probing
                 .inner
                 .providers
-                .probe_targets(&probing, targets, Some(still))
+                .probe_targets(&probing, targets, Some(still), options)
                 .await;
         });
         host.track(&task);
@@ -1343,8 +1349,12 @@ fn is_timed_out_marker(probe: &ProviderProbeResult) -> bool {
         && probe.models.is_empty()
 }
 
-async fn probe(factory: &dyn EngineFactory, target: &ProviderTarget) -> ProviderProbeResult {
-    match tokio::time::timeout(PROBE_DEADLINE, factory.probe_instance(target)).await {
+async fn probe(
+    factory: &dyn EngineFactory,
+    target: &ProviderTarget,
+    options: &ProbeOptions,
+) -> ProviderProbeResult {
+    match tokio::time::timeout(PROBE_DEADLINE, factory.probe_instance_with(target, options)).await {
         Ok(Ok(mut probe)) => {
             // A sign-in action with an unusable URL would stop the whole list: dropped.
             if probe

@@ -927,18 +927,26 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 ..Default::default()
             })
         }
-        Command::RefreshProviders { instance_id, .. } => {
+        Command::RefreshProviders {
+            instance_id,
+            refresh_models,
+            ..
+        } => {
             // Runs off the command lock (refresh_command). The refreshed list is published before the answer,
             // within REFRESH_ANSWER_WITHIN; a slower check shows as timed out and finishes later.
-            // A probe always reads the model list, so `refreshModels` needs no separate path.
+            // `refreshModels` reaches every probe this refresh starts (the named instance, or every
+            // listed one), so a driver with a cached catalog reloads it.
             // A full refresh claims the initial probe once it holds the providers state (inside
             // refresh_for_command), so a refresh that answers without probing never claims it.
             let only = instance_id.map(|i| i.to_string());
+            let options = crate::engine::ProbeOptions::default()
+                .with_refresh_models(refresh_models.unwrap_or(false));
             host.inner
                 .providers
                 .refresh_for_command(
                     host,
                     only.as_deref(),
+                    options,
                     arrived + host.inner.opts.refresh_answer_within,
                     arrived + host.inner.opts.refresh_busy_within,
                 )
