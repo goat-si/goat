@@ -12,6 +12,7 @@ import type { MachineRef } from "./MachineRef.ts";
 import type { NeedsYou } from "./NeedsYou.ts";
 import type { ParentRef } from "./ParentRef.ts";
 import type { ProjectId } from "./ProjectId.ts";
+import type { RunId } from "./RunId.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
 import type { ThreadFence } from "./ThreadFence.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -61,6 +62,23 @@ projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null,
  */
 sideChatOf?: ThreadId, engine: EngineConfig, engineRef: EngineRef | null, status: ThreadStatus, needsYou: NeedsYou | null,
 /**
+ * Active run for per-row lifecycle, absent-only. A child with status `needs_you` and an
+ * active run is still running; `latestRunOutcome` describes only the last finished run.
+ *
+ * Not populated yet: at this contract version every host sends it absent. Lane A's store
+ * follow-up sets it from Fold.activeRunId in refresh_counts, which also runs when a card
+ * is loaded, so from that host build on, absence on a local card means no active run,
+ * old cards included. The card alone does not say which build sent it, so until then a
+ * client must read absence as unknown, never as "no active run". For a relayed card
+ * (`machine` is set), absence is also unknown when the originating machine's MeshHello
+ * version predates this field.
+ *
+ * Persisted in card.json and checkpoints (not wire-only). Once populated, the store
+ * recomputes it on every load, so a stale stored value does not survive, and run start
+ * and end republish the card, so the cards stream carries it.
+ */
+activeRunId?: RunId,
+/**
  * Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1
  * `latestAnswerExcerpt`).
  */
@@ -97,7 +115,8 @@ lastActivityAt?: string | null,
  */
 latestRunCompletedAt?: string | null,
 /**
- * Absent on old cached cards or before a run finishes; absent means unknown.
+ * Outcome of the last finished run. Absent on old cached cards or before a run finishes;
+ * absent means unknown.
  */
 latestRunOutcome?: LatestRunOutcome | null,
 /**

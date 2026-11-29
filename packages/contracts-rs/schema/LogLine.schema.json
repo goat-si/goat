@@ -2255,6 +2255,10 @@
     "ThreadCard": {
       "description": "One row per thread. Every text field is bounded.",
       "properties": {
+        "activeRunId": {
+          "$ref": "#/$defs/RunId",
+          "description": "Active run for per-row lifecycle, absent-only. A child with status `needs_you` and an\nactive run is still running; `latestRunOutcome` describes only the last finished run.\n\nNot populated yet: at this contract version every host sends it absent. Lane A's store\nfollow-up sets it from Fold.activeRunId in refresh_counts, which also runs when a card\nis loaded, so from that host build on, absence on a local card means no active run,\nold cards included. The card alone does not say which build sent it, so until then a\nclient must read absence as unknown, never as \"no active run\". For a relayed card\n(`machine` is set), absence is also unknown when the originating machine's MeshHello\nversion predates this field.\n\nPersisted in card.json and checkpoints (not wire-only). Once populated, the store\nrecomputes it on every load, so a stale stored value does not survive, and run start\nand end republish the card, so the cards stream carries it."
+        },
         "appliedSeq": {
           "description": "Last `goat.jsonl` seq folded into this card, at most [crate::limits::MAX_SAFE_WIRE_INTEGER].",
           "format": "uint64",
@@ -2383,7 +2387,7 @@
               "type": "null"
             }
           ],
-          "description": "Absent on old cached cards or before a run finishes; absent means unknown."
+          "description": "Outcome of the last finished run. Absent on old cached cards or before a run finishes;\nabsent means unknown."
         },
         "machine": {
           "$ref": "#/$defs/MachineRef",
