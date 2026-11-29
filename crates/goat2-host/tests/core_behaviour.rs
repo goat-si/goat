@@ -3108,15 +3108,11 @@ async fn a_slow_probe_never_holds_other_commands() {
     eventually_provider(&t, |_| true).await;
     t.fake.set_probe(Ok(ready_probe("0.167.0")));
     t.fake.set_probe_delay(Duration::from_secs(2));
-    let started = Instant::now();
-    t.host
-        .command(refresh("slow-1", Some("codex")))
-        .await
-        .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "refresh answers at once"
-    );
+    // The refresh answers once the list is refreshed (within its bound), unlocked.
+    let host = t.host.clone();
+    let refreshing =
+        tokio::spawn(async move { host.command(refresh("slow-1", Some("codex"))).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
     // Another command completes while the probe still runs.
     let other = Instant::now();
     start_user_thread(&t, "slow-other", None).await;
@@ -3124,7 +3120,185 @@ async fn a_slow_probe_never_holds_other_commands() {
         other.elapsed() < Duration::from_millis(500),
         "not held behind the probe"
     );
-    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+    assert!(!refreshing.is_finished());
+    refreshing.await.unwrap().unwrap();
+    // Published before the answer.
+    let list = t.host.watch_providers().borrow().clone().unwrap();
+    let codex = list
+        .iter()
+        .find(|e| e.instance_id.as_str() == "codex")
+        .unwrap();
+    assert_eq!(codex.probe.version.as_deref(), Some("0.167.0"));
+}
+
+/// Owner (Jun's Dev report: "The host did not send its provider list for the refresh."): a
+/// provider whose check hangs must not hold the refresh reply; the list goes out on time with
+/// that row timed out, and the late result replaces it.
+#[tokio::test]
+async fn a_hanging_probe_still_yields_the_list_before_the_refresh_answers() {
+    let t = setup_with(manual(), |o| {
+        o.refresh_answer_within = Duration::from_millis(300)
+    })
+    .await;
+    eventually_provider(&t, |_| true).await;
+    t.fake.set_probe(Ok(ready_probe("0.168.0")));
+    t.fake.set_probe_delay(Duration::from_secs(2));
+    let started = Instant::now();
+    t.host
+        .command(refresh("hang-1", None))
+        .await
+        .expect("answered on time");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    let list = t.host.watch_providers().borrow().clone().expect("a list");
+    let codex = list
+        .iter()
+        .find(|e| e.instance_id.as_str() == "codex")
+        .unwrap();
+    assert_eq!(
+        codex.probe.message.as_deref(),
+        Some("The status check timed out."),
+        "{:?}",
+        codex.probe
+    );
+    // The probe goes on and its result replaces the timed-out row.
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.168.0")).await;
+}
+
+/// Item 3 review P1: a refresh of one instance while another instance's first probe still
+/// hangs answered with no list (the first list waits for a row of every instance), so the web
+/// port reported "The host did not send its provider list for the refresh." again. The
+/// instance with no row shows the timed-out marker; its probe still replaces it.
+#[tokio::test]
+async fn a_targeted_refresh_during_the_first_probes_still_yields_the_list() {
+    // A second instance saved by an earlier host: after a restart it has no row until its
+    // first probe finishes.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    {
+        let first = open_at(&path, None, FakeEngine::new(manual()), 1).await;
+        first
+            .host
+            .command(set_instance("second", "codex-2", "codex", true))
+            .await
+            .unwrap();
+        first.host.shutdown().await;
+    }
+    let fake = FakeEngine::new(manual());
+    fake.set_probe(Ok(ready_probe("0.169.0")));
+    fake.set_probe_delay(Duration::from_secs(2));
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let mut options = opts(&path, 2);
+    options.refresh_answer_within = Duration::from_millis(300);
+    let stall = StallRecorder::open(&path).unwrap();
+    let host = Host::open(options, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let t = T {
+        host,
+        fake,
+        _dir: Some(dir),
+    };
+    // The first subscription starts the first probes; both hang.
+    let rx = t.host.watch_providers();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(rx.borrow().is_none(), "no list while the first probes run");
+    t.fake.set_probe_delay(Duration::ZERO);
+    t.host
+        .command(refresh("only-codex", Some("codex")))
+        .await
+        .expect("answered");
+    let list = t
+        .host
+        .current_providers()
+        .expect("a list before the refresh answers");
+    let row = |id: &str| list.iter().find(|e| e.instance_id.as_str() == id).unwrap();
+    assert_eq!(row("codex").probe.version.as_deref(), Some("0.169.0"));
+    assert_eq!(
+        row("codex-2").probe.message.as_deref(),
+        Some("The status check timed out."),
+        "{:?}",
+        row("codex-2").probe
+    );
+    // The hanging first probe still lands and replaces the marker.
+    let start = Instant::now();
+    loop {
+        let list = t.host.current_providers().unwrap();
+        let second = list
+            .iter()
+            .find(|e| e.instance_id.as_str() == "codex-2")
+            .unwrap();
+        if second.probe.version.as_deref() == Some("0.169.0") {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            second.probe
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Item 3 review r4 P2: two refreshes overlap while the provider's probes hang; the older one
+/// answers first and must show the marker, not the provider's old healthy row (a newer refresh
+/// moving the generation used to skip the marker). The late result still replaces it.
+#[tokio::test]
+async fn overlapping_refreshes_still_mark_a_hanging_probe() {
+    let t = setup_with(manual(), |o| {
+        o.refresh_answer_within = Duration::from_millis(400)
+    })
+    .await;
+    t.fake.set_probe(Ok(ready_probe("0.170.0")));
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.170.0")).await;
+    t.fake.set_probe(Ok(ready_probe("0.171.0")));
+    t.fake.set_probe_delay(Duration::from_secs(2));
+    let host = t.host.clone();
+    let older = tokio::spawn(async move { host.command(refresh("overlap-1", None)).await });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let host = t.host.clone();
+    let newer = tokio::spawn(async move { host.command(refresh("overlap-2", None)).await });
+    older.await.unwrap().expect("older answered");
+    let codex = |t: &T| {
+        t.host
+            .current_providers()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.instance_id.as_str() == "codex")
+            .unwrap()
+    };
+    assert_eq!(
+        codex(&t).probe.message.as_deref(),
+        Some("The status check timed out."),
+        "older answer: {:?}",
+        codex(&t).probe
+    );
+    newer.await.unwrap().expect("newer answered");
+    assert_eq!(
+        codex(&t).probe.message.as_deref(),
+        Some("The status check timed out.")
+    );
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.171.0")).await;
+}
+
+/// Item 3 review r5 P2 / lane E: refresh_providers runs off the command lock but keeps the
+/// dedupe rules: a repeat answers from the cache, the same key with other arguments conflicts.
+#[tokio::test]
+async fn a_refresh_keeps_the_dedupe_rules() {
+    let t = setup(manual()).await;
+    eventually_provider(&t, |_| true).await;
+    t.host.command(refresh("same-key", None)).await.unwrap();
+    let again = t.host.command(refresh("same-key", None)).await.unwrap();
+    assert_eq!(again.deduped, Some(true));
+    let conflict = t
+        .host
+        .command(refresh("same-key", Some("codex")))
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.reason, "idempotency_conflict");
 }
 
 #[tokio::test]

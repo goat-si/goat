@@ -33,7 +33,7 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use tokio::{
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, oneshot},
     task::JoinHandle,
 };
 
@@ -309,6 +309,8 @@ async fn connection(socket: WebSocket, app: App) {
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
     let mut subs: HashMap<String, (JoinHandle<()>, Option<mpsc::UnboundedSender<ItemId>>)> =
         HashMap::new();
+    // This connection's providers subscription ids (see the refresh_providers answer below).
+    let providers_subs: ProvidersFlush = Arc::default();
     let mut last_seen = Instant::now();
     // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
     // up from their buffers, never grows this process (lane P3-T).
@@ -348,7 +350,17 @@ async fn connection(socket: WebSocket, app: App) {
                         if is_command(&frame) {
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
-                            tokio::spawn(async move { match host.command(frame).await { Ok(value) => send(&tx,HostFrame::command_ok(req_id,value)), Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
+                            // refresh_providers: before the answer, every providers subscription
+                            // this connection has at that moment sends the current list from its
+                            // own task (the only sender of its frames, so a list never arrives
+                            // after a newer one), so the client has it when the answer arrives.
+                            let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
+                            tokio::spawn(async move { match host.command(frame).await {
+                                Ok(value) => {
+                                    if let Some(subs) = refresh { flush_providers(&subs).await; }
+                                    send(&tx,HostFrame::command_ok(req_id,value))
+                                }
+                                Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
                             continue;
                         }
                         match frame {
@@ -362,7 +374,7 @@ async fn connection(socket: WebSocket, app: App) {
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
                                 let handle=tokio::spawn(async move { thread(host,tx,id,thread_id,after,resync_rx,coalesce).await }); subs.insert(sub_id,(handle,Some(resync_tx)));
                             }
-                            ClientFrame::Unsubscribe { sub_id } => { if let Some((handle,_))=subs.remove(&sub_id) { handle.abort(); } }
+                            ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); if let Some((handle,_))=subs.remove(&sub_id) { handle.abort(); } }
                             ClientFrame::ResyncItem { sub_id, item_id } => { if let Some((_,Some(sender)))=subs.get(&sub_id) { let _=sender.send(item_id); } }
                             ClientFrame::ReadPage { req_id, thread_id, before, limit } => {
                                 if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); continue; }
@@ -400,8 +412,10 @@ async fn connection(socket: WebSocket, app: App) {
                             }
                             ClientFrame::SubscribeProviders { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                let (flush_tx, flush_rx) = mpsc::unbounded_channel();
+                                providers_subs.lock().expect("providers subs").insert(sub_id.clone(), flush_tx);
                                 let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let id=sub_id.clone();
-                                let handle=tokio::spawn(async move { providers(rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,(handle,None));
                             }
                             // Lanes E and P2-E implement these feeds (structure/71 I-1, I-2); until then the
                             // refusal carries the subId so the client can match it.
@@ -448,13 +462,41 @@ async fn connection(socket: WebSocket, app: App) {
     }
 }
 
-/// `subscribe_providers`: the whole list once it exists, then again on every change.
+/// A connection's providers subscriptions by subId: a flush asks the subscription's task to send
+/// the list now if it has not sent the current one yet, and answers once it has.
+type ProvidersFlush =
+    Arc<std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<oneshot::Sender<()>>>>>;
+
+/// Every providers subscription the connection has now sends the current list (also when it did
+/// not change: the web port waits for a providers frame after its refresh request) and this
+/// returns once each has queued it; frames go out in queue order, so before anything sent next.
+/// No timeout: a subscription task only queues a frame (never blocks), and one that ended or
+/// was aborted (unsubscribed, replaced) drops its flush receiver, which ends its wait at once.
+async fn flush_providers(subs: &ProvidersFlush) {
+    let waits: Vec<oneshot::Receiver<()>> = subs
+        .lock()
+        .expect("providers subs")
+        .values()
+        .filter_map(|flush| {
+            let (done, wait) = oneshot::channel();
+            flush.send(done).ok().map(|()| wait)
+        })
+        .collect();
+    for wait in waits {
+        let _ = wait.await;
+    }
+}
+
+/// `subscribe_providers`: the whole list once it exists, then again on every change and on
+/// every flush (refresh_providers, before it answers). This task is the only sender of the
+/// subscription's frames and always sends the newest list, so a list never follows a newer one.
 async fn providers(
     mut rx: tokio::sync::watch::Receiver<crate::providers::ProviderList>,
     tx: Tx,
     sub_id: String,
+    mut flush: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
 ) {
-    loop {
+    let send_current = |rx: &mut tokio::sync::watch::Receiver<crate::providers::ProviderList>| {
         let list = rx.borrow_and_update().clone();
         if let Some(providers) = list {
             send(
@@ -465,8 +507,20 @@ async fn providers(
                 },
             );
         }
-        if rx.changed().await.is_err() {
-            return;
+    };
+    send_current(&mut rx);
+    loop {
+        tokio::select! {
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                send_current(&mut rx);
+            }
+            Some(done) = flush.recv() => {
+                send_current(&mut rx);
+                let _ = done.send(());
+            }
         }
     }
 }
@@ -1200,6 +1254,8 @@ mod tests {
         /// Calls of [WsHost::cards_caught_up].
         caught_up: std::sync::atomic::AtomicUsize,
         caught_up_signal: tokio::sync::Notify,
+        /// The providers list; refresh_providers publishes on it and answers at once.
+        providers: tokio::sync::watch::Sender<crate::providers::ProviderList>,
     }
     #[async_trait]
     impl WsHost for Fake {
@@ -1261,6 +1317,9 @@ mod tests {
         fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
             self.terminals.clone()
         }
+        fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
+            self.providers.subscribe()
+        }
         async fn command(&self, command: Command) -> CommandReply {
             if matches!(command, Command::RenameThread { .. }) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1270,6 +1329,16 @@ mod tests {
                     thread_id: Some("t".into()),
                     ..Default::default()
                 }),
+                Command::RefreshProviders { .. } => {
+                    // Only the first refresh changes the list; later ones find it unchanged
+                    // and must still put a providers frame before their answer.
+                    self.providers.send_if_modified(|list| {
+                        let first = list.is_none();
+                        list.get_or_insert_with(Vec::new);
+                        first
+                    });
+                    Ok(CommandValue::default())
+                }
                 _ => Err(command_error(Reason::NotAllowed, "refused")),
             }
         }
@@ -1312,6 +1381,7 @@ mod tests {
             cursor: crate::cursor::CursorHub::new(),
             caught_up: std::sync::atomic::AtomicUsize::new(0),
             caught_up_signal: tokio::sync::Notify::new(),
+            providers: tokio::sync::watch::channel(None).0,
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -2769,6 +2839,7 @@ mod tests {
             cursor: crate::cursor::CursorHub::new(),
             caught_up: std::sync::atomic::AtomicUsize::new(0),
             caught_up_signal: tokio::sync::Notify::new(),
+            providers: tokio::sync::watch::channel(None).0,
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -2984,6 +3055,42 @@ mod tests {
         }
         producer.abort();
         assert_eq!((resets, caught_up), (0, 1));
+    }
+
+    /// Jun's Dev report ("The host did not send its provider list for the refresh."): the web
+    /// port reads the refresh answer as "the refreshed list is here". The fake publishes the list
+    /// and answers at once; on this single-threaded runtime the command task would send its answer
+    /// before the subscription task runs, unless the answer waits for every providers subscription
+    /// to send the current list first (each subscription's task is the only sender of its frames,
+    /// so a list never arrives after a newer one: item 3 review r2 P1).
+    #[tokio::test]
+    async fn a_refresh_answer_comes_after_the_refreshed_list() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_providers","subId":"p"})).await;
+        for round in 0..3 {
+            let req = format!("rf{round}");
+            write(
+                &mut ws,
+                json!({"type":"refresh_providers","reqId":req,"clientRequestId":req}),
+            )
+            .await;
+            let mut before = Vec::new();
+            let answer = loop {
+                let v = read(&mut ws).await;
+                if v["type"] == "command_result" && v["reqId"] == req {
+                    break v;
+                }
+                before.push(v);
+            };
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert!(
+                before.iter().any(|f| f["type"] == "providers"
+                    && f["subId"] == "p"
+                    && f["providers"] == json!([])),
+                "round {round}: no providers frame before the answer: {before:?}"
+            );
+        }
     }
 
     /// Review round 4 P1: deltas larger than a flush piece went out as bursts without any

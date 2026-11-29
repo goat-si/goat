@@ -107,6 +107,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
+    /// The providers list as it is now, without subscribing (subscribing starts the initial
+    /// probes).
+    fn current_providers(&self) -> crate::providers::ProviderList {
+        None
+    }
     /// Record how long the host itself was stalled, so silent-connection checks can ignore it.
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         let _ = since;

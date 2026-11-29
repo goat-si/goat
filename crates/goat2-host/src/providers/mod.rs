@@ -31,9 +31,17 @@ const FILE: &str = "provider-instances.json";
 /// Folder under the data dir that holds each non-default instance's private home.
 const HOMES: &str = "provider-homes";
 /// Upper bound on one driver's probe; a slower probe is reported as timed out.
-const PROBE_DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) const PROBE_DEADLINE: Duration = Duration::from_secs(30);
+/// How long before a refresh's deadline it stops waiting for probes (at most a tenth of the time
+/// left), for the marking, publishing and the connection's flush that follow.
+const ANSWER_MARGIN: Duration = Duration::from_millis(500);
 /// The message of a row whose probe is still running.
 const CHECKING: &str = "Checking status…";
+/// The message of a row whose check was still running when refresh_providers had to answer.
+const CHECK_TIMED_OUT: &str = "The status check timed out.";
+/// How long refresh_providers waits for the probes before it answers with what it has: under
+/// the web client's 15 s command bound.
+pub const REFRESH_ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// Environment variable values per instance (`{instanceId: {name: value}}`, 0600): kept apart
 /// from the instances file, never on the providers frame.
 const SECRETS_FILE: &str = "provider-secrets.json";
@@ -118,6 +126,9 @@ struct State {
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
     gens: HashMap<String, u64>,
+    /// The generation that wrote each instance's row (a probe result or a settings row); a
+    /// refresh's timed-out marker is no result and leaves it as it was.
+    row_gens: HashMap<String, u64>,
     /// Set once every listed instance has a row (a probe result or a Checking row): before
     /// that nothing is published (no partial first list). Probes start on demand.
     ready: bool,
@@ -211,6 +222,7 @@ impl Providers {
                 auth: HashMap::new(),
                 installs: HashMap::new(),
                 gens: HashMap::new(),
+                row_gens: HashMap::new(),
                 ready: false,
                 secrets,
             }),
@@ -444,12 +456,31 @@ impl Providers {
         }
     }
 
-    /// Probe one instance (or every listed one) again, then publish. Slow: callers that answer
-    /// a command run it in a task (it must never hold the command lock).
+    /// Probe one instance (or every listed one) again, publishing each result as it comes.
+    /// Slow: callers that answer a command run it unlocked (it must never hold the command lock).
     pub async fn refresh(&self, host: &Host, only: Option<&str>) -> Result<(), ProviderRefusal> {
+        let targets = self.begin_refresh(only)?;
+        self.probe_targets(host, targets, None).await;
+        Ok(())
+    }
+
+    /// The instances a refresh probes, each with a new generation (a result from an older
+    /// generation is dropped). Refuses an unknown instance.
+    pub fn begin_refresh(
+        &self,
+        only: Option<&str>,
+    ) -> Result<Vec<(ProviderInstance, u64)>, ProviderRefusal> {
+        let mut guard = self.state.lock().expect("providers");
+        self.begin_refresh_locked(&mut guard, only)
+    }
+
+    /// [Providers::begin_refresh] on state the caller already holds.
+    fn begin_refresh_locked(
+        &self,
+        state: &mut State,
+        only: Option<&str>,
+    ) -> Result<Vec<(ProviderInstance, u64)>, ProviderRefusal> {
         let targets: Vec<(ProviderInstance, u64)> = {
-            let mut guard = self.state.lock().expect("providers");
-            let state = &mut *guard;
             let listed = state.instances.iter().filter(|i| self.listed(i));
             let picked: Vec<ProviderInstance> = match only {
                 Some(id) => {
@@ -473,8 +504,24 @@ impl Providers {
                 })
                 .collect()
         };
-        let probes =
-            futures_util::future::join_all(targets.iter().map(|(i, generation)| async move {
+        Ok(targets)
+    }
+
+    /// Probe these instances concurrently; each result is written and published as soon as it
+    /// comes (one slow provider never holds the others back). `pending` loses each id whose
+    /// result is in.
+    pub async fn probe_targets(
+        &self,
+        host: &Host,
+        targets: Vec<(ProviderInstance, u64)>,
+        pending: Option<Arc<Mutex<std::collections::HashSet<String>>>>,
+    ) {
+        let pending = &pending;
+        let mut probes: futures_util::stream::FuturesUnordered<_> = targets
+            .iter()
+            .map(|(i, generation)| async move {
+                let generation = *generation;
+                let id = i.instance_id.clone();
                 let factory = self.factory_of(i).expect("a listed instance has a factory");
                 let factory = factory.as_ref();
                 // A turned-off instance gets no folder; one whose home cannot be prepared is
@@ -490,63 +537,230 @@ impl Providers {
                         Err(why) => (status_only(ServerProviderState::Error, &why), None),
                     }
                 };
-                // Sign-in methods for an instance with no flow yet (v1 lists them idle).
-                // Bounded like the probe: a hanging driver never stalls the whole list.
-                let methods = match target {
-                    Some(target) if self.setup_of(i, factory).can_authenticate => {
-                        tokio::time::timeout(PROBE_DEADLINE, factory.auth_methods(&target))
-                            .await
-                            .ok()
-                            .and_then(Result::ok)
-                    }
-                    _ => None,
-                };
                 // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
                 let turned_off = (!i.enabled && i.driver == ACP_REGISTRY)
                     .then(|| i.acp_agent_id.clone().unwrap_or_default());
-                (
-                    i.instance_id.clone(),
-                    *generation,
-                    probe,
-                    methods,
-                    turned_off,
-                )
-            }))
-            .await;
-        {
-            let mut state = self.state.lock().expect("providers");
-            for (id, generation, probe, methods, turned_off) in probes {
-                // A settings change or a newer refresh since this probe started wins.
-                if state.gens.get(&id) != Some(&generation) {
-                    continue;
+                // The result is written and published as soon as it is in; sign-in methods
+                // come after (a slow methods call must not keep a finished check hidden: item 3
+                // review r5 P2).
+                let applied = {
+                    let mut state = self.state.lock().expect("providers");
+                    if let Some(pending) = pending {
+                        pending.lock().expect("pending").remove(&id);
+                    }
+                    // A settings change or a newer refresh since this probe started wins, except
+                    // over a timed-out marker that no newer result has replaced (an older
+                    // refresh's late result still lands when the newer probe is slower; item 3
+                    // review r4 P2).
+                    let row_gen = state.row_gens.get(&id).copied().unwrap_or(0);
+                    let marker = state.probes.get(&id).is_some_and(is_timed_out_marker);
+                    let applied = state.gens.get(&id) == Some(&generation)
+                        || (marker && row_gen < generation);
+                    if applied {
+                        state.probes.insert(id.clone(), probe);
+                        state.row_gens.insert(id.clone(), generation);
+                        if let Some(agent_id) = turned_off {
+                            self.forget_registry_sign_in(&mut state, &agent_id, &id);
+                        }
+                    }
+                    self.update_ready(&mut state);
+                    applied
+                };
+                self.publish(host);
+                // Sign-in methods for an instance with no flow yet (v1 lists them idle).
+                // Bounded like the probe: a hanging driver never stalls the whole list.
+                let Some(target) = target.filter(|_| applied) else {
+                    return;
+                };
+                if !self.setup_of(i, factory).can_authenticate {
+                    return;
                 }
-                state.probes.insert(id.clone(), probe);
-                if let Some(agent_id) = turned_off {
-                    self.forget_registry_sign_in(&mut state, &agent_id, &id);
-                }
-                if let Some(methods) = methods
-                    && state
-                        .auth
-                        .get(&id)
-                        .is_none_or(|a| a.phase == ProviderAuthPhase::Idle)
+                let Some(methods) =
+                    tokio::time::timeout(PROBE_DEADLINE, factory.auth_methods(&target))
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                else {
+                    return;
+                };
                 {
-                    state.auth.insert(id.clone(), idle_auth(&id, methods));
+                    let mut state = self.state.lock().expect("providers");
+                    // Only while this probe's row still stands.
+                    if state.row_gens.get(&id) == Some(&generation)
+                        && state
+                            .auth
+                            .get(&id)
+                            .is_none_or(|a| a.phase == ProviderAuthPhase::Idle)
+                    {
+                        state.auth.insert(id.clone(), idle_auth(&id, methods));
+                    }
+                }
+                self.publish(host);
+            })
+            .collect();
+        while futures_util::StreamExt::next(&mut probes).await.is_some() {}
+    }
+
+    /// Ready only when every listed instance has a row: the initial probe's results can be
+    /// discarded by a newer refresh or setting, and an empty or partial first list would read
+    /// as "no providers".
+    fn update_ready(&self, state: &mut State) {
+        if !state.ready {
+            let ready = state
+                .instances
+                .iter()
+                .filter(|i| self.listed(i))
+                .all(|i| state.probes.contains_key(&i.instance_id));
+            state.ready = ready;
+        }
+    }
+
+    /// refresh_providers: the list must reach the client before the command answers (the web
+    /// port reads the reply as "the refreshed list is here"), and on time even when one
+    /// provider's check hangs (owner, Jun's Antigravity report). Waits for the probes until
+    /// `deadline` (the command's arrival plus REFRESH_ANSWER_WITHIN, so time spent waiting for the
+    /// command lock counts too); an instance still being checked then shows "The status check
+    /// timed out." and its probe goes on, replacing that row when it finishes.
+    pub async fn refresh_for_command(
+        &self,
+        host: &Host,
+        only: Option<&str>,
+        deadline: tokio::time::Instant,
+        busy_deadline: tokio::time::Instant,
+    ) -> Result<(), ProviderRefusal> {
+        // Every state access of the refresh polls up to the deadline: a settings save can hold
+        // the mutex across fsync (item 3 reviews r5/r6 P1; that save is a follow-up).
+        let targets = {
+            let Some(mut state) = self.state_until(deadline, busy_deadline).await? else {
+                return Ok(());
+            };
+            // A full refresh is the initial probe when it comes first (the first subscription
+            // then probes nothing again); claimed only here, once this refresh will probe
+            // (item 3 review r7 P1).
+            if only.is_none() {
+                self.claim_initial_probe();
+            }
+            self.begin_refresh_locked(&mut state, only)?
+        };
+        let generations: Vec<(String, u64)> = targets
+            .iter()
+            .map(|(i, generation)| (i.instance_id.clone(), *generation))
+            .collect();
+        let pending = Arc::new(Mutex::new(
+            generations
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<std::collections::HashSet<_>>(),
+        ));
+        let probing = host.clone();
+        let still = pending.clone();
+        let task = tokio::spawn(async move {
+            probing
+                .inner
+                .providers
+                .probe_targets(&probing, targets, Some(still))
+                .await;
+        });
+        host.track(&task);
+        // Stop waiting a little before the deadline, so marking, publishing and the
+        // connection's flush still answer by it (item 3 review r4 P1).
+        let margin =
+            ANSWER_MARGIN.min(deadline.saturating_duration_since(tokio::time::Instant::now()) / 10);
+        let mut task = task;
+        let _ = tokio::time::timeout_at(deadline - margin, &mut task).await;
+        // The state mutex can be held across a settings save (fsync): polled up to the deadline;
+        // if still busy, the answer goes out with the list already published, unmarked (item 3
+        // review r5 P1, lane E; the save holding it is a follow-up).
+        let Some(mut state) = self.state_until(deadline, busy_deadline).await? else {
+            return Ok(());
+        };
+        {
+            // State first, then pending (the order probe_targets takes them): an id is still
+            // pending only if its result has not been written, so the marker never replaces one.
+            let late = pending.lock().expect("pending").clone();
+            // An instance of this refresh still probing shows the marker unless a result newer
+            // than this refresh's start is there (a newer refresh's or a settings row). Judged by
+            // the row's own generation, so an overlapping newer refresh that is still probing
+            // does not leave the old healthy row standing (item 3 review r4 P2).
+            for (id, generation) in &generations {
+                let row_gen = state.row_gens.get(id).copied().unwrap_or(0);
+                if late.contains(id) && row_gen < *generation {
+                    state.probes.insert(
+                        id.clone(),
+                        status_only(ServerProviderState::Warning, CHECK_TIMED_OUT),
+                    );
                 }
             }
-            // Ready only when every listed instance has a row: the initial probe's results can
-            // be discarded by a newer refresh or setting, and an empty or partial first list
-            // would read as "no providers".
-            if !state.ready {
-                let ready = state
-                    .instances
-                    .iter()
-                    .filter(|i| self.listed(i))
-                    .all(|i| state.probes.contains_key(&i.instance_id));
-                state.ready = ready;
+            // A refresh of one instance while another one's first probe is still running: that
+            // instance has no row, and the first list waits for a row of every instance, so the
+            // answer would carry no list (item 3 review P1). It shows the same marker; its probe
+            // replaces it when it lands (the marker does not change its generation).
+            let missing: Vec<String> = state
+                .instances
+                .iter()
+                .filter(|i| self.listed(i) && !state.probes.contains_key(&i.instance_id))
+                .map(|i| i.instance_id.clone())
+                .collect();
+            for id in missing {
+                state.probes.insert(
+                    id,
+                    status_only(ServerProviderState::Warning, CHECK_TIMED_OUT),
+                );
             }
+            self.update_ready(&mut state);
         }
-        self.publish(host);
+        self.publish_locked(host, &state);
         Ok(())
+    }
+
+    /// The state, polled until `deadline`; Ok(None) (logged) when it stays busy and a list is
+    /// already published, which the refresh then answers with. With no list published yet there
+    /// is nothing to answer with: it keeps polling until `busy_deadline` (the per-provider probe
+    /// bound), so a settings save stalled across fsync makes that first refresh late, never
+    /// empty, and past it the refresh answers an error, never a success without a list (item 3
+    /// review r8 P1, lane E decision; the save holding the mutex is a follow-up).
+    async fn state_until(
+        &self,
+        deadline: tokio::time::Instant,
+        busy_deadline: tokio::time::Instant,
+    ) -> Result<Option<std::sync::MutexGuard<'_, State>>, ProviderRefusal> {
+        let mut warned = false;
+        loop {
+            if let Some(state) = self.try_state() {
+                return Ok(Some(state));
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                if self.current().is_some() {
+                    tracing::warn!(
+                        "refresh_providers: provider state busy at the deadline; answering with the published list"
+                    );
+                    return Ok(None);
+                }
+                if now >= busy_deadline {
+                    tracing::warn!("refresh_providers: provider state still busy; refusing");
+                    return Err(ProviderRefusal::NotAvailable(
+                        "Provider settings are being saved. Try again in a moment.".into(),
+                    ));
+                }
+                if !warned {
+                    tracing::warn!(
+                        "refresh_providers: provider state busy at the deadline and no list published yet; waiting for it"
+                    );
+                    warned = true;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// The state if nobody holds it right now.
+    fn try_state(&self) -> Option<std::sync::MutexGuard<'_, State>> {
+        match self.state.try_lock() {
+            Ok(state) => Some(state),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+            Err(std::sync::TryLockError::Poisoned(e)) => panic!("providers: {e}"),
+        }
     }
 
     /// `provider_auth_start`: a running flow of the instance is returned as is (v1).
@@ -968,7 +1182,14 @@ impl Providers {
             })?;
             state.secrets = secrets;
             state.instances = instances;
-            *state.gens.entry(next.instance_id.clone()).or_default() += 1;
+            let generation = {
+                let generation = state.gens.entry(next.instance_id.clone()).or_default();
+                *generation += 1;
+                *generation
+            };
+            // The row now stands for the new settings: no probe started before this change may
+            // replace it, not even over a timed-out marker (item 3 review r5 P2).
+            state.row_gens.insert(next.instance_id.clone(), generation);
             if !next.enabled {
                 state.probes.insert(
                     next.instance_id.clone(),
@@ -999,14 +1220,19 @@ impl Providers {
     /// an older list never replaces a newer one. Nothing is published before the first list
     /// has a row for every listed instance.
     pub fn publish(&self, host: &Host) {
+        let state = self.state.lock().expect("providers");
+        self.publish_locked(host, &state);
+    }
+
+    /// [Providers::publish] with the state the caller already holds.
+    fn publish_locked(&self, host: &Host, state: &State) {
         // Order: providers state, then sign-in links, then store reads (no path takes them the
         // other way round), so the links match the state the list is built from.
-        let state = self.state.lock().expect("providers");
         if !state.ready {
             return;
         }
         let links = host.signin_links();
-        let entries = self.entries(host, &state, &links);
+        let entries = self.entries(host, state, &links);
         self.list.send_if_modified(|current| {
             if current.as_ref() == Some(&entries) {
                 false
@@ -1085,6 +1311,12 @@ impl Providers {
         }
         out
     }
+}
+
+fn is_timed_out_marker(probe: &ProviderProbeResult) -> bool {
+    probe.status == ServerProviderState::Warning
+        && probe.message.as_deref() == Some(CHECK_TIMED_OUT)
+        && probe.models.is_empty()
 }
 
 async fn probe(factory: &dyn EngineFactory, target: &ProviderTarget) -> ProviderProbeResult {
@@ -1449,6 +1681,104 @@ fn clean_auth(instance_id: &str, mut state: ProviderAuthState) -> ProviderAuthSt
         state.interaction = None;
     }
     state
+}
+
+#[cfg(test)]
+mod busy_state_tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use crate::api::WsHost;
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+
+    async fn host(answer_within: Duration, busy_within: Duration) -> (Host, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            refresh_answer_within: answer_within,
+            refresh_busy_within: busy_within,
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+            "installed": true, "version": "1.0.0", "status": "ready",
+            "auth": { "status": "authenticated", "type": "chatgpt" },
+            "models": [], "checkedAt": "2026-11-29T00:00:00Z"
+        }))
+        .unwrap()));
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        (host, dir)
+    }
+
+    fn refresh(key: &str) -> goat2_contracts::ClientFrame {
+        goat2_contracts::ClientFrame::RefreshProviders {
+            req_id: "r".into(),
+            client_request_id: key.into(),
+            instance_id: None,
+            refresh_models: None,
+        }
+    }
+
+    /// Holds the providers state (as a settings save stalled across fsync would) for `hold`.
+    fn hold_state(host: &Host, hold: Duration) -> std::thread::JoinHandle<()> {
+        let held = host.clone();
+        let (locked, is_locked) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _state = held.inner.providers.state.lock().unwrap();
+            locked.send(()).unwrap();
+            std::thread::sleep(hold);
+        });
+        is_locked.recv().unwrap();
+        thread
+    }
+
+    /// Item 3 review r8 P1 (lane E): no list published yet and the state held past the answer
+    /// bound but released before the busy bound: the refresh waits and answers with a list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_refresh_waits_for_busy_state_and_answers_with_a_list() {
+        let (host, _dir) = host(Duration::from_millis(200), Duration::from_secs(3)).await;
+        assert!(host.current_providers().is_none());
+        let holder = hold_state(&host, Duration::from_millis(700));
+        let start = Instant::now();
+        host.command(refresh("busy-1")).await.expect("answered");
+        assert!(
+            start.elapsed() >= Duration::from_millis(500),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(
+            host.current_providers().is_some(),
+            "a list before the answer"
+        );
+        holder.join().unwrap();
+    }
+
+    /// The state still held at the busy bound: an error, never a success without a list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_refresh_refuses_when_the_state_stays_busy() {
+        let (host, _dir) = host(Duration::from_millis(200), Duration::from_millis(600)).await;
+        let holder = hold_state(&host, Duration::from_millis(1500));
+        let start = Instant::now();
+        let refused = host.command(refresh("busy-2")).await.unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_millis(1400),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(refused.reason, "not_available");
+        assert_eq!(
+            refused.message,
+            "Provider settings are being saved. Try again in a moment."
+        );
+        assert!(host.current_providers().is_none());
+        holder.join().unwrap();
+    }
 }
 
 #[cfg(test)]
