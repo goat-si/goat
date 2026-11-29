@@ -180,7 +180,17 @@ pub type LiveSession = (u64, Arc<dyn EngineSession>);
 
 struct LiveThread {
     tx: broadcast::Sender<ThreadLive>,
-    streaming: Vec<(ItemId, ContentStreamKind, String)>,
+    streaming: Vec<StreamingText>,
+}
+
+/// Text of an unfinished item, with where its item began: the log head and the time of its first
+/// delta (a side chat places it among the parent's messages, side_chat.rs).
+struct StreamingText {
+    item_id: ItemId,
+    kind: ContentStreamKind,
+    text: String,
+    after_seq: u64,
+    at: String,
 }
 
 pub(crate) struct Inner {
@@ -787,11 +797,26 @@ impl Host {
         kind: ContentStreamKind,
         text: &str,
     ) {
+        let started = {
+            let live = self.inner.live.lock().expect("live");
+            live.get(id)
+                .is_some_and(|entry| entry.streaming.iter().any(|s| &s.item_id == item_id))
+        };
+        // Only this thread's actor streams its items, so the item is still new below. Read before
+        // the live lock: the card takes the store's lock.
+        let start = (!started).then(|| {
+            let after_seq = self.inner.store.card(id).map_or(0, |card| card.applied_seq);
+            (after_seq, crate::util::now_rfc3339())
+        });
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
-        let (offset, stream_kind) = match entry.streaming.iter_mut().find(|(i, _, _)| i == item_id)
+        let (offset, stream_kind) = match entry.streaming.iter_mut().find(|s| &s.item_id == item_id)
         {
-            Some((_, first_kind, buf)) => {
+            Some(StreamingText {
+                kind: first_kind,
+                text: buf,
+                ..
+            }) => {
                 if *first_kind != kind {
                     tracing::debug!(
                         ?item_id,
@@ -805,9 +830,14 @@ impl Host {
                 (offset, *first_kind)
             }
             None => {
-                entry
-                    .streaming
-                    .push((item_id.clone(), kind, text.to_owned()));
+                let (after_seq, at) = start.unwrap_or_default();
+                entry.streaming.push(StreamingText {
+                    item_id: item_id.clone(),
+                    kind,
+                    text: text.to_owned(),
+                    after_seq,
+                    at,
+                });
                 (0, kind)
             }
         };
@@ -835,7 +865,7 @@ impl Host {
     pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
-            entry.streaming.retain(|(i, _, _)| i != item_id);
+            entry.streaming.retain(|s| &s.item_id != item_id);
             let _ = entry.tx.send(ThreadLive::TextDone {
                 item_id: item_id.clone(),
             });
@@ -845,7 +875,7 @@ impl Host {
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
-            for (item_id, _, _) in std::mem::take(&mut entry.streaming) {
+            for StreamingText { item_id, .. } in std::mem::take(&mut entry.streaming) {
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id });
             }
         }
@@ -860,10 +890,10 @@ impl Host {
         let snapshot = entry
             .streaming
             .iter()
-            .map(|(item_id, stream_kind, text)| StreamingItem {
-                stream_kind: *stream_kind,
-                item_id: item_id.clone(),
-                text: text.clone(),
+            .map(|s| StreamingItem {
+                stream_kind: s.kind,
+                item_id: s.item_id.clone(),
+                text: s.text.clone(),
             })
             .collect();
         (entry.tx.subscribe(), snapshot)

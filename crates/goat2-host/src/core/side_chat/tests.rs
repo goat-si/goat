@@ -2,8 +2,8 @@ use super::*;
 use crate::engine::fake::assistant_item;
 use crate::store::LaneAStore;
 use goat2_contracts::{
-    FollowUpMode, InputMode, ItemCompleted, ItemId, NeedsYou, RunId, ThreadCreated, ThreadKind,
-    ThreadWorkspace,
+    FollowUpMode, InputMode, ItemCompleted, ItemId, NeedsYou, RunId, RunStarted, ThreadCreated,
+    ThreadKind, ThreadWorkspace,
 };
 
 const AT: &str = "2026-10-24T07:30:00.000Z";
@@ -23,7 +23,12 @@ fn message(seq: u64, role: &'static str, text: impl Into<String>) -> Message {
         role,
         at: AT.into(),
         text: text.into(),
+        streaming: false,
     }
+}
+
+fn no_live(_: &ThreadId) -> Vec<LiveAnswer> {
+    Vec::new()
 }
 
 fn input(text: &str) -> QueuedInput {
@@ -42,12 +47,13 @@ async fn note_skips_slash_commands_and_ordinary_threads_and_survives_a_failed_re
     let (store, _) = LaneAStore::open(dir.path()).unwrap();
     let store: Arc<dyn ThreadStore> = Arc::new(store);
     let missing = ThreadId::new("missing");
-    let continued = engine_inputs(&store, None, &[input("continue")]).await;
+    let continued = engine_inputs(&store, None, &[input("continue")], no_live).await;
     assert_eq!(continued[0].text, "continue");
     let inputs = engine_inputs(
         &store,
         Some(&missing),
         &[input("status?"), input(" \u{feff}/compact")],
+        no_live,
     )
     .await;
     assert_eq!(
@@ -55,7 +61,7 @@ async fn note_skips_slash_commands_and_ordinary_threads_and_survives_a_failed_re
         format!("{SIDE_CHAT_NOTE}\n\n{UNREADABLE_PARENT}\n\nstatus?")
     );
     assert_eq!(inputs[1].text, " \u{feff}/compact");
-    let slash_only = engine_inputs(&store, Some(&missing), &[input("/compact")]).await;
+    let slash_only = engine_inputs(&store, Some(&missing), &[input("/compact")], no_live).await;
     assert_eq!(slash_only[0].text, "/compact");
 }
 
@@ -68,6 +74,7 @@ async fn collected_turn_prefixes_only_the_first_eligible_input() {
         &store,
         Some(&ThreadId::new("missing")),
         &[input("/compact"), input("status?"), input("and next?")],
+        no_live,
     )
     .await;
     assert_eq!(inputs[0].text, "/compact");
@@ -97,6 +104,7 @@ async fn side_chat_note_applies_to_non_user_prompts() {
                 source,
                 ..input("continued")
             }],
+            no_live,
         )
         .await;
         assert_eq!(
@@ -145,7 +153,7 @@ fn sparse_parent_history_reads_only_a_bounded_tail() {
     events.push(answer(&parent, "new", "Inside the recent log window"));
     store.append(&parent, events).unwrap();
 
-    let context = read_parent(&store, &parent).unwrap();
+    let context = read_parent(&store, &parent, Vec::new()).unwrap();
     assert!(context.contains("Inside the recent log window"));
     assert!(
         !context.contains("Outside the recent log window"),
@@ -166,7 +174,7 @@ fn empty_messages_take_their_place_in_the_last_twelve() {
         .collect();
     store.append(&parent, events).unwrap();
 
-    let context = read_parent(&store, &parent).unwrap();
+    let context = read_parent(&store, &parent, Vec::new()).unwrap();
     assert!(context.contains("Newest answer"));
     assert!(!context.contains("Message before the last twelve"));
     assert_eq!(context.matches("[assistant ").count(), 1);
@@ -268,4 +276,105 @@ fn transcript_keeps_the_last_twelve_and_limits_utf16_units() {
         MAX_MESSAGE_CHARS + utf16_len(TRUNCATED)
     );
     assert_eq!(clip("x😀", 2), format!("x{TRUNCATED}"));
+}
+
+fn live(id: &str, after_seq: u64, text: &str) -> LiveAnswer {
+    LiveAnswer {
+        item_id: ItemId::new(id),
+        after_seq,
+        at: AT.into(),
+        text: clip(text, MAX_MESSAGE_CHARS),
+    }
+}
+
+fn start_run() -> LogEvent {
+    LogEvent::RunStarted(RunStarted {
+        run_id: RunId::new("run"),
+        input_ids: Vec::new(),
+        generation: 1,
+        engine_ref: None,
+    })
+}
+
+// v1 SideChatParentContext.ts:92-97 and its test (:43-63): the answer the parent is still
+// writing is shown with "(still writing)" after its time, in its place before later steering.
+#[test]
+fn a_running_parent_shows_the_answer_it_is_still_writing_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let parent = ThreadId::new("parent");
+    create_parent(&store, &parent);
+    let head = store
+        .append(
+            &parent,
+            vec![start_run(), answer(&parent, "first", "Ship the tarball")],
+        )
+        .unwrap()
+        .card
+        .applied_seq;
+    store
+        .append(&parent, vec![answer(&parent, "later", "계속")])
+        .unwrap();
+    let context = read_parent(
+        &store,
+        &parent,
+        vec![
+            live("writing", head, "  Publishing the tarball now  "),
+            // Completed after the live read: the log has it, so it is not shown twice.
+            live("later", head, "계속"),
+        ],
+    )
+    .unwrap();
+    let (_, transcript) = context
+        .split_once("Recent conversation (oldest first):\n")
+        .unwrap();
+    let lines: Vec<_> = transcript.lines().collect();
+    assert!(lines[0].ends_with("] Ship the tarball"), "{context}");
+    assert_eq!(
+        lines[1],
+        format!("[assistant {AT} (still writing)] Publishing the tarball now")
+    );
+    assert!(lines[2].ends_with("Z] 계속"), "{context}");
+    assert_eq!(lines[3], "</parent_thread>");
+    assert_eq!(context.matches("계속").count(), 1);
+    assert_eq!(context.matches(STILL_WRITING).count(), 1);
+}
+
+#[test]
+fn an_unfinished_answer_is_dropped_once_the_parent_run_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = LaneAStore::open(dir.path()).unwrap();
+    let parent = ThreadId::new("parent");
+    create_parent(&store, &parent);
+    store
+        .append(&parent, vec![answer(&parent, "done", "Finished answer")])
+        .unwrap();
+    let context = read_parent(&store, &parent, vec![live("writing", 1, "Never finished")]).unwrap();
+    assert!(context.contains("Finished answer"));
+    assert!(!context.contains("Never finished"));
+    assert!(!context.contains(STILL_WRITING));
+}
+
+#[test]
+fn a_long_unfinished_answer_is_cut_where_its_whole_text_would_be() {
+    let card = card();
+    let fold = Fold::default();
+    let long = format!("{}  tail", "😀".repeat(900));
+    let streaming = |text: String| Message {
+        streaming: true,
+        ..message(1, "assistant", text)
+    };
+    for before in [0, 7_000] {
+        let render = |last: Message| {
+            let older = (before > 0).then(|| message(0, "user", "x".repeat(before)));
+            let messages = older.into_iter().chain([last]).collect();
+            parent_context(&card, &fold, None, &[], messages, false)
+        };
+        // The live copy is clipped under the lock; the rendered cut matches the full text's.
+        let whole = render(streaming(long.clone()));
+        let clipped = render(streaming(clip(&long, MAX_MESSAGE_CHARS)));
+        assert_eq!(clipped, whole);
+        assert!(whole.contains(&format!("{STILL_WRITING}] 😀")));
+        assert!(whole.contains(TRUNCATED));
+    }
 }

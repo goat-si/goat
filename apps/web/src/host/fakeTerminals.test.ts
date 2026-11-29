@@ -4,7 +4,8 @@ import { demoWorld } from "./demoWorld.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { memoryStorage } from "./outbox.ts";
-import type { FrameOf, TerminalCursor, TerminalFrame } from "./wire.ts";
+import type { ConnectionState, Transport } from "./transport.ts";
+import type { ClientFrame, FrameOf, HostFrame, TerminalCursor, TerminalFrame } from "./wire.ts";
 
 const grid = { cols: 80, rows: 24 };
 const open = { type: "terminal_open" as const, threadId: "t-copy", ...grid };
@@ -100,7 +101,7 @@ it("reports a gap when the shared frame queue falls behind a terminal's bounded 
   }
 });
 
-it("refuses an invalid grid and keeps input stopped until a valid view resubscribes", () => {
+it("refuses an invalid grid and drops input quietly until a valid view resubscribes", () => {
   const { frames, terminalId, subscribe, write, drain, output } = setup();
   subscribe("first");
   drain();
@@ -114,16 +115,72 @@ it("refuses an invalid grid and keeps input stopped until a valid view resubscri
   write("still stopped");
   drain();
   expect(frames.filter((frame) => frame.type === "error")).toMatchObject([
-    { code: "terminal_error", message: terminalId + ": input stopped: the terminal core is not keeping up; open the terminal view again" },
+    { code: "terminal_error", message: terminalId + ": input dropped: the terminal core is not keeping up; type or paste it again" },
     { code: "terminal_error", subId: "zero-cols", message: terminalId + ": cols and rows must be at least 1" },
     { code: "terminal_error", subId: "zero-rows", message: terminalId + ": cols and rows must be at least 1" },
-    { code: "terminal_error", message: terminalId + ": input stopped after an overflow; open the terminal view again" },
   ]);
   expect(output().at(-1)?.cursor).toEqual(after);
   subscribe("new", after);
   write("allowed");
   drain();
   expect(output().filter((frame) => frame.subId === "new").map((frame) => frame.data)).toEqual(["", "allowed"]);
+});
+
+// Review P3-T: the client resubscribes on the notice; while the core stays stalled that view must not end the episode,
+// or every keystroke prints the notice again. The real client runs against the demo host with its core held.
+it("shows one overflow notice for a sustained stall and takes input again once the core catches up", async () => {
+  const jobs: Array<() => void> = [];
+  const core: Array<() => void> = [];
+  let target = jobs;
+  const frameCbs = new Set<(frame: HostFrame) => void>();
+  const stateCbs = new Set<(state: ConnectionState) => void>();
+  const fake = new FakeTerminals({ schedule: (job) => target.push(job), deliver: (frame) => { for (const cb of frameCbs) cb(frame); } });
+  const { terminalId } = fake.open({ ...open, reqId: "open", clientRequestId: "open" }, "/work");
+  const sent: ClientFrame[] = [];
+  const transport: Transport = {
+    state: "connecting",
+    send(frame) {
+      sent.push(frame);
+      if (frame.type === "subscribe_terminal") fake.subscribe(frame);
+      else if (frame.type === "unsubscribe") fake.unsubscribe(frame.subId);
+      else if (frame.type === "terminal_input") {
+        // With no core job held the queue is empty, so the only job an input can add is the core's; otherwise it is
+        // the overflow notice.
+        target = core.length === 0 ? core : jobs;
+        try { fake.input(frame); } finally { target = jobs; }
+      }
+    },
+    onFrame(cb) { frameCbs.add(cb); return () => { frameCbs.delete(cb); }; },
+    onState(cb) { stateCbs.add(cb); return () => { stateCbs.delete(cb); }; },
+    close() {},
+  };
+  const drain = () => { while (jobs.length > 0) jobs.shift()!(); };
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const seen: HostFrame[] = [];
+  client.watchTerminal(terminalId, grid, (frame) => seen.push(frame));
+  (transport as { state: ConnectionState }).state = "open";
+  for (const cb of stateCbs) cb("open");
+  drain();
+  // The core stalls: 1,024 keystrokes fill the connection's queue and the rest overflow.
+  for (let i = 0; i < 1100; i++) {
+    await client.writeTerminal(terminalId, "a");
+    drain();
+  }
+  expect(seen.filter((frame) => frame.type === "error")).toMatchObject([
+    { code: "terminal_error", message: terminalId + ": input dropped: the terminal core is not keeping up; type or paste it again" },
+  ]);
+  expect(sent.filter((frame) => frame.type === "subscribe_terminal")).toHaveLength(2);
+  // The core catches up: the resubscribed view types again.
+  core.shift()!();
+  drain();
+  await client.writeTerminal(terminalId, "b");
+  expect(core).toHaveLength(1);
+  core.shift()!();
+  drain();
+  const output = seen.filter((frame) => frame.type === "terminal_output").map((frame) => frame.data).join("");
+  expect(output.endsWith("a".repeat(1024) + "b")).toBe(true);
+  expect(seen.filter((frame) => frame.type === "error")).toHaveLength(1);
+  client.close();
 });
 
 it("resumes on byte boundaries and resets a cursor from another attach", () => {

@@ -306,12 +306,13 @@ describe("cold start from the cache against the real host", () => {
     expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: resumed!.subId });
   });
 
-  it("replaces only the affected subscription after input overflow and never replays dropped input", async () => {
+  it("shows the overflow notice once, replaces only the affected subscription and never replays dropped input", async () => {
     const transport = new ScriptedTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
     const frames: HostFrame[] = [];
+    const other: HostFrame[] = [];
     client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
-    client.watchTerminal("t10", { cols: 80, rows: 24 }, () => {});
+    client.watchTerminal("t10", { cols: 80, rows: 24 }, (frame) => other.push(frame));
     transport.open();
     const first = transport.sent.find((f) => f.type === "subscribe_terminal" && f.terminalId === "t1")!;
     if (first.type !== "subscribe_terminal") throw new Error("Expected a terminal subscription");
@@ -320,11 +321,11 @@ describe("cold start from the cache against the real host", () => {
     transport.emit(output);
     client.resizeTerminal("t1", { cols: 90, rows: 40 });
     const paste = client.writeTerminal("t1", "a".repeat(300_000));
-    const interrupted = paste.catch((error: unknown) => error);
+    const settled = paste.then(() => "resolved", (error: unknown) => error);
     await Promise.resolve();
-    const overflow = { type: "error" as const, code: "terminal_error", message: "t1: input stopped: the terminal core is not keeping up; open the terminal view again" };
+    // The host's one notice of the episode (goat2-host terminal/ws.rs INPUT_OVERFLOW).
+    const overflow = { type: "error" as const, code: "terminal_error", message: "t1: input dropped: the terminal core is not keeping up; type or paste it again" };
     transport.emit(overflow);
-    transport.emit({ ...overflow, message: "t1: input stopped after an overflow; open the terminal view again" });
     const subs = transport.sent.filter((f) => f.type === "subscribe_terminal");
     expect(subs.map((f) => f.terminalId)).toEqual(["t1", "t10", "t1"]);
     const resumed = subs[2]!;
@@ -332,8 +333,10 @@ describe("cold start from the cache against the real host", () => {
     expect(resumed.subId).not.toBe(first.subId);
     expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: first.subId });
     transport.emit(output);
-    expect(frames).toEqual([output]);
-    expect(await interrupted).toMatchObject({ message: "Terminal input was interrupted." });
+    // The view shows the notice (the drawer prints it once); the cut paste adds no second message.
+    expect(frames).toEqual([output, overflow]);
+    expect(other).toEqual([]);
+    expect(await settled).toBe("resolved");
     expect(transport.sent.filter((f) => f.type === "terminal_input").map((f) => f.data.length)).toEqual(Array(8).fill(32768));
     await client.writeTerminal("t1", "new input");
     expect(transport.sent.at(-1)).toEqual({ type: "terminal_input", terminalId: "t1", data: "new input" });

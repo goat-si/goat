@@ -29,7 +29,7 @@ use goat2_contracts::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::sched::{Priority, RunPermit};
-use super::side_chat::engine_inputs;
+use super::side_chat::{engine_inputs, live_answers};
 use super::{ChildOutcome, Host};
 use crate::api::{Reason, ReportOutcome};
 
@@ -838,7 +838,11 @@ impl Actor {
         })])?;
         let store = &self.host.inner.store;
         let parent = store.card(&self.id).and_then(|card| card.side_chat_of);
-        let inputs = engine_inputs(store, parent.as_ref(), std::slice::from_ref(q)).await;
+        let host = &self.host;
+        let inputs = engine_inputs(store, parent.as_ref(), std::slice::from_ref(q), |parent| {
+            live_answers(host, parent)
+        })
+        .await;
         match session.steer(&turn_id, inputs).await {
             SteerResult::Accepted => {
                 // Persisted before the input is acknowledged as steered.
@@ -1497,8 +1501,14 @@ impl Actor {
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode,
         };
-        let inputs =
-            engine_inputs(&self.host.inner.store, card.side_chat_of.as_ref(), &batch).await;
+        let host = &self.host;
+        let inputs = engine_inputs(
+            &host.inner.store,
+            card.side_chat_of.as_ref(),
+            &batch,
+            |parent| live_answers(host, parent),
+        )
+        .await;
         // The engine can call GOAT's MCP as soon as its turn starts, before start_turn answers:
         // publish this run (and the live session) for the MCP checks now, not only when this
         // message is done. A start that is not accepted ends the run through end_unstarted_run
