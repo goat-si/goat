@@ -106,7 +106,10 @@ impl World {
             store: None,
             runs: 0,
         };
-        world.open();
+        // A new host on an empty data dir: its start-up catch-up marks the new index complete.
+        let index = world.open();
+        index.catch_up(&**world.store().inner()).unwrap();
+        assert!(index.is_complete());
         world
     }
 
@@ -394,6 +397,8 @@ struct Counting {
     total: AtomicUsize,
     /// A thread whose reads fail.
     fail: Mutex<Option<String>>,
+    /// A thread whose card read fails (a failed first-touch read).
+    fail_card: Mutex<Option<String>>,
 }
 
 impl Counting {
@@ -404,6 +409,7 @@ impl Counting {
             order: Mutex::new(Vec::new()),
             total: AtomicUsize::new(0),
             fail: Mutex::new(None),
+            fail_card: Mutex::new(None),
         }
     }
     fn count(&self, id: &ThreadId) {
@@ -429,6 +435,12 @@ impl Counting {
 impl ThreadStore for Counting {
     fn index_epoch(&self) -> Epoch {
         self.inner.index_epoch()
+    }
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        if self.fail_card.lock().unwrap().as_deref() == Some(id.as_str()) {
+            return Err(crate::store::StoreError::ThreadMissing(id.to_string()));
+        }
+        self.inner.card_checked(id)
     }
     fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
         self.inner.create(id, created)
@@ -820,7 +832,7 @@ fn v1_matcher_rules() {
 fn bench_10k_threads() {
     let dir = tempfile::tempdir().unwrap();
     let index = SearchIndex::open(dir.path()).unwrap();
-    let no_reads = NoReads;
+    let no_reads = NoReads::default();
     let words = [
         "checkout",
         "flow",
@@ -903,6 +915,11 @@ fn bench_10k_threads() {
         }
         card.applied_seq = seq;
         card.updated_at = at(seq);
+        no_reads
+            .cards
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), card.clone());
         index.apply(&no_reads, &id, &card, Some(&lines)).unwrap();
     }
     let build = started.elapsed();
@@ -964,11 +981,18 @@ fn bench_10k_threads() {
 }
 
 /// A store the benchmark never reads (its lines are given).
-struct NoReads;
+#[derive(Default)]
+struct NoReads {
+    /// The cards the benchmark built, for the live-thread check.
+    cards: Mutex<HashMap<String, ThreadCard>>,
+}
 
 impl ThreadStore for NoReads {
     fn index_epoch(&self) -> Epoch {
         Epoch::from("e")
+    }
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        Ok(self.cards.lock().unwrap().get(id.as_str()).cloned())
     }
     fn create(&self, _: &ThreadId, _: ThreadCreated) -> StoreResult<Appended> {
         unreachable!()
@@ -1147,6 +1171,15 @@ struct Blocking {
     inner: Arc<dyn ThreadStore>,
     entered: Mutex<std::sync::mpsc::Sender<()>>,
     release: Mutex<std::sync::mpsc::Receiver<()>>,
+    /// Block blob reads instead of log reads.
+    blobs: bool,
+}
+
+impl Blocking {
+    fn wait(&self) {
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.release.lock().unwrap().recv();
+    }
 }
 
 impl ThreadStore for Blocking {
@@ -1181,8 +1214,9 @@ impl ThreadStore for Blocking {
         self.inner.last_seq(id)
     }
     fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
-        let _ = self.entered.lock().unwrap().send(());
-        let _ = self.release.lock().unwrap().recv();
+        if !self.blobs {
+            self.wait();
+        }
         self.inner.read_after(id, after)
     }
     fn read_page(
@@ -1194,6 +1228,9 @@ impl ThreadStore for Blocking {
         self.inner.read_page(id, before, limit)
     }
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+        if self.blobs {
+            self.wait();
+        }
         self.inner.read_blob(id, blob)
     }
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
@@ -1214,6 +1251,7 @@ fn review_5_stop_joins_a_backfill_reading_a_thread_and_the_store_reopens() {
         inner: w.store().inner().clone(),
         entered: Mutex::new(entered_tx),
         release: Mutex::new(release_rx),
+        blobs: false,
     });
     let index = w.index().clone();
     index.start_backfill(
@@ -1282,4 +1320,193 @@ fn review_7_two_latin_letters_find_titles_as_v1_match_threads() {
     });
     assert!(hit.iter().all(|m| m.source == ThreadSearchSource::Title));
     assert!(w.find("c").is_empty());
+}
+
+// ---- review round 2 on afe7fd1de2 ----
+
+#[test]
+fn review2_1_an_incomplete_index_reads_no_thread_behind_its_card_at_start_and_the_backfill_takes_it()
+ {
+    let mut w = world_with_lost_index();
+    {
+        let counting = Counting::new(w.store().inner().clone());
+        w.index().catch_up(&counting).unwrap();
+        // c is backfilled, then its log moves on past the index (the store's own lines).
+        w.index()
+            .backfill_step(&counting, &super::backfill::NoPressure, 1)
+            .unwrap();
+        assert_eq!(counting.order(), vec!["c".to_owned()]);
+    }
+    w.store()
+        .inner()
+        .append(
+            &ThreadId::from("c"),
+            vec![
+                input("x", "late godwit"),
+                run_started("rx", &["x"]),
+                run_finished("rx"),
+            ],
+        )
+        .unwrap();
+    let index = w.open();
+    let counting = Counting::new(w.store().inner().clone());
+    let report = index.catch_up(&counting).unwrap();
+    assert_eq!(
+        counting.total.load(Ordering::SeqCst),
+        0,
+        "no read before the first cards frame"
+    );
+    assert_eq!((report.read, report.not_indexed), (0, 3));
+    let step = index
+        .backfill_step(&counting, &super::backfill::NoPressure, 8)
+        .unwrap();
+    assert_eq!(step, super::Step::Done);
+    assert_eq!(
+        counting.order(),
+        vec!["c".to_owned(), "b".to_owned(), "a".to_owned()]
+    );
+    assert_eq!(w.find("godwit"), vec!["c".to_owned()]);
+    drop(counting);
+}
+
+#[test]
+fn review2_1_a_failed_read_of_a_thread_behind_its_card_keeps_the_index_incomplete() {
+    let mut w = world_with_lost_index();
+    {
+        let counting = Counting::new(w.store().inner().clone());
+        w.index().catch_up(&counting).unwrap();
+        w.index()
+            .backfill_step(&counting, &super::backfill::NoPressure, 1)
+            .unwrap();
+    }
+    w.store()
+        .inner()
+        .append(&ThreadId::from("c"), vec![title("c renamed")])
+        .unwrap();
+    let index = w.open();
+    let counting = Counting::new(w.store().inner().clone());
+    *counting.fail.lock().unwrap() = Some("c".into());
+    index.catch_up(&counting).unwrap();
+    let mut step = super::Step::More;
+    while step == super::Step::More {
+        step = index
+            .backfill_step(&counting, &super::backfill::NoPressure, 8)
+            .unwrap();
+    }
+    assert_eq!(step, super::Step::Stalled);
+    assert!(!index.is_complete());
+    drop(counting);
+}
+
+#[test]
+fn review2_2_a_backfill_reading_an_old_blob_does_not_hold_up_appends_of_other_threads() {
+    let mut w = World::new();
+    let big = w.thread("big", "big", None);
+    // An answer past the 64 KB blob threshold lives in blobs/.
+    let long = "kittiwake ".repeat(8_000);
+    w.say(&big, "a long one", Some(&long));
+    let other = w.thread("other", "other", None);
+    w.store = None;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
+    }
+    let index = w.open();
+    index.catch_up(&**w.store().inner()).unwrap();
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let blocking: Arc<dyn ThreadStore> = Arc::new(Blocking {
+        inner: w.store().inner().clone(),
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+        blobs: true,
+    });
+    index.start_backfill(
+        Arc::downgrade(&blocking),
+        Arc::new(super::backfill::NoPressure),
+    );
+    entered.recv().unwrap();
+    // The backfill waits inside a blob read; an append to another thread still indexes.
+    let store = w.store().clone();
+    let (done_tx, done) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        store
+            .append(
+                &other,
+                vec![
+                    input("o", "an unrelated razorbill"),
+                    run_started("ro", &["o"]),
+                ],
+            )
+            .unwrap();
+        done_tx.send(()).unwrap();
+    });
+    let finished = done.recv_timeout(std::time::Duration::from_secs(10));
+    release.send(()).unwrap();
+    writer.join().unwrap();
+    assert!(
+        finished.is_ok(),
+        "the append waited for the backfill's blob read"
+    );
+    index.stop_backfill();
+    assert_eq!(w.find("razorbill"), vec!["other".to_owned()]);
+    drop(blocking);
+}
+
+#[test]
+fn review2_3_an_unreadable_card_is_not_counted_as_indexed() {
+    let w = world_with_lost_index();
+    let counting = Counting::new(w.store().inner().clone());
+    *counting.fail_card.lock().unwrap() = Some("b".into());
+    w.index().catch_up(&counting).unwrap();
+    let mut step = super::Step::More;
+    while step == super::Step::More {
+        step = w
+            .index()
+            .backfill_step(&counting, &super::backfill::NoPressure, 8)
+            .unwrap();
+    }
+    assert_eq!(step, super::Step::Stalled);
+    assert!(!w.index().is_complete());
+    assert_eq!(
+        w.index().progress(),
+        Some(super::Progress {
+            indexed: 2,
+            total: 3
+        })
+    );
+}
+
+#[test]
+fn review2_5_a_start_after_the_stop_spawns_nothing() {
+    let w = world_with_lost_index();
+    w.index().catch_up(&**w.store().inner()).unwrap();
+    w.index().stop_backfill();
+    let counting = Arc::new(Counting::new(w.store().inner().clone()));
+    let store: Arc<dyn ThreadStore> = counting.clone();
+    w.index().start_backfill(
+        Arc::downgrade(&store),
+        Arc::new(super::backfill::NoPressure),
+    );
+    w.index().stop_backfill();
+    assert_eq!(counting.total.load(Ordering::SeqCst), 0);
+    assert!(!w.index().is_complete());
+}
+
+#[test]
+fn review2_7_more_than_1024_messages_in_one_millisecond_keep_rowid_order() {
+    let mut w = World::new();
+    let t = w.thread("t", "t", None);
+    let ids: Vec<String> = (0..1_100).map(|n| format!("bulk{n}")).collect();
+    let mut events: Vec<LogEvent> = ids.iter().map(|id| input(id, "bulk tern")).collect();
+    events.push(run_started(
+        "rb",
+        &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+    ));
+    events.push(run_finished("rb"));
+    w.store().append(&t, events).unwrap();
+    w.say(&t, "the newest 검색", None);
+    let times = w.index().times_in_rowid_order();
+    let mut sorted = times.clone();
+    sorted.sort();
+    assert_eq!(times, sorted);
 }

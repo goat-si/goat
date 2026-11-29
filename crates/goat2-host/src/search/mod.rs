@@ -190,6 +190,9 @@ pub struct SearchIndex {
     stop: AtomicBool,
     wake: (Mutex<()>, std::sync::Condvar),
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// Bumped (under the write lock) when a rebuild empties the index, so a backfill pass that
+    /// started before it never marks the emptied index complete.
+    generation: std::sync::atomic::AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -354,6 +357,7 @@ impl SearchIndex {
             stop: AtomicBool::new(false),
             wake: (Mutex::new(()), std::sync::Condvar::new()),
             worker: Mutex::new(None),
+            generation: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -385,7 +389,9 @@ impl SearchIndex {
     }
 
     /// Bring one thread's rows up to its card: `lines` are the lines just written (None reads
-    /// every line after what the index holds).
+    /// every line after what the index holds). Everything that reads the store (a gap, a blob)
+    /// happens without the index lock, which appends of every thread share; a gap found under the
+    /// lock is read after releasing it, then the write is tried again.
     fn apply(
         &self,
         store: &dyn ThreadStore,
@@ -393,58 +399,74 @@ impl SearchIndex {
         card: &ThreadCard,
         lines: Option<&[LogLine]>,
     ) -> SearchResult<usize> {
-        let mut conn = lock(&self.write);
-        let tx = conn.transaction()?;
-        // Checked against the live thread under the index lock, which a delete's
-        // [SearchIndex::remove] also takes after the store deleted the thread: a write racing a
-        // delete never leaves its rows behind, and a delayed write of an older epoch (the thread
-        // was deleted and made again under the same id) changes nothing.
-        match store.thread_epoch(id) {
-            None => {
-                delete_thread_rows(&tx, id.as_str())?;
-                tx.commit()?;
-                return Ok(0);
-            }
-            Some(live) if live != card.epoch => return Ok(0),
-            Some(_) => {}
-        }
-        let mut row = read_row(&tx, id.as_str())?;
-        if row.as_ref().is_some_and(|r| r.epoch != card.epoch.as_str()) {
-            // The thread was made again under the same id: its old rows go.
-            delete_thread_rows(&tx, id.as_str())?;
-            row = None;
-        }
-        let first = lines.and_then(|l| l.first()).map(|l| l.seq);
-        let read;
-        let (lines, from, missing_to): (&[LogLine], u64, u64) = match (&row, lines) {
-            (Some(r), Some(lines)) if first.is_none_or(|f| f <= r.indexed_seq + 1) => {
-                (lines, r.indexed_seq, r.missing_to)
-            }
-            (Some(r), _) if card.applied_seq <= r.indexed_seq => (&[], r.indexed_seq, r.missing_to),
-            (Some(r), _) => {
-                read = store.read_after(id, r.indexed_seq).map_err(store_err)?;
-                (&read, r.indexed_seq, r.missing_to)
-            }
-            (None, Some(lines)) if first.is_none_or(|f| f <= 1) => (lines, 0, 0),
-            // A thread the backfill has not reached: index what was written now, and leave the
-            // lines before it to the backfill (no body read on the append path).
-            (None, Some(lines)) if !self.is_complete() => {
-                (lines, 0, first.unwrap_or(1).saturating_sub(1))
-            }
-            (None, _) => {
-                read = store.read_after(id, 0).map_err(store_err)?;
-                (&read, 0, 0)
-            }
+        let mut prepared: Option<Vec<Prepared>> = match lines {
+            Some(lines) => Some(prepare(store, id, lines)?),
+            None => None,
         };
-        let new: Vec<&LogLine> = lines.iter().filter(|l| l.seq > from).collect();
-        for line in &new {
-            let ops = ops_of(store, id, line)?;
-            apply_ops(&tx, id.as_str(), &line.at, ops)?;
+        for _ in 0..APPLY_ATTEMPTS {
+            let mut conn = lock(&self.write);
+            let tx = conn.transaction()?;
+            // Checked against the live thread under the index lock, which a delete's
+            // [SearchIndex::remove] also takes after the store deleted the thread: a write racing
+            // a delete never leaves its rows behind, a delayed write of an older epoch (deleted and
+            // made again under the same id) changes nothing, and an unreadable thread is an error.
+            match store.card_checked(id).map_err(store_err)? {
+                None => {
+                    delete_thread_rows(&tx, id.as_str())?;
+                    tx.commit()?;
+                    return Ok(0);
+                }
+                Some(live) if live.epoch != card.epoch => return Ok(0),
+                Some(_) => {}
+            }
+            let mut row = read_row(&tx, id.as_str())?;
+            if row.as_ref().is_some_and(|r| r.epoch != card.epoch.as_str()) {
+                // The thread was made again under the same id: its old rows go.
+                delete_thread_rows(&tx, id.as_str())?;
+                row = None;
+            }
+            let first = prepared.as_ref().and_then(|p| p.first()).map(|p| p.seq);
+            let from = row.as_ref().map_or(0, |r| r.indexed_seq);
+            let missing_to = match (&row, &prepared) {
+                (Some(r), Some(_)) if first.is_none_or(|f| f <= r.indexed_seq + 1) => {
+                    Some(r.missing_to)
+                }
+                (Some(r), _) if card.applied_seq <= r.indexed_seq => {
+                    prepared = Some(Vec::new());
+                    Some(r.missing_to)
+                }
+                (None, Some(_)) if first.is_none_or(|f| f <= 1) => Some(0),
+                // A thread the backfill has not reached: index what was written now, and leave
+                // the lines before it to the backfill (no body read on the append path).
+                (None, Some(_)) if !self.is_complete() => {
+                    Some(first.unwrap_or(1).saturating_sub(1))
+                }
+                _ => None,
+            };
+            let Some(missing_to) = missing_to else {
+                drop(tx);
+                drop(conn);
+                let lines = store.read_after(id, from).map_err(store_err)?;
+                prepared = Some(prepare(store, id, &lines)?);
+                continue;
+            };
+            let mut indexed_seq = from;
+            let mut count = 0;
+            for item in prepared.take().unwrap_or_default() {
+                if item.seq <= from {
+                    continue;
+                }
+                apply_ops(&tx, id.as_str(), &item.at, &item.ops)?;
+                indexed_seq = item.seq;
+                count += 1;
+            }
+            write_row(&tx, card, indexed_seq, missing_to, row.map(|r| r.meta_seq))?;
+            tx.commit()?;
+            return Ok(count);
         }
-        let indexed_seq = new.last().map_or(from, |l| l.seq);
-        write_row(&tx, card, indexed_seq, missing_to, row.map(|r| r.meta_seq))?;
-        tx.commit()?;
-        Ok(new.len())
+        Err(SearchError::Store(format!(
+            "thread {id} kept changing while it was indexed"
+        )))
     }
 
     /// Drop a deleted thread's rows.
@@ -494,11 +516,14 @@ impl SearchIndex {
             let row = rows.get(card.id.as_str());
             let lacking =
                 row.is_none_or(|(epoch, _, missing)| *missing > 0 || epoch != card.epoch.as_str());
+            let behind = row.is_some_and(|(_, seq, _)| *seq < card.applied_seq);
+            if !complete && (lacking || behind) {
+                // An incomplete index reads nothing before the first cards frame: the backfill
+                // takes these threads (it queues the ones behind too).
+                report.not_indexed += 1;
+                continue;
+            }
             if lacking {
-                if !complete {
-                    report.not_indexed += 1;
-                    continue;
-                }
                 // A complete index lacking a thread (a failed backfill read, a crash between a
                 // create and its index write): read it whole once.
                 report.read += 1;
@@ -543,6 +568,7 @@ impl SearchIndex {
             tx.execute("DELETE FROM threads", [])?;
             self.mark_complete(&tx, false)?;
             tx.commit()?;
+            self.generation.fetch_add(1, Ordering::SeqCst);
         }
         self.reset_backfill();
         while self.backfill_step(store, &backfill::NoPressure, usize::MAX)? == Step::More {}
@@ -550,17 +576,24 @@ impl SearchIndex {
     }
 }
 
-/// A message rowid from its time: milliseconds × 1024 plus the first free slot, so rowid order
-/// is message order across threads and paths (append, catch-up, backfill).
+/// Rowid slots per millisecond: 2^20, so a millisecond never runs out (ms × 2^20 stays inside
+/// i64 until the year 2262).
+const ROWID_SLOTS: i64 = 1 << 20;
+
+/// A message rowid from its time: milliseconds × [ROWID_SLOTS] plus the first free slot, so
+/// rowid order is message order across threads and paths (append, catch-up, backfill).
 fn alloc_rowid(conn: &Connection, at: &str) -> SearchResult<i64> {
-    let base = parse_ms(at).unwrap_or_else(|| chrono::Utc::now().timestamp_millis()) * 1024;
+    let base = parse_ms(at)
+        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())
+        .max(0)
+        * ROWID_SLOTS;
     let taken: Option<i64> = conn.query_row(
-        "SELECT max(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + 1024",
-        [base],
+        "SELECT max(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + ?2",
+        [base, ROWID_SLOTS],
         |r| r.get(0),
     )?;
     let mut rowid = taken.map_or(base, |t| t + 1);
-    // A millisecond with 1,024 messages spills into the next ones.
+    // Only a millisecond with 2^20 messages would spill into the next one.
     while conn
         .query_row("SELECT 1 FROM messages WHERE rowid = ?1", [rowid], |_| {
             Ok(())
@@ -571,6 +604,33 @@ fn alloc_rowid(conn: &Connection, at: &str) -> SearchResult<i64> {
         rowid += 1;
     }
     Ok(rowid)
+}
+
+/// How many times a write retries after reading a gap it found.
+const APPLY_ATTEMPTS: usize = 4;
+
+/// One line's ops, built before the index lock (blob reads included).
+struct Prepared {
+    seq: u64,
+    at: String,
+    ops: Vec<Op>,
+}
+
+fn prepare(
+    store: &dyn ThreadStore,
+    thread: &ThreadId,
+    lines: &[LogLine],
+) -> SearchResult<Vec<Prepared>> {
+    lines
+        .iter()
+        .map(|line| {
+            Ok(Prepared {
+                seq: line.seq,
+                at: line.at.clone(),
+                ops: ops_of(store, thread, line)?,
+            })
+        })
+        .collect()
 }
 
 /// What one log line does to the index.
@@ -665,7 +725,7 @@ fn ops_of(store: &dyn ThreadStore, thread: &ThreadId, line: &LogLine) -> SearchR
 }
 
 /// Apply one line's ops to the index rows (live appends and catch-up).
-fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: Vec<Op>) -> SearchResult<()> {
+fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> SearchResult<()> {
     for op in ops {
         match op {
             Op::Accept { id, text } => {
@@ -720,7 +780,7 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: Vec<Op>) -> Sear
                 }
             }
             Op::Finished { id, role, text } => {
-                delete_message(tx, thread, &id)?;
+                delete_message(tx, thread, id)?;
                 let rowid = alloc_rowid(tx, at)?;
                 tx.execute(
                     "INSERT INTO messages

@@ -27,8 +27,8 @@ use goat2_contracts::{LogLine, ThreadCard, ThreadId};
 use rusqlite::params;
 
 use super::{
-    Op, Progress, SearchIndex, SearchResult, alloc_rowid, delete_thread_rows, lock, ops_of,
-    parse_ms, read_row, store_err, write_row,
+    Op, Prepared, Progress, SearchError, SearchIndex, SearchResult, alloc_rowid,
+    delete_thread_rows, lock, parse_ms, prepare, read_row, store_err, write_row,
 };
 use crate::store::ThreadStore;
 
@@ -107,6 +107,8 @@ pub(crate) struct State {
     queue: Option<VecDeque<ThreadId>>,
     failed: Vec<ThreadId>,
     retried: bool,
+    /// [SearchIndex] generation the queue was built in.
+    generation: u64,
     pub(super) progress: Progress,
 }
 
@@ -121,59 +123,55 @@ struct SimMessage {
 }
 
 /// The messages a thread's log leaves, in log order (the same ops as live indexing).
-fn simulate(
-    store: &dyn ThreadStore,
-    thread: &ThreadId,
-    lines: &[LogLine],
-) -> SearchResult<Vec<SimMessage>> {
+fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
     let mut messages: Vec<SimMessage> = Vec::new();
     let mut by_id: HashMap<String, usize> = HashMap::new();
-    for line in lines {
-        for op in ops_of(store, thread, line)? {
+    for item in items {
+        for op in &item.ops {
             match op {
                 Op::Accept { id, text } => {
-                    if !by_id.contains_key(&id) {
+                    if !by_id.contains_key(id) {
                         by_id.insert(id.clone(), messages.len());
                         messages.push(SimMessage {
-                            id,
+                            id: id.clone(),
                             role: "user",
-                            at: line.at.clone(),
-                            text,
+                            at: item.at.clone(),
+                            text: text.clone(),
                             indexed: false,
                             gone: false,
                         });
                     }
                 }
                 Op::Edit { id, text } => {
-                    if let Some(&i) = by_id.get(&id)
+                    if let Some(&i) = by_id.get(id)
                         && !messages[i].indexed
                     {
-                        messages[i].text = text;
+                        messages[i].text = text.clone();
                     }
                 }
                 Op::Cancel { id } => {
-                    if let Some(&i) = by_id.get(&id)
+                    if let Some(&i) = by_id.get(id)
                         && !messages[i].indexed
                     {
                         messages[i].gone = true;
-                        by_id.remove(&id);
+                        by_id.remove(id);
                     }
                 }
                 Op::Deliver { id } => {
-                    if let Some(&i) = by_id.get(&id) {
+                    if let Some(&i) = by_id.get(id) {
                         messages[i].indexed = true;
                     }
                 }
                 Op::Finished { id, role, text } => {
-                    if let Some(i) = by_id.remove(&id) {
+                    if let Some(i) = by_id.remove(id) {
                         messages[i].gone = true;
                     }
                     by_id.insert(id.clone(), messages.len());
                     messages.push(SimMessage {
-                        id,
+                        id: id.clone(),
                         role,
-                        at: line.at.clone(),
-                        text,
+                        at: item.at.clone(),
+                        text: text.clone(),
                         indexed: true,
                         gone: false,
                     });
@@ -182,8 +180,12 @@ fn simulate(
         }
     }
     messages.retain(|m| !m.gone);
-    Ok(messages)
+    messages
 }
+
+/// How many times a backfill commit reads the lines appended meanwhile before it gives up on the
+/// thread for this pass (it is retried).
+const COMMIT_ATTEMPTS: usize = 4;
 
 impl SearchIndex {
     /// Backfill progress while the index is incomplete.
@@ -224,10 +226,15 @@ impl SearchIndex {
                 .as_mut()
                 .and_then(|q| q.pop_front());
             let Some(id) = next else { break };
-            let indexed = match store.card(&id) {
+            let indexed = match store.card_checked(&id) {
                 // Deleted since the queue was built: nothing to index.
-                None => true,
-                Some(card) => match self.backfill_thread(store, &card) {
+                Ok(None) => true,
+                // Unreadable (a failed first-touch read): not indexed, retried.
+                Err(why) => {
+                    tracing::warn!(thread = %id, %why, "search backfill could not read a thread");
+                    false
+                }
+                Ok(Some(card)) => match self.backfill_thread(store, &card) {
                     Ok(()) => true,
                     Err(why) => {
                         tracing::warn!(thread = %id, %why, "search backfill could not index a thread");
@@ -248,8 +255,14 @@ impl SearchIndex {
             return Ok(Step::More);
         }
         if state.failed.is_empty() {
+            let generation = state.generation;
             drop(state);
-            self.mark_complete(&lock(&self.write), true)?;
+            let conn = lock(&self.write);
+            // A rebuild that emptied the index after this pass began starts its own pass.
+            if self.generation.load(Ordering::SeqCst) != generation {
+                return Ok(Step::More);
+            }
+            self.mark_complete(&conn, true)?;
             return Ok(Step::Done);
         }
         if !state.retried {
@@ -272,18 +285,27 @@ impl SearchIndex {
                 .cmp(&parse_ms(&a.updated_at))
                 .then_with(|| b.id.as_str().cmp(a.id.as_str()))
         });
-        let rows: HashMap<String, (String, i64)> = {
+        let (rows, generation): (HashMap<String, (String, i64, i64)>, u64) = {
             let conn = lock(&self.write);
-            let mut stmt = conn.prepare("SELECT thread_id, epoch, missing_to FROM threads")?;
-            stmt.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
-                .collect::<Result<_, _>>()?
+            let mut stmt =
+                conn.prepare("SELECT thread_id, epoch, missing_to, indexed_seq FROM threads")?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+                .collect::<Result<_, _>>()?;
+            (rows, self.generation.load(Ordering::SeqCst))
         };
         let total = cards.len();
         let queue: VecDeque<ThreadId> = cards
             .into_iter()
             .filter(|card| {
+                // Lacking, from another epoch, or behind its card (the start-up catch-up of an
+                // incomplete index leaves those to this pass).
                 rows.get(card.id.as_str())
-                    .is_none_or(|(epoch, missing)| *missing > 0 || epoch != card.epoch.as_str())
+                    .is_none_or(|(epoch, missing, seq)| {
+                        *missing > 0
+                            || epoch != card.epoch.as_str()
+                            || (*seq as u64) < card.applied_seq
+                    })
             })
             .map(|card| card.id)
             .collect();
@@ -295,6 +317,7 @@ impl SearchIndex {
         state.queue = Some(queue);
         state.failed.clear();
         state.retried = false;
+        state.generation = generation;
         Ok(())
     }
 
@@ -309,61 +332,72 @@ impl SearchIndex {
     }
 
     /// The second half of [SearchIndex::backfill_thread], given the lines read before the lock.
+    /// The replay (blob reads, text normalisation) is prepared without the index lock, which
+    /// every append shares; under it only the rows are written. Lines an append wrote since the
+    /// read (indexed live against rows this replaces) are read after releasing the lock, and the
+    /// commit is tried again, so the whole log decides.
     pub(crate) fn backfill_commit(
         &self,
         store: &dyn ThreadStore,
         card: &ThreadCard,
-        mut lines: Vec<LogLine>,
+        lines: Vec<LogLine>,
     ) -> SearchResult<()> {
         let id = &card.id;
-        let mut conn = lock(&self.write);
-        let tx = conn.transaction()?;
-        match store.thread_epoch(id) {
-            None => {
-                delete_thread_rows(&tx, id.as_str())?;
-                tx.commit()?;
-                return Ok(());
+        let mut items = prepare(store, id, &lines)?;
+        let mut messages = simulate(&items);
+        for _ in 0..COMMIT_ATTEMPTS {
+            let read_to = items.last().map_or(0, |i| i.seq);
+            let mut conn = lock(&self.write);
+            let tx = conn.transaction()?;
+            match store.card_checked(id).map_err(store_err)? {
+                None => {
+                    delete_thread_rows(&tx, id.as_str())?;
+                    tx.commit()?;
+                    return Ok(());
+                }
+                // Made again under the same id since the queue read its card: the next pass has it.
+                Some(live) if live.epoch != card.epoch => return Ok(()),
+                Some(_) => {}
             }
-            // Made again under the same id since the queue read its card: the next pass has it.
-            Some(live) if live != card.epoch => return Ok(()),
-            Some(_) => {}
-        }
-        let row = read_row(&tx, id.as_str())?.filter(|r| r.epoch == card.epoch.as_str());
-        // Appends since the read were indexed live against rows this pass is about to replace
-        // (a delivery of an input accepted before the read found no pending row): read those
-        // lines too, under the lock, so the whole log decides. Appends after this wait here.
-        let read_to = lines.last().map_or(0, |l| l.seq);
-        if let Some(r) = &row
-            && r.indexed_seq > read_to
-        {
-            lines.extend(store.read_after(id, read_to).map_err(store_err)?);
-        }
-        let last = lines.last().map_or(0, |l| l.seq);
-        let messages = simulate(store, id, &lines)?;
-        tx.execute(
-            "DELETE FROM message_search WHERE rowid IN
-               (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)",
-            [id.as_str()],
-        )?;
-        tx.execute("DELETE FROM messages WHERE thread_id = ?1", [id.as_str()])?;
-        for m in &messages {
-            let rowid = alloc_rowid(&tx, &m.at)?;
+            let row = read_row(&tx, id.as_str())?.filter(|r| r.epoch == card.epoch.as_str());
+            if let Some(r) = &row
+                && r.indexed_seq > read_to
+            {
+                drop(tx);
+                drop(conn);
+                let tail = store.read_after(id, read_to).map_err(store_err)?;
+                items.extend(prepare(store, id, &tail)?);
+                messages = simulate(&items);
+                continue;
+            }
             tx.execute(
-                "INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text,
-                   indexed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![rowid, id.as_str(), m.id, m.role, m.at, m.text, m.indexed],
+                "DELETE FROM message_search WHERE rowid IN
+                   (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)",
+                [id.as_str()],
             )?;
-            if m.indexed {
+            tx.execute("DELETE FROM messages WHERE thread_id = ?1", [id.as_str()])?;
+            for m in &messages {
+                let rowid = alloc_rowid(&tx, &m.at)?;
                 tx.execute(
-                    "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
-                    params![rowid, m.text],
+                    "INSERT INTO messages (rowid, thread_id, message_id, role, created_at, text,
+                       indexed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![rowid, id.as_str(), m.id, m.role, m.at, m.text, m.indexed],
                 )?;
+                if m.indexed {
+                    tx.execute(
+                        "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
+                        params![rowid, m.text],
+                    )?;
+                }
             }
+            let indexed_seq = row.as_ref().map_or(read_to, |r| r.indexed_seq.max(read_to));
+            write_row(&tx, card, indexed_seq, 0, row.map(|r| r.meta_seq))?;
+            tx.commit()?;
+            return Ok(());
         }
-        let indexed_seq = row.as_ref().map_or(last, |r| r.indexed_seq.max(last));
-        write_row(&tx, card, indexed_seq, 0, row.map(|r| r.meta_seq))?;
-        tx.commit()?;
-        Ok(())
+        Err(SearchError::Store(format!(
+            "thread {id} kept changing while it was backfilled"
+        )))
     }
 
     /// Start the background backfill once (after the first cards frame went out).
@@ -372,6 +406,10 @@ impl SearchIndex {
         store: Weak<dyn ThreadStore>,
         pressure: Arc<dyn Pressure>,
     ) {
+        // The worker slot is held from the stop check through registering the thread, and
+        // [SearchIndex::stop_backfill] takes it after setting the stop flag: a shutdown either
+        // stops this start or finds the thread to join.
+        let mut worker = lock(&self.worker);
         {
             let mut state = lock(&self.backfill);
             if state.started || self.is_complete() || self.stop.load(Ordering::SeqCst) {
@@ -384,7 +422,7 @@ impl SearchIndex {
             .name("search-backfill".into())
             .spawn(move || index.run_backfill(store, pressure));
         match spawned {
-            Ok(handle) => *lock(&self.worker) = Some(handle),
+            Ok(handle) => *worker = Some(handle),
             Err(why) => tracing::warn!(%why, "search index backfill not started"),
         }
     }
