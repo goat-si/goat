@@ -47,6 +47,9 @@
       "@goat/client-runtime/connection": [
         "./src/v1/seam/packages/client-runtime/src/connection/index.ts"
       ],
+      "@goat/client-runtime/diff-file-order": [
+        "./src/v1/packages/client-runtime/src/diffFileOrder.ts"
+      ],
       "@goat/client-runtime/environment": [
         "./src/v1/seam/packages/client-runtime/src/environment/index.ts"
       ],
@@ -121,6 +124,9 @@
       ],
       "@goat/client-runtime/state/pull-requests": [
         "./src/v1/seam/packages/client-runtime/src/state/pullRequests.ts"
+      ],
+      "@goat/client-runtime/state/review": [
+        "./src/v1/seam/packages/client-runtime/src/state/review.ts"
       ],
       "@goat/client-runtime/state/runtime": [
         "./src/v1/seam/packages/client-runtime/src/state/runtime.ts"
@@ -301,6 +307,9 @@
       ],
       "@goat/shared/backgroundActivitySettings": [
         "./src/v1/packages/shared/src/backgroundActivitySettings.ts"
+      ],
+      "@goat/shared/changedFileKind": [
+        "./src/v1/packages/shared/src/changedFileKind.ts"
       ],
       "@goat/shared/chatList": [
         "./src/v1/packages/shared/src/chatList.ts"

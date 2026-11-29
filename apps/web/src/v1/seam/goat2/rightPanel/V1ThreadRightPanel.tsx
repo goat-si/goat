@@ -66,6 +66,7 @@ import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
 import { V1FilesSurface } from "../files/V1FilesSurface";
+import { V1ChangesSurface } from "../changes/V1ChangesSurface";
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -270,6 +271,11 @@ function PresentRightPanel(
       cwd={props.cwd ?? ""}
       surfaceId={`${scopedThreadKey(ref)}:${activeSurface.id}`}
     />
+  ) : activeSurface.kind === "diff" && props.threadId !== null ? (
+    // P3-D: the Changes tab (seam goat2/changes/V1ChangesSurface.tsx).
+    <div data-right-panel="diff" className="flex min-h-0 flex-1 flex-col">
+      <V1ChangesSurface threadId={props.threadId} cwd={props.cwd} visible={open} />
+    </div>
   ) : (
     <PlannedSurface surface={activeSurface} />
   );

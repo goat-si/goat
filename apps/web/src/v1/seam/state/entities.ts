@@ -90,3 +90,11 @@ export function useAssistantMessageText(
 ): string | null {
   return row?.item.type === "assistant_message" ? (row.item.text ?? null) : null;
 }
+
+// P3-D (lifted diffs/DiffPanelTurn.tsx): a tool call's own patch opens from its timeline row (P3-R). Until the Changes
+// tab is opened that way, it reads no turn items, so a tool-call selection finds no row and keeps its revision.
+export function useQuietThreadVisibleTurnItems(
+  _ref: ScopedThreadRef | null,
+): ReadonlyArray<import("@goat/client-runtime/state/shell").ThreadStructureVisibleTurnItem> {
+  return [];
+}

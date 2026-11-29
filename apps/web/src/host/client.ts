@@ -3,7 +3,7 @@ import { apply, botRows, emptyState, emptyThread, type HostState } from "./store
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
-import type { ClientFrame, CommandBody, CommandResult, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 import type { CommandError, Project, VcsListRefsResult } from "@goat2/contracts-rs";
 
@@ -11,6 +11,8 @@ import type { CommandError, Project, VcsListRefsResult } from "@goat2/contracts-
 export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
 /** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
 export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsResult } | { readonly ok: false; readonly error: CommandError };
+
+type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "error">;
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
@@ -76,6 +78,8 @@ export class HostClient {
   private closedThreads: string[] = [];
   private watched = new Map<string, number>();
   private pending = new Map<string, (r: CommandResult) => void>();
+  /** vcs_diff / vcs_patch reads in flight (lane P3-D), by reqId: answered by their frame or an error naming it. */
+  private vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void }>();
   private subCounter = 0;
   private terminalWatches = new Set<TerminalWatch>();
   private terminalSubs = new Map<string, TerminalWatch>();
@@ -185,10 +189,21 @@ export class HostClient {
         resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection to the host before it answered.", retryable: true } });
       }
       this.pending.clear();
+      for (const { reject } of this.vcsPending.values()) reject(new Error("Lost the connection to the host before it answered."));
+      this.vcsPending.clear();
     }
   }
 
   private onFrame(frame: HostFrame) {
+    if (frame.type === "vcs_diff" || frame.type === "vcs_patch" || (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))) {
+      const reqId = frame.reqId!;
+      const waiter = this.vcsPending.get(reqId);
+      if (!waiter) return;
+      this.vcsPending.delete(reqId);
+      if (frame.type === "error") waiter.reject(new Error(frame.message || frame.code));
+      else waiter.resolve(frame);
+      return;
+    }
     if (frame.type === "workspace_watching" || frame.type === "workspace_changed" || (frame.type === "error" && frame.subId !== undefined && this.workspaceSubs.has(frame.subId))) {
       const watch = frame.subId === undefined ? undefined : this.workspaceSubs.get(frame.subId);
       watch?.receive(frame);
@@ -400,6 +415,28 @@ export class HostClient {
     const reqId = newId();
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: reqId } } });
     this.send({ type: "read_page", reqId, threadId, before, limit });
+  }
+
+  /** A thread's Changes tab list for one scope, without patches (lane P3-D, `vcs_diff`). */
+  async vcsDiff(input: Omit<FrameOf<ClientFrame, "vcs_diff">, "type" | "reqId">): Promise<DiffList> {
+    const frame = await this.vcsRequest({ type: "vcs_diff", reqId: newId(), ...input });
+    if (frame.type !== "vcs_diff") throw new Error("The host answered with the wrong frame.");
+    return frame.diff;
+  }
+
+  /** The patch of some files between two commits a `vcs_diff` answer named (lane P3-D, `vcs_patch`). */
+  async vcsPatch(input: Omit<FrameOf<ClientFrame, "vcs_patch">, "type" | "reqId">): Promise<DiffPatch> {
+    const frame = await this.vcsRequest({ type: "vcs_patch", reqId: newId(), ...input });
+    if (frame.type !== "vcs_patch") throw new Error("The host answered with the wrong frame.");
+    return frame.patch;
+  }
+
+  private vcsRequest(frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch">): Promise<VcsAnswer> {
+    if (this.snapshot.connection !== "open") return Promise.reject(new Error("Not connected to the host."));
+    return new Promise((resolve, reject) => {
+      this.vcsPending.set(frame.reqId, { resolve, reject });
+      this.send(frame);
+    });
   }
 
   terminalOpen(input: Omit<CommandBody<"terminal_open">, "type">) {

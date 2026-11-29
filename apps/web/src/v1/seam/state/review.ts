@@ -1,0 +1,260 @@
+// Seam (lane P3-D): replaces v1 apps/web/src/state/review.ts @916b5ccc1b2 (reviewEnvironment from
+// packages/client-runtime/src/state/review.ts:39-166). The Changes tab's lists and patches come from the GOAT 2
+// host's vcs_diff / vcs_patch frames (crates/goat2-host/src/checkpoint): a list is one review source with
+// patchesDeferred (v1's metadataOnly preview, list first), and each file's patch is read when it is shown or opened
+// (v1 diffFilePatch, read through the lifted useReviewFilePatches). Listed in docs/PROVENANCE.md (v1 bridge table).
+import type { ReviewDiffPreviewInput, ReviewDiffPreviewResult, ReviewDiffPreviewSource } from "@goat/contracts";
+import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { useSyncExternalStore } from "react";
+import { create } from "zustand";
+import { createJSONStorage, persist } from "zustand/middleware";
+import type { HostClient } from "../../../host/client.ts";
+import type { DiffList, DiffScope } from "../../../host/wire.ts";
+
+/** What GOAT 2 adds to a v1 preview input: which thread and which Changes scope (PRD part3/diff.md section 3). */
+export interface Goat2ReviewScope {
+  readonly threadId: string;
+  readonly scope: DiffScope;
+  /** The turn to show (scope "turn"); absent = the thread's latest turn. */
+  readonly runId?: string;
+}
+export type Goat2ReviewPreviewInput = ReviewDiffPreviewInput & { readonly goat2: Goat2ReviewScope };
+
+type Target<I> = { readonly environmentId: string; readonly input: I };
+type PatchInput = {
+  request: ReviewDiffPreviewInput & { file: NonNullable<ReviewDiffPreviewInput["file"]> };
+  cacheKey: string;
+  preview?: ReviewDiffPreviewInput;
+};
+
+let host: HostClient | null = null;
+const hostListeners = new Set<() => void>();
+/** Reads that failed (no connection, or it dropped before the answer): retried when the connection opens again. */
+const failedReads = new Set<() => void>();
+
+/** The Changes tab calls this each time the host connection opens: every failed list or patch read is read again
+ * (v1's environment queries re-ran on reconnect; review r1 P2). */
+export function retryFailedReviewReads() {
+  const reruns = [...failedReads];
+  failedReads.clear();
+  for (const rerun of reruns) rerun();
+}
+
+/** The Changes tab installs the app's host client while it is shown (as the terminal seam does). */
+export function installReviewHost(client: HostClient) {
+  host = client;
+  for (const cb of hostListeners) cb();
+  return () => {
+    if (host === client) host = null;
+  };
+}
+
+/** One key order for a GOAT 2 list read (v1 gitDiffPreviewInput: the cache keys on the serialized input). */
+export function goat2DiffPreviewInput(input: {
+  readonly cwd: string;
+  readonly threadId: string;
+  readonly scope: DiffScope;
+  readonly runId?: string | undefined;
+  readonly ignoreWhitespace: boolean;
+}): Goat2ReviewPreviewInput {
+  return {
+    cwd: input.cwd,
+    scope: "working-tree",
+    ignoreWhitespace: input.ignoreWhitespace,
+    metadataOnly: true,
+    goat2: { threadId: input.threadId, scope: input.scope, ...(input.runId ? { runId: input.runId } : {}) },
+  };
+}
+
+// The host's last answer per list input (its state, turns and commit range), for the tab's own states.
+const lists = new Map<string, DiffList>();
+const listListeners = new Set<() => void>();
+const listKey = (input: ReviewDiffPreviewInput) => JSON.stringify(input);
+
+export function useGoat2DiffList(input: ReviewDiffPreviewInput | undefined): DiffList | null {
+  return useSyncExternalStore(
+    (cb) => {
+      listListeners.add(cb);
+      return () => listListeners.delete(cb);
+    },
+    () => (input ? (lists.get(listKey(input)) ?? null) : null),
+  );
+}
+
+function source(list: DiffList): ReviewDiffPreviewSource {
+  return {
+    id: list.turn === undefined ? list.scope : list.scope + ":" + list.turn,
+    kind: "working-tree",
+    title: list.scope,
+    baseRef: null,
+    headRef: null,
+    diff: "",
+    diffHash: (list.from ?? "") + ".." + (list.to ?? ""),
+    truncated: false,
+    patchesDeferred: true,
+    files: list.files.map((file) => ({
+      path: file.path,
+      previousPath: file.previousPath,
+      ...(file.changeType ? { changeType: file.changeType } : {}),
+      additions: file.additions,
+      deletions: file.deletions,
+    })),
+  } as ReviewDiffPreviewSource;
+}
+
+function failure<A>(error: unknown): AsyncResult.AsyncResult<A, Error> {
+  return AsyncResult.failure(Cause.fail(error instanceof Error ? error : new Error(String(error))));
+}
+
+/** v1 createEnvironmentRpcQueryAtomFamily: one host read per target, refreshable, keeping the last value while it waits.
+ * 'refreshOn' is v1's refreshTrigger (client-runtime review.ts, previewRevision): it calls 'rerun' when the read is stale. */
+function query<I, A>(
+  label: string,
+  read: (input: I) => Promise<A>,
+  refreshOn?: (input: I, rerun: () => void) => () => void,
+) {
+  const family = Atom.family((key: string) =>
+    Atom.make((get): AsyncResult.AsyncResult<A, Error> => {
+      const target = JSON.parse(key) as Target<I>;
+      let live = true;
+      get.addFinalizer(() => {
+        live = false;
+      });
+      const retry = () => {
+        if (!live) return;
+        get.setSelf(AsyncResult.waitingFrom(get.self<AsyncResult.AsyncResult<A, Error>>()));
+        run();
+      };
+      get.addFinalizer(() => failedReads.delete(retry));
+      const run = () => {
+        void read(target.input).then(
+          (value) => live && get.setSelf(AsyncResult.success(value)),
+          (error) => {
+            if (!live) return;
+            failedReads.add(retry);
+            get.setSelf(failure<A>(error));
+          },
+        );
+      };
+      if (refreshOn) {
+        const stop = refreshOn(target.input, () => {
+          if (!live) return;
+          get.setSelf(AsyncResult.waitingFrom(get.self<AsyncResult.AsyncResult<A, Error>>()));
+          run();
+        });
+        get.addFinalizer(stop);
+      }
+      if (host) run();
+      else {
+        const once = () => {
+          hostListeners.delete(once);
+          if (live) run();
+        };
+        hostListeners.add(once);
+        get.addFinalizer(() => hostListeners.delete(once));
+      }
+      return AsyncResult.waitingFrom(get.self<AsyncResult.AsyncResult<A, Error>>());
+    }).pipe(Atom.withLabel(label)),
+  );
+  return (target: Target<I>) => family(JSON.stringify(target));
+}
+
+async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPreviewResult> {
+  const client = host;
+  if (!client) throw new Error("Not connected to the host.");
+  const list = await client.vcsDiff({
+    threadId: input.goat2.threadId,
+    scope: input.goat2.scope,
+    ...(input.goat2.runId ? { runId: input.goat2.runId } : {}),
+    ignoreWhitespace: input.ignoreWhitespace ?? true,
+  });
+  lists.set(listKey(input), list);
+  for (const cb of listListeners) cb();
+  return {
+    cwd: input.cwd,
+    generatedAt: DateTime.nowUnsafe(),
+    sources: list.state === "ready" ? [source(list)] : [],
+  } as ReviewDiffPreviewResult;
+}
+
+async function readPatch(input: PatchInput): Promise<ReviewDiffPreviewSource> {
+  const client = host;
+  if (!client) throw new Error("Not connected to the host.");
+  const list = input.preview ? lists.get(listKey(input.preview)) : undefined;
+  const threadId = (input.preview as Goat2ReviewPreviewInput | undefined)?.goat2.threadId;
+  if (!list?.from || !list.to || !threadId) throw new Error("Diff no longer available. Refresh the comparison.");
+  const file = input.request.file;
+  const stat = list.files.find((candidate) => candidate.path === file.path);
+  const paths = file.previousPath ? [file.previousPath, file.path] : [file.path];
+  const patch = await client.vcsPatch({
+    threadId,
+    from: list.from,
+    to: list.to,
+    paths,
+    ignoreWhitespace: input.request.ignoreWhitespace ?? true,
+  });
+  return {
+    ...source({ ...list, files: stat ? [stat] : [] }),
+    diff: patch.patch,
+    truncated: patch.truncated,
+    patchesDeferred: false,
+  } as ReviewDiffPreviewSource;
+}
+
+/** A loaded patch reads again when its list moves to another commit range (a refreshed This turn, Thread or
+ * Uncommitted list): v1 refreshes loaded patches on a new preview revision (review r1 P1). */
+function refreshPatchOnNewRange(input: PatchInput, rerun: () => void) {
+  if (!input.preview) return () => {};
+  const key = listKey(input.preview);
+  const rangeOf = () => {
+    const list = lists.get(key);
+    return list ? (list.from ?? "") + ".." + (list.to ?? "") : null;
+  };
+  let range = rangeOf();
+  const onList = () => {
+    const next = rangeOf();
+    if (next === range) return;
+    range = next;
+    rerun();
+  };
+  listListeners.add(onList);
+  return () => {
+    listListeners.delete(onList);
+  };
+}
+
+export const reviewEnvironment = {
+  diffPreview: query<Goat2ReviewPreviewInput, ReviewDiffPreviewResult>("goat2:review:diff-preview", readPreview) as unknown as (
+    target: Target<ReviewDiffPreviewInput>,
+  ) => Atom.Atom<AsyncResult.AsyncResult<ReviewDiffPreviewResult, Error>>,
+  diffFilePatch: query<PatchInput, ReviewDiffPreviewSource>("goat2:review:diff-file-patch", readPatch, refreshPatchOnNewRange) as (
+    target: Target<PatchInput>,
+  ) => Atom.Atom<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>,
+};
+
+
+// GOAT 2: the Changes tab's Thread scope (PRD part3/diff.md section 3 and decision 2: first turn to now, new in GOAT 2).
+// v1's selection store (diffPanelStore.ts, lifted verbatim) has no such kind, so the choice lives here, per thread on
+// this device, and wins over the v1 selection while set.
+
+interface ChangesScopeState {
+  readonly threadScope: Record<string, true>;
+  setThreadScope: (threadKey: string, on: boolean) => void;
+}
+
+export const useChangesScopeStore = create<ChangesScopeState>()(
+  persist(
+    (set) => ({
+      threadScope: {},
+      setThreadScope: (threadKey, on) =>
+        set((state) => {
+          if (on === (state.threadScope[threadKey] === true)) return state;
+          const { [threadKey]: _gone, ...rest } = state.threadScope;
+          return { threadScope: on ? { ...rest, [threadKey]: true } : rest };
+        }),
+    }),
+    { name: "goat2:changes-scope:v1", storage: createJSONStorage(() => localStorage) },
+  ),
+);

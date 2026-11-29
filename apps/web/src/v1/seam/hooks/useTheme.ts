@@ -8,3 +8,12 @@ export function useRenderedAppearance(): "light" | "dark" {
 export function useTheme(): { readonly theme: "light"; readonly resolvedTheme: "light" | "dark" } {
   return { theme: "light", resolvedTheme: "light" };
 }
+
+// P3-D (lifted DiffWorkerPoolProvider.tsx follows the rendered appearance): light only, as above; it never changes.
+export function getRenderedAppearance(): "light" | "dark" {
+  return "light";
+}
+
+export function subscribeRenderedAppearance(_listener: () => void): () => void {
+  return () => {};
+}

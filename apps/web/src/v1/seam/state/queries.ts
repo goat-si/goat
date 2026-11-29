@@ -33,3 +33,12 @@ export function useProjectPathSearch(
     refresh: noRefresh,
   };
 }
+// P3-D (lifted diffs/DiffPanelTurn.tsx): an edit's own patch is read with v1 getTurnItem once the timeline's tool rows
+// open the Changes tab (P3-R); until then nothing asks for one and the read stays empty (v1 useEnvironmentQuery(null)).
+export function useTurnItemDetail(
+  _target: unknown,
+  _source?: TurnItemDetailSource,
+): { readonly data: OrchestrationV2GetTurnItemResult | null; readonly error: string | null; readonly isPending: boolean } {
+  return NO_TURN_ITEM_DETAIL;
+}
+const NO_TURN_ITEM_DETAIL = { data: null, error: null, isPending: false } as const;

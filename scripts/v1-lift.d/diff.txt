@@ -1,0 +1,37 @@
+# P3-D Changes tab (docs/lanes/PART3.md P3-D, PRD part3/diff.md). v1 @ 916b5ccc1b2, verbatim.
+# Adapted (PRD part3/diff.md sections 3, 5, 7; docs/PROVENANCE.md): GOAT 2 scopes and host lists.
+adapted:apps/web/src/components/DiffPanel.tsx 74646826d80663039dc5eaf430f7bc0464802edf514de343a9990f92b715f718
+apps/web/src/components/DiffPanel.logic.ts
+apps/web/src/components/DiffPanelShell.tsx
+apps/web/src/components/DiffWorkerPoolProvider.tsx
+apps/web/src/components/diffs/AnnotatableCodeView.tsx
+apps/web/src/components/diffs/DiffCommentAnnotation.tsx
+apps/web/src/components/diffs/DiffFileCollapseToggle.tsx
+apps/web/src/components/diffs/DiffFileHeaderSuffix.tsx
+apps/web/src/components/diffs/DiffFileLoadingBoundary.tsx
+apps/web/src/components/diffs/DiffFileStatus.tsx
+apps/web/src/components/diffs/DiffFileTree.tsx
+apps/web/src/components/diffs/DiffPanelTurn.tsx
+apps/web/src/components/diffs/StyledDiffCodeView.tsx
+apps/web/src/components/diffs/cachedFileEntry.ts
+apps/web/src/components/diffs/commentSubmitShortcut.ts
+apps/web/src/components/diffs/diffFileTree.logic.ts
+apps/web/src/components/diffs/useCodeViewFileReveal.ts
+apps/web/src/components/diffs/useCodeViewScrollRestore.ts
+apps/web/src/components/diffs/useDiffViewControls.ts
+apps/web/src/components/diffs/useHideTestFiles.ts
+apps/web/src/components/diffs/useReviewFilePatches.ts
+apps/web/src/diffPanelStore.ts
+apps/web/src/components/DiffFilePathCopyButton.tsx
+apps/web/src/components/files/fileCommentAnnotations.ts
+apps/web/src/components/files/fileTreeExpansion.ts
+apps/web/src/lib/diffCollapse.ts
+apps/web/src/lib/relativeHeaderPaths.ts
+apps/web/src/lib/baseRefChoices.ts
+apps/web/src/lib/gitDiffPreviewInput.ts
+apps/web/src/lib/diffFileContents.ts
+apps/web/src/hooks/useLiveRefresh.ts
+apps/web/src/diffFileActions.ts
+apps/web/src/pierre-tree-theme.ts
+packages/client-runtime/src/diffFileOrder.ts
+apps/web/src/state/revisionedQuery.ts
