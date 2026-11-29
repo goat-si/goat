@@ -344,10 +344,13 @@ impl std::fmt::Debug for EngineHandle {
 pub trait EngineFactory: Send + Sync + 'static {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
     /// Prepare the interactive CLI for an already-owned native session, without starting it.
+    /// `engine` is the thread's engine settings, so the CLI resumes with the configuration GOAT's
+    /// engine runs with. May touch the file system (an instance home): call it off the runtime.
     fn terminal_resume(
         &self,
         _target: &ProviderTarget,
         _session: &EngineRef,
+        _engine: &EngineConfig,
     ) -> Result<TerminalLaunch, EngineError> {
         Err(EngineError::Unsupported("terminal_resume".into()))
     }

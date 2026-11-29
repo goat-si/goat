@@ -152,6 +152,7 @@ impl EngineFactory for CodexEngineFactory {
         &self,
         target: &ProviderTarget,
         session: &EngineRef,
+        _engine: &goat2_contracts::EngineConfig,
     ) -> Result<TerminalLaunch, EngineError> {
         if session.driver != EngineDriver::Codex {
             return Err(EngineError::Unsupported("terminal_resume".into()));
@@ -172,9 +173,17 @@ impl EngineFactory for CodexEngineFactory {
                         .any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_bytes()))
             })
             .collect();
+        // The same configuration as GOAT's app-server: the overlay's marketplace override, then
+        // the factory's and instance's config overrides, before the subcommand.
+        let mut args: Vec<OsString> = layout
+            .as_ref()
+            .map(HomeLayout::launch_args)
+            .unwrap_or_default();
+        args.extend(config_overrides(&options.extra_args));
+        args.extend(["resume".into(), session.id.clone().into()]);
         Ok(TerminalLaunch {
             program: launch.program,
-            args: vec!["resume".into(), session.id.clone().into()],
+            args,
             env,
         })
     }
@@ -264,6 +273,31 @@ impl EngineFactory for CodexEngineFactory {
             .respond(target, flow_id, interaction_id, response)
             .await
     }
+}
+
+/// The configuration flags among launch arguments, which the interactive `codex` takes before a
+/// subcommand as the app-server takes them after its own: `-c`/`--config` overrides (also
+/// `--config=…` and `-ckey=…`) and `--enable`/`--disable` feature toggles. Everything else is
+/// app-server or protocol specific and stays with GOAT's engine.
+pub fn config_overrides(args: &[OsString]) -> Vec<OsString> {
+    const WITH_VALUE: [&str; 4] = ["-c", "--config", "--enable", "--disable"];
+    let mut out = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = word.to_string_lossy();
+        if WITH_VALUE.contains(&text.as_ref()) {
+            if let Some(value) = words.next() {
+                out.extend([word.clone(), value.clone()]);
+            }
+        } else if WITH_VALUE[1..]
+            .iter()
+            .any(|flag| text.starts_with(&format!("{flag}=")))
+            || (text.starts_with("-c") && !text.starts_with("--") && text.len() > 2)
+        {
+            out.push(word.clone());
+        }
+    }
+    out
 }
 
 /// v1 `codexAppServerArgs(launchArgs, routeArgs, unloadImmediately = true)` with v1's client

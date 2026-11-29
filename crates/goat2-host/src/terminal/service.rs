@@ -406,6 +406,9 @@ pub struct TerminalService {
     next_epoch: Arc<AtomicU64>,
     /// Recent `open_once` results by clientRequestId, with their arguments (oldest first).
     opens: Mutex<VecDeque<OpenRecord>>,
+    /// Bumped when one of this host's terminals may have finished (a `finished` event, a
+    /// `missed` snapshot or a lost core connection). Threads held by a terminal UI re-check then.
+    finished: Arc<tokio::sync::watch::Sender<u64>>,
 }
 
 /// One `open_once` request: clientRequestId, its arguments, the answer once it is in.
@@ -424,6 +427,8 @@ struct OpenOptions {
 
 impl TerminalService {
     pub fn new(config: TerminalConfig) -> Self {
+        #[cfg(unix)]
+        super::tui::sweep_stale_relays();
         let data_label: Arc<str> = config.data_dir.display().to_string().into();
         // Epochs differ across host starts, so a cursor from before a restart reads as a reset.
         let base = std::time::SystemTime::now()
@@ -437,7 +442,13 @@ impl TerminalService {
             attaching: Arc::default(),
             next_epoch: Arc::new(AtomicU64::new(base)),
             opens: Mutex::default(),
+            finished: Arc::new(tokio::sync::watch::channel(0).0),
         }
+    }
+
+    /// Changes after this call whenever one of this host's terminals may have finished.
+    pub(crate) fn watch_finished(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.finished.subscribe()
     }
 
     async fn client(&self) -> Result<HcClient, HcError> {
@@ -478,6 +489,7 @@ impl TerminalService {
             client.downgrade(),
             self.owner.clone(),
             Arc::downgrade(&self.registry),
+            Arc::clone(&self.finished),
         ));
         *connection = Some(client.clone());
         Ok(client)
@@ -1045,12 +1057,15 @@ async fn watch_labels(
     client: super::client::WeakHcClient,
     owner: Owner,
     registry: Weak<Mutex<Registry>>,
+    finished: Arc<tokio::sync::watch::Sender<u64>>,
 ) {
+    let bump = || finished.send_modify(|n| *n = n.wrapping_add(1));
     let mut pending = Vec::new();
     let mut credit = 0usize;
     while let Some(event) = stream.recv().await {
         let StreamEvent::Data(bytes) = event else {
             if matches!(event, StreamEvent::Closed(_)) {
+                bump();
                 return;
             }
             continue;
@@ -1106,6 +1121,7 @@ async fn watch_labels(
                     }
                 }
                 Some("event") if params["type"] == "finished" => {
+                    bump();
                     let attached = params["terminal"].as_str().and_then(|address| {
                         registry
                             .lock()
@@ -1121,6 +1137,7 @@ async fn watch_labels(
                     }
                 }
                 Some("missed") => {
+                    bump();
                     let owned: Vec<&str> = params["terminals"]
                         .as_array()
                         .into_iter()

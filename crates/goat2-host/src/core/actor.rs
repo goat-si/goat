@@ -105,7 +105,13 @@ pub struct Resolution {
 
 pub enum Msg {
     Input(NewInput, Reply<InputAck>),
+    /// A host-internal wake (a lost child result found at restart): queued like a child's
+    /// report, also while the session's terminal UI holds the thread, so it is never lost.
+    Wake(NewInput, Reply<InputAck>),
     OpenTui((u16, u16), Reply<TerminalInfo>),
+    /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
+    /// work waiting for the session's terminal UI tries again.
+    TuiReleased,
     /// `hold`: the Stop button (holds the queue). Without hold: `thread.stop` from a parent.
     Stop {
         hold: bool,
@@ -141,7 +147,9 @@ impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Msg::Input(..) => "input",
+            Msg::Wake(..) => "wake",
             Msg::OpenTui(..) => "open_tui",
+            Msg::TuiReleased => "tui_released",
             Msg::Stop { .. } => "stop",
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::Resolve(..) => "resolve",
@@ -199,6 +207,8 @@ struct Actor {
     pending_starts: usize,
     /// Read the durable TUI marker on the first admission and after every hand-off attempt.
     tui_check_needed: bool,
+    /// Queued work waits for the terminal UI: one waiter is armed (see [Msg::TuiReleased]).
+    tui_wait_armed: bool,
     not_before: Option<Instant>,
     idle_gen: u64,
     /// When an engine's AuthRequired last re-probed this thread's provider instance.
@@ -253,6 +263,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         held: false,
         pending_starts: 0,
         tui_check_needed: true,
+        tui_wait_armed: false,
         not_before: None,
         idle_gen: 0,
         auth_reprobed_at: None,
@@ -425,6 +436,14 @@ impl Actor {
                 };
                 let _ = reply.send(result);
             }
+            Msg::Wake(input, reply) => {
+                let result = self.accept(input).await;
+                let _ = reply.send(result);
+            }
+            Msg::TuiReleased => {
+                self.tui_wait_armed = false;
+                self.maybe_start();
+            }
             Msg::OpenTui(size, reply) => {
                 let result = self.open_tui(size).await;
                 let _ = reply.send(result);
@@ -504,6 +523,25 @@ impl Actor {
                 }
             }
         }
+    }
+
+    /// Try the queue again when one of this host's terminals finishes, or after
+    /// [TUI_RECHECK] when the core is offline or an event was missed. One waiter per thread.
+    fn arm_tui_wait(&mut self, mut released: tokio::sync::watch::Receiver<u64>) {
+        if self.tui_wait_armed {
+            return;
+        }
+        self.tui_wait_armed = true;
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let finished = async {
+                if released.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let _ = tokio::time::timeout(TUI_RECHECK, finished).await;
+            let _ = tx.send(Msg::TuiReleased);
+        });
     }
 
     async fn check_tui_free(&mut self) -> Result<(), Refusal> {
@@ -588,15 +626,24 @@ impl Actor {
             .providers
             .factory_for_start(card.engine.provider_instance_id.as_str())
             .map_err(|message| Refusal::new(Reason::NotAvailable, message))?;
-        let launch = factory
-            .terminal_resume(&target, &native)
-            .map_err(|err| match err {
-                EngineError::Unsupported(_) => unsupported(),
-                _ => Refusal::new(
-                    Reason::NotAvailable,
-                    "Could not prepare the provider instance's terminal UI.",
-                ),
-            })?;
+        // An instance home may be materialized and launch-argument files read: off the runtime.
+        let engine = card.engine.clone();
+        let launch =
+            tokio::task::spawn_blocking(move || factory.terminal_resume(&target, &native, &engine))
+                .await
+                .map_err(|_| {
+                    Refusal::new(
+                        Reason::NotAvailable,
+                        "Could not prepare the provider instance's terminal UI.",
+                    )
+                })?
+                .map_err(|err| match err {
+                    EngineError::Unsupported(_) => unsupported(),
+                    _ => Refusal::new(
+                        Reason::NotAvailable,
+                        "Could not prepare the provider instance's terminal UI.",
+                    ),
+                })?;
         self.stop_session("handing off to terminal UI").await;
         if self.is_fenced() {
             return Err(fenced_refusal());
@@ -1117,9 +1164,17 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         }
-        // Internal wakes and replayed inputs can reach the scheduler without a fresh send.
-        if self.check_tui_free().await.is_err() {
+        // Internal wakes and replayed inputs can reach the scheduler without a fresh send. Watch
+        // for finished terminals before checking, so a TUI that exits right after is not missed.
+        let released = self
+            .tui_check_needed
+            .then(|| self.host.inner.terminals.watch_finished());
+        if let Err(refusal) = self.check_tui_free().await {
             self.phase = Phase::Idle;
+            if let Some(released) = released {
+                tracing::info!(thread = %self.id, reason = %refusal.message, queued = self.pending().len(), "queued work waits for the session's terminal UI");
+                self.arm_tui_wait(released);
+            }
             return;
         }
         if self.session.is_some() {
@@ -2808,6 +2863,9 @@ impl Actor {
 const SIGNIN_SUMMARY: &str = "Sign in to continue";
 /// Least time between two provider re-probes an engine's AuthRequired triggers on one thread.
 const AUTH_REPROBE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// Queued work held by the session's terminal UI looks again this often when no terminal event
+/// arrives (core offline or an event missed); normally a `finished` event wakes it at once.
+const TUI_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 /// Item id prefix of a runless engine request (`SessionRequestOpened`): marks it across a
 /// restart, when the session that raised it is gone.
 pub(crate) const SESSION_REQUEST_ITEM_PREFIX: &str = "engine-session:";

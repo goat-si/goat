@@ -26,6 +26,8 @@ struct FakeState {
     refuse_attach: bool,
     log: Vec<String>,
     tui_runs: Vec<TuiRun>,
+    /// How many `terminal.list` calls were answered.
+    lists: Option<Arc<tokio::sync::watch::Sender<usize>>>,
 }
 
 #[derive(Clone)]
@@ -55,6 +57,7 @@ impl FakeCore {
         let state = Arc::new(Mutex::new(FakeState {
             next: preload.len() as u32 + 1,
             terminals: preload,
+            lists: Some(Arc::new(tokio::sync::watch::channel(0).0)),
             ..Default::default()
         }));
         let shared = state.clone();
@@ -84,6 +87,17 @@ impl FakeCore {
 
     pub fn tui_runs(&self) -> Vec<TuiRun> {
         self.state.lock().unwrap().tui_runs.clone()
+    }
+
+    /// The count of answered `terminal.list` calls; each answer is fixed when it is counted.
+    pub fn lists(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.state
+            .lock()
+            .unwrap()
+            .lists
+            .as_ref()
+            .unwrap()
+            .subscribe()
     }
 
     /// Program output on every attach of `address`.
@@ -254,6 +268,9 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                 }
                 "terminal.list" => {
                     st.log.push("list".into());
+                    if let Some(lists) = &st.lists {
+                        lists.send_modify(|n| *n += 1);
+                    }
                     json!({"jsonrpc": "2.0", "id": id, "result": {"terminals": st.terminals, "hidden_finished": 0, "machines": []}})
                 }
                 "events.subscribe" => {

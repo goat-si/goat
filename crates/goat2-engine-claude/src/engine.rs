@@ -159,11 +159,20 @@ impl EngineFactory for ClaudeEngineFactory {
         &self,
         target: &ProviderTarget,
         session: &EngineRef,
+        engine: &goat2_contracts::EngineConfig,
     ) -> Result<TerminalLaunch, EngineError> {
         if session.driver != EngineDriver::ClaudeAgent {
             return Err(EngineError::Unsupported("terminal_resume".into()));
         }
         let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        let args = crate::launch::terminal_resume_args(
+            &launch,
+            &engine.cwd,
+            &CompiledModel::compile(&engine.model_selection),
+            PermissionMode::for_runtime_mode(engine.runtime_mode.clone()),
+            &session.id,
+        )
+        .map_err(EngineError::StartFailed)?;
         let (removed, overrides) = crate::probe::cli_env(&launch);
         let env = std::env::vars_os()
             .chain(
@@ -180,7 +189,7 @@ impl EngineFactory for ClaudeEngineFactory {
             .collect();
         Ok(TerminalLaunch {
             program: launch.binary,
-            args: vec!["--resume".into(), session.id.clone().into()],
+            args,
             env,
         })
     }

@@ -4,14 +4,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::{ClientFrame, EngineDriver, EngineRef, LogEvent, ThreadId};
+use goat2_contracts::{
+    ChildReported, ChildResultStatus, ClientFrame, EngineDriver, EngineRef, InputSource, LogEvent,
+    ThreadCursor, ThreadId,
+};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
 use super::fake_core::FakeCore;
 use super::{TerminalConfig, TerminalService, tui::LAUNCH_SOCKET};
 use crate::api::{CommandReply, ThreadLive, WsHost};
-use crate::core::{Host, HostOptions};
+use crate::core::actor::Msg;
+use crate::core::{ChildOutcome, Host, HostOptions};
 use crate::engine::fake::{FakeCall, FakeEngine, FakeScript};
 use crate::engine::{
     EngineError, EngineFactory, EngineHandle, ProviderTarget, SessionSpec, TerminalLaunch,
@@ -38,10 +42,11 @@ impl EngineFactory for TestFactory {
         &self,
         target: &ProviderTarget,
         session: &EngineRef,
+        engine: &goat2_contracts::EngineConfig,
     ) -> Result<TerminalLaunch, EngineError> {
         match &self.tui {
-            Some(factory) => factory.terminal_resume(target, session),
-            None => self.engine.terminal_resume(target, session),
+            Some(factory) => factory.terminal_resume(target, session, engine),
+            None => self.engine.terminal_resume(target, session, engine),
         }
     }
 }
@@ -180,7 +185,16 @@ async fn open_tui_grid(
     .await
 }
 
-async fn exercise_handoff(driver: EngineDriver, bin: &str, resume: &str, home_key: &str) {
+/// The resumed CLI's arguments after its program, for the data root and native session id.
+type ExpectedArgs = fn(&Path, &str) -> Vec<String>;
+
+async fn exercise_handoff(
+    driver: EngineDriver,
+    bin: &str,
+    launch_args: &str,
+    expected: ExpectedArgs,
+    home_key: &str,
+) {
     let data = tempfile::tempdir().unwrap();
     let root = data.path();
     let core = FakeCore::start(vec![]).await;
@@ -189,9 +203,9 @@ async fn exercise_handoff(driver: EngineDriver, bin: &str, resume: &str, home_ke
     let private = root.join("private");
     let config = match driver {
         EngineDriver::Codex => {
-            json!({"binaryPath":bin, "homePath":shared, "shadowHomePath":private})
+            json!({"binaryPath":bin, "homePath":shared, "shadowHomePath":private, "launchArgs":launch_args})
         }
-        _ => json!({"binaryPath":bin, "homePath":private}),
+        _ => json!({"binaryPath":bin, "homePath":private, "launchArgs":launch_args}),
     };
     let id = create(&host1, &driver, config).await;
     let (mut events, _) = host1.watch_thread(&id);
@@ -239,7 +253,9 @@ async fn exercise_handoff(driver: EngineDriver, bin: &str, resume: &str, home_ke
         .unwrap()
         .terminal
         .unwrap();
-    assert_eq!(opened.argv, [bin, resume, &native]);
+    let mut argv = vec![bin.to_owned()];
+    argv.extend(expected(root, &native));
+    assert_eq!(opened.argv, argv);
     assert_eq!(opened.cwd, root.display().to_string());
     assert_eq!((opened.cols, opened.rows), (90, 27));
     assert!(opened.live);
@@ -340,7 +356,24 @@ async fn codex_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
     exercise_handoff(
         EngineDriver::Codex,
         "/opt/test/codex",
-        "resume",
+        // app-server only: --listen and its value; config: -c and --enable.
+        "-c model_reasoning_effort=high --listen stdio:// --enable web_search",
+        |root, native| {
+            let source = root.join("private/.tmp/bundled-marketplaces/openai-bundled");
+            vec![
+                "-c".into(),
+                format!(
+                    "marketplaces.openai-bundled.source=\"{}\"",
+                    source.display()
+                ),
+                "-c".into(),
+                "model_reasoning_effort=high".into(),
+                "--enable".into(),
+                "web_search".into(),
+                "resume".into(),
+                native.into(),
+            ]
+        },
         "CODEX_HOME",
     )
     .await;
@@ -351,7 +384,29 @@ async fn claude_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
     exercise_handoff(
         EngineDriver::ClaudeAgent,
         "/opt/test/claude",
-        "--resume",
+        // stream-json only: --output-format and --verbose; config: --mcp-config and the prompt.
+        "--output-format text --mcp-config /opt/test/mcp.json --append-system-prompt 'Be brief.' --verbose",
+        |root, native| {
+            [
+                "--model",
+                "test-model",
+                "--permission-mode",
+                "bypassPermissions",
+                "--allow-dangerously-skip-permissions",
+                "--add-dir",
+                &root.display().to_string(),
+                "--mcp-config",
+                "/opt/test/mcp.json",
+                "--settings",
+                r#"{"showThinkingSummaries":true}"#,
+                "--append-system-prompt",
+                "Be brief.",
+                "--resume",
+                native,
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        },
         "CLAUDE_CONFIG_DIR",
     )
     .await;
@@ -464,7 +519,11 @@ async fn side_chats_hold_their_own_session_apart_from_the_parent() {
         .unwrap()
         .terminal
         .unwrap();
-    assert_eq!(side_tui.argv, ["/opt/test/codex", "resume", &side_native]);
+    assert_eq!(side_tui.argv.first().unwrap(), "/opt/test/codex");
+    assert_eq!(
+        side_tui.argv[side_tui.argv.len() - 2..],
+        ["resume", &side_native]
+    );
     let refused = send(&host, &side, "followup", "side-held")
         .await
         .unwrap_err();
@@ -476,4 +535,221 @@ async fn side_chats_hold_their_own_session_apart_from_the_parent() {
     })
     .await;
     host.shutdown().await;
+}
+
+async fn start_child(host: &Host, parent: &ThreadId, key: &str) -> ThreadId {
+    command(
+        host,
+        json!({"type":"start_thread", "kind":"worker", "parent":parent, "title":"child task",
+        "modelSelection":{"instanceId":INSTANCE, "model":"test-model"}}),
+        key,
+    )
+    .await
+    .unwrap()
+    .thread_id
+    .unwrap()
+}
+
+/// Run once and finish, so the thread has an engine session to hand off.
+async fn first_run(host: &Host, fake: &FakeEngine, id: &ThreadId) {
+    let (mut events, _) = host.watch_thread(id);
+    send(host, id, "followup", "first").await.unwrap();
+    line(&mut events, |event| {
+        matches!(event, LogEvent::RunAccepted(_))
+    })
+    .await;
+    assert!(fake.finish_turn(id, "done"));
+    line(&mut events, |event| {
+        matches!(event, LogEvent::RunFinished(_))
+    })
+    .await;
+}
+
+/// Until the core answered one more terminal.list than before (the actor's hold check).
+async fn listed_after(lists: &mut tokio::sync::watch::Receiver<usize>, before: usize) {
+    tokio::time::timeout(Duration::from_secs(5), lists.wait_for(|n| *n > before))
+        .await
+        .expect("hold check")
+        .unwrap();
+}
+
+/// The person quits the TUI: hc finishes the terminal and tells its subscribers.
+fn quit_tui(core: &FakeCore, terminal: &str) {
+    core.finish(terminal, "exited", Some(0));
+    core.event_with(
+        "finished",
+        terminal,
+        json!({"reason":"exited", "exit_code":0}),
+    );
+}
+
+/// Lane E P2: a child's report queued while the terminal UI holds the parent starts the parent's
+/// run when the UI exits, without another send.
+#[tokio::test]
+async fn a_child_report_queued_while_the_tui_holds_the_parent_runs_when_it_exits() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let core = FakeCore::start(vec![]).await;
+    let driver = EngineDriver::Codex;
+    let (host, fake) = host(root, &core.socket, &driver, 1).await;
+    let parent = create(
+        &host,
+        &driver,
+        json!({"binaryPath":"/opt/test/codex", "homePath":root.join("home")}),
+    )
+    .await;
+    let child = start_child(&host, &parent, "child").await;
+    first_run(&host, &fake, &parent).await;
+    let tui = open_tui(&host, &parent, "open", 90)
+        .await
+        .unwrap()
+        .terminal
+        .unwrap();
+    let starts = || {
+        fake.calls()
+            .iter()
+            .filter(|call| matches!(call, FakeCall::Start { .. }))
+            .count()
+    };
+    assert_eq!(starts(), 1);
+
+    let (mut events, _) = host.watch_thread(&parent);
+    let mut lists = core.lists();
+    let before = *lists.borrow_and_update();
+    let epoch = host.store().card(&child).unwrap().epoch;
+    assert!(host.send(
+        &parent,
+        Msg::ChildResult {
+            outcome: ChildOutcome {
+                child_thread_id: child.clone(),
+                child_run_id: None,
+                status: ChildResultStatus::Completed,
+                summary: "child done".into(),
+                cursor: ThreadCursor { epoch, seq: 1 },
+            },
+            delivered_in_wait: false,
+        },
+    ));
+    line(&mut events, |event| {
+        matches!(event, LogEvent::InputAccepted(input) if input.client_request_id.starts_with("child:"))
+    })
+    .await;
+    // The scheduler asked hc and found the session still open in the terminal.
+    listed_after(&mut lists, before).await;
+    assert_eq!(host.store().fold(&parent).unwrap().queued_inputs.len(), 1);
+    assert_eq!(starts(), 1);
+
+    quit_tui(&core, &tui.terminal_id);
+    line(&mut events, |event| {
+        matches!(event, LogEvent::RunAccepted(_))
+    })
+    .await;
+    assert_eq!(starts(), 2);
+    host.shutdown().await;
+}
+
+/// Lane E P3: a child result for a wait lost with the previous host is woken at restart even
+/// while the terminal UI holds the parent (queued, never refused), and runs when the UI exits.
+#[tokio::test]
+async fn a_lost_wait_result_found_at_restart_queues_while_the_tui_holds_the_parent() {
+    let data = tempfile::tempdir().unwrap();
+    let root = data.path();
+    let core = FakeCore::start(vec![]).await;
+    let driver = EngineDriver::Codex;
+    let (host1, _) = host(root, &core.socket, &driver, 1).await;
+    let parent = create(
+        &host1,
+        &driver,
+        json!({"binaryPath":"/opt/test/codex", "homePath":root.join("home")}),
+    )
+    .await;
+    let child = start_child(&host1, &parent, "child").await;
+    let (mut events, _) = host1.watch_thread(&parent);
+    send(&host1, &parent, "followup", "first").await.unwrap();
+    line(&mut events, |event| {
+        matches!(event, LogEvent::RunAccepted(_))
+    })
+    .await;
+    // The run waited on its child, which reported into the wait; the run then ended without
+    // completing, so the result never reached the engine.
+    let epoch = host1.store().card(&child).unwrap().epoch;
+    host1
+        .append(
+            &parent,
+            vec![LogEvent::ChildReported(ChildReported {
+                child_thread_id: child.clone(),
+                child_run_id: None,
+                status: ChildResultStatus::Completed,
+                summary: "child done".into(),
+                child_cursor: ThreadCursor { epoch, seq: 1 },
+            })],
+        )
+        .unwrap();
+    command(
+        &host1,
+        json!({"type":"stop_thread", "threadId":parent}),
+        "stop",
+    )
+    .await
+    .unwrap();
+    line(&mut events, |event| {
+        matches!(event, LogEvent::RunFinished(_))
+    })
+    .await;
+    let tui = open_tui(&host1, &parent, "open", 90)
+        .await
+        .unwrap()
+        .terminal
+        .unwrap();
+    host1.shutdown().await;
+    drop(host1);
+
+    let mut lists = core.lists();
+    let before = *lists.borrow_and_update();
+    let (host2, fake) = host(root, &core.socket, &driver, 2).await;
+    let queued = host2.store().fold(&parent).unwrap().queued_inputs;
+    assert_eq!(queued.len(), 1, "the lost result is queued, not refused");
+    assert!(
+        matches!(&queued[0].source, InputSource::Child { .. }),
+        "{:?}",
+        queued[0].source
+    );
+    let (mut events, _) = host2.watch_thread(&parent);
+    listed_after(&mut lists, before).await;
+    quit_tui(&core, &tui.terminal_id);
+    line(&mut events, |event| {
+        matches!(event, LogEvent::RunAccepted(_))
+    })
+    .await;
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|call| matches!(call, FakeCall::Start { .. }))
+    );
+    host2.shutdown().await;
+}
+
+/// A host that died mid hand-off leaves its relay directory; the next host start removes this
+/// user's stale ones and nothing else.
+#[test]
+fn stale_relay_directories_are_swept() {
+    let root = tempfile::tempdir().unwrap();
+    let relay = |name: String| {
+        let dir = root.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("s"), b"").unwrap();
+        dir
+    };
+    let stale = relay(format!("g2-tui-{}", uuid::Uuid::new_v4()));
+    let foreign = relay("g2-tui-not-a-relay".into());
+    let file = root.path().join(format!("g2-tui-{}", uuid::Uuid::new_v4()));
+    std::fs::write(&file, b"").unwrap();
+    super::tui::sweep_relays_in(root.path(), Duration::from_secs(3600));
+    assert!(
+        stale.exists(),
+        "a relay younger than the limit may still be in use"
+    );
+    super::tui::sweep_relays_in(root.path(), Duration::ZERO);
+    assert!(!stale.exists());
+    assert!(foreign.exists() && file.exists());
 }
