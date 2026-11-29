@@ -2169,3 +2169,64 @@ async fn a_continuation_with_a_run_is_announced_before_its_replay() {
     handle.session.shutdown().await;
     run.assert_replayed(1);
 }
+
+/// Review P2-1 on 1aef2f9: a permission request handled before any frame of the turn (here,
+/// while the prompt's write acknowledgement is held) still comes after the turn's TurnStarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_before_any_turn_frame_comes_after_the_announcement() {
+    let run = Run::new("wire/request_before_turn_frames.ndjson");
+    let mut factory = run.factory();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let go_rx = std::sync::Mutex::new(go_rx);
+    factory.options.write_hook = Some(std::sync::Arc::new(move |line: &str| {
+        if line.contains("Ask first.") {
+            let _ = go_rx
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10));
+        }
+    }));
+    let mut handle = goat2_engine_api::EngineFactory::start(
+        &factory,
+        run.spec(MODEL, RuntimeMode::ApprovalRequired, None),
+    )
+    .await
+    .unwrap();
+    let mut with_run = settings(MODEL, RuntimeMode::ApprovalRequired);
+    with_run.run_id = Some(goat2_contracts::RunId::from("run-req"));
+    let EngineHandle {
+        session, events, ..
+    } = &mut handle;
+    let start = session.start_turn(input("Ask first."), &with_run);
+    let collect = async {
+        let mut seen = Vec::new();
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .expect("event within 10 s")
+                .expect("events open");
+            let opened = matches!(event, EngineEvent::RequestOpened { .. });
+            seen.push(event);
+            if opened {
+                // Only now let the prompt's write be acknowledged.
+                let _ = go_tx.send(());
+                return seen;
+            }
+        }
+    };
+    let (started, seen) = tokio::join!(start, collect);
+    assert!(
+        matches!(started, TurnStartResult::Accepted { .. }),
+        "{started:?}"
+    );
+    let announced = seen
+        .iter()
+        .position(|e| matches!(e, EngineEvent::TurnStarted { .. }))
+        .expect("the turn is announced");
+    let opened = seen
+        .iter()
+        .position(|e| matches!(e, EngineEvent::RequestOpened { .. }))
+        .unwrap();
+    assert!(announced < opened, "{seen:?}");
+    handle.session.shutdown().await;
+}

@@ -1723,6 +1723,8 @@ impl Inner {
                 let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
                     return;
                 };
+                // Its usage and item belong to the active turn: announce the turn first.
+                self.report_turn_started(state);
                 let id = protocol::str_field(message, "uuid").unwrap_or_else(util::uuid);
                 let metadata = message.get("compact_metadata");
                 let before = metadata
@@ -2546,6 +2548,9 @@ impl Inner {
             );
             return;
         };
+        // The request belongs to the active turn (also one the driver answers itself below), so
+        // the turn is announced first even if no frame of it was handled yet.
+        self.report_turn_started(state);
         if tool_name.starts_with("mcp__goat__") {
             drop(guard);
             self.allow(request_id, &tool_use_id, input);
