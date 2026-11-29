@@ -1,0 +1,254 @@
+//! Sealed history segments of a compacted thread log (PRD perf finding 9: "JSONL only grows").
+//!
+//! When `goat.jsonl` grows past [crate::StoreOptions::compact_bytes], the lines before a checkpoint
+//! the store wrote after `run.finished` move into `goat.<firstSeq>-<lastSeq>.jsonl.zst` (zstd, the
+//! raw lines without a header) and `goat.jsonl` is rewritten as header + that checkpoint + the
+//! tail. Segments and the hot file tile the seq range exactly: segment k ends right before segment
+//! k+1 (or the hot file) begins. Each file is written as `.partial`, synced and renamed, and the
+//! directory synced, before the next step.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use crate::fsutil::sync_dir;
+use crate::log::LOG_FILE;
+
+const PREFIX: &str = "goat.";
+const SUFFIX: &str = ".jsonl.zst";
+const PARTIAL: &str = ".partial";
+const LEVEL: i32 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Segment {
+    pub first: u64,
+    pub last: u64,
+    pub path: PathBuf,
+}
+
+pub fn file_name(first: u64, last: u64) -> String {
+    format!("{PREFIX}{first}-{last}{SUFFIX}")
+}
+
+fn parse_name(name: &str) -> Option<(u64, u64)> {
+    let range = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?;
+    let (a, b) = range.split_once('-')?;
+    let (first, last) = (a.parse().ok()?, b.parse().ok()?);
+    (first >= 1 && last >= first).then_some((first, last))
+}
+
+/// Segments in `dir`, oldest first. With `remove_partials` (startup or first touch, never while a
+/// compaction of the thread may be running), leftover `.partial` files from a crash are deleted.
+pub fn list(dir: &Path, remove_partials: bool) -> io::Result<Vec<Segment>> {
+    let mut out = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with(PREFIX) && name.ends_with(PARTIAL) {
+            if remove_partials {
+                fs::remove_file(entry.path())?;
+            }
+            continue;
+        }
+        if let Some((first, last)) = parse_name(name) {
+            out.push(Segment {
+                first,
+                last,
+                path: entry.path(),
+            });
+        }
+    }
+    out.sort_by_key(|s| (s.first, s.last));
+    Ok(out)
+}
+
+/// How the segments relate to the hot file, whose first line has seq `hot_first`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Segments tile 1..hot_first exactly.
+    Tiled(Vec<Segment>),
+    /// The last segment starts where the hot file starts: a compaction wrote it but did not swap
+    /// the hot file. The swap is redone at seq `last + 1`.
+    Interrupted {
+        tiled: Vec<Segment>,
+        pending: Segment,
+    },
+}
+
+pub fn check(segments: Vec<Segment>, hot_first: u64) -> Result<Layout, String> {
+    let mut expected = 1u64;
+    let mut tiled = Vec::new();
+    let count = segments.len();
+    for (i, seg) in segments.into_iter().enumerate() {
+        if i + 1 == count && seg.first == hot_first && seg.first == expected {
+            return Ok(Layout::Interrupted {
+                tiled,
+                pending: seg,
+            });
+        }
+        if seg.first != expected {
+            return Err(format!(
+                "segment {}-{} does not start at seq {expected}",
+                seg.first, seg.last
+            ));
+        }
+        expected = seg.last + 1;
+        tiled.push(seg);
+    }
+    if expected != hot_first {
+        return Err(format!(
+            "segments end before seq {expected} but goat.jsonl starts at seq {hot_first}"
+        ));
+    }
+    Ok(Layout::Tiled(tiled))
+}
+
+/// Compress `src[start..end)` (whole lines) into the segment `first`-`last`. Durable on return.
+pub fn write(
+    dir: &Path,
+    first: u64,
+    last: u64,
+    src: &File,
+    start: u64,
+    end: u64,
+    fsync: bool,
+) -> io::Result<Segment> {
+    let path = dir.join(file_name(first, last));
+    let partial = dir.join(format!("{}{PARTIAL}", file_name(first, last)));
+    let result = (|| -> io::Result<()> {
+        let out = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&partial)?;
+        let mut encoder = zstd::stream::write::Encoder::new(out, LEVEL)?;
+        let mut reader = src.try_clone()?;
+        reader.seek(SeekFrom::Start(start))?;
+        io::copy(&mut reader.take(end - start), &mut encoder)?;
+        let out = encoder.finish()?;
+        if fsync {
+            out.sync_all()?;
+        }
+        fs::rename(&partial, &path)?;
+        if fsync {
+            sync_dir(dir)?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&partial);
+        return Err(e);
+    }
+    Ok(Segment { first, last, path })
+}
+
+/// Call `f` for every line of a segment, oldest first, until it returns false.
+pub fn for_each_line<E: From<io::Error>>(
+    seg: &Segment,
+    mut f: impl FnMut(&[u8]) -> Result<bool, E>,
+) -> Result<(), E> {
+    let file = File::open(&seg.path)?;
+    let mut reader = BufReader::new(zstd::stream::read::Decoder::new(file)?);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        let line = buf.strip_suffix(b"\n").unwrap_or(&buf);
+        if !f(line)? {
+            return Ok(());
+        }
+    }
+}
+
+/// Rewrite `goat.jsonl` as its header (`[0, header_end)`) plus everything from `cut` (the start of
+/// the checkpoint line the compaction ends at). Durable on return. Returns the new length.
+pub fn rewrite_hot(dir: &Path, header_end: u64, cut: u64, fsync: bool) -> io::Result<u64> {
+    let path = dir.join(LOG_FILE);
+    let partial = dir.join(format!("{LOG_FILE}{PARTIAL}"));
+    let result = (|| -> io::Result<u64> {
+        let src = File::open(&path)?;
+        let len = src.metadata()?.len();
+        if cut < header_end || cut > len {
+            return Err(io::Error::other(format!(
+                "cut {cut} is outside goat.jsonl ({header_end}..{len})"
+            )));
+        }
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&partial)?;
+        let mut reader = src.try_clone()?;
+        reader.seek(SeekFrom::Start(0))?;
+        io::copy(&mut (&mut reader).take(header_end), &mut out)?;
+        reader.seek(SeekFrom::Start(cut))?;
+        io::copy(&mut reader.take(len - cut), &mut out)?;
+        out.flush()?;
+        if fsync {
+            out.sync_all()?;
+        }
+        fs::rename(&partial, &path)?;
+        if fsync {
+            sync_dir(dir)?;
+        }
+        Ok(header_end + (len - cut))
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seg(first: u64, last: u64) -> Segment {
+        Segment {
+            first,
+            last,
+            path: PathBuf::from(file_name(first, last)),
+        }
+    }
+
+    #[test]
+    fn names_round_trip_and_reject_bad_ranges() {
+        assert_eq!(parse_name(&file_name(1, 40)), Some((1, 40)));
+        assert_eq!(parse_name("goat.0-4.jsonl.zst"), None);
+        assert_eq!(parse_name("goat.9-4.jsonl.zst"), None);
+        assert_eq!(parse_name("goat.jsonl"), None);
+        assert_eq!(parse_name("goat.1-4.jsonl.zst.partial"), None);
+    }
+
+    #[test]
+    fn segments_must_tile_up_to_the_hot_file() {
+        assert_eq!(check(vec![], 1), Ok(Layout::Tiled(vec![])));
+        assert_eq!(
+            check(vec![seg(1, 9), seg(10, 20)], 21),
+            Ok(Layout::Tiled(vec![seg(1, 9), seg(10, 20)]))
+        );
+        assert!(check(vec![], 5).is_err(), "history missing");
+        assert!(check(vec![seg(1, 9), seg(11, 20)], 21).is_err(), "gap");
+        assert!(check(vec![seg(1, 9), seg(5, 20)], 21).is_err(), "overlap");
+        assert!(
+            check(vec![seg(1, 9)], 15).is_err(),
+            "gap before the hot file"
+        );
+        assert_eq!(
+            check(vec![seg(1, 9), seg(10, 30)], 10),
+            Ok(Layout::Interrupted {
+                tiled: vec![seg(1, 9)],
+                pending: seg(10, 30)
+            })
+        );
+    }
+}

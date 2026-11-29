@@ -20,6 +20,7 @@ use crate::fsutil::{
 use crate::index::{self, INDEX_FILE, Index, RebuildReason};
 use crate::line::{self, Parsed};
 use crate::log::{self, LOG_FILE, Repair, Tail, TailError};
+use crate::segment;
 use crate::syncgroup::SyncGroup;
 
 const THREADS_DIR: &str = "threads";
@@ -35,6 +36,10 @@ pub struct StoreOptions {
     /// Sync files, directories and index commits at the points DESIGN.md names. Turn off only for
     /// generated fixtures.
     pub fsync: bool,
+    /// Compact a thread's `goat.jsonl` once it holds more than this many bytes of lines: at the
+    /// next checkpoint after `run.finished`, the lines before it move into a sealed zstd segment
+    /// (see `segment.rs`). 64 MiB by default; tests lower it.
+    pub compact_bytes: u64,
     /// Injected failures for crash and I/O tests. Not for production use.
     #[doc(hidden)]
     pub faults: Faults,
@@ -44,6 +49,7 @@ impl Default for StoreOptions {
     fn default() -> Self {
         Self {
             fsync: true,
+            compact_bytes: 64 * 1024 * 1024,
             faults: Faults::default(),
         }
     }
@@ -65,6 +71,9 @@ pub struct Faults {
     pub fail_delete_dir_sync: bool,
     /// `delete_thread`: removing the index row after the rename fails.
     pub fail_delete_index: bool,
+    /// Compaction stops after the segment is renamed into place, before `goat.jsonl` is swapped
+    /// (as a crash there would).
+    pub stop_compaction_before_swap: bool,
 }
 
 fn injected(what: &str) -> std::io::Error {
@@ -262,6 +271,10 @@ struct Slot {
     cache_error: Option<String>,
     /// seq -> line start offset, every [HINT_EVERY] lines seen.
     hints: BTreeMap<u64, u64>,
+    /// (seq, start offset) of the last checkpoint line this process wrote: a compaction point.
+    last_checkpoint: Option<(u64, u64)>,
+    /// A compaction of this thread is running (its compression happens without the thread lock).
+    compacting: bool,
     subs: Vec<SyncSender<ThreadUpdate>>,
 }
 
@@ -294,6 +307,15 @@ impl Slot {
     fn is_deleted(&self) -> bool {
         matches!(self.health, Health::Deleted)
     }
+}
+
+/// A compaction decided under the thread lock: the hot file's lines before `cut` (the checkpoint
+/// line with seq `cut_seq`) move into a segment.
+struct CompactionPlan {
+    dir: PathBuf,
+    header_end: u64,
+    cut: u64,
+    cut_seq: u64,
 }
 
 struct Shared {
@@ -688,6 +710,8 @@ impl Store {
             stale: false,
             cache_error: None,
             hints: BTreeMap::new(),
+            last_checkpoint: None,
+            compacting: false,
             subs: Vec::new(),
         }
     }
@@ -899,8 +923,90 @@ impl Store {
         Ok(())
     }
 
-    /// Read a whole log and fold it. `Ok(None)` when the log has no `thread.created` at seq 1.
+    /// Seq of the first line of `goat.jsonl` (1 until the log is compacted), the end of its header,
+    /// and the start offset of the line with seq `find`, if asked for and present.
+    fn hot_lines(
+        &self,
+        dir: &Path,
+        id: &ThreadId,
+        find: Option<u64>,
+    ) -> Result<(u64, u64, Option<u64>)> {
+        let file = self.open_log_read(&dir.join(LOG_FILE))?;
+        let len = file.metadata()?.len();
+        let (_, header_end) = log::read_header(&file, len).map_err(|e| tail_error(id, e))?;
+        let mut first = None;
+        let mut found = None;
+        log::scan_forward(&file, header_end, len, |start, raw| -> Result<bool> {
+            let seq = line::decode(raw)
+                .map_err(|detail| StoreError::CorruptLog {
+                    thread: id.to_string(),
+                    detail,
+                })?
+                .seq();
+            first.get_or_insert(seq);
+            if find == Some(seq) {
+                found = Some(start);
+            }
+            Ok(find.is_some_and(|f| seq < f))
+        })?;
+        let first = first.ok_or_else(|| StoreError::CorruptLog {
+            thread: id.to_string(),
+            detail: "goat.jsonl has no lines".into(),
+        })?;
+        Ok((first, header_end, found))
+    }
+
+    /// Check the sealed segments of a compacted thread against `goat.jsonl` and finish an
+    /// interrupted compaction (segment renamed, hot file not yet swapped) by doing the swap.
+    /// Segments that do not tile the history exactly are CorruptLog; nothing is deleted then.
+    fn recover_segments(&self, dir: &Path, id: &ThreadId) -> Result<()> {
+        let segments = segment::list(dir, true)?;
+        let corrupt = |detail: String| StoreError::CorruptLog {
+            thread: id.to_string(),
+            detail,
+        };
+        let (hot_first, _, _) = self.hot_lines(dir, id, None)?;
+        match segment::check(segments, hot_first).map_err(corrupt)? {
+            segment::Layout::Tiled(_) => Ok(()),
+            segment::Layout::Interrupted { pending, .. } => {
+                let cut_seq = pending.last + 1;
+                let (_, header_end, cut) = self.hot_lines(dir, id, Some(cut_seq))?;
+                let Some(cut) = cut else {
+                    return Err(corrupt(format!(
+                        "segment {}-{} has no line at seq {cut_seq} to continue from",
+                        pending.first, pending.last
+                    )));
+                };
+                let file = self.open_log_read(&dir.join(LOG_FILE))?;
+                let mut is_checkpoint = false;
+                log::scan_forward(
+                    &file,
+                    cut,
+                    file.metadata()?.len(),
+                    |_, raw| -> Result<bool> {
+                        is_checkpoint = matches!(
+                            line::decode(raw),
+                            Ok(Parsed::Event(ref line)) if matches!(line.event, LogEvent::Checkpoint(_))
+                        ) && line::checkpoint_is_complete(raw);
+                        Ok(false)
+                    },
+                )?;
+                if !is_checkpoint {
+                    return Err(corrupt(format!(
+                        "seq {cut_seq} after segment {}-{} is not a complete checkpoint",
+                        pending.first, pending.last
+                    )));
+                }
+                segment::rewrite_hot(dir, header_end, cut, self.opts.fsync)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Read a whole log and fold it: from `thread.created` at seq 1, or from the complete checkpoint a
+    /// compacted log starts with. `Ok(None)` when it starts with neither.
     fn replay_folder(&self, id: &ThreadId) -> Result<Option<(ThreadCard, Fold, Health)>> {
+        self.recover_segments(&self.thread_dir(id), id)?;
         let path = self.thread_dir(id).join(LOG_FILE);
         self.logs_opened
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -914,29 +1020,39 @@ impl Store {
         let (header, header_end) = log::read_header(&file, len).map_err(|e| tail_error(id, e))?;
         let mut state: Option<(ThreadCard, Fold)> = None;
         let mut health = Health::Ready;
-        let mut expected = 1u64;
+        // A compacted log starts with the checkpoint it was cut at instead of seq 1.
+        let mut expected: Option<u64> = None;
         log::scan_forward(&file, header_end, len, |_, bytes| -> Result<bool> {
             if bytes.is_empty() || bytes.iter().all(|&b| b == 0) {
                 // verify_tail already cut a trailing incomplete fragment, so this line is interior.
                 return Err(StoreError::CorruptLog {
                     thread: id.to_string(),
-                    detail: format!("empty or zero-filled line where seq {expected} should be"),
+                    detail: format!(
+                        "empty or zero-filled line where seq {} should be",
+                        expected.unwrap_or(1)
+                    ),
                 });
             }
             let parsed = line::decode(bytes).map_err(|detail| StoreError::CorruptLog {
                 thread: id.to_string(),
                 detail,
             })?;
-            if parsed.seq() != expected {
+            if let Some(expected) = expected
+                && parsed.seq() != expected
+            {
                 return Err(StoreError::CorruptLog {
                     thread: id.to_string(),
                     detail: format!("expected seq {expected}, found {}", parsed.seq()),
                 });
             }
-            expected += 1;
+            expected = Some(parsed.seq() + 1);
             match (parsed, &mut state) {
                 (Parsed::Event(line), None) => match &line.event {
-                    LogEvent::ThreadCreated(created) => {
+                    LogEvent::Checkpoint(cp) if line::checkpoint_is_complete(bytes) => {
+                        state = Some((cp.card.clone(), cp.fold.clone()));
+                        Ok(true)
+                    }
+                    LogEvent::ThreadCreated(created) if line.seq == 1 => {
                         state = Some(fold::initial(
                             id,
                             created,
@@ -1014,6 +1130,14 @@ impl Store {
             }
             self.logs_opened
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            match self.recover_segments(&entry.path(), &id) {
+                Ok(()) => {}
+                Err(StoreError::CorruptLog { detail, .. }) => {
+                    unindexed(detail);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
             let tail = match log::verify_tail(&entry.path().join(LOG_FILE), self.opts.fsync) {
                 Ok(tail) => tail,
                 Err(TailError::Io(e)) => return Err(e.into()),
@@ -1168,6 +1292,8 @@ impl Store {
         if self.faults().fail_log_reads {
             return Err(StoreError::Io(injected("log read")));
         }
+        let dir = slot.dir.clone();
+        self.recover_segments(&dir, &slot.id)?;
         let tail = match log::verify_tail(&slot.log_path(), self.opts.fsync) {
             Ok(tail) => tail,
             Err(e) => {
@@ -1223,8 +1349,8 @@ impl Store {
     /// Fold the lines after `appliedSeq` (read backwards from the end, applied in order).
     fn fold_after(&self, slot: &mut Slot) -> Result<()> {
         let file = self.open_log_read(&slot.log_path())?;
-        let after = slot.card.applied_seq;
-        let mut lines: Vec<Parsed> = Vec::new();
+        let mut after = slot.card.applied_seq;
+        let mut lines: Vec<(Parsed, bool)> = Vec::new();
         let id = slot.id.to_string();
         log::scan_back(
             &file,
@@ -1238,12 +1364,40 @@ impl Store {
                 if parsed.seq() <= after {
                     return Ok(false);
                 }
-                lines.push(parsed);
+                let complete_checkpoint = matches!(
+                    &parsed,
+                    Parsed::Event(line) if matches!(line.event, LogEvent::Checkpoint(_))
+                ) && line::checkpoint_is_complete(bytes);
+                lines.push((parsed, complete_checkpoint));
                 Ok(true)
             },
         )?;
         lines.reverse();
         slot.health = Health::Ready;
+        // The cache is older than the start of a compacted log: continue from the checkpoint the
+        // log now starts with (it carries the whole fold).
+        if let Some((first, complete)) = lines.first()
+            && first.seq() > after + 1
+        {
+            let (Parsed::Event(line), true) = (first, *complete) else {
+                return Err(StoreError::CorruptLog {
+                    thread: id,
+                    detail: format!(
+                        "goat.jsonl starts at seq {} without a checkpoint; the cache is at {after}",
+                        first.seq()
+                    ),
+                });
+            };
+            if let LogEvent::Checkpoint(cp) = &line.event {
+                let card_seq = slot.card.card_seq;
+                slot.card = cp.card.clone();
+                slot.card.card_seq = card_seq;
+                slot.fold = cp.fold.clone();
+                after = line.seq;
+                lines.remove(0);
+            }
+        }
+        let lines: Vec<Parsed> = lines.into_iter().map(|(parsed, _)| parsed).collect();
         for (expected, parsed) in (after + 1..).zip(lines) {
             if parsed.seq() != expected {
                 return Err(StoreError::CorruptLog {
@@ -1489,10 +1643,10 @@ impl Store {
     /// syncs every batch before anything is published or the call returns. `item.completed` must
     /// carry a finished item (terminal status, not streaming).
     pub fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> Result<Appended> {
-        let slot = self
+        let entry = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        let mut slot = lock(&slot);
+        let mut slot = lock(&entry);
         self.ensure_ready(&mut slot)?;
         for event in &events {
             if matches!(event, LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_)) {
@@ -1502,7 +1656,102 @@ impl Store {
                 )));
             }
         }
-        self.append_locked(&mut slot, events)
+        let out = self.append_locked(&mut slot, events)?;
+        let plan = self.compaction_plan(&mut slot);
+        drop(slot);
+        if let Some(plan) = plan {
+            self.compact(&entry, plan);
+        }
+        Ok(out)
+    }
+
+    /// Compact when the hot file passed the threshold and this append wrote a checkpoint (one
+    /// follows every run.finished, so no run is active and the checkpoint carries the whole fold).
+    fn compaction_plan(&self, slot: &mut Slot) -> Option<CompactionPlan> {
+        // Only the checkpoint this append wrote is a compaction point.
+        let (cut_seq, cut) = slot.last_checkpoint.take()?;
+        if slot.compacting
+            || !matches!(slot.health, Health::Ready)
+            || slot.fold.active_run_id.is_some()
+            || slot.len.saturating_sub(slot.header_end) <= self.opts.compact_bytes
+        {
+            return None;
+        }
+        slot.compacting = true;
+        Some(CompactionPlan {
+            dir: slot.dir.clone(),
+            header_end: slot.header_end,
+            cut,
+            cut_seq,
+        })
+    }
+
+    /// Move the hot file's lines before the plan's checkpoint into a sealed segment, then rewrite
+    /// goat.jsonl from that checkpoint. Compression runs without the thread lock (the hot file only
+    /// grows past `cut`); the swap happens under it. A failure before the swap leaves everything
+    /// as it was (a renamed segment is reconciled at the next start); a failed swap poisons the
+    /// thread like a failed sync.
+    fn compact(&self, entry: &Arc<Mutex<Slot>>, plan: CompactionPlan) {
+        let done = |slot: &mut Slot| slot.compacting = false;
+        let id = lock(entry).id.clone();
+        let prepared = (|| -> Result<bool> {
+            let (hot_first, _, _) = self.hot_lines(&plan.dir, &id, None)?;
+            if plan.cut_seq <= hot_first {
+                return Ok(false);
+            }
+            let file = self.open_log_read(&plan.dir.join(LOG_FILE))?;
+            segment::write(
+                &plan.dir,
+                hot_first,
+                plan.cut_seq - 1,
+                &file,
+                plan.header_end,
+                plan.cut,
+                self.opts.fsync,
+            )?;
+            Ok(true)
+        })();
+        let mut slot = lock(entry);
+        if !matches!(prepared, Ok(true)) {
+            done(&mut slot);
+            return;
+        }
+        if self.faults().stop_compaction_before_swap {
+            return;
+        }
+        if !matches!(slot.health, Health::Ready) {
+            // Deleted or failed meanwhile: the segment is reconciled when the thread is next opened.
+            done(&mut slot);
+            return;
+        }
+        match segment::rewrite_hot(&plan.dir, plan.header_end, plan.cut, self.opts.fsync) {
+            Ok(len) => {
+                slot.len = len;
+                slot.synced_len = len;
+                slot.writer = None;
+                slot.hints.clear();
+                slot.last_checkpoint = None;
+            }
+            Err(e) => {
+                slot.health = Health::Poisoned(format!("compaction swap failed: {e}"));
+                slot.writer = None;
+            }
+        }
+        done(&mut slot);
+    }
+
+    /// Sealed segments of a thread whose hot file starts at seq `hot_first`, oldest first. A segment
+    /// left by an interrupted compaction (it overlaps the hot file) is not history yet.
+    fn segments_for_read(&self, slot: &Slot, hot_first: u64) -> Result<Vec<segment::Segment>> {
+        let segments = segment::list(&slot.dir, false)?;
+        match segment::check(segments, hot_first) {
+            Ok(segment::Layout::Tiled(tiled)) => Ok(tiled),
+            Ok(segment::Layout::Interrupted { tiled, .. }) => Ok(tiled),
+            Err(detail) => Err(StoreError::CorruptLog {
+                thread: slot.id.to_string(),
+                detail,
+            }),
+        }
     }
 
     fn validate(
@@ -1779,7 +2028,11 @@ impl Store {
             }
         }
         let mut bytes = Vec::new();
+        let mut checkpoint_at = None;
         for line in &lines {
+            if matches!(line.event, LogEvent::Checkpoint(_)) {
+                checkpoint_at = Some((line.seq, slot.len + bytes.len() as u64));
+            }
             bytes.extend_from_slice(&line::encode(line)?);
         }
         // Every batch is synced before it is published or returned. A reader's cursor must never
@@ -1790,6 +2043,9 @@ impl Store {
             slot.health = Health::Poisoned(e.to_string());
             slot.writer = None;
             return Err(e);
+        }
+        if checkpoint_at.is_some() {
+            slot.last_checkpoint = checkpoint_at;
         }
         // Card writes go through outside a run, on a status change and at run end; in a run they
         // are batched until `flush`.
@@ -2036,6 +2292,8 @@ impl Store {
         let mut over = false;
         let id = slot.id.to_string();
         let mut hints = Vec::new();
+        let mut reached_cursor = false;
+        let mut oldest = u64::MAX;
         log::scan_back(
             &file,
             slot.header_end,
@@ -2050,8 +2308,10 @@ impl Store {
                     hints.push((seq, start));
                 }
                 if seq <= after {
+                    reached_cursor = true;
                     return Ok(false);
                 }
+                oldest = seq;
                 count += 1;
                 bytes += raw.len() + 1;
                 if count > REPLAY_MAX_EVENTS || bytes > REPLAY_MAX_BYTES {
@@ -2065,7 +2325,9 @@ impl Store {
             },
         )?;
         slot.hints.extend(hints);
-        if over {
+        // A cursor older than a compacted log's first line: replay never reads sealed segments, so
+        // the reader is too far behind and gets a snapshot.
+        if over || (!reached_cursor && oldest > after + 1) {
             return Ok(None);
         }
         out.reverse();
@@ -2184,6 +2446,9 @@ impl Store {
         let mut out: Vec<LogLine> = Vec::new();
         let mut first_seq = None;
         let mut page_bytes = 0usize;
+        let mut taken = 0usize;
+        let mut full = false;
+        let mut hot_first = None;
         let id_text = slot.id.to_string();
         let mut hints = Vec::new();
         log::scan_back(&file, slot.header_end, end, |start, raw| -> Result<bool> {
@@ -2192,6 +2457,7 @@ impl Store {
                 detail,
             })?;
             let seq = parsed.seq();
+            hot_first = Some(seq);
             if seq.is_multiple_of(HINT_EVERY) {
                 hints.push((seq, start));
             }
@@ -2199,17 +2465,68 @@ impl Store {
                 return Ok(true);
             }
             // v1 threadHistoryPaging.ts:16-21: every page also stops at 1 MiB of encoded lines.
-            if !out.is_empty() && page_bytes + raw.len() + 1 > REPLAY_MAX_BYTES {
+            if taken > 0 && page_bytes + raw.len() + 1 > REPLAY_MAX_BYTES {
+                full = true;
                 return Ok(false);
             }
             page_bytes += raw.len() + 1;
+            taken += 1;
             first_seq = Some(seq);
             if let Parsed::Event(line) = parsed {
                 out.push(*line);
             }
-            Ok(out.len() < limit as usize)
+            full = taken >= limit as usize;
+            Ok(!full)
         })?;
         slot.hints.extend(hints);
+        // Older lines of a compacted log are in sealed segments: page on into them, newest first.
+        if !full && let Some(hot_first) = hot_first.filter(|f| *f > 1 && before > 1) {
+            let segments = self.segments_for_read(&slot, hot_first)?;
+            for seg in segments.iter().rev() {
+                if full || seg.first >= before {
+                    continue;
+                }
+                let budget = REPLAY_MAX_BYTES.saturating_sub(page_bytes);
+                let room = limit as usize - taken;
+                let mut window: std::collections::VecDeque<Vec<u8>> = Default::default();
+                let mut window_bytes = 0usize;
+                let mut trimmed = false;
+                segment::for_each_line(seg, |raw| -> Result<bool> {
+                    let seq = line::decode(raw)
+                        .map_err(|detail| StoreError::CorruptLog {
+                            thread: id_text.clone(),
+                            detail,
+                        })?
+                        .seq();
+                    if seq >= before {
+                        return Ok(false);
+                    }
+                    window_bytes += raw.len() + 1;
+                    window.push_back(raw.to_vec());
+                    while window.len() > room
+                        || (window_bytes > budget && (window.len() > 1 || taken > 0))
+                    {
+                        let dropped = window.pop_front().expect("window is not empty");
+                        window_bytes -= dropped.len() + 1;
+                        trimmed = true;
+                    }
+                    Ok(true)
+                })?;
+                for raw in window.iter().rev() {
+                    let parsed = line::decode(raw).map_err(|detail| StoreError::CorruptLog {
+                        thread: id_text.clone(),
+                        detail,
+                    })?;
+                    first_seq = Some(parsed.seq());
+                    if let Parsed::Event(line) = parsed {
+                        out.push(*line);
+                    }
+                }
+                taken += window.len();
+                page_bytes += window_bytes;
+                full = trimmed || taken >= limit as usize;
+            }
+        }
         out.reverse();
         Ok(Page {
             has_more: first_seq.is_some_and(|s| s > 1),
@@ -2246,6 +2563,27 @@ impl Store {
         })?;
         let mut out = Vec::new();
         let mut index = 0u64;
+        // A compacted log's older lines come first, from its sealed segments.
+        let (hot_first, _, _) = self.hot_lines(&slot.dir, &slot.id, None)?;
+        if hot_first > 1 {
+            for seg in self.segments_for_read(&slot, hot_first)? {
+                let count = seg.last - seg.first + 1;
+                if index + count <= after {
+                    index += count;
+                    continue;
+                }
+                segment::for_each_line(&seg, |raw| -> Result<bool> {
+                    index += 1;
+                    if index > after {
+                        out.push(String::from_utf8_lossy(raw).into_owned());
+                    }
+                    Ok(out.len() < limit as usize)
+                })?;
+                if out.len() >= limit as usize {
+                    return Ok(out);
+                }
+            }
+        }
         log::scan_forward(&file, header_end, len, |_, raw| -> Result<bool> {
             index += 1;
             if index > after {
