@@ -250,6 +250,8 @@ struct Actor {
     parent: Option<ThreadId>,
     phase: Phase,
     session: Option<Session>,
+    /// The task waiting for this thread's run slot; aborting it withdraws the request.
+    permit_wait: Option<tokio::task::AbortHandle>,
     pgen: u64,
     held: bool,
     /// A cancelled start can still return a live process. Keep the hand-off fenced until reaped.
@@ -314,6 +316,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         parent,
         phase: Phase::Idle,
         session: None,
+        permit_wait: None,
         pgen: 0,
         held: false,
         pending_starts: 0,
@@ -1328,16 +1331,22 @@ impl Actor {
             InputSource::System => Priority::Background,
         };
         self.phase = Phase::WaitingPermit;
-        let rx = self.host.inner.sched.acquire(priority);
+        let rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();
-        tokio::spawn(async move {
+        let wait = tokio::spawn(async move {
             if let Ok(permit) = rx.await {
                 let _ = tx.send(Msg::Permit(permit));
             }
         });
+        self.permit_wait = Some(wait.abort_handle());
     }
 
     async fn on_permit(&mut self, permit: RunPermit) {
+        // A newer wait may be outstanding (stop, then a new input, while this permit was on its
+        // way): this permit starts the run, so that request is withdrawn.
+        if let Some(wait) = self.permit_wait.take() {
+            wait.abort();
+        }
         if !matches!(self.phase, Phase::WaitingPermit) {
             return;
         }
@@ -2690,6 +2699,10 @@ impl Actor {
             // ignored (phase/pgen fence).
             Phase::WaitingPermit | Phase::Starting(_) => {
                 self.held = true;
+                // Withdraw a pending slot request: the thread no longer reads as waiting.
+                if let Some(wait) = self.permit_wait.take() {
+                    wait.abort();
+                }
                 if matches!(self.phase, Phase::Starting(_)) {
                     self.pgen += 1;
                     self.host.revoke_tokens(&self.id);

@@ -33,6 +33,9 @@ fn opts(dir: &std::path::Path, generation: u64) -> HostOptions {
         memory_limit_bytes: 1_000,
         memory_sample: Duration::from_secs(3600),
         max_wait: Duration::from_secs(5),
+        // These tests pin the old fixed cap (the GOAT2_MAX_RUNS override); dynamic admission is
+        // tests/admission.rs.
+        max_runs: Some(goat2_contracts::limits::MAX_CONCURRENT_RUNS),
         ..HostOptions::new(
             dir.to_path_buf(),
             generation,

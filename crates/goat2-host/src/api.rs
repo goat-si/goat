@@ -25,6 +25,14 @@ use crate::store::ThreadStore;
 
 // ---------------------------------------------------------------- live updates
 
+/// One whole host_status value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostStatusValue {
+    pub pressure: goat2_contracts::HostPressure,
+    pub disk: goat2_contracts::HostDiskPressure,
+    pub admission: goat2_contracts::HostAdmission,
+}
+
 /// A card index change, broadcast to every `subscribe_cards`.
 #[derive(Debug, Clone)]
 pub enum CardUpdate {
@@ -89,6 +97,15 @@ pub trait WsHost: Send + Sync + 'static {
     /// every change.
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         tokio::sync::watch::channel(None).1
+    }
+    /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
+    /// this host serves no host status.
+    fn host_status(&self) -> Option<HostStatusValue> {
+        None
+    }
+    /// Wakes whenever [WsHost::host_status] may have changed.
+    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
     }
     /// Record how long the host itself was stalled, so silent-connection checks can ignore it.
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
