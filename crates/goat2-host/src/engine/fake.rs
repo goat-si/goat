@@ -119,6 +119,8 @@ struct Shared {
     /// When set, interrupt is recorded but the engine does not answer until
     /// [FakeEngine::release_interrupts] (a Stop the engine has not acknowledged yet).
     hold_interrupts: bool,
+    /// When set, every process start waits until [FakeEngine::hold_starts] clears it.
+    hold_starts: bool,
     held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
@@ -176,6 +178,8 @@ pub struct FakeEngine {
     shared: Arc<Mutex<Shared>>,
     starting: Arc<AtomicUsize>,
     max_starting: Arc<AtomicUsize>,
+    /// Wakes held process starts (see [FakeEngine::hold_starts]).
+    start_gate: Arc<tokio::sync::Notify>,
 }
 
 impl FakeEngine {
@@ -315,6 +319,19 @@ impl FakeEngine {
     }
 
     /// Hold every later interrupt: the turn keeps running until [FakeEngine::release_interrupts].
+    /// Hold every process start (it counts as starting) until called again with false.
+    pub fn hold_starts(&self, hold: bool) {
+        self.shared.lock().expect("fake").hold_starts = hold;
+        if !hold {
+            self.start_gate.notify_waiters();
+        }
+    }
+
+    /// Process starts in flight now.
+    pub fn starts_in_flight(&self) -> usize {
+        self.starting.load(Ordering::SeqCst)
+    }
+
     pub fn hold_interrupts(&self, hold: bool) {
         self.shared.lock().expect("fake").hold_interrupts = hold;
     }
@@ -722,6 +739,13 @@ impl EngineFactory for FakeEngine {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         let now = self.starting.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_starting.fetch_max(now, Ordering::SeqCst);
+        loop {
+            let released = self.start_gate.notified();
+            if !self.shared.lock().expect("fake").hold_starts {
+                break;
+            }
+            released.await;
+        }
         let script = self.shared.lock().expect("fake").script.clone();
         if script.start_ms > 0 {
             tokio::time::sleep(Duration::from_millis(script.start_ms)).await;
