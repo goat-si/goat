@@ -704,6 +704,7 @@ async fn start_launched(
         resume_busy: opened_active,
         status_gen: 0,
         stopped_turns: HashSet::new(),
+        usage: Default::default(),
         early: Vec::new(),
         pending: HashMap::new(),
         allowance: SessionAllowance::default(),
@@ -1222,6 +1223,8 @@ struct Actor {
     /// Bumped on every thread status and turn start/completion notification.
     status_gen: u64,
     stopped_turns: HashSet<String>,
+    /// The account's rate limits as merged so far (src/usage.rs).
+    usage: crate::usage::AccountUsage,
     early: Vec<Inbound>,
     pending: HashMap<String, Pending>,
     allowance: SessionAllowance,
@@ -2095,6 +2098,18 @@ impl Actor {
                     .push(&self.output_redaction, &d.delta);
                 if let Some(text) = ready {
                     self.emit_output(d.turn_id, d.item_id, text);
+                }
+            }
+            // v1 CodexAdapterV2.ts account/rateLimits/updated: the account's limits, whatever
+            // turn runs; the host gets the whole snapshot when its windows change.
+            Notification::RateLimitsUpdated(update) => {
+                self.usage.on_update(update);
+                let instance = goat2_contracts::ProviderInstanceId::new(self.instance.clone());
+                if let Some(usage) = self
+                    .usage
+                    .changed(&instance, crate::items::rfc3339_ms(now_ms()))
+                {
+                    self.emit(EngineEvent::ProviderUsage { usage });
                 }
             }
             Notification::ServerRequestResolved { request_id, .. } => {

@@ -935,6 +935,53 @@ async fn a_running_command_streams_its_output_under_its_item_id() {
 }
 
 #[tokio::test]
+async fn account_rate_limits_reach_the_host_once_per_change() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let limits = json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
+        "limitId": "codex", "planType": "pro",
+        "primary": {"usedPercent": 42, "resetsAt": 1795953600, "windowDurationMins": 300},
+        "secondary": {"usedPercent": 7, "windowDurationMins": 10080}}}});
+    entries.push(emit(limits.clone()));
+    // Codex repeats unchanged limits on every token tick: nothing new for the host.
+    entries.push(emit(limits));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("rate-limits", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let usage: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ProviderUsage { usage } => Some(usage.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(usage.len(), 1, "{events:#?}");
+    assert_eq!(usage[0].provider_instance_id.as_str(), "codex");
+    assert_eq!(usage[0].account_id, None);
+    let windows: Vec<_> = usage[0]
+        .windows
+        .iter()
+        .map(|w| (w.id.as_str(), w.label.as_str(), w.used_percent))
+        .collect();
+    assert_eq!(
+        windows,
+        [("primary", "Session", 42.0), ("secondary", "Weekly", 7.0)]
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn declined_steer_is_reported() {
     let t = load("codex-0.167.0/steer.json");
     let thread = recorded_thread(&t);

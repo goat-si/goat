@@ -193,6 +193,8 @@ pub mod methods {
     pub const TOKEN_USAGE_UPDATED: &str = "thread/tokenUsage/updated";
     pub const MCP_STARTUP_STATUS: &str = "mcpServer/startupStatus/updated";
     pub const ACCOUNT_LOGIN_COMPLETED: &str = "account/login/completed";
+    /// The account's rate limits changed (sparse, see crate::usage).
+    pub const ACCOUNT_RATE_LIMITS_UPDATED: &str = "account/rateLimits/updated";
 
     pub const COMMAND_APPROVAL: &str = "item/commandExecution/requestApproval";
     pub const FILE_CHANGE_APPROVAL: &str = "item/fileChange/requestApproval";

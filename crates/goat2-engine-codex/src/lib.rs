@@ -20,6 +20,7 @@ pub mod protocol;
 pub mod runtime;
 pub mod transcript;
 pub mod transport;
+pub mod usage;
 
 pub use engine::{CodexEngineFactory, CodexEngineOptions, CodexSession};
 
