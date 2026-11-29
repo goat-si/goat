@@ -1018,6 +1018,31 @@ test("a thread id that already shows the new-thread draft keeps it through a car
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("keep this draft");
 });
 
+test("a started thread whose card came after its start_thread result is blank, not a draft, after a cards_reset (G10 review)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  type Fake = { cardSubs: Set<string>; world: { epoch: string }; emit: (f: { type: string }) => void };
+  // The real host sends command_result and card_changed from separate tasks: hold the new card back 500 ms.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Fake }).__goat2Fake;
+    const emit = fake.emit.bind(fake);
+    fake.emit = (f) => { if (f.type === "card_changed") setTimeout(() => emit(f), 500); else emit(f); };
+  });
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await page.getByLabel("Message", { exact: true }).fill("start me");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
+  // The thread's own view once its card is in (no hero), then the host resets the cards.
+  await expect(page.locator("[data-new-thread-hero]")).toHaveCount(0, { timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector("[data-new-thread-hero]") === null && document.querySelector("[data-thread-opening]") === null);
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Fake }).__goat2Fake;
+    for (const subId of fake.cardSubs) fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: fake.world.epoch } as { type: string });
+  });
+  await expect(page.getByText("Updating", { exact: true }).first()).toBeVisible();
+  await expect(page.locator("[data-new-thread-hero]")).toHaveCount(0);
+  await expect(page.locator("[data-thread-opening]")).toHaveText("Updating");
+});
+
 test("a narrow composer keeps the model name on one line and truncates it (gap G10, v1 ProviderModelPicker.tsx:284/:340)", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");

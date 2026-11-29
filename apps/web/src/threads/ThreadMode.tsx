@@ -117,9 +117,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const selectedLoaded = selected !== null;
   // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
   // keeps that draft on screen instead of blanking it (the blank pane is only for a card that has not arrived yet).
+  // Cleared once the card is there, so a thread whose card came after its start_thread result is never a draft again.
   const [draftThreadId, setDraftThreadId] = useState<string | null>(null);
   useEffect(() => {
-    if (ui.threadId !== null && !selectedLoaded && snap.cardsCaughtUp) setDraftThreadId(ui.threadId);
+    if (selectedLoaded) setDraftThreadId(null);
+    else if (ui.threadId !== null && snap.cardsCaughtUp) setDraftThreadId(ui.threadId);
   }, [ui.threadId, selectedLoaded, snap.cardsCaughtUp]);
   const opening = ui.threadId !== null && !selectedLoaded && !snap.cardsCaughtUp && draftThreadId !== ui.threadId;
   useEffect(() => {
