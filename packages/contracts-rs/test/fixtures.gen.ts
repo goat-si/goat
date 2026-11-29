@@ -2599,6 +2599,13 @@ export const log_event__run_finished = {
   "type": "run.finished"
 } satisfies LogEvent;
 
+export const log_event__run_finished_person_stop = {
+  "outcome": "interrupted",
+  "runId": "example",
+  "stoppedBy": "person",
+  "type": "run.finished"
+} satisfies LogEvent;
+
 export const log_event__run_finished_usage = {
   "outcome": "completed",
   "runId": "example",
@@ -3720,6 +3727,16 @@ export const log_line__run_finished = {
   "outcome": "completed",
   "runId": "example",
   "seq": 1,
+  "type": "run.finished",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__run_finished_person_stop = {
+  "at": "2026-11-28T10:00:00Z",
+  "outcome": "interrupted",
+  "runId": "example",
+  "seq": 1,
+  "stoppedBy": "person",
   "type": "run.finished",
   "v": 1
 } satisfies LogLine;
@@ -5631,6 +5648,39 @@ export const thread_card__full_resend = {
     "kind": "resend",
     "summary": "Choose"
   },
+  "parent": null,
+  "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
+export const thread_card__latest_run_outcome = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "latestRunOutcome": "stopped_by_person",
+  "needsYou": null,
   "parent": null,
   "projectId": null,
   "status": "idle",

@@ -1081,6 +1081,23 @@
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
     },
+    "LatestRunOutcome": {
+      "anyOf": [
+        {
+          "enum": [
+            "completed",
+            "failed",
+            "interrupted",
+            "stopped_by_person",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "MessageId": {
       "description": "A chat message id carried by user and assistant TurnItems.",
       "type": "string"
@@ -1757,6 +1774,17 @@
         "runId": {
           "$ref": "#/$defs/RunId"
         },
+        "stoppedBy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StoppedBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Origin of a stop, present only for interrupted runs."
+        },
         "tokenUsage": {
           "anyOf": [
             {
@@ -1883,6 +1911,21 @@
           "enum": [
             "settled",
             "active"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "StoppedBy": {
+      "anyOf": [
+        {
+          "enum": [
+            "person",
+            "host",
+            "engine"
           ],
           "type": "string"
         },
@@ -2019,6 +2062,17 @@
             "string",
             "null"
           ]
+        },
+        "latestRunOutcome": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LatestRunOutcome"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent on old cached cards or before a run finishes; absent means unknown."
         },
         "needsYou": {
           "anyOf": [
