@@ -82,6 +82,11 @@ pub trait ThreadStore: Send + Sync + 'static {
         self.append(id, events).map(Some)
     }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard>;
+    /// [ThreadStore::card] with a failed first-touch read returned as an error instead of
+    /// `None`, for callers that must tell a deleted thread from an unreadable one (search).
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        Ok(self.card(id))
+    }
     fn fold(&self, id: &ThreadId) -> Option<Fold>;
     /// Every card, ordered by `cardSeq`.
     fn cards(&self) -> Vec<ThreadCard>;
@@ -235,6 +240,10 @@ impl ThreadStore for LaneAStore {
 
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
         self.store.card(id).ok().flatten()
+    }
+
+    fn card_checked(&self, id: &ThreadId) -> StoreResult<Option<ThreadCard>> {
+        self.store.card(id)
     }
 
     fn fold(&self, id: &ThreadId) -> Option<Fold> {
