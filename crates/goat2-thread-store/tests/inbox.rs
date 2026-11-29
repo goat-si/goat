@@ -210,16 +210,15 @@ fn an_expiry_that_is_not_a_timestamp_is_refused() {
 }
 
 /// A card cached before step 3h-2 has no `openResends` even when its fold holds an open resend
-/// hold. Startup derives the count from the stored fold, publishes the card under a new cardSeq and
-/// rewrites card.json and the index row, so the next start reads it as is.
+/// hold. Startup derives the count from the stored fold for both card APIs.
 #[test]
 fn a_card_cached_before_open_resends_is_corrected_at_start() {
     let dir = tempfile::tempdir().unwrap();
     let t = tid("t");
-    let old_seq = {
+    let old_cursor = {
         let (store, _) = open(dir.path());
         resend_and_question(&store, &t);
-        store.card(&t).unwrap().unwrap().card_seq
+        store.cards_after(None).cursor
     };
     // Make both caches look like an older build's: no openResends on the card.
     let strip = |text: &str| {
@@ -247,36 +246,19 @@ fn a_card_cached_before_open_resends_is_corrected_at_start() {
         )
         .unwrap();
     }
-    let seq = {
-        let (store, _) = open(dir.path());
-        let card = store.card(&t).unwrap().unwrap();
-        assert_eq!(card.open_resends, Some(1));
-        assert_eq!(card.open_asks, 1);
-        assert!(
-            card.card_seq > old_seq,
-            "republished: {} > {old_seq}",
-            card.card_seq
-        );
-        card.card_seq
-    };
-    // Both caches were rewritten, and a second start changes nothing.
-    assert!(
-        std::fs::read_to_string(&card_json)
-            .unwrap()
-            .contains("\"openResends\":1")
-    );
-    let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
-    let doc: String = db
-        .query_row("SELECT doc FROM cards WHERE id = ?1", ["t"], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert!(doc.contains("\"openResends\":1"), "{doc}");
-    drop(db);
     let (store, _) = open(dir.path());
     let card = store.card(&t).unwrap().unwrap();
     assert_eq!(card.open_resends, Some(1));
-    assert_eq!(card.card_seq, seq);
+    assert_eq!(card.open_asks, 1);
+    let read = store.cards_after(None);
+    assert_ne!(read.cursor.epoch, old_cursor.epoch);
+    let card = read.cards.iter().find(|card| card.id == t).unwrap();
+    assert_eq!(card.open_resends, Some(1));
+    assert_eq!(card.open_asks, 1);
+    assert_eq!(
+        store.cards_after(Some(&old_cursor)).reset,
+        Some(ResetReason::EpochChanged)
+    );
 }
 
 #[test]
@@ -284,11 +266,10 @@ fn old_counts_are_corrected_during_recovery_and_index_rebuild() {
     for scenario in ["dirty", "active", "newer_file", "rebuild"] {
         let dir = tempfile::tempdir().unwrap();
         let t = tid("t");
-        let old_seq = {
+        {
             let (store, _) = open(dir.path());
             resend_and_question(&store, &t);
-            store.card(&t).unwrap().unwrap().card_seq
-        };
+        }
         let card_path = log_path(dir.path(), "t").with_file_name("card.json");
         let mut file: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
@@ -321,29 +302,59 @@ fn old_counts_are_corrected_during_recovery_and_index_rebuild() {
         if scenario == "rebuild" {
             std::fs::remove_file(&db_path).unwrap();
         }
-        let seq = {
-            let (store, _) = open(dir.path());
-            let card = store.card(&t).unwrap().unwrap();
-            assert_eq!(card.open_resends, Some(1), "{scenario}");
-            assert_eq!(card.open_asks, 1, "{scenario}");
-            assert!(
-                card.card_seq > old_seq,
-                "{scenario}: {} > {old_seq}",
-                card.card_seq
-            );
-            card.card_seq
-        };
-        let file: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
-        assert_eq!(file["card"]["openResends"], 1, "{scenario}");
-        let db = rusqlite::Connection::open(&db_path).unwrap();
-        let doc: String = db
-            .query_row("SELECT doc FROM cards WHERE id = 't'", [], |row| row.get(0))
-            .unwrap();
-        let row: serde_json::Value = serde_json::from_str(&doc).unwrap();
-        assert_eq!(row["card"]["openResends"], 1, "{scenario}");
-        drop(db);
         let (store, _) = open(dir.path());
-        assert_eq!(store.card(&t).unwrap().unwrap().card_seq, seq, "{scenario}");
+        let card = store.card(&t).unwrap().unwrap();
+        assert_eq!(card.open_resends, Some(1), "{scenario}");
+        assert_eq!(card.open_asks, 1, "{scenario}");
     }
+}
+
+#[test]
+fn cached_usage_limit_is_excluded_from_open_asks_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    {
+        let (store, _) = open(dir.path());
+        store
+            .create_thread(Some(t.clone()), created("s", "/w"))
+            .unwrap();
+        store
+            .append(
+                &t,
+                vec![
+                    request("q1", None, RequestKind::Question),
+                    request("u1", None, RequestKind::UsageLimit),
+                ],
+            )
+            .unwrap();
+    }
+    let card_path = log_path(dir.path(), "t").with_file_name("card.json");
+    let mut file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
+    file["card"]["openAsks"] = 2.into();
+    std::fs::write(&card_path, file.to_string()).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+    let doc: String = db
+        .query_row("SELECT doc FROM cards WHERE id = 't'", [], |row| row.get(0))
+        .unwrap();
+    let mut row: serde_json::Value = serde_json::from_str(&doc).unwrap();
+    row["card"]["openAsks"] = 2.into();
+    db.execute(
+        "UPDATE cards SET doc = ?1 WHERE id = 't'",
+        [row.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let (store, _) = open(dir.path());
+    assert_eq!(store.card(&t).unwrap().unwrap().open_asks, 1);
+    assert_eq!(
+        store
+            .cards_after(None)
+            .cards
+            .iter()
+            .find(|card| card.id == t)
+            .unwrap()
+            .open_asks,
+        1
+    );
 }
