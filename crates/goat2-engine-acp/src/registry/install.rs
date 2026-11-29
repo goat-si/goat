@@ -1297,6 +1297,10 @@ impl Installer {
             .into());
         }
         self.assert_executable_in_root(&extraction_root, &staged, true)?;
+        // Published by renaming the whole extraction directory once every file in it is closed
+        // (download and extract drop their fds first). The chmod above goes by path and opens no
+        // fd. A child forked while a file was still open can still hold a copy until its exec;
+        // the agent's spawn retries that case (process::retry_text_busy).
         let _ = std::fs::remove_dir_all(&paths.install_root);
         std::fs::rename(&extraction_root, &paths.install_root)?;
         self.assert_executable_in_root(&paths.install_root, &paths.executable_path, false)
@@ -1361,6 +1365,10 @@ impl Installer {
                 file.write_all(&chunk).await.map_err(|_| save_failed())?;
             }
             file.flush().await.map_err(|_| save_failed())?;
+            // Close the fd here, before the caller renames or extracts the file: `into_std`
+            // waits for tokio's in-flight blocking write, so the drop really closes it (a raw
+            // download is the agent executable itself; see process::retry_text_busy).
+            drop(file.into_std().await);
             Ok::<(), Fault>(())
         };
         match tokio::time::timeout(ARCHIVE_REQUEST_TIMEOUT, read).await {

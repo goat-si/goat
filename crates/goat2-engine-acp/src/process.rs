@@ -414,7 +414,11 @@ impl ChildProcess {
         );
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn()?;
+        let mut child = if cfg!(target_os = "linux") {
+            retry_text_busy(|| command.spawn(), pause_for_text_busy)?
+        } else {
+            command.spawn()?
+        };
         let pid = child
             .id()
             .ok_or_else(|| io::Error::other("child exited before its pid was read"))?;
@@ -847,10 +851,111 @@ mod unix {
     }
 }
 
+/// Pauses before each retry of a spawn that failed with ETXTBSY. [retry_text_busy] makes at most
+/// `TEXT_BUSY_PAUSES.len() + 1` attempts.
+const TEXT_BUSY_PAUSES: [Duration; 2] = [Duration::ZERO, Duration::from_millis(5)];
+
+/// Linux `ETXTBSY` ("Text file busy") on a fresh agent install: the registry installer writes
+/// the agent executable inside the host process (raw downloads, in-process tar/zip extraction,
+/// `registry/install.rs`, `registry/archive.rs`). Every handle is closed before the file is
+/// published by rename, and Rust opens files with `O_CLOEXEC`, but a child that another host
+/// thread forked while the file was still open for writing holds a copy of that fd until the
+/// child calls exec. If the host execs the published file inside that window, Linux refuses with
+/// ETXTBSY. GOAT forks often (agents, probes, terminals), so the window is real, if short.
+///
+/// The race cannot be closed from inside the host: closing every inherited fd needs a lock that
+/// every spawner in the process (tokio, std, other crates) would have to take, and v1
+/// (916b5ccc1b2) only avoided it for archives by extracting with `tar`/`unzip` child processes
+/// and had the same window for raw downloads. The window ends as soon as the forked child reaches
+/// exec (microseconds), so a spawn that fails with ETXTBSY is retried after a yield, then after
+/// [TEXT_BUSY_PAUSES]'s short pause, then the error is returned. Any other error is returned at
+/// once. Linux-only at the call site: macOS does not refuse exec of a file open for writing.
+pub(crate) fn retry_text_busy<T>(
+    mut attempt: impl FnMut() -> io::Result<T>,
+    mut pause: impl FnMut(Duration),
+) -> io::Result<T> {
+    for wait in TEXT_BUSY_PAUSES {
+        match attempt() {
+            Err(error) if is_text_busy(&error) => pause(wait),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+fn pause_for_text_busy(wait: Duration) {
+    if wait.is_zero() {
+        std::thread::yield_now();
+    } else {
+        std::thread::sleep(wait);
+    }
+}
+
+#[cfg(unix)]
+fn is_text_busy(error: &io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ETXTBSY)
+}
+
+#[cfg(not(unix))]
+fn is_text_busy(_: &io::Error) -> bool {
+    false
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use tokio::io::AsyncBufReadExt;
+
+    fn text_busy() -> io::Error {
+        io::Error::from_raw_os_error(libc::ETXTBSY)
+    }
+
+    /// The seam replaces both the spawn and the pause, so no real fork races here.
+    #[test]
+    fn a_spawn_refused_with_text_busy_is_retried_a_bounded_number_of_times() {
+        // Busy twice, then the exec goes through: the third attempt succeeds.
+        let mut attempts = 0;
+        let mut pauses = Vec::new();
+        let result = retry_text_busy(
+            || {
+                attempts += 1;
+                if attempts <= 2 {
+                    Err(text_busy())
+                } else {
+                    Ok(attempts)
+                }
+            },
+            |wait| pauses.push(wait),
+        );
+        assert_eq!(result.unwrap(), 3);
+        assert_eq!(pauses, TEXT_BUSY_PAUSES);
+
+        // Still busy after every retry: the ETXTBSY error comes back, no further attempt.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(text_busy())
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::ETXTBSY));
+        assert_eq!(attempts, TEXT_BUSY_PAUSES.len() + 1);
+
+        // Any other error is final at once.
+        let mut attempts = 0;
+        let error = retry_text_busy(
+            || -> io::Result<()> {
+                attempts += 1;
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            },
+            |_| panic!("no pause for a missing program"),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(attempts, 1);
+    }
 
     /// Ported from lane B's goat2-engine-codex/tests/process.rs:152-155 (80fc24dbd9): the host's
     /// UI bearer token is GOAT2_, which the GOAT_ prefix rule does not catch (round 7 part 2.1).

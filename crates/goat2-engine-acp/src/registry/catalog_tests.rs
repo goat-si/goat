@@ -371,6 +371,95 @@ async fn installs_a_zip_binary() {
     assert!(resolved.spawn.command.ends_with("linux-x86_64/dist/agent"));
 }
 
+/// Files under `root` that this process still has open for writing. Linux: `/proc/self/fd`
+/// links and the access mode in `/proc/self/fdinfo`. macOS has no `/proc`; `fcntl(F_GETPATH)`
+/// and `F_GETFL` over the fd table give the same answer.
+fn open_for_writing_under(root: &Path) -> Vec<PathBuf> {
+    let root = std::fs::canonicalize(root).unwrap();
+    let mut found = Vec::new();
+    #[cfg(target_os = "linux")]
+    for entry in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+        let Ok(path) = std::fs::read_link(entry.path()) else {
+            continue;
+        };
+        let info = std::path::Path::new("/proc/self/fdinfo").join(entry.file_name());
+        let Ok(info) = std::fs::read_to_string(info) else {
+            continue;
+        };
+        let flags = info
+            .lines()
+            .find_map(|l| l.strip_prefix("flags:"))
+            .and_then(|f| i32::from_str_radix(f.trim(), 8).ok())
+            .unwrap();
+        if path.starts_with(&root) && flags & libc::O_ACCMODE != libc::O_RDONLY {
+            found.push(path);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: fcntl reads on fds of this process; F_GETPATH writes at most MAXPATHLEN bytes.
+        let limit = unsafe { libc::getdtablesize() };
+        for fd in 0..limit {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            if flags < 0 || flags & libc::O_ACCMODE == libc::O_RDONLY {
+                continue;
+            }
+            let mut buf = [0u8; libc::MAXPATHLEN as usize];
+            if unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) } != 0 {
+                continue;
+            }
+            let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+            let path = PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..end]));
+            if path.starts_with(&root) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// Linux ETXTBSY guard: once an install returns, no file in the published directory is still open
+/// for writing in the host, for raw downloads and both in-process extractors.
+#[tokio::test]
+async fn a_published_install_leaves_no_file_open_for_writing() {
+    for (url, archive, cmd) in [
+        ("/agent", b"#!/bin/sh\n".to_vec(), "agent"),
+        (
+            "/agent.tar.gz",
+            tar_gz(&[("bin/agent", b"#!/bin/sh\n", 0o755)]),
+            "bin/agent",
+        ),
+        (
+            "/agent.zip",
+            zip_bytes(&[("dist/agent", b"#!/bin/sh\n", 0o755)]),
+            "dist/agent",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::start().await;
+        server.route(url, 200, archive);
+        server.registry(&example(json!({"binary": {"linux-x86_64": {
+            "archive": format!("https://registry.test{url}"), "cmd": cmd}}})));
+        let c = catalog(dir.path(), &server, base_env());
+        let resolved = c
+            .resolve(
+                &settings(),
+                Path::new("/w"),
+                None,
+                &ResolveOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(resolved.spawn.command.ends_with(cmd), "{url}");
+        assert_eq!(
+            open_for_writing_under(dir.path()),
+            Vec::<PathBuf>::new(),
+            "{url}"
+        );
+    }
+}
+
 // v1 AcpRegistrySupport.test.ts:909-950.
 #[tokio::test]
 async fn rejects_a_download_that_does_not_match_its_sha256() {

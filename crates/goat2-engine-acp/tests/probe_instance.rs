@@ -719,10 +719,10 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
     // Google's link proves the login started; a flow that ends first says how it ended.
     let mut last = None;
     loop {
-        let Some(update) = tokio::time::timeout(guard, rx.recv())
-            .await
-            .expect("hang guard: the sign-in shows Google's link")
-        else {
+        let Ok(next) = tokio::time::timeout(guard, rx.recv()).await else {
+            panic!("hang guard: the sign-in did not show Google's link; last update: {last:?}");
+        };
+        let Some(update) = next else {
             panic!("the sign-in ended before it showed Google's link: {last:?}");
         };
         if update.phase == ProviderAuthPhase::Waiting {
