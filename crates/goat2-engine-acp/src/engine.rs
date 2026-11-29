@@ -302,6 +302,10 @@ struct State {
     /// Text that goes in front of the next prompt (preamble, instructions without a system channel).
     preamble: Option<String>,
     runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    /// GOAT's last full-access mode write: (the mode the session was in before, the mode written).
+    /// Leaving full access while the session is still in the written mode takes it back
+    /// ([ModeContext::before_full_access]).
+    full_access_write: Option<(String, String)>,
     /// The whole selection last written (model options such as reasoning effort included); any
     /// change (model or options) is written again.
     model_selection: Option<ModelSelection>,
@@ -1669,20 +1673,35 @@ impl Shared {
         };
         if mode_changed {
             self.policy.lock().expect("policy").runtime_mode = settings.runtime_mode.clone();
-            let (modes, config_options) = {
+            let (modes, config_options, current_mode, before_full_access) = {
                 let state = self.state.lock().expect("state");
-                (state.modes.clone(), state.config_options.clone())
+                let (_, current) = crate::registry::modes::mode_choices(
+                    state.modes.as_ref(),
+                    &state.config_options,
+                );
+                let before = state
+                    .full_access_write
+                    .as_ref()
+                    .filter(|(_, written)| current.as_deref() == Some(written.as_str()))
+                    .map(|(before, _)| before.clone());
+                (
+                    state.modes.clone(),
+                    state.config_options.clone(),
+                    current,
+                    before,
+                )
             };
             let context = ModeContext {
                 modes: modes.as_ref(),
                 config_options: &config_options,
                 first_write: first_mode_write,
+                before_full_access: before_full_access.as_deref(),
             };
-            match self
+            let written = match self
                 .flavor
                 .mode_write(settings.runtime_mode.clone(), &context)
             {
-                ModeWrite::Keep => {}
+                ModeWrite::Keep => None,
                 ModeWrite::Unavailable(message) => return Err(message),
                 ModeWrite::SetMode(mode_id) => {
                     let request = SetSessionModeRequest::new(self.session_id(), mode_id.clone());
@@ -1694,8 +1713,9 @@ impl Shared {
                     .await
                     .map_err(|e| format!("session/set_mode {mode_id}: {e}"))?;
                     if let Some(modes) = self.state.lock().expect("state").modes.as_mut() {
-                        modes.current_mode_id = mode_id;
+                        modes.current_mode_id = mode_id.clone();
                     }
+                    Some(mode_id)
                 }
                 ModeWrite::Config(write) => {
                     self.write_config(&write).await?;
@@ -1705,9 +1725,19 @@ impl Shared {
                     ) {
                         modes.current_mode_id = mode_id.to_owned();
                     }
+                    write.value.as_str().map(str::to_owned)
                 }
-            }
-            self.state.lock().expect("state").runtime_mode = Some(settings.runtime_mode.clone());
+            };
+            let mut state = self.state.lock().expect("state");
+            state.full_access_write = match (&settings.runtime_mode, current_mode, written) {
+                (goat2_contracts::RuntimeMode::FullAccess, Some(before), Some(written))
+                    if before != written =>
+                {
+                    Some((before, written))
+                }
+                _ => None,
+            };
+            state.runtime_mode = Some(settings.runtime_mode.clone());
         }
         if model_changed {
             let setup = {

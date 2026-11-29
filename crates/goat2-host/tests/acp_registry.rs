@@ -1211,6 +1211,76 @@ async fn setup_flags_belong_to_their_instance() {
     assert!(first.setup.as_ref().unwrap().can_authenticate);
 }
 
+/// The instance's row on the list published last.
+fn current_row(host: &Host, instance: &str) -> ServerProviderEntry {
+    host.watch_providers()
+        .borrow()
+        .as_ref()
+        .and_then(|list| {
+            list.iter()
+                .find(|e| e.instance_id.as_str() == instance)
+                .cloned()
+        })
+        .unwrap_or_else(|| panic!("{instance} is listed"))
+}
+
+/// Final review 3 of 0d04039bd6, L1 (v1 driverSnapshots.ts:71-78): turning a registry instance
+/// off drops the sign-in it offered: setup no longer says it can authenticate and its idle sign-in
+/// methods are gone.
+#[tokio::test]
+async fn a_turned_off_registry_instance_offers_no_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(&sign_in_scenario(dir.path())).await;
+    let on = signed_out_agent(&s).await;
+    assert!(on.setup.as_ref().unwrap().can_authenticate);
+    assert_eq!(phase(&on), Some(ProviderAuthPhase::Idle));
+    let mut off = add_agent("example-agent");
+    if let ClientFrame::SetProviderInstance { enabled, .. } = &mut off {
+        *enabled = false;
+    }
+    command(&s.host, off).await;
+    let entry = current_row(&s.host, "acp-example-agent");
+    assert!(!entry.enabled);
+    assert!(
+        !entry.setup.as_ref().unwrap().can_authenticate,
+        "{:?}",
+        entry.setup
+    );
+    assert_eq!(entry.auth_flow, None);
+}
+
+/// Final review 3 of 0d04039bd6, L2: signing out ends a probe that waits for URL consent (it runs
+/// on the agent started before the sign-out), so the next check is a fresh one and the old
+/// "Checking…" row and its sign-in link do not come back.
+#[tokio::test]
+async fn signing_out_ends_a_probe_waiting_for_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scenario = sign_in_scenario(dir.path());
+    scenario.retain(|(name, _)| *name != "GOAT_ACP_AUTH_REQUIRED");
+    scenario.push(("GOAT_ACP_URL_ELICITATION_ON_NEW", "1".into()));
+    scenario.push((
+        "GOAT_ACP_URL_ELICITATION_ONCE_PATH",
+        dir.path().join("once").display().to_string(),
+    ));
+    let s = setup(&scenario).await;
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent("example-agent")).await;
+    let waiting = row(&s.host, "acp-example-agent", |e| {
+        e.probe.auth.action.is_some() || settled(e)
+    })
+    .await;
+    assert!(waiting.probe.auth.action.is_some(), "{:?}", waiting.probe);
+    command(&s.host, logout("acp-example-agent")).await;
+    // The re-probe after the sign-out lands a checked row (the bound only stops a hang).
+    let entry = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        row(&s.host, "acp-example-agent", settled),
+    )
+    .await
+    .expect("a checked row after the sign-out, not the old probe's \"Checking\" row");
+    assert!(entry.probe.auth.action.is_none(), "{:?}", entry.probe);
+}
+
 /// Review of bc1835a62c, finding 2: after a restart a signed-out agent's URL sign-in is on the
 /// first list (v1 driverSnapshots.ts:108-120), which is not held for the probe; the action expires
 /// when the probe that holds it ends (v1 probe.ts:72, 60 s), and accepting it still reaches the

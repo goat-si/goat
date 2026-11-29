@@ -70,6 +70,13 @@ export function headerLine(e: ServerProviderEntry, now: number): string {
   return parts.join(" \u00b7 ");
 }
 
+/** What a ready provider's check said, such as an ACP agent with no full-access mode (v1 getProviderSummary:
+ *  the detail of an available provider is its message, providerStatus.ts:97-107). Other states show their
+ *  message in their own banner or card. */
+export function readyNote(e: ServerProviderEntry): string | null {
+  return e.enabled && providerState(e).word === "Ready" ? e.probe.message ?? null : null;
+}
+
 
 export function ago(iso: string, now: number): string {
   const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));

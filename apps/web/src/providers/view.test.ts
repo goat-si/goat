@@ -2,7 +2,7 @@
 // dot and next step, the catalog's sections and actions, the first-run list.
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
-import { addedProviders, catalog, detected, enableBody, nextInstanceId, providerState, rowLine, unchecked } from "./view.ts";
+import { addedProviders, catalog, detected, enableBody, nextInstanceId, providerState, readyNote, rowLine, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
@@ -44,6 +44,20 @@ describe("state", () => {
     expect(rowLine(routed)).toBe("Ready · routed through 127.0.0.1:10100");
     expect(providerState({ ...byId(list, "codex"), probe: { ...byId(list, "codex").probe, status: "warning", message: "Checking status…" } }))
       .toMatchObject({ dot: "grey", word: "Checking…" });
+  });
+
+  it("a ready provider shows what its check said, such as an agent with no full-access mode (v1 providerStatus.ts:97-107)", () => {
+    const list = demo();
+    const note = "This agent has no full-access mode. Full access keeps its \"Ask\" mode, and GOAT approves the permission requests the agent sends.";
+    const kimi = byId(list, "acp-kimi-code");
+    const noted = { ...kimi, probe: { ...kimi.probe, status: "ready" as const, auth: { status: "unknown" as const }, message: note } };
+    expect(providerState(noted)).toMatchObject({ word: "Ready" });
+    expect(readyNote(noted)).toBe(note);
+    expect(readyNote({ ...noted, enabled: false })).toBeNull();
+    const { message: _note, ...quiet } = noted.probe;
+    expect(readyNote({ ...noted, probe: quiet })).toBeNull();
+    // Other states carry their message in their own banner or card.
+    expect(readyNote({ ...noted, probe: { ...noted.probe, status: "error" as const } })).toBeNull();
   });
 });
 

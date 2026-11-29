@@ -773,6 +773,7 @@ mod tests {
             modes: Some(&modes),
             config_options: &config,
             first_write: true,
+            before_full_access: None,
         };
         assert_eq!(
             harness.mode_write(RuntimeMode::FullAccess, &context),
