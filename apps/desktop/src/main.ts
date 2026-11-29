@@ -496,6 +496,8 @@ function createWindow(): BrowserWindow {
     webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.contextIsolation = true;
     webPreferences.disableHtmlFullscreenWindowResize = true;
+    // A drop must never navigate the tab around the automation port's navigate() (review on c29c7e5).
+    webPreferences.navigateOnDragDrop = false;
   });
   // v1 DesktopWindow.ts:585-588.
   win.webContents.on("did-attach-webview", (_event, contents) => {
