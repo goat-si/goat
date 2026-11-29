@@ -267,6 +267,86 @@ async fn side_chat_creation_requires_an_unarchived_parent() {
 }
 
 #[tokio::test]
+async fn an_acp_parents_thoughts_are_not_its_answer_in_progress() {
+    // Review P3-T: the ACP engine streamed agent_thought_chunk as assistant text, so a side chat
+    // quoted the parent's reasoning as "(still writing)". The events come from the ACP engine's
+    // own projector.
+    let t = setup(manual()).await;
+    let main = start_user_thread(&t, "main", None).await;
+    let side = start_side(&t, &main, "side")
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let (mut main_log, _) = t.host.watch_thread(&main);
+    let (mut side_log, _) = t.host.watch_thread(&side);
+    send(
+        &t,
+        &main,
+        "main-start",
+        "Initial request",
+        InputMode::Followup,
+    )
+    .await;
+    line(&mut main_log, "input.delivered").await;
+
+    let turn_id = t.fake.active_turn(&main).unwrap();
+    let mut projector = goat2_engine_acp::items::TurnProjector::new(
+        main.clone(),
+        "acpRegistry",
+        "s1",
+        turn_id.clone(),
+        0,
+    );
+    let mut events = Vec::new();
+    projector.apply(
+        &json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "PRIVATE THOUGHT"}}),
+        &mut events,
+    );
+    for event in events {
+        assert!(t.fake.emit(&main, event));
+    }
+    // A later item: once its line is published the actor has taken the thought's delta.
+    assert!(t.fake.emit(
+        &main,
+        EngineEvent::ItemCompleted {
+            turn_id: turn_id.clone(),
+            item: Box::new(assistant_item(&main, &ItemId::new("marker"), &turn_id, "")),
+            locator: None
+        }
+    ));
+    line(&mut main_log, "item.completed").await;
+
+    send(
+        &t,
+        &side,
+        "side-start",
+        "What is it doing?",
+        InputMode::Followup,
+    )
+    .await;
+    line(&mut side_log, "input.delivered").await;
+    let first = t
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            FakeCall::Turn {
+                thread_id, texts, ..
+            } if thread_id == side => Some(texts),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        first[0].contains("Status: running a turn right now"),
+        "{}",
+        first[0]
+    );
+    assert!(!first[0].contains("PRIVATE THOUGHT"), "{}", first[0]);
+    assert!(!first[0].contains("(still writing)"), "{}", first[0]);
+}
+
+#[tokio::test]
 async fn side_conversation_reads_live_messages_but_logs_the_typed_input() {
     let t = setup(manual()).await;
     let main = start_user_thread(&t, "main", None).await;
