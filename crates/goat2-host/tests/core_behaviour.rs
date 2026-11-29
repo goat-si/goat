@@ -6171,3 +6171,22 @@ async fn a_lowered_mode_stays_and_children_never_start_above_it() {
     );
     drop(keep);
 }
+
+#[tokio::test]
+async fn a_failed_engine_start_records_its_reason_once() {
+    let t = setup(FakeScript {
+        fail_start: Some("transport down".into()),
+        ..manual()
+    })
+    .await;
+    let id = start_user_thread(&t, "reason-once", Some("hi")).await;
+    eventually("the run finished", || count(&t, &id, "run.finished") == 1).await;
+    let reason = events(&t, &id)
+        .into_iter()
+        .find_map(|e| match e {
+            LogEvent::RunFinished(f) => f.reason,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(reason, "engine start failed: transport down");
+}

@@ -993,9 +993,9 @@ impl Actor {
                 Ok((factory, target)) => {
                     let mut spec = spec;
                     spec.instance = Some(target);
-                    factory.start(spec).await.map_err(|e| e.to_string())
+                    factory.start(spec).await.map_err(|e| start_failure(&e))
                 }
-                Err(reason) => Err(reason),
+                Err(reason) => Err(format!("engine start failed: {reason}")),
             };
             let _ = tx.send(Msg::Started { pgen, result });
         });
@@ -1060,7 +1060,7 @@ impl Actor {
             }
             Err(reason) => {
                 self.host.revoke_tokens(&self.id);
-                self.fail_before_send(permit, &format!("engine start failed: {reason}"));
+                self.fail_before_send(permit, &reason);
             }
         }
     }
@@ -2548,6 +2548,15 @@ pub(crate) fn wake_input(outcome: &ChildOutcome, child_title: &str) -> NewInput 
                 .as_ref()
                 .map_or("restart", |r| r.as_str())
         ),
+    }
+}
+
+/// The reason a failed engine start records: one "engine start failed:" prefix whatever the
+/// error (a StartFailed error already names it in its Display).
+fn start_failure(error: &crate::engine::EngineError) -> String {
+    match error {
+        crate::engine::EngineError::StartFailed(reason) => format!("engine start failed: {reason}"),
+        other => format!("engine start failed: {other}"),
     }
 }
 
