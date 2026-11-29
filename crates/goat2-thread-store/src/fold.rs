@@ -244,7 +244,9 @@ fn is_active(fold: &Fold, run: &RunId) -> bool {
 }
 
 /// Apply one line. `thread.created` after seq 1 and `checkpoint` lines change nothing but
-/// `appliedSeq` / `updatedAt`: the store never restores its own state from a checkpoint.
+/// `appliedSeq` / `updatedAt`. Folding never reads state back from a checkpoint; the store starts
+/// from one only where a compacted log begins with it (`replay_folder`, `fold_after`), and checkpoint
+/// lines it writes leave out the native agent history.
 pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     // A fold from an older build tracked no native agents: tracking starts at the first line this
     // fold applies (C5-8; the UI shows the history as partial while this is above 1).

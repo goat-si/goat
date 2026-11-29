@@ -680,11 +680,19 @@ fn card_doc(card: &ThreadCard, fold: &Fold) -> Result<String> {
 /// The index row's doc: card.json without the fold's native agent history (C5-8: carried in
 /// card.json and checkpoints, not the startup index; restored on first touch).
 fn index_doc(card: &ThreadCard, fold: &Fold) -> Result<String> {
+    card_doc(card, &without_native(fold))
+}
+
+/// The fold without its native agent history (all three fields), for the index row and for
+/// checkpoint lines: the history lives in the in-memory fold and card.json, readers get it from
+/// `ThreadRead::native_agents`, and a store that resumes from a checkpoint without it tracks from
+/// the next folded line (`nativeAgentsFrom` is set only when absent).
+fn without_native(fold: &Fold) -> Fold {
     let mut fold = fold.clone();
     fold.native_agents = Vec::new();
     fold.native_agents_truncated = 0;
     fold.native_agents_from = None;
-    card_doc(card, &fold)
+    fold
 }
 
 #[cfg(test)]
@@ -2576,7 +2584,7 @@ impl Store {
                     at.clone(),
                     LogEvent::Checkpoint(Box::new(Checkpoint {
                         card: snapshot,
-                        fold: fold_state.clone(),
+                        fold: without_native(&fold_state),
                     })),
                 );
                 fold::apply(&mut card, &mut fold_state, &line);

@@ -116,7 +116,14 @@ fn same_thread(a: &Store, b: &Store) {
         c
     };
     assert!(same_card(&strip(&ca), &strip(&cb)), "{ca:?}\n{cb:?}");
-    assert_eq!(a.fold(&t).unwrap(), b.fold(&t).unwrap());
+    // Where native agent tracking starts depends on whether the store resumed from a checkpoint
+    // (they leave the history out); tests/native_agents.rs pins that rule.
+    let fold = |s: &Store| {
+        let mut f = s.fold(&t).unwrap().unwrap();
+        f.native_agents_from = None;
+        f
+    };
+    assert_eq!(fold(a), fold(b));
     let (pa, pb) = (page_all(a), page_all(b));
     assert_eq!(pa.len() as u64, ca.applied_seq);
     let strip_cp = |lines: &[LogLine]| -> Vec<(u64, String)> {

@@ -124,9 +124,13 @@ fn snapshots_come_from_complete_checkpoints_or_the_current_state() {
     let read = store.read(&t, None).unwrap();
     let snap = read.snapshot.as_ref().unwrap();
     assert!(snap.from_checkpoint);
-    let (card, fold) = fold_suffix(&read);
+    let (card, mut fold) = fold_suffix(&read);
     let (rcard, rfold) = replay(dir.path(), "t");
     assert!(same_card(&card, &rcard));
+    // The snapshot leaves the native agent history out; the read hands it out as of its cursor.
+    assert_eq!(read.native_agents.from, rfold.native_agents_from);
+    assert_eq!(read.native_agents.agents, rfold.native_agents);
+    fold.native_agents_from = rfold.native_agents_from;
     assert_eq!(fold, rfold);
 
     // Without any checkpoint and over the limits: the current state, history via read_page.

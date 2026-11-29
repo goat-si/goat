@@ -112,7 +112,8 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
    check the fold keys). Measured with 150 runless requests (~9 MB checkpoint, release build):
    `read_page` 4.6 ms, a `read` from seq 1 10.5 ms (`tests/large_checkpoint.rs`, ignored timing test).
    card.json and the index row hold the same fold and grow the same way, except the native agent
-   history (C5-8, up to 256 entries), which only card.json and checkpoints carry. A line larger than
+   history (C5-8, up to 256 entries), which only card.json carries (checkpoint lines leave it out,
+   so a run's checkpoint does not grow with it). A line larger than
    the 1 MiB page or replay budget is still returned whole: a history page then holds just that line
    (`has_more` set), and a reader whose replay would include it gets a snapshot instead.
 5. Create: row {dirty=1, creating=1} (FULL) -> mkdir -> goat.jsonl header + `thread.created` (sync) ->
@@ -218,10 +219,16 @@ an item with neither, an empty or overlong id, or a non-RFC 3339 line time is le
 turns the run's idle/pending/running/waiting entries into `interrupted`. Only the newest 256 by
 lastSeq stay; each eviction adds one (saturating) to `nativeAgentsTruncated`. `nativeAgentsFrom` is
 1 for a thread folded from `thread.created`, and for a fold from an older build it is the seq of the
-first line this store folds onto it (absent until then). The history is in card.json and checkpoints
-but not in the index row's doc, so startup stays small: a slot loaded from an index row restores it
-from card.json on first touch (card.json at the row's exact state), else replays the log; no
-card.json or row is written before that restore.
+first line this store folds onto it (absent until then). The history is in the in-memory fold and
+card.json only: the index row's doc leaves it out so startup stays small, and checkpoint lines leave
+it out (all three fields) so a thread with many native agents does not add its whole history to the
+log at every run end (E2's measurement: ~113 KB per checkpoint). Readers take it from
+`ThreadRead::native_agents` / `Store::native_agents`, as of the cursor they get, never from a
+checkpoint line. A slot loaded from an index row restores it from card.json on first touch
+(card.json at the row's exact state), else replays the log from seq 1, which rebuilds it whole; no
+card.json or row is written before that restore. A compacted log rebuilt without a usable card.json
+starts from its first checkpoint, so tracking starts after it (`nativeAgentsFrom` absent or > 1:
+partial, never complete-but-wrong); paging back into the segments still finds the older items.
 
 ## Cursor contract
 
@@ -284,6 +291,13 @@ summary. The item keeps the first 2 KB and `ItemCompleted.blob` points at the fu
 omissions are enforced before that (command / dynamic tool output and file patches are dropped with
 `*Omitted: true`). Any other item still over 64 KB is refused. `read_blob` accepts exactly
 `blobs/<name>` and opens it relative to the blobs directory without following symlinks.
+
+While a thread exists the store removes nothing in its folder that it did not create for a step of
+its own: only `goat.jsonl.partial`, `goat.<a>-<b>.jsonl.zst.partial` and atomic-write temp files.
+Blobs no log line names are kept: the host stores frame files through `put_blob` and lists them in
+`<thread>/assets.json` (P3-R asset service), and screen-cell items point at attachments by id, so
+any future blob sweep or folder rewrite must keep the blobs `assets.json` and attachments name, and
+`assets.json` itself. Deleting the thread removes the whole folder.
 
 ## Measured startup (release, 1,000 threads)
 

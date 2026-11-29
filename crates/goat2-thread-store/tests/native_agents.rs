@@ -445,7 +445,7 @@ fn native_agent_ordinal_follows_the_latest_item_even_without_its_id() {
     assert_eq!(agents[0].first_item_id, Some(ItemId::new("it1")));
     let (_, replayed) = replay(dir.path(), "t");
     assert_eq!(replayed, store.fold(&t).unwrap().unwrap());
-||||||| parent of d7c9362e437 (feat(thread-store): native agent history as of a read's cursor (ThreadRead.native_agents, Store::native_agents), so readers never take it from a checkpoint line (step 1 of E2 finding 1))
+}
 
 /// Lane E: the history a read hands out is exactly as of the cursor it returns, never newer, so a
 /// resumed reader and a fresh one see the same list for the same cursor.
@@ -526,4 +526,89 @@ fn a_read_hands_out_the_history_as_of_its_cursor() {
     let missing = store.read(&tid("nope"), None).unwrap();
     assert!(missing.native_agents.agents.is_empty() && missing.cursor.is_none());
     assert!(store.native_agents(&tid("nope")).unwrap().is_none());
+}
+
+/// E2's finding 1: checkpoint lines leave the native history out (all three fields). The history
+/// survives restarts through card.json; a store that must rebuild a compacted log without
+/// card.json resumes from the checkpoint and tracks from the next line, so the history reads as
+/// partial (nativeAgentsFrom > 1) and never as complete-but-wrong.
+#[test]
+fn checkpoints_leave_the_native_history_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = || goat2_thread_store::StoreOptions {
+        compact_bytes: 8 * 1024,
+        ..Default::default()
+    };
+    let t = tid("t");
+    let full = {
+        let (store, _) = goat2_thread_store::Store::open(dir.path(), opts()).unwrap();
+        store
+            .create_thread(Some(t.clone()), created("t", "/w"))
+            .unwrap();
+        for n in 0..12 {
+            let (i, r) = (format!("i{n}"), format!("r{n}"));
+            store
+                .append(
+                    &t,
+                    vec![
+                        input(&i, &"x".repeat(900)),
+                        started(&r, &[&i]),
+                        accepted(&r),
+                        agent(&r, &format!("it{n}"), &format!("a{n}"), "completed", "task"),
+                        finished(&r, RunOutcome::Completed),
+                    ],
+                )
+                .unwrap();
+        }
+        store.fold(&t).unwrap().unwrap()
+    };
+    assert_eq!(full.native_agents.len(), 12);
+    assert_eq!(full.native_agents_from, Some(1));
+    // No checkpoint line carries any of the three fields; card.json carries the history.
+    let log = log_text(dir.path(), "t");
+    let checkpoints: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("\"type\":\"checkpoint\""))
+        .collect();
+    assert!(!checkpoints.is_empty());
+    for line in &checkpoints {
+        assert!(!line.contains("nativeAgents"), "{line}");
+    }
+    let compacted = std::fs::read_dir(dir.path().join("threads/t"))
+        .unwrap()
+        .any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".jsonl.zst")
+        });
+    assert!(compacted, "the log was compacted");
+    // A restart restores it whole from card.json.
+    {
+        let (store, _) = goat2_thread_store::Store::open(dir.path(), opts()).unwrap();
+        assert_eq!(store.fold(&t).unwrap().unwrap(), full);
+    }
+    // Without card.json and the index the compacted log is rebuilt from its first checkpoint:
+    // tracking starts after it, and only agents folded since are listed.
+    std::fs::remove_file(dir.path().join("threads/t/card.json")).unwrap();
+    std::fs::remove_file(dir.path().join("cards.sqlite")).unwrap();
+    let (store, _) = goat2_thread_store::Store::open(dir.path(), opts()).unwrap();
+    let rebuilt = store.fold(&t).unwrap().unwrap();
+    let hot_first: LogLine =
+        serde_json::from_str(log_text(dir.path(), "t").lines().nth(1).unwrap()).unwrap();
+    assert_eq!(hot_first.event.type_tag(), "checkpoint");
+    // Partial either way: absent while nothing was folded after the checkpoint, else the first
+    // seq after it.
+    assert!(
+        rebuilt
+            .native_agents_from
+            .is_none_or(|from| from > hot_first.seq),
+        "{:?}",
+        rebuilt.native_agents_from
+    );
+    assert!(rebuilt.native_agents.len() < full.native_agents.len());
+    for a in &rebuilt.native_agents {
+        assert!(a.first_seq > hot_first.seq);
+        assert!(full.native_agents.contains(a), "{a:?}");
+    }
 }

@@ -356,7 +356,11 @@ fn run_finished_is_followed_by_a_checkpoint_of_the_folded_state() {
         panic!("last line is {}", last.event.type_tag())
     };
     assert_eq!(cp.card.applied_seq, last.seq);
-    let (card, fold) = replay(dir.path(), "t");
+    let (card, mut fold) = replay(dir.path(), "t");
+    // The checkpoint is the folded state without the native agent history (all three fields).
+    assert_eq!(fold.native_agents_from, Some(1));
+    assert_eq!(cp.fold.native_agents_from, None);
+    fold.native_agents_from = None;
     assert_eq!(cp.fold, fold);
     assert!(same_card(&cp.card, &card));
     assert_eq!(card.latest_answer_excerpt, "answer to hello");
