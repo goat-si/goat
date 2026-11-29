@@ -1866,3 +1866,59 @@ fn review5_1_a_row_whose_card_columns_fell_behind_is_read_again_at_start() {
     assert!(w.find("loon").is_empty());
     assert_eq!(w.find("grebe"), vec!["t".to_owned()]);
 }
+
+// ---- final review (round 6) P2s on a9776ef247 ----
+
+#[test]
+fn review6_1_a_title_with_a_curly_apostrophe_is_found_by_its_exact_words() {
+    let w = World::new();
+    w.thread("t", "Julius’s project", None);
+    assert_eq!(w.find("Julius’s"), vec!["t".to_owned()]);
+    assert_eq!(w.find("julius's project"), vec!["t".to_owned()]);
+    let hit = w.search(SearchRequest {
+        query: "Julius’s".into(),
+        limit: 50,
+        ..SearchRequest::default()
+    });
+    assert_eq!(
+        hit[0].snippet, "Julius’s project",
+        "the shown title keeps its apostrophe"
+    );
+}
+
+#[test]
+fn review6_2_completeness_comes_from_the_same_snapshot_as_the_rows() {
+    let mut w = World::new();
+    let t = w.thread("t", "t", None);
+    w.say(&t, "a ruddy turnstone", None);
+    // Another connection empties the index the way a rebuild's first transaction does, while
+    // this index still believes it is complete.
+    {
+        let raw = rusqlite::Connection::open(w.index().path()).unwrap();
+        raw.execute_batch(
+            "BEGIN;
+             INSERT INTO message_search (message_search) VALUES ('delete-all');
+             DELETE FROM messages; DELETE FROM threads;
+             UPDATE meta SET value = '0' WHERE key = 'complete';
+             COMMIT;",
+        )
+        .unwrap();
+    }
+    assert!(
+        w.index().is_complete(),
+        "the in-memory flag is stale on purpose"
+    );
+    let result = w
+        .index()
+        .search(&SearchRequest {
+            query: "turnstone".into(),
+            ..SearchRequest::default()
+        })
+        .unwrap();
+    assert!(result.matches.is_empty());
+    assert!(
+        !result.index_complete,
+        "empty rows must not be reported complete"
+    );
+    assert!(result.progress.is_some());
+}
