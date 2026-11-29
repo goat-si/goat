@@ -1857,8 +1857,8 @@ impl Actor {
                 }
             }
             // Contract only (P3-C slice 4): no engine emits ItemStarted yet, and the host does not
-            // forward it as HostFrame::ItemStarted until the forwarding lane lands (owner decision
-            // 901a1174, P3-R or lane E). Never stored either way: item.completed carries the item.
+            // forward it as HostFrame::ItemStarted until P3-R's forwarding lands (owner decision; lane B
+            // emits it from Codex item/started). Never stored either way: item.completed carries the item.
             EngineEvent::ItemStarted { .. } => {}
             EngineEvent::ItemCompleted {
                 turn_id,

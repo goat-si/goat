@@ -200,9 +200,10 @@ pub enum EngineEvent {
         text: String,
     },
     /// A tool item started and is still running (status `running`, body without output): Codex
-    /// `item/started`, Claude `tool_use`, ACP `tool_call` pending. Never stored; the host shows it live
-    /// (`HostFrame::ItemStarted`) until [EngineEvent::ItemCompleted] with the same item id supersedes it.
-    /// Output streams as [EngineEvent::ContentDelta] (`command_output`).
+    /// `item/started`, Claude `tool_use`, ACP `tool_call` pending. Never stored. Contract for the
+    /// forwarding host (P3-R builds it; lane B emits this from Codex `item/started`; until then the host
+    /// drops it): show it live as `HostFrame::ItemStarted` until [EngineEvent::ItemCompleted] with the same
+    /// item id supersedes it. Output streams as [EngineEvent::ContentDelta] (`command_output`).
     ItemStarted {
         turn_id: String,
         item: Box<TurnItem>,
