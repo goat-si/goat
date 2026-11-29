@@ -957,6 +957,27 @@
             }
           ]
         },
+        "terminal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`terminal_open`: the terminal started."
+        },
+        "terminals": {
+          "description": "`terminal_list`: the thread's terminals.",
+          "items": {
+            "$ref": "#/$defs/TerminalSummary"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "threadId": {
           "anyOf": [
             {
@@ -3877,6 +3898,49 @@
         }
       ]
     },
+    "TerminalCursor": {
+      "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "position": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "position"
+      ],
+      "type": "object"
+    },
+    "TerminalExitReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "exited",
+            "killed",
+            "signaled",
+            "server_stop",
+            "host_shutdown",
+            "holder_lost",
+            "stopped_by_restart",
+            "core_disconnected",
+            "not_owned"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "TerminalStatusQuality": {
       "description": "v1 turn `terminalStatusQuality`.",
       "enum": [
@@ -3885,6 +3949,58 @@
         "none"
       ],
       "type": "string"
+    },
+    "TerminalSummary": {
+      "description": "A terminal the host owns for a thread.",
+      "properties": {
+        "argv": {
+          "description": "Program and arguments; the machine's shell when the person did not pick one.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "live": {
+          "description": "False once the program ended (its last output stays readable).",
+          "type": "boolean"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminalId": {
+          "description": "The terminal core's address (`t7`), never reused by that core.",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "terminalId",
+        "threadId",
+        "cwd",
+        "argv",
+        "title",
+        "cols",
+        "rows",
+        "live"
+      ],
+      "type": "object"
     },
     "ThreadCapabilities": {
       "description": "v1 `OrchestrationV2ThreadCapabilities`.",
@@ -6161,6 +6277,86 @@
         "type",
         "subId",
         "botId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Terminal output. `cursor.position` is the buffer position after this frame; frames of one\nsubscription are contiguous unless `gap` (older output was dropped, or the client fell behind)\nor `reset` (a new attach: clear the view first). `data` never splits a UTF-8 character; bytes\nthat are not UTF-8 arrive as U+FFFD, so `data`'s length is not a byte count.",
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/TerminalCursor"
+        },
+        "data": {
+          "type": "string"
+        },
+        "gap": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reset": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_output",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cursor",
+        "data"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The terminal's attach ended; its output stays readable. Sent once per attach. After `signaled`\nthe subscription stays open and continues with the new shell (`terminal_output` with `reset`);\nif the core gives up instead, a second `terminal_exited` carries the final reason.",
+      "properties": {
+        "exitCode": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/TerminalExitReason"
+        },
+        "signal": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_exited",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "reason"
       ],
       "type": "object"
     }
