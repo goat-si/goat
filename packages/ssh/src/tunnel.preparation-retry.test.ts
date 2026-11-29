@@ -18,6 +18,42 @@ import { uploadTarget } from "./tunnel.fixture.ts";
 import { fixture, stopped, successfulStatus } from "./tunnel.runtime-status.fixture.ts";
 
 describe("SSH preparation retry", () => {
+  it.effect.each(["disconnect", "forget"] as const)(
+    "%s cancels a retry scheduled before alias resolution",
+    (action) => {
+      const f = fixture({ ...stopped, ready: true });
+      const underlying = makeSshPreparationAdmission(1);
+      let rejected = false;
+      let attempts = 0;
+      const admission: typeof underlying = {
+        ...underlying,
+        admit: (key, effect) => {
+          attempts++;
+          return rejected
+            ? underlying.admit(key, effect)
+            : Effect.suspend(() => {
+                rejected = true;
+                return Effect.fail(new SshPreparationOverloadError());
+              });
+        },
+      };
+      const target = { alias: "devbox", hostname: "devbox", username: null, port: null };
+      return Effect.gen(function* () {
+        const manager = yield* SshTunnel.SshEnvironmentManager;
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(manager.ensureEnvironment(target))));
+        if (action === "disconnect") yield* manager.disconnectEnvironment(target);
+        else yield* manager.forgetEnvironment(target, { stopRuntime: "no" });
+        yield* TestClock.adjust("2 seconds");
+        assert.equal(attempts, 1);
+        assert.equal(f.calls.launches, 0);
+        assert.equal(f.calls.probes, 0);
+      }).pipe(
+        Effect.provide(f.layer),
+        Effect.provideService(SshPreparationAdmission, admission),
+        Effect.scoped,
+      );
+    },
+  );
   it.effect("retries an overload during target resolution", () => {
     const f = fixture({ ...stopped, ready: true });
     const underlying = makeSshPreparationAdmission(1);

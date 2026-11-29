@@ -3738,6 +3738,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     yield* Effect.logInfo("ssh.environment.disconnect.start", sshTargetLogFields(target));
     // Stored resolution also covers a launch in flight and aliases removed from ssh config.
     const requestKey = targetConnectionKey(target);
+    yield* retries.cancel(requestKey);
     const stored =
       resolvedTargets.get(requestKey) ??
       [...resolvedTargets.values()].find((value) => targetConnectionKey(value) === requestKey);
@@ -3812,7 +3813,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       }),
     );
   });
-
   const resolveManagedTarget = Effect.fn("ssh/tunnel.resolveManagedTarget")(function* (
     target: DesktopSshEnvironmentTarget,
   ) {
@@ -4555,6 +4555,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   )(function* (target, forgetOptions) {
     const ticket = yield* takeRequestTicket(target, "disconnect");
     const requestKey = targetConnectionKey(target);
+    yield* retries.cancel(requestKey);
     const resolvedTarget =
       resolvedTargets.get(requestKey) ?? (yield* resolveManagedTarget(target)).resolvedTarget;
     const key = targetConnectionKey(resolvedTarget);
@@ -4618,7 +4619,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     );
     return result;
   });
-
   const withSharing =
     <Args extends unknown[], A, E, R>(operation: (...args: Args) => Effect.Effect<A, E, R>) =>
     (...args: Args) =>
