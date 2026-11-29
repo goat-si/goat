@@ -23,8 +23,11 @@ describe("client + fake host", () => {
     const before = client.getSnapshot().state;
     emit({ type: "agent_cursor", subId: "s", threadId: "t", snapshot: { identity: { environmentId: "e", runId: "r", turnId: "u", targetId: "tab", generation: 1, sequence: 1 }, phase: "hidden" } });
     emit({ type: "future_frame" });
+    await tick();
     expect(client.getSnapshot().state).toBe(before);
     emit({ type: "ping", at: "now" });
+    await tick();
+    expect(fake.received).toContainEqual({ type: "pong", at: "now" });
     expect(client.getSnapshot().connection).toBe("open");
   });
   it("subscribes to cards and bots, then replays a thread", async () => {
