@@ -477,6 +477,48 @@ async fn real_hc_keeps_history_across_a_host_restart_and_never_touches_foreign_t
     );
     run(&["label", &address, &format!("goat2.data={DATA}")]);
 
+    // A kept terminal whose shell dies gets a new shell from the core: GOAT attaches again.
+    run(&["keep", &address]);
+    let mut sub = terminals
+        .subscribe(&address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    let pid_of =
+        |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap()["pid"].as_u64();
+    let old_pid = pid_of(&run(&["get", &address])).expect("pid");
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-9", &old_pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let lost = until_exited(&mut sub.events).await;
+    assert_ne!(lost["reason"], "not_owned", "{lost}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let record: serde_json::Value = serde_json::from_str(&run(&["get", &address])).unwrap();
+        if record["state"] == "live" && record["pid"].as_u64().is_some_and(|p| p != old_pid) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no new shell: {record}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let mut back = terminals
+        .subscribe(&address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert!(back.exited.is_none(), "{:?}", back.exited);
+    terminals
+        .write(&address, b"echo back-$((1+1))\r")
+        .await
+        .unwrap();
+    shown_until(&mut back, "back-2").await;
+    run(&["keep", &address, "--off"]);
+
     terminals.close_thread("thr_1").await.unwrap();
     let after = run(&["ls", "--all"]);
     assert!(
@@ -533,4 +575,47 @@ async fn label_events_return_credit_so_ownership_keeps_being_followed() {
         "{:?}",
         core.log()
     );
+}
+
+#[tokio::test]
+async fn a_live_terminal_whose_stream_the_core_closed_is_attached_again() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let a = info.address.clone();
+    let mut sub = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    shown_until(&mut sub, "PAINT").await;
+    let first_epoch = sub.read.epoch;
+    core.close_streams(
+        &a,
+        json!({"reason": "signaled", "exit_code": null, "signal": 9}),
+    );
+    assert_eq!(until_exited(&mut sub.events).await["reason"], "signaled");
+    assert_eq!(
+        terminals.write(&a, b"x").await,
+        Err(TerminalError::Ended(a.clone()))
+    );
+
+    // The core still lists it live: the next view attaches again, with a new epoch.
+    let mut again = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert!(again.exited.is_none());
+    assert_ne!(again.read.epoch, first_epoch);
+    shown_until(&mut again, "PAINT").await;
+    terminals.write(&a, b"pwd\r").await.unwrap();
+    assert_eq!(next_output(&mut again.events).await, "echo:pwd\r");
+    let attaches = core
+        .log()
+        .iter()
+        .filter(|l| l.starts_with("attach"))
+        .count();
+    assert_eq!(attaches, 2);
 }

@@ -153,6 +153,8 @@ struct Attached {
     channel: u32,
     client: HcClient,
     revoked: AtomicBool,
+    /// Set once the attach passed its second ownership check; until then nothing reads or writes it.
+    ready: AtomicBool,
     state: Mutex<AttachedState>,
     events: broadcast::Sender<TerminalEvent>,
 }
@@ -460,11 +462,12 @@ impl TerminalService {
             .expect("registry")
             .attached
             .get(address)
+            .filter(|a| a.ready.load(Ordering::Acquire) || a.exited().is_some())
             .cloned()
     }
 
-    /// The attach for a terminal: the live one, else a new one. An ended attach is reused only when the
-    /// terminal itself ended; after a lost connection the host attaches again (new epoch).
+    /// The attach for a terminal: the live one, else a new one (new epoch). An ended attach is reused
+    /// only while the core says the terminal is not live; its buffer stays readable.
     async fn attach(
         &self,
         address: &str,
@@ -485,11 +488,11 @@ impl TerminalService {
             }
         };
         if let Some(found) = self.registered(address) {
-            let exited = found.exited();
-            let disconnected = exited
-                .as_ref()
-                .is_some_and(|r| r["reason"] == "core_disconnected");
-            if exited.is_none() || !disconnected || !info.as_ref().is_some_and(|i| i.live) {
+            // The core can close a stream while the terminal lives on (a kept terminal whose program
+            // was lost gets a new shell; a remote relay that cannot resume; a lost connection): attach
+            // again whenever the core says the terminal is live.
+            let live = info.as_ref().is_some_and(|i| i.live);
+            if found.exited().is_none() || !live {
                 return Ok(found);
             }
         }
@@ -593,6 +596,9 @@ impl TerminalService {
         let client = self.client().await?;
         let info = self.owned_record(&client, address).await?;
         if info.live {
+            // herdr-core has no conditional kill: a relabel between this check and the kill (same
+            // terminal, ids are never reused) is still killed. Narrow, and only the person relabelling
+            // a GOAT terminal at that instant can hit it.
             client
                 .call("terminal.kill", json!({"terminal": info.address}))
                 .await?;
@@ -654,6 +660,7 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
         channel,
         client: t.client.clone(),
         revoked: AtomicBool::new(false),
+        ready: AtomicBool::new(false),
         state: Mutex::new(AttachedState {
             history: BoundedHistory::new(t.history_lines, t.history_bytes),
             exited: None,
@@ -687,6 +694,8 @@ async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
         t.registry.lock().expect("registry").revoke(&t.address);
         return Err(TerminalError::NotOwned(t.address));
     }
+    // A revoke that ran meanwhile set `revoked`; `live()` checks it too.
+    attached.ready.store(true, Ordering::Release);
     Ok(attached)
 }
 
@@ -703,12 +712,13 @@ async fn pump(
         };
         match event {
             StreamEvent::Data(bytes) => {
-                if attached.revoked.load(Ordering::Acquire) {
-                    continue;
-                }
                 let n = bytes.len();
                 {
                     let mut state = attached.state.lock().expect("terminal state");
+                    // Checked under the lock `revoke` takes, so no output follows its `Exited`.
+                    if state.exited.is_some() {
+                        continue;
+                    }
                     let start = state.history.position();
                     state.history.append(&bytes);
                     let end = state.history.position();

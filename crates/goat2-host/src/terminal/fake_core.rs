@@ -97,6 +97,21 @@ impl FakeCore {
             let _ = out.send(frame::encode(*channel, frame::DATA, &line[10..]));
         }
     }
+
+    /// The core closes every attach of a terminal that stays live (a kept terminal lost its program
+    /// and gets a new shell, herdr-core runtime.rs "Loss closes existing attach streams").
+    pub fn close_streams(&self, address: &str, reason: Value) {
+        let mut st = self.state.lock().unwrap();
+        let payload = serde_json::to_vec(&reason).unwrap();
+        st.streams.retain(|(a, out, channel)| {
+            if a == address {
+                let _ = out.send(frame::encode(*channel, frame::CLOSE, &payload));
+                false
+            } else {
+                true
+            }
+        });
+    }
 }
 
 fn error(id: &Value, kind: &str, message: String) -> Value {
