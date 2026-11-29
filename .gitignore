@@ -66,3 +66,6 @@ apps/server/.computer-use-helper-linux/
 # Rust
 /target
 .vitest/
+
+# Spotlight exclusion markers written by scripts/disk-preflight.sh (owner 2026-11-29)
+.metadata_never_index
