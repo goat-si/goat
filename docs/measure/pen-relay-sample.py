@@ -367,14 +367,19 @@ def summarize(doc):
         else:
             d["unknown"] += dto + dfrom
     # A link that was in one usable read and is gone from the next leaves its bytes for that interval unseen.
+    # Any readable status counts here, also one with no links (OpenCodex reports "standalone" once the last link is
+    # removed, src/link/status-projection.ts:351) or with fallback rows: losing a known link marks the day. Only usable
+    # reads (Home counters) set the known link set and count as coverage.
     missing, last_ids = set(), None
     for r in recs:
-        if not usable(r):
+        links = (r.get("ocx") or {}).get("links")
+        if not isinstance(links, list):
             continue
-        ids = {l.get("id") for l in r["ocx"]["links"] if l.get("id") and has_counters(l.get("traffic"))}
-        if last_ids is not None and last_ids - ids:
+        ids = {l.get("id") for l in links if l.get("id") and has_counters(l.get("traffic"))}
+        if last_ids and last_ids - ids:
             missing.add(r["_t"].astimezone(KST).date())
-        last_ids = ids
+        if usable(r):
+            last_ids = ids
     # Coverage counts usable OpenCodex reads only; a gap over GAP_S between two of them flags the later read's day.
     good = [r["_t"] for r in recs if usable(r)]
     cover, gaps = {}, set()
