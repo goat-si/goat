@@ -35,12 +35,14 @@ import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.t
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
-import { supervise } from "../backgroundSupervision.ts";
+import { runResumableReactor } from "../backgroundSupervision.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
+import { pullRequestMatchesProject } from "./settlementPullRequest.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 import * as SettlementAdmission from "./settlementAdmission.ts";
@@ -72,20 +74,6 @@ function latestMillis(values: ReadonlyArray<number | null>): number | null {
     if (latest === null || value > latest) latest = value;
   }
   return latest;
-}
-
-function pullRequestMatchesProject(
-  pullRequest: GitManager.GitBranchPullRequest,
-  project: {
-    readonly repositoryIdentity?: { readonly canonicalKey: string } | null | undefined;
-  },
-): boolean {
-  return (
-    pullRequest.repositoryKey !== null &&
-    project.repositoryIdentity != null &&
-    sourceControlDefinitions.canonicalRepositoryKey(pullRequest.repositoryKey) ===
-      sourceControlDefinitions.canonicalRepositoryKey(project.repositoryIdentity.canonicalKey)
-  );
 }
 
 type SettlementPullRequestLink = NonNullable<
@@ -319,6 +307,7 @@ export function autoSettlementSettingsKey(
 export const make = Effect.gen(function* () {
   const automationHold = yield* AutomationHold.AutomationHold;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const sink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const settingsService = yield* ServerSettings.ServerSettingsService;
@@ -942,6 +931,7 @@ export const make = Effect.gen(function* () {
   const start: ThreadSettlementServiceV2["Service"]["start"] = Effect.fn(
     "ThreadSettlementServiceV2.start",
   )(function* () {
+    const cursor = yield* sink.latestSequence().pipe(Effect.orDie);
     const settingsChanges = yield* settingsService.subscribeChanges;
     const mergedPullRequests = yield* pullRequests.subscribeMerges;
     const initialSettings = yield* settingsService.getSettings.pipe(Effect.orDie);
@@ -976,12 +966,15 @@ export const make = Effect.gen(function* () {
       ),
     );
     yield* forkParked(
-      supervise("ThreadSettlementService.events", () =>
-        Effect.gen(function* () {
-          yield* admission.enqueueFull;
-          yield* Stream.runForEach(orchestrator.streamDomainEvents, processEvent);
-        }),
-      ),
+      Effect.gen(function* () {
+        yield* admission.enqueueFull;
+        yield* runResumableReactor(
+          "ThreadSettlementService.events",
+          cursor,
+          (afterSequence) => sink.stream({ afterSequence, journal: true }),
+          (stored) => processEvent(stored.event),
+        );
+      }),
     );
   });
 

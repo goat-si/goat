@@ -905,6 +905,7 @@ export const make = Effect.gen(function* () {
   const start: PullRequestSyncReactor["Service"]["start"] = Effect.fn(
     "PullRequestSyncReactor.start",
   )(function* () {
+    const cursor = yield* sink.latestSequence().pipe(Effect.orDie);
     const stateChanges = Stream.merge(
       yield* pullRequests.subscribeStateChanges,
       yield* git.subscribePullRequestStateChanges,
@@ -916,7 +917,6 @@ export const make = Effect.gen(function* () {
     );
     yield* forkParked(
       Effect.gen(function* () {
-        const cursor = yield* sink.latestSequence();
         const reactions = yield* makeKeyedCursorReactor({
           name: "PullRequestSyncReactor.replayDeferredUpdates",
           replay: (threadId: ThreadId, _source: null, range) =>

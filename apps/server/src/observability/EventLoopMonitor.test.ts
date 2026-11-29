@@ -6,6 +6,7 @@ import * as SqliteClient from "@goat/shared/nodeSqliteClient";
 import { RotatingFileSinkError } from "@goat/shared/logging";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Deferred from "effect/Deferred";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
@@ -53,6 +54,18 @@ describe("EventLoopMonitor", () => {
   });
 });
 
+const testTiming = Layer.succeed(StartupTimingRecord.StartupTimingRecord, {
+  listen: Effect.void,
+  commandReady: Effect.void,
+  ready: Effect.void,
+  isReady: Clock.currentTimeMillis.pipe(Effect.map((now) => now > 30_000)),
+  activationStart: Effect.void,
+  firstRpc: Effect.void,
+  firstMcp: Effect.void,
+  phase: () => Effect.void,
+  stall: () => Effect.void,
+});
+
 const stallLog = { filePath: "/unused/stalls.ndjson", maxBytes: 262144 };
 const runtimeStall = { ...stalled, delayMaxNs: ms(7_000), activeMs: 7_000 };
 
@@ -72,7 +85,32 @@ it.effect("profiles a runtime stall observed in the first sampling window after 
       yield* TestClock.adjust("30 seconds");
       assert.equal(yield* Queue.size(profiles), 1);
     }).pipe(Effect.provide(monitor));
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, testTiming))),
+);
+
+it.effect("keeps every sample in a long startup out of runtime profiles", () =>
+  Effect.gen(function* () {
+    const profiles = yield* Queue.unbounded<number>();
+    const lines = yield* Queue.unbounded<string>();
+    const monitor = EventLoopMonitor.layerWith(
+      Effect.succeed(Effect.succeed(runtimeStall)),
+      stallLog,
+      (line) => Queue.offer(lines, line).pipe(Effect.asVoid),
+      (at) => Queue.offer(profiles, at).pipe(Effect.asVoid),
+    ).pipe(Layer.provideMerge(StartupTimingRecord.layerWith(() => Effect.void, 0)));
+    yield* Effect.gen(function* () {
+      const service = yield* EventLoopMonitor.EventLoopMonitor;
+      const timing = yield* StartupTimingRecord.StartupTimingRecord;
+      yield* TestClock.adjust("60 seconds");
+      assert.include(yield* Queue.take(lines), '"phase":"startup"');
+      assert.include(yield* Queue.take(lines), '"phase":"startup"');
+      assert.equal(yield* Queue.size(profiles), 0);
+      assert.isUndefined(yield* service.latestStall);
+      yield* timing.ready;
+      yield* TestClock.adjust("30 seconds");
+      assert.equal(yield* Queue.take(profiles), 90_000);
+    }).pipe(Effect.provide(monitor));
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, testTiming))),
 );
 
 it.effect("stall records contain only the slowest recent completed spans without attributes", () =>
@@ -119,7 +157,7 @@ it.effect("stall records contain only the slowest recent completed spans without
       ),
       Effect.provideService(SlowSpanRing.SlowSpanRing, ring),
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, testTiming))),
 );
 
 it.effect("profiles runtime stalls at most once per thirty minutes", () =>
@@ -145,7 +183,7 @@ it.effect("profiles runtime stalls at most once per thirty minutes", () =>
         ),
       ),
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, testTiming))),
 );
 
 it.effect("sampler advances CPU and elapsed baselines after each sample", () =>
@@ -203,7 +241,7 @@ it.effect("stall records carry main-thread CPU, window length and load", () =>
         ),
       ),
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, testTiming))),
 );
 
 it.effect.each([
@@ -239,7 +277,7 @@ it.effect.each([
           ),
         ),
       );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, testTiming))),
 );
 
 it.effect("publishes stall state and serves reconnects while its sink is blocked", () =>
@@ -268,7 +306,7 @@ it.effect("publishes stall state and serves reconnects while its sink is blocked
         ),
       ),
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, testTiming))),
 );
 
 it.effect("bounds pending stall records and reports rejected evidence", () =>
@@ -315,7 +353,7 @@ it.effect("bounds pending stall records and reports rejected evidence", () =>
         ),
       ),
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, testTiming))),
 );
 
 it.effect("continues recording after sink failure and expires runtime notices", () =>
@@ -351,7 +389,7 @@ it.effect("continues recording after sink failure and expires runtime notices", 
         ),
       ),
     );
-  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(NodeServices.layer, testTiming))),
 );
 
 it.effect("correlates native writer successes and failures with local stall evidence", () =>
@@ -406,6 +444,6 @@ it.effect("correlates native writer successes and failures with local stall evid
     );
   }).pipe(
     Effect.scoped,
-    Effect.provide([SqliteClient.layer({ filename: ":memory:" }), NodeServices.layer]),
+    Effect.provide([SqliteClient.layer({ filename: ":memory:" }), NodeServices.layer, testTiming]),
   ),
 );

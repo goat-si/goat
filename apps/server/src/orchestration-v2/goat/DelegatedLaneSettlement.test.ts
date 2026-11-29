@@ -1,3 +1,4 @@
+import * as EventSink from "../EventSink.ts";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -160,6 +161,13 @@ const sweep = Effect.fn("sweep")(function* (
                   ? []
                   : [thread.id],
               ),
+            ),
+        }),
+        Layer.mock(EventSink.EventSinkV2)({
+          latestSequence: () => Effect.succeed(0),
+          stream: () =>
+            Stream.fromPubSub(events).pipe(
+              Stream.map((event) => ({ sequence: 1, event, commandId: null })),
             ),
         }),
         Layer.mock(Orchestrator.OrchestratorV2)({

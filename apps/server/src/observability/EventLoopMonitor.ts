@@ -223,8 +223,8 @@ export const layerWith = (
           Effect.forever,
           Effect.forkScoped,
         );
-      const tick = Effect.fn("EventLoopMonitor.sample")(function* (firstSample: boolean) {
-        const startup = firstSample && !(yield* startupTiming.isReady);
+      const tick = Effect.fn("EventLoopMonitor.sample")(function* () {
+        const startup = !(yield* startupTiming.isReady);
         const readings = yield* sample;
         yield* recordGauges(readings);
         const observedStall = stallMs(readings);
@@ -308,15 +308,15 @@ export const layerWith = (
       }, sampling.withPermits(1));
       const wait = Effect.sleep(SAMPLE_INTERVAL);
       yield* wait.pipe(
-        Effect.andThen(tick(true)),
+        Effect.andThen(tick()),
         Effect.andThen(Ref.set(warmedUp, true)),
-        Effect.andThen(wait.pipe(Effect.andThen(tick(false)), Effect.forever)),
+        Effect.andThen(wait.pipe(Effect.andThen(tick()), Effect.forever)),
         Effect.forkScoped,
       );
 
       return EventLoopMonitor.of({
         latestNoticeableStall: Effect.gen(function* () {
-          if (yield* Ref.get(warmedUp)) yield* tick(false);
+          if (yield* Ref.get(warmedUp)) yield* tick();
           const latest = yield* Ref.get(latestNoticeableStall);
           if (latest === undefined) return undefined;
           const ageMs = DateTime.toEpochMillis(yield* DateTime.now) - latest.detectedAtMs;

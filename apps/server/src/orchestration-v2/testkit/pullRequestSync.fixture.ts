@@ -298,13 +298,17 @@ export const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (
             journal.filter((entry) => entry.sequence <= through && matches(entry)),
           );
         }
-        return Stream.fromQueue(domainEvents).pipe(
-          Stream.map((event) => {
-            const entry = { sequence: journal.length + 1, event, commandId: null };
-            journal.push(entry);
-            return entry;
-          }),
-          Stream.filter(matches),
+        return Stream.fromIterable(journal.filter(matches)).pipe(
+          Stream.concat(
+            Stream.fromQueue(domainEvents).pipe(
+              Stream.map((event) => {
+                const entry = { sequence: journal.length + 1, event, commandId: null };
+                journal.push(entry);
+                return entry;
+              }),
+              Stream.filter(matches),
+            ),
+          ),
         );
       },
     }),
@@ -329,6 +333,10 @@ export const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (
     summaryCalls,
     stackCalls,
     domainEvents,
+    commitEvent: (event: OrchestrationV2DomainEvent) =>
+      Effect.sync(() => {
+        journal.push({ sequence: journal.length + 1, event, commandId: null });
+      }),
     stateChanges,
     reopenCommands,
     layer: PullRequestSyncReactor.layer.pipe(Layer.provide(layerDependencies)),
