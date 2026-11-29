@@ -1,0 +1,281 @@
+// observe() snapshot rules (Observation.ts) with P3-V's real ruleset and v1's dynamic maskers.
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { redactText, REDACTION_REPLACEMENT } from "@goat2/secret-redaction";
+import {
+  buildObservationMasking,
+  DEFAULT_OBSERVATION_LIMITS,
+  finalizeLogs,
+  finalizeObservation,
+  MASK_LOOKAHEAD,
+  OBSERVATION_VERSION,
+  scrubLogUrl,
+  TRUNCATION_MARKER,
+  type LogEntry,
+  type ObservationDraft,
+  type ObservedElement,
+} from "./Observation.ts";
+import { dottedPattern, maskSecrets } from "./pageSecrets.ts";
+
+const ref = { threadId: "t1", tabId: "tab1", generation: 1 };
+// Field values the tab holds or GOAT filled: a password with no pattern, an OTP, a cookie.
+const masking = {
+  maskDynamic: maskSecrets(dottedPattern(["hunter2", "481516"]), [{ name: "sid", value: "s3ssionCookieValue42" }]),
+  redactText,
+  replacement: REDACTION_REPLACEMENT,
+  lookahead: MASK_LOOKAHEAD,
+};
+const main = { frameId: "F0", parentFrameId: null, url: "https://shop.example/checkout" };
+let next = 10;
+const el = (over: Partial<ObservedElement> & { sensitive?: boolean }): ObservedElement & { sensitive?: boolean } => ({
+  frameId: "F0",
+  backendNodeId: next++,
+  parentBackendNodeId: 1,
+  role: "generic",
+  ...over,
+});
+const draft = (elements: ReadonlyArray<ObservedElement & { sensitive?: boolean }>, over: Partial<ObservationDraft> = {}): ObservationDraft => ({
+  ref,
+  surfaceGeneration: 2,
+  url: main.url,
+  title: "Checkout",
+  frames: [main],
+  elements,
+  ...over,
+});
+const leaks = (value: unknown, ...secrets: string[]) => secrets.filter((secret) => JSON.stringify(value).includes(secret));
+
+test("title, URL, ordered text, links with href, buttons and field labels reach the agent", () => {
+  const out = finalizeObservation(
+    draft([
+      el({ role: "heading", text: "Your order" }),
+      el({ role: "link", name: "Terms", href: "https://shop.example/terms" }),
+      el({ role: "textbox", name: "Email", field: { kind: "email", filled: true, required: true } }),
+      el({ role: "checkbox", name: "Gift wrap", field: { kind: "checkbox", filled: true, checked: true } }),
+      el({ role: "combobox", name: "Country", field: { kind: "select", filled: true, selected: ["Korea"] } }),
+      el({ role: "button", name: "Pay now", states: ["focused"] }),
+    ]),
+    masking,
+  );
+  assert.equal(out.version, OBSERVATION_VERSION);
+  assert.equal(out.title, "Checkout");
+  assert.deepEqual(out.elements.map((each) => each.name ?? each.text), ["Your order", "Terms", "Email", "Gift wrap", "Country", "Pay now"]);
+  assert.equal(out.elements[1]?.href, "https://shop.example/terms");
+  assert.deepEqual(out.elements[4]?.field, { kind: "select", filled: true, selected: ["Korea"] });
+  assert.equal(out.truncated, false);
+  assert.equal(out.omitted.total, 0);
+});
+
+test("password, card and OTP fields keep their kind and filled state only; a page echo of their value is masked", () => {
+  const out = finalizeObservation(
+    draft([
+      el({ role: "textbox", name: "Password hunter2", text: "hunter2", field: { kind: "password", filled: true }, sensitive: true }),
+      el({ role: "textbox", name: "Card", text: "4111 1111 1111 1111", field: { kind: "text", filled: true }, sensitive: true }),
+      el({ role: "textbox", name: "One-time code", field: { kind: "text", filled: true }, sensitive: true }),
+      el({ role: "text", text: "Your password hunter2 is weak; code 481516 sent; card 4111 1111 1111 1111 saved" }),
+      el({ role: "link", name: "debug", href: "https://shop.example/?sid=s3ssionCookieValue42" }),
+    ]),
+    masking,
+  );
+  assert.deepEqual(leaks(out, "hunter2", "481516", "4111 1111 1111 1111", "s3ssionCookieValue42"), []);
+  assert.deepEqual(out.elements[0], { frameId: "F0", backendNodeId: out.elements[0]?.backendNodeId, parentBackendNodeId: 1, role: "textbox", omitted: "sensitive", field: { kind: "password", filled: true } });
+  assert.equal(out.omitted.byReason.sensitive, 3);
+});
+
+test("a sensitive contenteditable drops its text; a plain one keeps it", () => {
+  const out = finalizeObservation(
+    draft([
+      el({ role: "textbox", text: "draft note", field: { kind: "contenteditable", filled: true } }),
+      el({ role: "textbox", text: "otp 9 9 1 2", field: { kind: "contenteditable", filled: true }, sensitive: true }),
+    ]),
+    masking,
+  );
+  assert.equal(out.elements[0]?.text, "draft note");
+  assert.equal(out.elements[1]?.text, undefined);
+  assert.equal(out.elements[1]?.omitted, "sensitive");
+});
+
+test("a cross-origin iframe is marked omitted and none of its elements pass; unknown frames are unresolved", () => {
+  const out = finalizeObservation(
+    draft(
+      [
+        el({ role: "text", text: "outer" }),
+        el({ frameId: "F1", role: "text", text: "pay.provider secret page" }),
+        el({ frameId: "F9", role: "text", text: "orphan" }),
+      ],
+      { frames: [main, { frameId: "F1", parentFrameId: "F0", url: "https://pay.provider/x", omitted: "cross_origin" }] },
+    ),
+    masking,
+  );
+  assert.deepEqual(out.frames[1], { frameId: "F1", parentFrameId: "F0", omitted: "cross_origin" });
+  assert.deepEqual(out.elements.map((each) => each.text), ["outer"]);
+  assert.deepEqual(leaks(out, "pay.provider", "orphan"), []);
+  assert.deepEqual(out.omitted.byReason, { cross_origin: 2, unresolved: 1 });
+});
+
+test("open shadow DOM content passes like any element; a closed shadow root is marked omitted", () => {
+  const out = finalizeObservation(
+    draft([
+      el({ role: "button", name: "Inside open shadow" }),
+      el({ role: "generic", name: "should not pass", omitted: "closed_shadow" }),
+    ]),
+    masking,
+  );
+  assert.equal(out.elements[0]?.name, "Inside open shadow");
+  assert.equal(out.elements[1]?.name, undefined);
+  assert.equal(out.omitted.byReason.closed_shadow, 1);
+});
+
+test("a secret split across adjacent slots is masked in every slot it touches", () => {
+  const out = finalizeObservation(
+    draft([el({ role: "text", text: "hun" }), el({ role: "text", text: "ter2" }), el({ role: "text", text: "safe" })]),
+    masking,
+  );
+  assert.deepEqual(out.elements.map((each) => each.text), [REDACTION_REPLACEMENT, REDACTION_REPLACEMENT, "safe"]);
+  // Split with a space between (zebra 42!) and across name/href slots.
+  const spaced = finalizeObservation(
+    draft([el({ role: "link", name: "zebra", href: "42!" })]),
+    { ...masking, maskDynamic: maskSecrets(dottedPattern(["zebra 42!"]), []) },
+  );
+  assert.deepEqual(leaks(spaced, "zebra"), []);
+  // A token pattern (P3-V) split across title and URL.
+  const token = finalizeObservation(draft([], { title: "ghp_ABCDEFGHIJ", url: "KLMNOPQRSTUVWXYZabcdefghij0123" }), masking);
+  assert.deepEqual(leaks(token, "ghp_ABCDEFGHIJ", "KLMNOPQRSTUVWXYZ"), []);
+});
+
+test("caps: past maxElements elements are dropped and counted; text past maxTextChars is cut with a marker", () => {
+  const many = Array.from({ length: 30 }, (_, index) => el({ role: "text", text: `row ${index} ` + "x".repeat(20) }));
+  const out = finalizeObservation(draft(many), masking, { ...DEFAULT_OBSERVATION_LIMITS, maxElements: 10, maxTextChars: 120 });
+  assert.equal(out.elements.length, 10);
+  assert.equal(out.truncated, true);
+  assert.equal(out.omitted.byReason.cap, 20);
+  const text = [out.title, out.url, ...out.elements.map((each) => each.text ?? "")].join("");
+  assert.ok(text.length <= 120 + TRUNCATION_MARKER.length * out.elements.length, String(text.length));
+  assert.ok(out.elements.some((each) => each.text?.endsWith(TRUNCATION_MARKER)));
+});
+
+test("per-slot caps cut long names and runs after masking", () => {
+  const out = finalizeObservation(draft([el({ role: "text", text: "y".repeat(5000) + " hunter2" })]), masking, { ...DEFAULT_OBSERVATION_LIMITS, maxRunChars: 100 });
+  assert.equal(out.elements[0]?.text, "y".repeat(100) + TRUNCATION_MARKER);
+  assert.equal(out.truncated, true);
+});
+
+test("an open dialog's message is masked; data URL payloads are cut to their media type; unknown states are dropped", () => {
+  const out = finalizeObservation(
+    draft([
+      el({ role: "img", name: "logo", href: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==" }),
+      el({ role: "heading", text: "Title", level: 2, states: ["focused", "secret-hunter2" as never] }),
+    ], { dialog: { type: "prompt", message: "Confirm password hunter2?" } }),
+    masking,
+  );
+  assert.equal(out.dialog?.type, "prompt");
+  assert.deepEqual(leaks(out, "hunter2", "iVBORw0KGgo"), []);
+  assert.equal(out.elements[0]?.href, "data:image/png,…");
+  assert.deepEqual(out.elements[1]?.states, ["focused"]);
+  assert.equal(out.elements[1]?.level, 2);
+});
+
+const entry = (seq: number, text: string, over: Partial<LogEntry> = {}): LogEntry => ({ seq, timestamp: seq * 10, kind: "console.log", text, ...over });
+
+test("logs: since/next paging, masked text, a secret split across entries, scrubbed network URLs", () => {
+  const entries = [
+    entry(1, "old"),
+    entry(2, "user typed hunter2"),
+    entry(3, "hun"),
+    entry(4, "ter2"),
+    entry(5, "GET failed", { kind: "network_failed", network: { method: "get", url: "https://u:pw@api.example/v1?token=s3ssionCookieValue42&page=2#frag" } }),
+  ];
+  const out = finalizeLogs({ ref, entries, dropped: 7, since: 1 }, masking);
+  assert.deepEqual(out.entries.map((each) => each.seq), [2, 3, 4, 5]);
+  assert.equal(out.next, 5);
+  assert.equal(out.dropped, 7);
+  assert.deepEqual(leaks(out, "hunter2", "hun", "ter2", "s3ssionCookieValue42", "pw@", "frag", "page=2"), []);
+  assert.deepEqual(out.entries[3]?.network, { method: "GET", url: "https://api.example/v1?token=&page=" });
+  assert.equal(scrubLogUrl("not a url"), "");
+});
+
+test("logs: past maxEntries or the text budget, entries are omitted and come with the next call", () => {
+  const entries = Array.from({ length: 10 }, (_, index) => entry(index + 1, "line " + "z".repeat(30)));
+  const first = finalizeLogs({ ref, entries, dropped: 0, since: 0 }, masking, { maxEntries: 5, maxTextChars: 80, maxEntryChars: 2048, maxUrlChars: 2048 });
+  assert.equal(first.truncated, true);
+  assert.ok(first.entries.length < 5 && first.entries.length > 0);
+  assert.equal(first.omitted, 10 - first.entries.length);
+  assert.equal(first.next, first.entries.at(-1)?.seq);
+  const second = finalizeLogs({ ref, entries, dropped: 0, since: first.next }, masking, { maxEntries: 5, maxTextChars: 80, maxEntryChars: 2048, maxUrlChars: 2048 });
+  assert.equal(second.entries[0]?.seq, first.next + 1);
+});
+
+test("bounded work: a huge text run is trimmed before masking, and a secret at the cut still masks whole", () => {
+  const huge = "a".repeat(100) + "hunter2" + "b".repeat(2_000_000);
+  const out = finalizeObservation(draft([el({ role: "text", text: huge }), ...Array.from({ length: 50 }, () => el({ role: "text", text: "c".repeat(9000) }))]), masking, { ...DEFAULT_OBSERVATION_LIMITS, maxRunChars: 103, maxTextChars: 20_000 });
+  assert.deepEqual(leaks(out, "hunter2", "hunte"), []);
+  assert.ok(out.elements[0]?.text?.endsWith(TRUNCATION_MARKER));
+  // Past the total budget slots are emptied: one marker at the cut, not one per slot (review P2-4 on 13dc2f5).
+  assert.equal(out.elements.at(-1)?.text, "");
+});
+
+test("cookie values mask in their encoded forms, either hex case; short cookies do not mask ordinary text", () => {
+  const built = buildObservationMasking({
+    fieldValues: ["hunter2"],
+    cookies: [{ name: "pref", value: "zebra/42!" }, { name: "lang", value: "en" }],
+    redactText,
+    replacement: REDACTION_REPLACEMENT,
+  });
+  const out = finalizeObservation(
+    draft([
+      el({ role: "link", name: "a", href: "https://x.example/?q=zebra%2f42!" }),
+      el({ role: "link", name: "b", href: "https://x.example/?q=zebra%2F42%21" }),
+      el({ role: "text", text: "Open in English" }),
+    ]),
+    built,
+  );
+  assert.deepEqual(leaks(out, "zebra"), []);
+  assert.equal(out.elements[2]?.text, "Open in English");
+});
+
+test("collections are capped before copying: frames past maxFrames and selected labels past maxSelected (review P2-4 on 13dc2f5)", () => {
+  const frames = [main, ...Array.from({ length: 10 }, (_, index) => ({ frameId: "G" + index, parentFrameId: "F0", url: "https://f.example/" + index }))];
+  const out = finalizeObservation(
+    draft([el({ frameId: "G9", role: "text", text: "late frame" }), el({ role: "listbox", field: { kind: "select", filled: true, selected: Array.from({ length: 100 }, (_, i) => "opt" + i) } })], { frames }),
+    masking,
+    { ...DEFAULT_OBSERVATION_LIMITS, maxFrames: 3, maxSelected: 5 },
+  );
+  assert.equal(out.frames.length, 3);
+  assert.equal(out.elements.length, 1);
+  assert.equal(out.elements[0]?.field?.selected?.length, 5);
+  assert.equal(out.omitted.byReason.cap, 8 + 1);
+  assert.equal(out.truncated, true);
+});
+
+test("roles come from a closed set: a page-chosen role (a secret, a long string) becomes generic (review P1-1 on 428fdaf)", () => {
+  const out = finalizeObservation(draft([el({ role: "hunter2" }), el({ role: "x".repeat(100_000) }), el({ role: "button", name: "OK" })]), masking);
+  assert.deepEqual(out.elements.map((each) => each.role), ["generic", "generic", "button"]);
+  assert.deepEqual(leaks(out, "hunter2", "xxxxxxxx"), []);
+});
+
+test("bounded work: past maxElements the rest is counted without reading; oversized log URLs and buffers are cut first", () => {
+  const many = Array.from({ length: 50_000 }, () => el({ role: "text", text: "row" }));
+  const out = finalizeObservation(draft(many), masking, { ...DEFAULT_OBSERVATION_LIMITS, maxElements: 10 });
+  assert.equal(out.elements.length, 10);
+  assert.equal(out.omitted.byReason.cap, 49_990);
+  assert.equal(scrubLogUrl("https://a.example/?" + "k=v&".repeat(100_000)), "");
+  const logs = finalizeLogs(
+    { ref, entries: Array.from({ length: 5000 }, (_, i) => ({ seq: i + 1, timestamp: i, kind: "console.log" as const, text: "l" + i })), dropped: 0, since: 0 },
+    masking,
+  );
+  assert.equal(logs.entries[0]?.seq, 5000 - 600 + 1);
+});
+
+test("every string outside the masked slots is closed: field kind, dialog type and frame ids", () => {
+  const out = finalizeObservation(
+    draft([el({ role: "textbox", field: { kind: "hunter2" as never, filled: true } })], {
+      dialog: { type: "hunter2" as never, message: "ok" },
+      frames: [main, { frameId: "hunter2 secret value", parentFrameId: "F0" }],
+    }),
+    masking,
+  );
+  assert.equal(out.elements[0]?.field?.kind, "other");
+  assert.equal(out.dialog?.type, "alert");
+  assert.equal(out.frames.length, 1);
+  assert.deepEqual(leaks(out, "hunter2"), []);
+});
