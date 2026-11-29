@@ -108,6 +108,46 @@ export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
   streaming: Readonly<Record<string, string>>;
+  streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;
   renderMessage: (message: V1TimelineMessage) => import("react").ReactNode;
   onOpenThread: (threadId: string) => void;
 }>;
+
+/** One open request as the dock reads it: a request.opened line (with its time). */
+export type V1DockRequest = import("@goat2/contracts-rs").RequestOpened & { readonly at?: string };
+/** What the dock sends back: resolve_request's outcome with answers / optionId. */
+export type V1DockResolve = { readonly requestId: string } & (
+  | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "decided"; readonly optionId: string }
+  | { readonly outcome: "resend" | "dropped" }
+  | { readonly outcome: "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel" }
+);
+/**
+ * The needs-you dock (lane F, structure/70): GOAT 2's open requests in the composer's top drawer with v1's panels
+ * (ComposerPendingApprovalPanel / Actions, ComposerPendingUserInputPanel, ComposerPrimaryActions). Render drawer inside
+ * the composer frame and the returned element inside a V1Boundary.
+ */
+export declare function useV1RequestDock(input: {
+  readonly threadId: string | null;
+  readonly openRequests: ReadonlyArray<V1DockRequest>;
+  readonly requestItems: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
+  readonly resolve: (body: V1DockResolve) => Promise<string | null>;
+  readonly draft: string;
+  readonly setDraft: (text: string) => void;
+  /** No answers can go out (the host is not connected). */
+  readonly disabled?: boolean;
+  /** The composer holds something else for now (a queued message being edited): the dock leaves the text alone. */
+  readonly suspended?: boolean;
+}): {
+  readonly active: "approval" | "question" | null;
+  readonly drawer: import("react").ReactNode;
+  readonly placeholder: string | null;
+  readonly inputDisabled: boolean;
+  readonly primary: import("react").ReactNode;
+  /** The composer input changed (while a question is active, its typed answer). */
+  readonly onInput: (text: string) => void;
+  readonly submit: () => Promise<boolean>;
+  /** Some open request's item is not loaded (it is in an older page). */
+  readonly missingItems: boolean;
+  readonly error: string | null;
+};

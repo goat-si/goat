@@ -11,6 +11,12 @@ const sidebar = (page: Page) => page.locator("[data-providers-sidebar]");
 const main = (page: Page) => page.locator("[data-providers-main]");
 const row = (page: Page, id: string) => sidebar(page).locator(`[data-provider-row="${id}"]`);
 
+// Reviewer's open decision docks in the composer and keeps its input disabled (choice-only); tests that type dismiss it.
+async function dismissDock(page: Page) {
+  await page.locator("[data-chat-composer-top-drawer]").getByLabel("Dismiss question without answering").click();
+  await expect(page.locator("[data-chat-composer-top-drawer]")).toHaveCount(0, { timeout: 10000 });
+}
+
 test("Providers lists the added providers with their state; every local kind is listed or in the catalog", async ({ page }) => {
   await page.goto("/?fake=1PBB-2");
   const rows: Array<[string, string]> = [
@@ -310,6 +316,7 @@ test("Settings: the sidebar is the settings nav; Providers and Bots open in the 
 
 test("a slow host: quick picks build on each other and a message stays in the composer until the change is answered", async ({ page }) => {
   await page.goto("/?fake=2R-1&latency=300");
+  await dismissDock(page);
   const chip = () => page.getByRole("button", { name: /^Reviewer model:/ });
   const picker = page.getByRole("dialog", { name: "Choose a model" });
   await chip().click();
@@ -341,6 +348,7 @@ test("a slow host: quick picks build on each other and a message stays in the co
 
 test("a refused model change keeps the message in the composer instead of sending it on the old model", async ({ page }) => {
   await page.goto("/?fake=2R-1&latency=200");
+  await dismissDock(page);
   await page.evaluate(() => {
     const fake = (window as unknown as { __goat2Fake: Record<string, unknown> }).__goat2Fake as unknown as {
       command: (f: { type: string; reqId: string }) => unknown; emit: (f: unknown) => void;

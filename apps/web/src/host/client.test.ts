@@ -27,7 +27,7 @@ describe("client + fake host", () => {
     await tick(5);
     const d = deriveThread(client.getSnapshot().state.threads["t-reviewer"]);
     expect(d.openRequests[0]!.kind).toBe("decision");
-    expect(d.entries.map((e) => e.kind)).toEqual(["user", "bot", "child"]);
+    expect(d.entries.map((e) => e.kind)).toEqual(["user", "bot", "child", "ask"]);
     stop();
   });
   it("send-first: holds the message while offline", async () => {
