@@ -3,6 +3,7 @@
 // Release Notes hex/goat, Browser Hand cloud/moss, Standup shield/slate, Scout pebble/dusk).
 import { blankCard, item, line, type FakeThread, type FakeWorld } from "./fakeHost.ts";
 import type { BotProfile, LogLine, ThreadCard } from "./wire.ts";
+import type { Project } from "@goat2/contracts-rs";
 
 /** The boards' clock: 28 Nov 2026, 3:41 PM local. */
 export const DEMO_NOW = new Date(2026, 10, 28, 15, 41, 0);
@@ -157,5 +158,29 @@ export function withInterruptedRun(w: FakeWorld): FakeWorld {
   const n = t.lines.length;
   t.lines.push(line(n + 1, at(15, 40, 51), { type: "run.finished", runId: "run-b2", outcome: "interrupted", reason: "The host restarted before the run finished." }));
   t.card = { ...t.card, status: "idle" };
+  return w;
+}
+
+/** P3-T project scripts (not Paper boards): the demo threads' projects as the host serves them, web-dashboard with two v1
+ * project scripts and api-server with none (withProjectScripts), or the projects feed refused as goat2-host refuses it
+ * until lane P5-P's projects module lands (withRefusedProjects; ws/mod.rs not_available). Used by
+ * seam/goat2/terminal/projectScripts.browser.test.tsx; no scene serves them yet (the control mounts with P3-W's ≡). */
+export function withProjectScripts(w: FakeWorld): FakeWorld {
+  const project = (id: string, title: string, scripts: Project["scripts"]): Project => ({
+    id, title, workspaceRoot: `~/Developer/${id}`, defaultModelSelection: null, scripts,
+    createdAt: at(9, 0), updatedAt: at(9, 0), deletedAt: null,
+  });
+  w.projects = [
+    project("web-dashboard", "web-dashboard", [
+      { id: "dev", name: "Dev server", command: "pnpm dev", icon: "play", runOnWorktreeCreate: false },
+      { id: "test", name: "Test", command: "pnpm test", icon: "test", runOnWorktreeCreate: false },
+    ]),
+    project("api-server", "api-server", []),
+  ];
+  return w;
+}
+
+export function withRefusedProjects(w: FakeWorld): FakeWorld {
+  w.projectsRefused = "this feed is not available yet";
   return w;
 }

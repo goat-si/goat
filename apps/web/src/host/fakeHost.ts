@@ -4,6 +4,7 @@
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
+import type { Project } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
 import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
@@ -22,6 +23,10 @@ export interface FakeWorld {
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
   providers?: FakeProviders;
+  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served; none when absent. */
+  projects?: Project[];
+  /** subscribe_projects refused like goat2-host before lane P5-P's projects module (ws/mod.rs not_available). */
+  projectsRefused?: string;
   /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
    * for a folder outside a repository. */
   refs?: Record<string, FakeRepo>;
@@ -195,8 +200,12 @@ export class FakeHost implements Transport {
         return;
       }
       case "subscribe_projects":
+        if (this.world.projectsRefused !== undefined) {
+          this.emit({ type: "error", subId: frame.subId, code: "not_available", message: this.world.projectsRefused });
+          return;
+        }
         this.projectSubs.add(frame.subId);
-        this.emit({ type: "projects", subId: frame.subId, projects: [] });
+        this.emit({ type: "projects", subId: frame.subId, projects: this.world.projects ?? [] });
         return;
       case "read_page": {
         const t = this.world.threads[frame.threadId];

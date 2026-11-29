@@ -5,6 +5,9 @@
       "~/*": [
         "./src/v1/*"
       ],
+      "@base-ui/react/alert-dialog": [
+        "./src/v1/seam/base-ui/alert-dialog.ts"
+      ],
       "@base-ui/react/autocomplete": [
         "./src/v1/seam/base-ui/autocomplete.ts"
       ],
@@ -484,6 +487,9 @@
       ],
       "@goat/shared/usageLimits": [
         "./src/v1/packages/shared/src/usageLimits.ts"
+      ],
+      "@goat/shared/usageMerge": [
+        "./src/v1/packages/shared/src/usageMerge.ts"
       ],
       "@goat/shared/video": [
         "./src/v1/packages/shared/src/video.ts"
