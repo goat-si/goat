@@ -492,6 +492,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             ),
             Ok(_) => {}
             Err(broadcast::error::RecvError::Lagged(_)) => {
+                tx.wait_drained().await;
                 seen = cards_reset(&host, &tx.unbounded(), &sub_id);
                 tx.burst_done();
             }
@@ -718,13 +719,14 @@ async fn thread(
         }
         if reset.is_none() {
             tokio::select! {
-                _ = tick.tick(), if !streams.pending.is_empty() => streams.flush(&tx, &sub, &id),
+                _ = tick.tick(), if !streams.pending.is_empty() => streams.flush(&tx, &full, &sub, &id),
                 requested = resync.recv() => {
-                    streams.flush(&tx, &sub, &id);
+                    streams.flush(&tx, &full, &sub, &id);
                     if let Some(item_id) = requested
                         && let Some(stream) = streams.texts.get(&item_id)
                     {
-                        send(&tx, HostFrame::TextAppend {
+                        // The whole item, asked for by the client: a burst like a snapshot.
+                        send(&full, HostFrame::TextAppend {
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
                             item_id,
@@ -732,11 +734,12 @@ async fn thread(
                             stream_kind: wire_kind(stream.kind),
                             text: stream.text.clone(),
                         });
+                        tx.burst_done();
                     }
                 }
                 update = rx.recv() => match update {
                     Ok(ThreadLive::Line(line)) if line.seq > last => {
-                        streams.flush(&tx, &sub, &id);
+                        streams.flush(&tx, &full, &sub, &id);
                         last = line.seq;
                         send(&tx, HostFrame::ThreadEvent {
                             sub_id: sub.clone(),
@@ -749,11 +752,11 @@ async fn thread(
                             // Refresh rather than retain an incomplete or divergent buffer.
                             reset = Some(ResetReason::TooFarBehind);
                         } else if streams.pending_bytes >= coalesce.bytes {
-                            streams.flush(&tx, &sub, &id);
+                            streams.flush(&tx, &full, &sub, &id);
                         }
                     }
                     Ok(ThreadLive::Usage { usage, updated_at }) => {
-                        streams.flush(&tx, &sub, &id);
+                        streams.flush(&tx, &full, &sub, &id);
                         send(&tx, HostFrame::ThreadUsage {
                             sub_id: sub.clone(),
                             thread_id: id.clone(),
@@ -762,7 +765,7 @@ async fn thread(
                         });
                     }
                     Ok(ThreadLive::TextDone { item_id }) => {
-                        streams.flush(&tx, &sub, &id);
+                        streams.flush(&tx, &full, &sub, &id);
                         streams.texts.remove(&item_id);
                     }
                     Ok(ThreadLive::Reset { reason, .. }) => reset = Some(reason),
@@ -775,6 +778,9 @@ async fn thread(
             }
         }
         if let Some(reason) = reset {
+            // Never start a burst on top of an unread one (a lag during a replay would otherwise
+            // queue replay after replay): wait until the client has read the queue down first.
+            tx.wait_drained().await;
             let (new_rx, items) = host.watch_thread(&id);
             rx = new_rx;
             streams = Streams::default();
@@ -872,26 +878,65 @@ impl Streams {
         }
     }
 
-    fn flush(&mut self, tx: &Tx, sub: &str, id: &ThreadId) {
+    /// `full` is the subscription's whole-burst sender: an item whose unsent text is larger
+    /// than one piece goes out through it (like a snapshot; that text is in memory anyway), so a
+    /// single large delta never resets a client that keeps up.
+    fn flush(&mut self, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
+        let mut burst = false;
         for item_id in std::mem::take(&mut self.pending) {
             if let Some(stream) = self.texts.get_mut(&item_id)
-                && let Some((offset, text)) = stream.unsent.take()
+                && let Some((mut offset, text)) = stream.unsent.take()
             {
-                send(
-                    tx,
-                    HostFrame::TextAppend {
-                        sub_id: sub.into(),
-                        thread_id: id.clone(),
-                        item_id,
-                        offset,
-                        stream_kind: wire_kind(stream.kind),
-                        text,
-                    },
-                );
+                // In pieces of at most FLUSH_PIECE_BYTES, so no frame is huge.
+                let large = text.len() > FLUSH_PIECE_BYTES;
+                burst |= large;
+                let out = if large { full } else { tx };
+                for piece in pieces(&text, FLUSH_PIECE_BYTES) {
+                    send(
+                        out,
+                        HostFrame::TextAppend {
+                            sub_id: sub.into(),
+                            thread_id: id.clone(),
+                            item_id: item_id.clone(),
+                            offset,
+                            stream_kind: wire_kind(stream.kind),
+                            text: piece.to_owned(),
+                        },
+                    );
+                    offset += utf16_len(piece);
+                }
             }
         }
         self.pending_bytes = 0;
+        if burst {
+            tx.burst_done();
+        }
     }
+}
+
+/// Largest text_append piece a flush sends.
+const FLUSH_PIECE_BYTES: usize = 16 * 1024;
+
+/// `text` cut at char boundaries into pieces of at most `max` bytes (a char longer than
+/// `max` stays whole).
+fn pieces(text: &str, max: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while rest.len() > max {
+        let mut cut = max;
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        if cut == 0 {
+            cut = rest.chars().next().map_or(rest.len(), char::len_utf8);
+        }
+        out.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    if !rest.is_empty() {
+        out.push(rest);
+    }
+    out
 }
 
 fn utf16_len(text: &str) -> u64 {
@@ -2082,5 +2127,50 @@ mod tests {
         }
         producer.abort();
         assert_eq!((resets, caught_up), (0, 1));
+    }
+
+    #[test]
+    fn pieces_cut_at_char_boundaries() {
+        let text = "ab😀cd😀".repeat(3);
+        let parts = pieces(&text, 5);
+        assert_eq!(parts.concat(), text);
+        assert!(parts.iter().all(|p| p.len() <= 5));
+        assert_eq!(pieces("😀", 2), vec!["😀"]);
+        assert!(pieces("", 4).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_live_delta_larger_than_the_cap_arrives_in_pieces_without_a_reset() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 32 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+        let big = "é".repeat(50 * 1024);
+        host.lines
+            .send(ThreadLive::Text {
+                item_id: ItemId::from("big"),
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                offset: 0,
+                text: big.clone(),
+            })
+            .unwrap();
+        let (mut got, mut frames, mut next) = (String::new(), 0, 0u64);
+        while got.len() < big.len() {
+            let v = read(&mut ws).await;
+            assert_ne!(v["type"], "thread_reset", "no reset");
+            if v["type"] != "text_append" || v["itemId"] != "big" {
+                continue;
+            }
+            assert_eq!(v["offset"], next);
+            let chunk = v["text"].as_str().unwrap();
+            next += chunk.encode_utf16().count() as u64;
+            got.push_str(chunk);
+            frames += 1;
+        }
+        assert_eq!(got, big);
+        assert!(frames > 1, "sent in pieces");
     }
 }
