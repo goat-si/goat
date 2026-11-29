@@ -1557,7 +1557,8 @@ test("the rail's account avatar replaces the settings gear: its menu opens each 
   await expect(avatar).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("menu")).toBeVisible();
-  await page.keyboard.press("ArrowDown");
+  // Opened from the keyboard, the menu focuses its first item (wait for it: a busy machine can be slower than the keys).
+  await expect(page.getByRole("menuitem", { name: "General", exact: true })).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("menuitem", { name: "Notifications", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");

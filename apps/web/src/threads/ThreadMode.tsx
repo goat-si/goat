@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
+import { reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle, NewThreadHero, NewThreadToolbar, resetNewThreadWorkspace, sideChat, ThreadSidebarHeader, ThreadHeaderBreadcrumb, ThreadSidebarList, ThreadTitlebarControls, useNewThreadTarget, prepareThreadShells, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadDetailsPopover, V1ThreadNotesButton, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -36,6 +36,40 @@ function withUnread(card: ThreadCard, unread: boolean): ThreadCard {
   unreadCopies.set(card, copy);
   return copy;
 }
+// Each card's unread flag with what it was decided from (that thread's read position and first-seen answer, the host
+// read-state flag, whether it is the open thread): only cards that changed, or whose read state did, are decided again
+// (10,000 threads made the full pass a large share of each sidebar update, mesh-30).
+const unreadDecided = new WeakMap<ThreadCard, { readonly position: unknown; readonly firstSeen: unknown; readonly host: boolean; readonly open: boolean; readonly unread: boolean }>();
+function unreadOf(card: ThreadCard, activeThreadId: string | null, marks: Parameters<typeof isThreadUnread>[2]): boolean {
+  const position = marks.positions[card.id];
+  const firstSeen = marks.firstSeen[card.id];
+  const open = card.id === activeThreadId;
+  const hit = unreadDecided.get(card);
+  if (hit && hit.position === position && hit.firstSeen === firstSeen && hit.host === marks.hostReadState && hit.open === open) return hit.unread;
+  const unread = isThreadUnread(card, activeThreadId, marks);
+  unreadDecided.set(card, { position, firstSeen, host: marks.hostReadState, open, unread });
+  return unread;
+}
+
+/** The thread sidebar's cards: thread cards (not bots or archived ones) with this client's unread flag (readState.ts). */
+type ListReadState = Pick<UiState, "readPositions" | "firstSeenAnswers" | "hostReadState" | "threadId">;
+const marksOf = (ui: ListReadState) => ({ positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
+/** One card as the list shows it, or null when the list leaves it out. */
+function listCardOf(c: ThreadCard, ui: ListReadState, marks: ReturnType<typeof marksOf>): ThreadCard | null {
+  if (c.kind === "bot" || c.archivedAt) return null;
+  const unread = unreadOf(c, ui.threadId, marks);
+  return unread === (c.unread ?? false) ? c : withUnread(c, unread);
+}
+function listCardsOf(cards: Readonly<Record<string, ThreadCard>>, ui: ListReadState): Record<string, ThreadCard> {
+  const out: Record<string, ThreadCard> = {};
+  const marks = marksOf(ui);
+  for (const c of Object.values(cards)) {
+    const shown = listCardOf(c, ui, marks);
+    if (shown !== null) out[c.id] = shown;
+  }
+  return out;
+}
+const HIDDEN_PREPARE_MS = 1000;
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
   role: "button", tabIndex: 0, "aria-label": label, onClick, onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }, ...extra,
@@ -186,15 +220,39 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
   const panelInline = rightPanel.open && !rightPanel.sheet;
   // The list's cards (structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
-  const listCards = useMemo(() => {
-    const out: Record<string, ThreadCard> = {};
-    for (const c of Object.values(snap.cards)) {
-      if (c.kind === "bot" || c.archivedAt) continue;
-      const unread = isThreadUnread(c, ui.threadId, { positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
-      out[c.id] = unread === (c.unread ?? false) ? c : withUnread(c, unread);
-    }
-    return out;
-  }, [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
+  const listCards = useMemo(() => listCardsOf(snap.cards, ui), [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
+  // A hidden window does not render (the store wakes React only on animation frames), so the cards that change while it
+  // is hidden would all be turned into v1 shells in the one draw when it shows again (mesh-30 return phase). While hidden,
+  // a card watcher (HostClient.watchCards, woken without animation frames, at most once a second) prepares the shells of
+  // the cards that changed, as the list will show them (cached per card object; a second of churn is a few ms).
+  useEffect(() => {
+    let stop: (() => void) | null = null;
+    const sync = () => {
+      if (document.visibilityState !== "hidden") {
+        stop?.();
+        stop = null;
+        return;
+      }
+      stop ??= client.watchCards((changes) => {
+        const cards = client.getSnapshot().state.cards;
+        const ui = uiRef.current;
+        const marks = marksOf(ui);
+        const shown: Record<string, ThreadCard> = {};
+        for (const id of changes.all ? Object.keys(cards) : changes.ids) {
+          const card = cards[id];
+          const listed = card === undefined ? null : listCardOf(card, ui, marks);
+          if (listed !== null) shown[id] = listed;
+        }
+        prepareThreadShells(shown, cards);
+      }, { intervalMs: HIDDEN_PREPARE_MS });
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      stop?.();
+    };
+  }, [client]);
   // Read baselines (readState.ts) are kept by the workspace in every mode: threads/useReadBaselines.ts.
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const command = (body: Parameters<typeof client.command>[0], what: string) => {
