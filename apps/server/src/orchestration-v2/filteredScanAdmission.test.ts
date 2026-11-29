@@ -58,6 +58,7 @@ it.effect("cancelling a waiting scan frees its admission slot", () =>
     const overflow = yield* Effect.result(active());
     assert.isTrue(overflow._tag === "Failure" && isReaderAdmissionOverload(overflow.failure));
     yield* Deferred.succeed(release, undefined);
-    yield* Effect.forEach([...holders, ...waiters.slice(1), replacement], Fiber.join);
+    yield* Effect.forEach([...holders, ...waiters.slice(1)], Fiber.join);
+    yield* Fiber.join(replacement);
   }),
 );
