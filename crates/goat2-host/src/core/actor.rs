@@ -200,6 +200,9 @@ struct ActiveRun {
     /// Inputs this run's turn accepted as steers and the engine has not settled yet: a later
     /// `SteerUpdated` Cancelled may requeue only these, each once.
     steered: Vec<InputId>,
+    /// Steers this run accepted and which of them the engine read (an end-of-turn settle
+    /// checks both; `steered` shrinks as the engine reads them).
+    steers: RunSteers,
     /// `signin` requests opened for this run, closed when the run ends. Engine handles are
     /// tracked separately in `signin_keys`.
     signins: Vec<RequestId>,
@@ -218,14 +221,25 @@ struct Session {
 struct SettleAfter {
     /// The run the agent asked from; it settles once, after that run.
     run_id: RunId,
-    /// Steers that run had taken when the settle was asked: a later one leaves the thread
+    /// Steers that run had accepted when the settle was asked: a later one leaves the thread
     /// active (v1 :124-133, a steer completed after `requestedAt`).
     steers: usize,
+    /// Steers accepted before the request and not read yet: the engine reading one after the
+    /// request also leaves the thread active (v1 judges by when the engine completed it).
+    unread: Vec<InputId>,
     /// The asked run ended completed; from here only automatic follow-ups may run before the
     /// settle (v1 :37-73).
     run_done: bool,
     /// v1 gives up after `SETTLE_AFTER_RUN_WAIT_MS` (24 h, ThreadManagementService.ts:464).
     deadline: Instant,
+}
+
+/// A run's steers: how many it accepted (never decreases; a cancelled steer goes back to the
+/// queue) and which ones the engine reported read (`SteerUpdated` Completed).
+#[derive(Debug, Clone, Default)]
+struct RunSteers {
+    accepted: usize,
+    read: Vec<InputId>,
 }
 
 const SETTLE_AFTER_RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
@@ -265,7 +279,7 @@ struct Actor {
     settle_after: Option<SettleAfter>,
     /// The last run that ended here, its outcome and the steers it took: an end-of-turn settle
     /// asked just as that run ended still applies to it (v1 waits on the run, ended or not).
-    last_run_end: Option<(RunId, RunOutcome, usize)>,
+    last_run_end: Option<(RunId, RunOutcome, RunSteers)>,
     /// Session request keys already answered or closed in this session (each at most once).
     settled_session_keys: std::collections::HashSet<String>,
     /// Continuation inputs of this session (`ContinuationRequested`): input -> engine key.
@@ -556,7 +570,9 @@ impl Actor {
                 // re-arms the same run (v1: it settles that run once however often it is
                 // armed); steers count from the newest request.
                 let steers = match &self.phase {
-                    Phase::Running(run) if run.run_id == run_id => Some(run.steered.len()),
+                    Phase::Running(run) if run.run_id == run_id => {
+                        Some((run.steers.accepted, run.steered.clone()))
+                    }
                     _ if self
                         .host
                         .runtime_of(&self.id)
@@ -564,7 +580,7 @@ impl Actor {
                         .as_ref()
                         == Some(&run_id) =>
                     {
-                        Some(0)
+                        Some((0, Vec::new()))
                     }
                     _ => None,
                 };
@@ -572,23 +588,26 @@ impl Actor {
                     .last_run_end
                     .clone()
                     .filter(|(ended, ..)| *ended == run_id);
-                let armed = if let Some(steers) = steers {
+                let armed = if let Some((steers, unread)) = steers {
                     self.settle_after = Some(SettleAfter {
                         run_id,
                         steers,
+                        unread,
                         run_done: false,
                         deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
                     });
                     true
-                } else if let Some((ended, outcome, steered)) = ended {
-                    // The run ended just before this reached the actor: decide as at its end.
+                } else if let Some((ended, outcome, steers)) = ended {
+                    // The run ended just before this reached the actor: decide as at its end
+                    // (no steer can follow the request).
                     self.settle_after = Some(SettleAfter {
                         run_id: ended.clone(),
-                        steers: steered,
+                        steers: steers.accepted,
+                        unread: Vec::new(),
                         run_done: false,
                         deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
                     });
-                    self.settle_after_run_ended(&ended, &outcome, steered);
+                    self.settle_after_run_ended(&ended, &outcome, &steers);
                     self.try_settle_after().await;
                     true
                 } else {
@@ -940,6 +959,7 @@ impl Actor {
                     && run.run_id == run_id
                 {
                     run.steered.push(q.input_id.clone());
+                    run.steers.accepted += 1;
                 }
                 Ok(Some(run_id))
             }
@@ -1668,6 +1688,7 @@ impl Actor {
                     signins: Vec::new(),
                     usage: None,
                     steered: Vec::new(),
+                    steers: RunSteers::default(),
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
@@ -1762,6 +1783,7 @@ impl Actor {
                     signins: Vec::new(),
                     usage: None,
                     steered: Vec::new(),
+                    steers: RunSteers::default(),
                 });
                 self.finish_run(RunOutcome::KnownUnknown, Some(reason))
                     .await;
@@ -2066,6 +2088,12 @@ impl Actor {
                     if let Phase::Running(run) = &mut self.phase
                         && run.turn_id == turn_id
                     {
+                        let read: Vec<InputId> = input_ids
+                            .iter()
+                            .filter(|i| run.steered.contains(i))
+                            .cloned()
+                            .collect();
+                        run.steers.read.extend(read);
                         run.steered.retain(|s| !input_ids.contains(s));
                     }
                 }
@@ -2474,7 +2502,7 @@ impl Actor {
         self.host.forget_wait_mode(&run.run_id);
         self.host.stream_clear(&self.id);
         let run_id = run.run_id.clone();
-        let steered = run.steered.len();
+        let steers = run.steers.clone();
         drop(run);
         let status = match outcome {
             RunOutcome::Completed => ChildResultStatus::Completed,
@@ -2482,8 +2510,8 @@ impl Actor {
             RunOutcome::Interrupted => ChildResultStatus::Interrupted,
             RunOutcome::KnownUnknown | RunOutcome::Unknown(_) => ChildResultStatus::KnownUnknown,
         };
-        self.last_run_end = Some((run_id.clone(), outcome.clone(), steered));
-        self.settle_after_run_ended(&run_id, &outcome, steered);
+        self.settle_after_run_ended(&run_id, &outcome, &steers);
+        self.last_run_end = Some((run_id.clone(), outcome.clone(), steers));
         self.after_run(Some(run_id), status).await;
         self.arm_idle();
         self.maybe_start();
@@ -2492,16 +2520,19 @@ impl Actor {
 
     /// A run ended while an end-of-turn settle is armed (v1 ThreadSettlementAfterRun.ts
     /// `make` :115-135 for the asked run, `settleAfterRun` :66-73 for its follow-ups).
-    fn settle_after_run_ended(&mut self, run_id: &RunId, outcome: &RunOutcome, steered: usize) {
+    fn settle_after_run_ended(&mut self, run_id: &RunId, outcome: &RunOutcome, steers: &RunSteers) {
         let Some(armed) = &mut self.settle_after else {
             return;
         };
         let keep = if Instant::now() > armed.deadline {
             false
         } else if armed.run_id == *run_id {
-            // Only a completed run settles, and not when a steer joined it after the request.
+            // Only a completed run settles, and not when a steer joined it after the request or
+            // the engine read an earlier one after it.
             armed.run_done = true;
-            *outcome == RunOutcome::Completed && steered <= armed.steers
+            *outcome == RunOutcome::Completed
+                && steers.accepted <= armed.steers
+                && !steers.read.iter().any(|r| armed.unread.contains(r))
         } else {
             // An automatic follow-up that did not complete leaves the thread active.
             !armed.run_done || *outcome == RunOutcome::Completed

@@ -1672,20 +1672,20 @@ async fn an_end_of_turn_settle_leaves_the_thread_active_after_a_failure_or_a_ste
     eventually("idle", || card(&t, &failed).status != ThreadStatus::Running).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(card(&t, &failed).settled_override, None);
-    // A person's message after the request, steered into the turn (v1 :124-133) or queued as
-    // the next turn (v1 :49-56): no settle either way.
-    for (key, mode) in [
-        ("steered", goat2_contracts::InputMode::Steer),
-        ("queued", goat2_contracts::InputMode::Followup),
+    // A person's message steered into the turn after the request, a steer sent before it that
+    // the engine reads after it (v1 :124-133 judges by when the engine completed the steer), or a
+    // message queued as the next turn (v1 :49-56): no settle in any case. The engine reports
+    // each steer read, as Claude, Pi and OpenCode do (engine-api SteerUpdated).
+    for (key, mode, steer_first) in [
+        ("steered", goat2_contracts::InputMode::Steer, false),
+        ("steered-earlier", goat2_contracts::InputMode::Steer, true),
+        ("queued", goat2_contracts::InputMode::Followup, false),
     ] {
         let id = start_thread(&t, key, Some("go")).await;
         eventually("running", || running(&t, &id)).await;
         let me = caller(&t, &id);
-        let out = mcp_organize(&t, &me, serde_json::json!({"action": "settle"})).await;
-        assert_eq!(out["value"]["settlesWhenTurnEnds"], true, "{out}");
-        let before = t.fake.calls().len();
-        t.host
-            .command(ClientFrame::SendInput {
+        let send = || {
+            t.host.command(ClientFrame::SendInput {
                 req_id: format!("r-{key}-more"),
                 client_request_id: format!("{key}-more"),
                 thread_id: id.clone(),
@@ -1694,15 +1694,39 @@ async fn an_end_of_turn_settle_leaves_the_thread_active_after_a_failure_or_a_ste
                 attachments: None,
                 workspace_strategy: None,
             })
-            .await
-            .unwrap();
-        if mode == goat2_contracts::InputMode::Steer {
-            eventually("steered into the turn", || {
-                t.fake.calls()[before..].iter().any(|c| {
-                    matches!(c, goat2_host::engine::fake::FakeCall::Steer { thread_id, .. } if *thread_id == id)
-                })
+        };
+        let steer_call = |from: usize| {
+            t.fake.calls()[from..].iter().find_map(|c| match c {
+                goat2_host::engine::fake::FakeCall::Steer {
+                    thread_id,
+                    turn_id,
+                    input_ids,
+                    ..
+                } if *thread_id == id => Some((turn_id.clone(), input_ids.clone())),
+                _ => None,
             })
-            .await;
+        };
+        let before = t.fake.calls().len();
+        if steer_first {
+            send().await.unwrap();
+            eventually("steered", || steer_call(before).is_some()).await;
+        }
+        let out = mcp_organize(&t, &me, serde_json::json!({"action": "settle"})).await;
+        assert_eq!(out["value"]["settlesWhenTurnEnds"], true, "{out}");
+        if !steer_first {
+            send().await.unwrap();
+        }
+        if mode == goat2_contracts::InputMode::Steer {
+            eventually("steered", || steer_call(before).is_some()).await;
+            let (turn_id, input_ids) = steer_call(before).unwrap();
+            t.fake.emit(
+                &id,
+                EngineEvent::SteerUpdated {
+                    turn_id,
+                    input_ids: input_ids.into_iter().map(Into::into).collect(),
+                    status: goat2_host::engine::SteerStatus::Completed,
+                },
+            );
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         while card(&t, &id).status != ThreadStatus::Idle || running(&t, &id) {
