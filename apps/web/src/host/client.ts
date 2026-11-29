@@ -195,7 +195,9 @@ export class HostClient {
       w.ids = new Set();
       w.cb(changes);
     };
-    const wait = w.last + w.intervalMs - Date.now();
+    // Never longer than one interval: a wall clock stepped back after the last wake must not hold the wake (review P3 on
+    // e7053fc).
+    const wait = Math.min(w.intervalMs, w.last + w.intervalMs - Date.now());
     if (wait <= 0) queueMicrotask(run);
     else w.timer = setTimeout(run, wait);
   }
