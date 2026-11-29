@@ -225,3 +225,29 @@ export type V1InboxResolve = { readonly threadId: string; readonly requestId: st
 export declare function installGoat2InboxPort(port: {
   resolve(body: V1InboxResolve): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }>;
 } | null): () => void;
+
+/**
+ * A bot's face from v1's face engine (lane F; owner FACE FINAL): v1's states, hold and eye motion for every bot; the GOAT bot
+ * (main) draws v1's GOAT head, a member its bot-face shape with the same eyes. place ranks the page's one moving face.
+ */
+export declare const V1BotFace: ComponentType<{
+  readonly face: { readonly shape: string; readonly color: string };
+  readonly main: boolean;
+  readonly size: number;
+  readonly place: "rail" | "list" | "header";
+  readonly card: import("@goat2/contracts-rs").ThreadCard | null;
+  readonly workers: ReadonlyArray<import("@goat2/contracts-rs").ThreadCard>;
+  readonly waitingCount: number;
+  readonly reading?: boolean;
+  readonly title?: string;
+}>;
+/** A face in a given state with v1's drawing and motion (face gallery, new-bot preview). */
+export declare const V1BotFaceAt: ComponentType<{
+  readonly shape: string;
+  readonly color: string;
+  readonly main: boolean;
+  readonly size: number;
+  readonly place: "rail" | "list" | "header";
+  readonly state: "idle" | "reading" | "working" | "waiting" | "failed" | "finished" | "sleeping";
+  readonly title?: string | undefined;
+}>;

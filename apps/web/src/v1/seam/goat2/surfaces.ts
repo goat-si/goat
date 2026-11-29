@@ -17,6 +17,7 @@ import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
 import { ThreadTitlebarControls as TitlebarControls, useThreadSidebarWidth as useSidebarWidth } from "./ThreadSidebarTopBar.tsx";
 import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.tsx";
 import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.tsx";
+import { V1BotFaceForCards as BotFaceForCards, BotFaceDrawing } from "./face/BotFaceV1.tsx";
 import { InboxScreen, InboxSidebarRow, useInboxSummary } from "./inbox/InboxScreen.tsx";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
 
@@ -28,6 +29,8 @@ export const ThreadTitlebarControls: typeof Api.ThreadTitlebarControls = Titleba
 export const useThreadSidebarWidth: typeof Api.useThreadSidebarWidth = useSidebarWidth;
 export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
 export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;
+export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
+export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
 export const V1InboxScreen: typeof Api.V1InboxScreen = InboxScreen;
 export const V1InboxSidebarRow: typeof Api.V1InboxSidebarRow = InboxSidebarRow;
 export const useV1InboxSummary: typeof Api.useV1InboxSummary = useInboxSummary;

@@ -30,12 +30,12 @@ packages/provider-icons/src/ProviderChip.tsx, apps/web/src/bot-home/*,
 docs/PRD.md, README.md, package/workspace manifests (modeled on goat's
 package.json / pnpm-workspace.yaml / catalog).
 
-## Bot face and motion (2026-11-28)
+## Bot face and motion (2026-11-28, replaced 2026-11-29)
 
 | File | Source | License |
 |---|---|---|
-| `packages/bot-face/src/facePose.ts` (`facePose` idle/think/work, `blendPose`) | NousResearch/hermes-agent `apps/desktop/src/plugins/hermes-bots/avatar.tsx` (`facePose`, `settlePose`), main as of 2026-11-28 | MIT |
-| `packages/bot-face/src/motionTokens.ts` (`EASE_OUT`, `ENTRANCE_SECONDS`) | CopilotKit/OpenBot `app/src/lib/motion.ts` | MIT |
+| `apps/web/src/v1/packages/client-runtime/src/goatBot/{face,faceHead,faceMotion}.ts`, `apps/web/src/v1/components/goatBot/GoatBotFace.tsx` | goat-si/goat 916b5ccc1b2 (same paths), lifted verbatim by scripts/v1-lift.py (`scripts/v1-lift.d/face.txt`) | GOAT 1 |
+| `packages/bot-face` | shapes and colours only (owner FACE FINAL, PRD goat2-design b794ff3): its renderer, the hermes `facePose` head sway and the OpenBot motion tokens were removed on 2026-11-29 with the horns, tuft and snout; every bot face is drawn by v1's face engine (seam `apps/web/src/v1/seam/goat2/face/`) | - |
 | `docs/DESIGN.md` structure and rules | hermes-agent `apps/desktop/DESIGN.md`; OpenBot `docs/app-guidelines.md`; openmuse `docs/EXPERIENCE.md` | MIT (ideas, paraphrased) |
 
 ## goat2-contracts (lane C, 2026-11-28)
@@ -261,6 +261,7 @@ Lanes F and P2-M lift 929 files (the table below) after the provider sign-in ter
 | components/ | apps/web/src/components/ | 23 | verbatim |
 | components/chat/ | apps/web/src/components/chat/ | 135 | verbatim |
 | components/decisions/ | apps/web/src/components/decisions/ | 5 | verbatim |
+| components/goatBot/ | apps/web/src/components/goatBot/ | 1 | verbatim |
 | components/media/ | apps/web/src/components/media/ | 1 | verbatim |
 | components/pullRequest/ | apps/web/src/components/pullRequest/ | 2 | verbatim |
 | components/settings/ | apps/web/src/components/settings/ | 43 | verbatim |
@@ -276,7 +277,7 @@ Lanes F and P2-M lift 929 files (the table below) after the provider sign-in ter
 | packages/client-runtime/src/connection/ | packages/client-runtime/src/connection/ | 3 | verbatim |
 | packages/client-runtime/src/environment/ | packages/client-runtime/src/environment/ | 3 | verbatim |
 | packages/client-runtime/src/errors/ | packages/client-runtime/src/errors/ | 6 | verbatim |
-| packages/client-runtime/src/goatBot/ | packages/client-runtime/src/goatBot/ | 8 | verbatim |
+| packages/client-runtime/src/goatBot/ | packages/client-runtime/src/goatBot/ | 11 | verbatim |
 | packages/client-runtime/src/state/ | packages/client-runtime/src/state/ | 24 | verbatim |
 | packages/client-runtime/src/work-log/ | packages/client-runtime/src/work-log/ | 12 | verbatim |
 | packages/contracts/src/ | packages/contracts/src/ | 297 | verbatim |
@@ -424,6 +425,13 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | fixture/V1Fixture.tsx | - | ?v1fixture: checks the v1 CSS scoping and portal root (e2e/v1fixture.spec.ts). A v1 Button, text-work-log text, an open Popover and an open Tooltip inside the boundary; identical plain elements outside it keep browser defaults. |
 | goat2/BotModelSettings.tsx | - | Settings > GOAT Bot, Model row (Paper board 1QYE-2): v1's settings section and row (components/settings settingsLayout.tsx) with the GOAT 2 model picker. v1's goat-bot page has more rows (reply style, notes); those belong to the bot runtime (lane P2-E) and arrive with it. The choice is sent with change_thread on the bot's thread. |
 | goat2/environment.ts | - | GOAT 2 runs one local host per app (docs/lanes/PART1.md fixed decisions), so the lifted v1 screens see exactly one environment: this machine, whose owner holds every scope. |
+| goat2/face/BotFaceV1.tsx | apps/web/src/components/goatBot/GoatBotFace.tsx:47-105, useGoatBotFace.ts | Lane F, owner FACE FINAL (PRD goat2-design b794ff3). One GOAT 1 face engine for every bot. The GOAT bot (role main) renders v1's GoatBotFace unchanged (GOAT_BOT_HEAD_PATH, its two short horns part of the silhouette; head foreground 82%, eyes background, index.css:295-299). A member bot renders GoatBotFace's markup with its packages/bot-face body (40-unit box drawn into v1's 20-unit box with translate(2 0) scale(0.5)) and v1's eyes at the shape's eye centres, white on the shape colour. No circle or plate behind any face. GOAT 2 delta: a waiting face carries the blue needs-you dot (structure/71 §5). V1BotFaceForCards maps the bot's session card, its worker cards and its open asks to v1's face input; BotFaceDrawing draws a given state (face gallery, new-bot previews). |
+| goat2/face/faceArt.ts | packages/client-runtime/src/goatBot/faceHead.ts:41-160 | v1's HEAD_ART eye drawing with the eye centres as inputs (v1 fixes them at 8.9 / 15.1 / 12.4); faceArt(state, GOAT_BOT_EYES) equals v1 goatBotHeadArt(state) for every state (face.test.ts). |
+| goat2/face/faceShell.ts | packages/client-runtime/src/goatBot/face.ts:31-41, 276-299 | A GOAT 2 bot's activity as v1's GoatBotFaceInput: the shell is its session card through cardShell; the tasks are its worker cards, read as v1 goatBotFaceTasks reads task chips (needs_you waits, queued/running goes, else the newest that ended); reading = the person's message is the newest. |
+| goat2/face/memberShapes.ts | - (new) | Member shapes in v1's face box: the body transform and eye centres from the shape's eye rects (the owner's reference, goat2-design motion/index.html art()). |
+| goat2/face/useBotFace.ts | apps/web/src/components/goatBot/useGoatBotFace.ts:31-46, 110-170 | v1's face hooks, copied: the state with its hold, and the page's one moving face (header, then list, then rail; on screen, visible tab, no reduced motion). v1's file also reads a conversation's turn items; GOAT 2 passes those in as the face input. |
+| goat2/face/face.test.ts, face.browser.test.tsx | - (new) | v1's eye drawing at GOAT's centres; activity to state; the same activity gives the GOAT bot and a member bot the same state, eye keyframes and timing (Chromium). |
+| packages/client-runtime/src/goatBot/index.ts | packages/client-runtime/src/goatBot/index.ts:20, 22, 23 | v1's barrel re-exports the whole bot runtime; the seam barrel re-exports only the three lifted face modules that GoatBotFace.tsx reads. |
 | goat2/globals.d.ts | apps/web/src/vite-env.d.ts | v1 apps/web/src/vite-env.d.ts (goat 916b5ccc1b2) global declarations the lifted files compile against. GOAT 2's shell never sets window.desktopBridge (the lifted env.ts then reports isElectron = false), so these paths stay inert. |
 | goat2/Goat2ModelPicker.tsx | - | GOAT 2's model picker: v1's ProviderModelPicker with the entries and model options derived exactly as v1's GOAT Bot picker derives them (components/goatBot/useGoatBotModel.ts:28-38 at goat 916b5ccc1b2) for GOAT 2's one environment. The GOAT 2 frame owns where the choice goes (change_thread on the thread, docs/part2/provider-wire.md). |
 | goat2/i18n.tsx | - | v1's gt-react setup (apps/web/src/i18n/initializeI18n.ts + I18nProvider.tsx at goat 916b5ccc1b2) for the lifted surfaces. GOAT 2 is English first (owner rule), and English is v1's source text, so no translation chunk is loaded: v1's initializeGTSPA call with only its default locale, and its GTProvider with empty translations. |
