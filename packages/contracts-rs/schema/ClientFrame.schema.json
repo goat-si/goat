@@ -1342,6 +1342,97 @@
       "type": "object"
     },
     {
+      "description": "Pin a thread (v1 `thread.pin`, orchestrationV2.ts:2994-2999; Orchestrator.ts:3126-3140):\nwritten as `thread.changed {pinnedAt, pinOrderKey}`. Pinning a pinned thread changes nothing\n(it keeps its time and key). `orderKey` is the client's sort key (v1 fractional index); the\nhost never invents one.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "orderKey": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "pin_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Unpin a thread (v1 `thread.unpin`, orchestrationV2.ts:3000-3004): clears `pinnedAt` and\n`pinOrderKey`; unpinning an unpinned thread changes nothing.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "unpin_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Move a pinned thread (v1 `thread.pin.reorder`, orchestrationV2.ts:3005-3010): sets\n`pinOrderKey`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "orderKey": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "reorder_pinned_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "orderKey"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "archived": {
           "type": "boolean"

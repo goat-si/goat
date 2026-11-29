@@ -34,6 +34,8 @@ pub fn initial(
         children: ChildCounts::default(),
         follow_up_mode: created.follow_up_mode.clone(),
         archived_at: None,
+        pinned_at: None,
+        pin_order_key: None,
         updated_at: at.to_owned(),
         epoch: epoch.clone(),
         applied_seq: seq,
@@ -120,6 +122,12 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
             if let Some(archived_at) = &e.archived_at {
                 card.archived_at = archived_at.clone();
+            }
+            if let Some(value) = &e.pinned_at {
+                card.pinned_at = value.clone();
+            }
+            if let Some(value) = &e.pin_order_key {
+                card.pin_order_key = value.clone();
             }
         }
         LogEvent::InputAccepted(e) => {
