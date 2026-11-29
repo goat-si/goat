@@ -8,5 +8,6 @@ set -eu
 cd "$(dirname "$0")/.."
 cargo build -q -p goat2-host -p goat2-parity --bins
 bin="${CARGO_TARGET_DIR:-target}/debug"
-GOAT2_HOST_BIN="$PWD/$bin/goat2-host" GOAT2_PARITY_FAKE_BIN="$PWD/$bin/goat2-parity-fake-codex" \
+case "$bin" in /*) ;; *) bin="$PWD/$bin" ;; esac
+GOAT2_HOST_BIN="$bin/goat2-host" GOAT2_PARITY_FAKE_BIN="$bin/goat2-parity-fake-codex" \
   exec "$bin/goat2-parity-part1-demo" "$@"

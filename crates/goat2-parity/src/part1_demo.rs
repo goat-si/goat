@@ -1030,13 +1030,12 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
         crash.push(measure_start(&env, "startup thread ")?);
     }
     let crash_read = most_read(&crash);
-    let crash_ok = crash.iter().all(|s| {
+    let crash_settled = crash.iter().all(|s| {
         s["storeOpen"]["settled"].as_u64() == Some(OPEN_RUNS as u64)
             && s["start"]["createdThreadCards"].as_u64() == Some(1000)
-            && s["start"]["logsRead"].as_u64().unwrap_or(u64::MAX)
-                <= STARTUP_LOG_BOUND + OPEN_RUNS as u64
     });
-    evidence.insert("threads1000OpenRuns5".into(), json!({"shutdown": "SIGKILL with 5 runs open", "openRunThreads": targets, "restarts": crash, "mostLogsReadAtOneStart": crash_read, "medianFirstCardsFrameMs": median_of(&crash, "firstCardsFrameMs"), "everyStartSettledTheOpenRuns": crash_ok}));
+    let crash_ok = crash_settled && crash_read <= STARTUP_LOG_BOUND + OPEN_RUNS as u64;
+    evidence.insert("threads1000OpenRuns5".into(), json!({"shutdown": "SIGKILL with 5 runs open", "openRunThreads": targets, "restarts": crash, "mostLogsReadAtOneStart": crash_read, "medianFirstCardsFrameMs": median_of(&crash, "firstCardsFrameMs"), "everyStartSettledTheOpenRuns": crash_settled, "withinReadLimit": crash_read <= STARTUP_LOG_BOUND + OPEN_RUNS as u64}));
     let (a, b) = (first[&10], first[&1000]);
     let near = (b - a) <= NEAR_EQUAL_MS;
     let read_1000 = reads[&1000];
@@ -1049,7 +1048,7 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
         title: "Startup reads only cards; 1,000 threads start about as fast as 10",
         pass: ok && near && card_only && crash_ok,
         summary: format!(
-            "spawn to first cards frame (median of 5 restarts after a clean shutdown): 10 threads {a:.1} ms, 1,000 threads {b:.1} ms (+{:.1} ms, limit +{NEAR_EQUAL_MS} ms); goat.jsonl files read at start (most of 5): 10 threads {}, 1,000 threads {read_1000} (limit {STARTUP_LOG_BOUND}), 1,000 threads after a SIGKILL with {OPEN_RUNS} runs open {crash_read} (limit {}; open runs settled at every start: {crash_ok}); machine {} {} cpus, load {}",
+            "spawn to first cards frame (median of 5 restarts after a clean shutdown): 10 threads {a:.1} ms, 1,000 threads {b:.1} ms (+{:.1} ms, limit +{NEAR_EQUAL_MS} ms); goat.jsonl files read at start (most of 5): 10 threads {}, 1,000 threads {read_1000} (limit {STARTUP_LOG_BOUND}), 1,000 threads after a SIGKILL with {OPEN_RUNS} runs open {crash_read} (limit {}; all {OPEN_RUNS} open runs settled at every start: {crash_settled}); machine {} {} cpus, load {}",
             b - a,
             reads[&10],
             STARTUP_LOG_BOUND + OPEN_RUNS as u64,
@@ -1860,12 +1859,12 @@ fn v1_size(m: &Value, trace: &Value, turns: usize) -> Result<u64, String> {
 
 fn head_commit() -> String {
     Command::new("git")
-        .args(["rev-parse", "HEAD"])
+        .args(["describe", "--always", "--dirty", "--abbrev=12"])
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_else(|| "unknown".into())
+        .unwrap_or_else(|| "unknown (not run from a git checkout)".into())
 }
 
 /// The mark a work directory this run created carries; cleanup removes only marked directories.
@@ -1910,7 +1909,13 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
         v1_root: value("--v1-root").map(PathBuf::from),
     };
     let started = Instant::now();
-    let only: Option<u8> = value("--only").and_then(|v| v.parse().ok());
+    let only: Option<u8> = match value("--only") {
+        None => None,
+        Some(v) => match v.parse::<u8>() {
+            Ok(n @ 1..=7) => Some(n),
+            _ => return Err(format!("--only takes a criterion number 1 to 7, got {v:?}")),
+        },
+    };
     let keep = args.iter().any(|a| a == "--keep-work");
     if keep {
         eprintln!("work directory: {}", work.display());
@@ -2046,7 +2051,7 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
         ));
     }
     md.push_str("\nHow each criterion is measured: the doc comment of its function in `crates/goat2-parity/src/part1_demo.rs`. ");
-    md.push_str("Recordings (GOAT v1 916b5ccc): `simple_turn` (criteria 1, 2, 4, 5), `message_steering` and `queued_turn` (3), `provider_thread_resume` (5, the bot's resumed session), `multi_turn` (7), composed per criterion with fresh native ids. ");
+    md.push_str("Recordings (GOAT v1 916b5ccc, as parity scenario / v1 fixture): `simple_turn` / `simple` (criteria 1, 2, 4, 5), `live_steer_applied` / `message_steering` and `followup_queued_in_order` / `queued_turn` (3), `restart_idle_resume` / `provider_thread_resume` (5, the bot's resumed session), `part1-demo/bytes_multi_turn` / `multi_turn` (7), composed per criterion with fresh native ids. ");
     md.push_str("Engine prompts the host writes (the child result in 4, the restart wake in 5) must equal the wake input stored in the bot's log word for word and contain the worker's answer or the restart status; every other prompt must equal the recording. ");
     md.push_str("In criteria 4 and 5 the agent's tool call is the fake Codex calling the host's MCP endpoint with the URL and bearer token GOAT passed it in thread/start. ");
     md.push_str(&format!("Criterion 1 counts the goat.jsonl files each start reads from file access times; its limits are +{NEAR_EQUAL_MS} ms and {STARTUP_LOG_BOUND} logs. Criterion 7's GOAT 1 side is v1's orchestration and persistence layer in its replay harness, not a full v1 server.\n"));
