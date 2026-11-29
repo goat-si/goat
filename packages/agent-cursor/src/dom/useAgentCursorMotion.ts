@@ -101,8 +101,10 @@ export function useAgentCursorMotion(
     if (Math.hypot(target.x - from.x, target.y - from.y) < MIN_GLIDE_PX) return;
     if (reducedMotion) {
       const fadeMs = cursorSpec.reducedMotion.fadeMs;
-      if (body.current) animate(body.current, [{ opacity: 0 }, { opacity: 1 }], { duration: fadeMs });
-      return;
+      const fade = body.current
+        ? animate(body.current, [{ opacity: 0 }, { opacity: 1 }], { duration: fadeMs })
+        : null;
+      return () => fade?.cancel();
     }
     const trajectory = planMove(cursorMotion, {
       from: { x: from.x, y: from.y },

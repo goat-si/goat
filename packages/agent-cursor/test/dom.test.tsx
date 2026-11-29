@@ -20,7 +20,12 @@ const snap = (
 
 let host: HTMLDivElement;
 let root: Root;
-const animations: { target: Element; keyframes: Keyframe[]; options: KeyframeAnimationOptions }[] = [];
+const animations: {
+  target: Element;
+  keyframes: Keyframe[];
+  options: KeyframeAnimationOptions;
+  cancelled: boolean;
+}[] = [];
 let reduceMotion = false;
 
 beforeEach(() => {
@@ -33,8 +38,9 @@ beforeEach(() => {
   })) as unknown as typeof window.matchMedia;
   // jsdom has no Web Animations; record what the cursor asks for.
   Element.prototype.animate = vi.fn(function (this: Element, keyframes: Keyframe[], options: KeyframeAnimationOptions) {
-    animations.push({ target: this, keyframes, options });
-    return { cancel: () => {} } as unknown as Animation;
+    const record = { target: this, keyframes, options, cancelled: false };
+    animations.push(record);
+    return { cancel: () => (record.cancelled = true) } as unknown as Animation;
   }) as unknown as Element["animate"];
   Element.prototype.getAnimations = () => [];
   host = document.createElement("div");
@@ -152,4 +158,14 @@ it("starts the thinking breathe once the surface gets a size, without a new repo
   expect(mark()).toBeNull();
   render({ snapshot: thinking, size });
   expect(animations.some((a) => a.options.iterations === 4)).toBe(true);
+});
+
+it("cancels a running reduced-motion fade when the cursor hides", () => {
+  reduceMotion = true;
+  render({ snapshot: snap("moving", 1), size });
+  render({ snapshot: snap("moving", 2, { point: { fx: 0.9, fy: 0.9 } }), size });
+  const fade = animations.find((a) => a.options.duration === 100);
+  expect(fade?.cancelled).toBe(false);
+  render({ snapshot: snap("hidden", 3), size });
+  expect(fade?.cancelled).toBe(true);
 });
