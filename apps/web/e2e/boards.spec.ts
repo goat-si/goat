@@ -1325,6 +1325,17 @@ test("the row menu is v1's thread menu: settle flips to un-settle, archive leave
   await page.getByTestId("sidebar-settled-shelf-toggle").click();
   const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
   await row.click({ button: "right" });
+  // The menu draws with v1's styles (P5-T Dev check on e2a1add82a90: drawn on <body>, outside [data-v1], it had no glass,
+  // 150 px icons and ran off the window): it sits in the v1 portal root, has v1's glass border, icon-sized icons and fits.
+  const menu = page.locator('[data-context-menu="true"]').first();
+  await expect(menu).toBeVisible();
+  expect(await menu.evaluate((el) => getComputedStyle(el).borderTopStyle)).toBe("solid");
+  const icon = (await menu.locator("svg").first().boundingBox())!;
+  expect(icon.width).toBeLessThanOrEqual(20);
+  // The menu clamps itself into the window on the next frame.
+  await expect.poll(async () => { const b = (await menu.boundingBox())!; return b.y + b.height; }).toBeLessThanOrEqual(page.viewportSize()!.height);
+  await expect(page.getByRole("menuitem", { name: /Delete/ })).toBeInViewport();
+  expect(await menu.evaluate((el) => el.closest("[data-v1-portal]") !== null)).toBe(true);
   // Commands without a host yet are shown, disabled, with the later-update note.
   await expect(page.getByRole("menuitem", { name: /Delete/ })).toHaveAttribute("aria-disabled", "true");
   await page.getByRole("menuitem", { name: "Settle thread", exact: true }).click();

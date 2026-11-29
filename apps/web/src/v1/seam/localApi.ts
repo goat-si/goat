@@ -2,6 +2,7 @@
 // (localApi.ts:15-40). GOAT 2 (Dev) opens links in the system browser through the Electron window-open handler.
 import { isWebUrl } from "../browser/webUrl";
 import { showContextMenuFallback } from "../contextMenuFallback";
+import { showV1ContextMenu } from "./v1ContextMenu";
 
 export interface Goat2LocalApi {
   readonly dialogs: {
@@ -12,7 +13,8 @@ export interface Goat2LocalApi {
 }
 
 const api: Goat2LocalApi = {
-  contextMenu: { show: showContextMenuFallback },
+  // v1's fallback menu, drawn inside the v1 portal root so v1's styles apply (v1ContextMenu.ts).
+  contextMenu: { show: showV1ContextMenu },
   dialogs: {
     confirm: async (message) => window.confirm(message),
   },

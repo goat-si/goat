@@ -65,7 +65,7 @@ import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
 import { InThreadSidebar } from "./inThreadSidebar.ts";
-import { showContextMenuFallback } from "../../../contextMenuFallback.ts";
+import { showV1ContextMenu } from "../../v1ContextMenu.ts";
 import { runThreadMenuPick, threadMenuItems } from "./threadMenu.ts";
 import "./sidebar.css";
 
@@ -290,7 +290,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       if (!navigator.clipboard) return failed();
       navigator.clipboard.writeText(text).catch(failed);
     };
-    void showContextMenuFallback(items, position).then((picked) => {
+    void showV1ContextMenu(items, position).then((picked) => {
       if (picked === null) return;
       runThreadMenuPick(picked, card, snoozePresets, new Date(), {
         pin: () => props.onPin(id, topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey))),
