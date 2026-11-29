@@ -1,3 +1,4 @@
+import { isReaderAdmissionOverload } from "@goat/shared/nodeSqliteClient";
 import { waitingTaskId } from "./waitingTaskId.ts";
 import { missingDelegatedTask } from "./missingDelegatedTask.ts";
 import { DelegatedTaskCancellation } from "../orchestration-v2/goat/DelegatedTaskCancellation.ts";
@@ -3151,7 +3152,9 @@ const make = Effect.gen(function* () {
       if (!input.allProjects && input.projectId !== undefined)
         yield* requireProject(input.projectId);
       const listFailure = (error: unknown) =>
-        failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`);
+        isReaderAdmissionOverload(error)
+          ? failure("capacity_exceeded", "Thread list is busy. Try again shortly.")
+          : failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`);
       const edges = yield* threadManagement.listLaunchEdges().pipe(Effect.mapError(listFailure));
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
@@ -3178,14 +3181,16 @@ const make = Effect.gen(function* () {
         nowMs,
       ).pipe(
         Effect.mapError((cause) =>
-          lineageIds === undefined
-            ? listFailure(
-                new ThreadManagementService.ThreadManagementProjectThreadsListError({
-                  ...(projectId === undefined ? {} : { projectId }),
-                  cause,
-                }),
-              )
-            : threadManagementFailure(cause),
+          isReaderAdmissionOverload(cause)
+            ? listFailure(cause)
+            : lineageIds === undefined
+              ? listFailure(
+                  new ThreadManagementService.ThreadManagementProjectThreadsListError({
+                    ...(projectId === undefined ? {} : { projectId }),
+                    cause,
+                  }),
+                )
+              : threadManagementFailure(cause),
         ),
       );
       const nextCursor = cursor + page.length < total ? cursor + page.length : null;

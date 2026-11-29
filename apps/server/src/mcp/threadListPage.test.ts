@@ -1,50 +1,39 @@
 import { assert, it } from "@effect/vitest";
-import { ThreadId, type OrchestrationV2ThreadShell } from "@goat/contracts";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { liveThreadShell } from "./McpToolAccess.testkit.ts";
+import { createD10Thread, layerTest } from "../orchestration-v2/ProjectionStore.testkit.ts";
 import { listThreadPage } from "./threadListPage.ts";
 
-it.effect(
-  "a thread moving across a candidate batch boundary is neither duplicated nor skipped",
-  () =>
-    Effect.gen(function* () {
-      const original = Array.from({ length: 501 }, (_, index) => ({
-        ...liveThreadShell(ThreadId.make(`thread:${String(index).padStart(3, "0")}`)),
-        activityRunStatus: "waiting" as const,
-      }));
-      let ordered = [...original];
-      let changed = false;
-      const threads = {
-        listMcpThreadPage: (input: { readonly offset: number; readonly limit: number }) =>
-          Effect.sync(() => {
-            const snapshot = [...ordered];
-            if (!changed) {
-              changed = true;
-              ordered = [snapshot[500]!, ...snapshot.slice(0, 500)];
-            }
-            return {
-              total: snapshot.length,
-              threads: snapshot.slice(input.offset, input.offset + input.limit),
-              orderedThreadIds: snapshot.map((thread) => thread.id),
-            };
-          }),
-        getShellSnapshot: (input: { readonly threadIds: ReadonlyArray<ThreadId> }) =>
-          Effect.succeed({
-            threads: ordered.filter((thread) => input.threadIds.includes(thread.id)),
-            archivedThreads: [],
-          }),
-      } as unknown as ThreadManagementService.ThreadManagementService["Service"];
-      const result = yield* listThreadPage(
-        threads,
-        { statuses: ["waiting"] },
-        { includeSubagents: true, offset: 498, limit: 3 },
-        0,
-      );
-      assert.equal(result.total, 501);
-      assert.deepEqual(
-        result.threads.map((thread: OrchestrationV2ThreadShell) => thread.id),
-        ["thread:498", "thread:499", "thread:500"],
-      );
-    }),
+it.effect("filters and pages matching shells across candidate batches", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const original = yield* createD10Thread("filter-000");
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, provider_instance_id,
+         runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+      SELECT 'thread:filter-' || printf('%03d', i), project_id,
+        CASE WHEN i % 2 = 0 THEN title ELSE 'other' END,
+        default_provider, provider_instance_id, runtime_mode, interaction_mode, created_at, updated_at,
+        json_set(payload_json, '$.id', 'thread:filter-' || printf('%03d', i),
+          '$.lineage.rootThreadId', 'thread:filter-' || printf('%03d', i),
+          '$.title', CASE WHEN i % 2 = 0 THEN title ELSE 'other' END)
+      FROM orchestration_v2_projection_threads, n WHERE thread_id = ${original}
+    `;
+    const result = yield* listThreadPage(
+      store as unknown as ThreadManagementService.ThreadManagementService["Service"],
+      { titleContains: "fixture" },
+      { includeSubagents: true, offset: 249, limit: 2 },
+      0,
+    );
+    assert.equal(result.total, 251);
+    assert.deepEqual(
+      result.threads.map((thread) => thread.id),
+      ["thread:filter-002", "thread:filter-000"],
+    );
+  }).pipe(Effect.provide(layerTest)),
 );
