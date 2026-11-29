@@ -184,6 +184,13 @@ async fn connection(socket: WebSocket, app: App) {
                                 let rx=app.host.watch_providers(); let tx=tx.clone(); let id=sub_id.clone();
                                 let handle=tokio::spawn(async move { providers(rx,tx,id).await }); subs.insert(sub_id,(handle,None));
                             }
+                            // Lanes E and P2-E implement these feeds (structure/71 I-1, I-2); until then the
+                            // refusal carries the subId so the client can match it.
+                            ClientFrame::SubscribeInbox { sub_id }
+                            | ClientFrame::SubscribeAttention { sub_id, .. }
+                            | ClientFrame::SubscribeSettings { sub_id } => {
+                                error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
+                            }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
                         }
                     }

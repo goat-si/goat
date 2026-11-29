@@ -27,6 +27,9 @@ fn runless_request_with_item(n: usize) -> LogEvent {
         recommended: None,
         context: None,
         item: Some(Box::new(item)),
+        origin: None,
+        expires_at: None,
+        secret: None,
     })
 }
 

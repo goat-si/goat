@@ -187,7 +187,7 @@ it at all. A declined continuation is never resent and keeps its declined delive
 request. Pending steers of a run that fails to start join the same hold. A resend request
 must use id `resend:<runId>` and name the active run, or repeat one that is already open (the host
 repeats the store's own request after `run.finished {unknown}`). request.resolved for a resend
-request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them.
+request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them. Other outcomes on a hold (`cancel`, `expired`, `withdrawn`, values from newer builds) close it and discard its inputs; only `resend` requeues. Card counts: `openAsks` = open requests except `resend` and `usage_limit` (a usage limit shows only on the bot's needs-you strip); `openResends` = open `resend` requests, absent when 0. A `request.opened` of kind `secret` must carry `secret`, and no other kind may (refused).
 child.started / child.reported track running children by id. Status: open request -> needs_you;
 active run -> running; queued inputs -> queued; last run failed -> failed; else idle.
 

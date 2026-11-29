@@ -4,6 +4,7 @@ import type { BotId } from "./BotId.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
+import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
@@ -15,6 +16,7 @@ import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
 import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
+import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadId } from "./ThreadId.ts";
@@ -26,7 +28,7 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
  * its result).
  */
-export type ClientFrame = { "type": "subscribe_providers", subId: string, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+export type ClientFrame = { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */

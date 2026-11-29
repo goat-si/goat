@@ -206,7 +206,9 @@
             "question",
             "signin",
             "resend",
-            "decision"
+            "decision",
+            "secret",
+            "usage_limit"
           ],
           "type": "string"
         },

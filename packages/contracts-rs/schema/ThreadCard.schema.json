@@ -261,7 +261,9 @@
             "question",
             "signin",
             "resend",
-            "decision"
+            "decision",
+            "secret",
+            "usage_limit"
           ],
           "type": "string"
         },
@@ -722,6 +724,16 @@
       "maximum": 4294967295,
       "minimum": 0,
       "type": "integer"
+    },
+    "openResends": {
+      "description": "Open `resend` requests (a run waiting for the person's resend or drop), the complement of\n`openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside\n`openAsks`). Omitted when 0; folded by the store with `openAsks`.",
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
     },
     "parent": {
       "anyOf": [

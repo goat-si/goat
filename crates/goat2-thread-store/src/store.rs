@@ -1904,6 +1904,15 @@ impl Store {
             }
             LogEvent::RequestOpened(e) => {
                 e.summary = clamp_chars(&e.summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
+                // A secret request says what to ask for (and only it does): the person's answer
+                // never comes back through the log.
+                if (e.kind == RequestKind::Secret) != e.secret.is_some() {
+                    return invalid(format!(
+                        "request {} of kind {} must carry secret exactly when its kind is secret",
+                        e.request_id,
+                        e.kind.as_str()
+                    ));
+                }
                 // A resend request holds a run's inputs: under its run's id, and opened while that run
                 // is active (the store's own unknown-run request may also be repeated afterwards, as
                 // the host does right after run.finished {unknown}: a no-op).

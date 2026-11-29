@@ -84,4 +84,10 @@ unread?: boolean,
  * `run.finished.tokenUsage`; a run without one keeps the previous value. Live numbers during a
  * run arrive as the non-stored `thread_usage` frame.
  */
-contextUsage?: ThreadTokenUsageSnapshot, };
+contextUsage?: ThreadTokenUsageSnapshot,
+/**
+ * Open `resend` requests (a run waiting for the person's resend or drop), the complement of
+ * `openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside
+ * `openAsks`). Omitted when 0; folded by the store with `openAsks`.
+ */
+openResends?: number | null, };

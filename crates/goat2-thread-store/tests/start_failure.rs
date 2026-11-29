@@ -22,6 +22,9 @@ fn start_failed_resend(run: &str) -> LogEvent {
         recommended: None,
         context: None,
         item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
     })
 }
 

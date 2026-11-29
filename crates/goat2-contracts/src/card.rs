@@ -110,6 +110,15 @@ crate::open_enum! {
     Resend => "resend",
     /// A choice among options (v1 `goat_decision_request`). Silence never approves.
     Decision => "decision",
+    /// A secret or one-time code the person types (Paper I3, v1 `SecretRequestCard`); the request
+    /// carries [crate::RequestSecret]. Listed and counted in the inbox (owner O-3).
+    Secret => "secret",
+    /// The engine hit a usage limit (v1 `ChannelTaskNeedsYouKind` `usage_limit`,
+    /// channelWorkerObservation.ts:44-75). Shown only on the bot's needs-you strip: no attention
+    /// event, no notification, not in `openAsks` (structure/71 section 1). Lane E opens it as a
+    /// thread-level request (`runId` null) from `EngineEvent::UsageLimited` and closes it
+    /// `withdrawn` when the limit clears.
+    UsageLimit => "usage_limit",
     }
 }
 
@@ -303,6 +312,12 @@ pub struct ThreadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub context_usage: Option<Box<crate::ThreadTokenUsageSnapshot>>,
+    /// Open `resend` requests (a run waiting for the person's resend or drop), the complement of
+    /// `openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside
+    /// `openAsks`). Omitted when 0; folded by the store with `openAsks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub open_resends: Option<u32>,
 }
 
 /// `threads/<threadId>/card.json`: `{"v":1,"card":ThreadCard,"fold":Fold}`, replaced atomically.

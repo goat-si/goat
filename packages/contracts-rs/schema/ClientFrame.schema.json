@@ -124,6 +124,14 @@
       ],
       "type": "string"
     },
+    "GoatBotAlertsKnown": {
+      "enum": [
+        "needs_you",
+        "needs_you_and_results",
+        "off"
+      ],
+      "type": "string"
+    },
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
       "type": "string"
@@ -354,7 +362,9 @@
         "answered",
         "decided",
         "resend",
-        "dropped"
+        "dropped",
+        "expired",
+        "withdrawn"
       ],
       "type": "string"
     },
@@ -366,6 +376,134 @@
         "full-access"
       ],
       "type": "string"
+    },
+    "SecretReference": {
+      "description": "v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.\nReading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024\nUTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "reference"
+      ],
+      "type": "object"
+    },
+    "SecretRequestAnswer": {
+      "description": "v1 `SecretRequestAnswerInput.answer`. A client command: closed, unknown tags and fields are\nrefused. Reading applies v1's checks: `secret`, `username` and reference fields are trimmed\n(JavaScript `trim`) and must not be blank, a password needs a non-space character, a card goes\nthrough [normalize_card_details], a reference provider is a slug (at most 64) and a reference\none line of at most 1024 characters. The JSON Schema states the shape only.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "secret": {
+              "type": "string"
+            },
+            "type": {
+              "const": "save",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "secret"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "authenticatorSetupKey": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "password": {
+              "type": "string"
+            },
+            "type": {
+              "const": "save_login",
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "username",
+            "password"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cvc": {
+              "type": "string"
+            },
+            "expiryMonth": {
+              "type": "string"
+            },
+            "expiryYear": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "number": {
+              "type": "string"
+            },
+            "type": {
+              "const": "save_card",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "number",
+            "expiryMonth",
+            "expiryYear",
+            "cvc",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "decline",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reference": {
+              "$ref": "#/$defs/SecretReference"
+            },
+            "type": {
+              "const": "reference",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reference"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "StartMode": {
       "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
@@ -424,6 +562,130 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with\nevery open item at once and again on each change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_inbox",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`\nframes carry events whose `sequence` is greater than `afterSequence` (all when absent).\nA sequence never repeats.",
+      "properties": {
+        "afterSequence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_attention",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start the settings feed: `settings` at subscribe and after each change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_settings",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change host settings; absent fields stay as they are. Answered by `command_result`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "goatBotAlerts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoatBotAlertsKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "update_settings",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The person's answer to a `secret` request (structure/71 I-3). The value is never logged,\nstored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking\nthread without writing it to the log. Answered by `command_result`.",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/SecretRequestAnswer"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "answer_secret_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId",
+        "answer"
       ],
       "type": "object"
     },

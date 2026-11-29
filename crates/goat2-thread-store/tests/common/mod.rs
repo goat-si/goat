@@ -127,6 +127,9 @@ pub fn request(id: &str, run: Option<&str>, kind: RequestKind) -> LogEvent {
         recommended: None,
         context: None,
         item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
     })
 }
 

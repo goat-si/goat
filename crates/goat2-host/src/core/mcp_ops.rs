@@ -735,6 +735,9 @@ impl McpHost for Host {
             options: (kind == RequestKind::Decision).then(|| args.options.clone()),
             recommended: None,
             item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
         };
         if let Err(e) = self.append(&caller.thread_id, vec![LogEvent::RequestOpened(opened)]) {
             return internal(e);

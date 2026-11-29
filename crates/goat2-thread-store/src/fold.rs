@@ -52,6 +52,7 @@ pub fn initial(
         open_asks: 0,
         unread: false,
         context_usage: None,
+        open_resends: None,
     };
     (card, Fold::default())
 }
@@ -87,6 +88,9 @@ fn ensure_resend(fold: &mut Fold, run: &RunId) -> usize {
             recommended: None,
             context: None,
             item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
         });
     }
     if let Some(i) = fold.held_inputs.iter().position(|h| &h.run_id == run) {
@@ -399,12 +403,20 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 /// failed; else idle.
 pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     card.children.running = fold.running_child_ids.len() as u32;
-    // Questions that need a person: every open request except the store's own `resend` holds.
+    // Questions that need a person: every open request except the store's own `resend` holds
+    // (counted apart in `openResends`) and usage limits (the bot's needs-you strip only,
+    // structure/71 section 1).
     card.open_asks = fold
         .open_requests
         .iter()
-        .filter(|r| r.kind != RequestKind::Resend)
+        .filter(|r| r.kind != RequestKind::Resend && r.kind != RequestKind::UsageLimit)
         .count() as u32;
+    let resends = fold
+        .open_requests
+        .iter()
+        .filter(|r| r.kind == RequestKind::Resend)
+        .count() as u32;
+    card.open_resends = (resends > 0).then_some(resends);
     if let Some(request) = fold.open_requests.last() {
         card.status = ThreadStatus::NeedsYou;
         card.needs_you = Some(NeedsYou {

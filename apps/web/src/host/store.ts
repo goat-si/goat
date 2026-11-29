@@ -152,6 +152,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "providers":
       // Provider instances belong to the providers UI (goat2_providers_ui); the thread store ignores them.
       return none(state);
+    case "inbox":
+    case "attention":
+    case "settings":
+      // Inbox, bot attention and host settings feeds (step 3h-2) belong to their own views; the thread store ignores them.
+      return none(state);
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":

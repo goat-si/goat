@@ -1138,7 +1138,9 @@
             "question",
             "signin",
             "resend",
-            "decision"
+            "decision",
+            "secret",
+            "usage_limit"
           ],
           "type": "string"
         },
@@ -1153,6 +1155,13 @@
         "context": {
           "description": "What the person needs to know to decide (v1 `DecisionItem.context`), at most\n[crate::limits::REQUEST_CONTEXT_MAX_CHARS] characters.",
           "maxLength": 4000,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "When the request expires unanswered, RFC 3339 UTC (v1 `DecisionItem.expiresAt`); the host\nthen resolves it `expired`.",
           "type": [
             "string",
             "null"
@@ -1193,6 +1202,17 @@
             "null"
           ]
         },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who asked; absent = `engine`."
+        },
         "recommended": {
           "description": "Kind `decision`: the recommended option id. Silence never approves it.",
           "type": [
@@ -1213,6 +1233,17 @@
             }
           ]
         },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestSecret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Kind `secret` only, and required there (the store refuses a mismatch): what to ask for.\nNever the value: the answer travels in `answer_secret_request` and is never written here."
+        },
         "summary": {
           "description": "At most [crate::limits::NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
           "type": "string"
@@ -1222,6 +1253,63 @@
         "requestId",
         "kind",
         "summary"
+      ],
+      "type": "object"
+    },
+    "RequestOrigin": {
+      "anyOf": [
+        {
+          "enum": [
+            "engine",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RequestSecret": {
+      "description": "What a `request.opened` of kind `secret` asks for: [SecretRequest] without its request id,\nstatus and machine (the request and its resolution carry those). No value is ever stored.",
+      "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRequestKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "siteOrigin": {
+          "description": "As [SecretRequest::site_origin].",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "reason"
       ],
       "type": "object"
     },
@@ -1253,6 +1341,35 @@
             "auto-accept-edits",
             "auto",
             "full-access"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretDelivery": {
+      "anyOf": [
+        {
+          "enum": [
+            "file"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretRequestKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "login",
+            "code",
+            "secret",
+            "card"
           ],
           "type": "string"
         },
@@ -1399,6 +1516,16 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "openResends": {
+          "description": "Open `resend` requests (a run waiting for the person's resend or drop), the complement of\n`openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside\n`openAsks`). Omitted when 0; folded by the store with `openAsks`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "parent": {
           "anyOf": [

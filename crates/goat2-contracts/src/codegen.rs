@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 32] = [
+pub const ROOTS: [&str; 33] = [
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -43,6 +43,7 @@ pub const ROOTS: [&str; 32] = [
     "Fold",
     "GoatProjectFile",
     "HostFrame",
+    "HostSettingsFile",
     "LogEvent",
     "LogHeader",
     "LogLine",
@@ -138,6 +139,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ClientFrame>(&cfg)?;
         export::<Fold>(&cfg)?;
         export::<GoatProjectFile>(&cfg)?;
+        export::<HostSettingsFile>(&cfg)?;
         export::<ProjectsFile>(&cfg)?;
         export::<HostFrame>(&cfg)?;
         export::<LogEvent>(&cfg)?;
@@ -292,6 +294,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ClientFrame>(&mut files, "ClientFrame");
     schema_file::<Fold>(&mut files, "Fold");
     schema_file::<GoatProjectFile>(&mut files, "GoatProjectFile");
+    schema_file::<HostSettingsFile>(&mut files, "HostSettingsFile");
     schema_file::<ProjectsFile>(&mut files, "ProjectsFile");
     schema_file::<HostFrame>(&mut files, "HostFrame");
     schema_file::<LogEvent>(&mut files, "LogEvent");
@@ -356,6 +359,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "server_provider_entry",
         "goat_project_file",
         "projects_file",
+        "host_settings_file",
         "agent_cursor_snapshot",
         "diff_scope",
         "engine_diagnosis",

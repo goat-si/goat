@@ -6,7 +6,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import type { FakeProviders } from "./fakeProviders.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, ClientFrame, CommandResult, CommandValue, HostFrame, LogLine, ThreadCard, TurnItem,
+  BotProfile, ClientFrame, CommandResult, CommandValue, HostFrame, HostSettings, LogLine, ThreadCard, TurnItem,
 } from "./wire.ts";
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
@@ -42,6 +42,8 @@ export function redactAuthResponse(r: AuthResponse): AuthResponse {
 /** A client frame as the test log keeps it: secrets replaced, the shape kept. */
 export function redactFrame(frame: ClientFrame): ClientFrame {
   if (frame.type === "provider_auth_respond") return { ...frame, response: redactAuthResponse(frame.response) };
+  // A secret answer keeps only its kind (save, save_login, save_card, decline, reference).
+  if (frame.type === "answer_secret_request") return { ...frame, answer: { type: frame.answer.type } as typeof frame.answer };
   if (frame.type === "set_provider_instance") {
     // Environment values are secrets and config values can be home paths: names only.
     const out = { ...frame };
@@ -70,6 +72,8 @@ export class FakeHost implements Transport {
   private cardSubs = new Set<string>();
   private threadSubs = new Map<string, string>(); // subId -> threadId
   private providerSubs = new Map<string, () => void>(); // subId -> stop
+  private settingsSubs = new Set<string>();
+  private settings: HostSettings = { goatBotAlerts: "needs_you" };
   private results = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
   private readonly opts: Required<FakeOptions>;
   private closed = false;
@@ -129,6 +133,18 @@ export class FakeHost implements Transport {
         this.threadSubs.delete(frame.subId);
         this.providerSubs.get(frame.subId)?.();
         this.providerSubs.delete(frame.subId);
+        this.settingsSubs.delete(frame.subId);
+        return;
+      // The demo host has no inbox items or bot attention events; settings are served from memory.
+      case "subscribe_inbox":
+        this.emit({ type: "inbox", subId: frame.subId, items: [] });
+        return;
+      case "subscribe_attention":
+        this.emit({ type: "attention", subId: frame.subId, events: [] });
+        return;
+      case "subscribe_settings":
+        this.settingsSubs.add(frame.subId);
+        this.emit({ type: "settings", subId: frame.subId, settings: this.settings });
         return;
       case "read_page": {
         const t = this.world.threads[frame.threadId];
@@ -160,7 +176,7 @@ export class FakeHost implements Transport {
     // without config or environment carries only id, driver, name and agent: the provider scenes serve it.
     const carriesValues = frame.type === "set_provider_instance"
       && (Object.keys(frame.config ?? {}).length > 0 || (frame.environment ?? []).length > 0);
-    if (frame.type === "provider_auth_respond" || carriesValues) {
+    if (frame.type === "provider_auth_respond" || frame.type === "answer_secret_request" || carriesValues) {
       this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
       return;
     }
@@ -369,6 +385,14 @@ export class FakeHost implements Transport {
         if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
+      case "update_settings": {
+        if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings });
+        return this.ok({});
+      }
+      case "answer_secret_request":
+        // Refused in command() before the dedupe cache; never reached.
+        return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
       case "mark_read":
       case "list_bot_notes":
       case "write_bot_notes":

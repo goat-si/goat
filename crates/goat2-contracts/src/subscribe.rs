@@ -85,6 +85,47 @@ pub enum ClientFrame {
     SubscribeProviders {
         sub_id: String,
     },
+    /// Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with
+    /// every open item at once and again on each change.
+    SubscribeInbox {
+        sub_id: String,
+    },
+    /// Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`
+    /// frames carry events whose `sequence` is greater than `afterSequence` (all when absent).
+    /// A sequence never repeats.
+    SubscribeAttention {
+        sub_id: String,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::serde_util::safe_u64_opt"
+        )]
+        #[ts(optional, as = "Option<u64>")]
+        #[schemars(with = "Option<u64>")]
+        after_sequence: Option<u64>,
+    },
+    /// Start the settings feed: `settings` at subscribe and after each change.
+    SubscribeSettings {
+        sub_id: String,
+    },
+    /// Change host settings; absent fields stay as they are. Answered by `command_result`.
+    UpdateSettings {
+        req_id: String,
+        client_request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        goat_bot_alerts: Option<crate::attention::GoatBotAlertsKnown>,
+    },
+    /// The person's answer to a `secret` request (structure/71 I-3). The value is never logged,
+    /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking
+    /// thread without writing it to the log. Answered by `command_result`.
+    AnswerSecretRequest {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        request_id: crate::ids::RequestId,
+        answer: crate::secret::SecretRequestAnswer,
+    },
     UpdateBot {
         req_id: String,
         client_request_id: String,
@@ -490,6 +531,12 @@ impl ClientFrame {
             Self::SendInput {
                 client_request_id, ..
             }
+            | Self::UpdateSettings {
+                client_request_id, ..
+            }
+            | Self::AnswerSecretRequest {
+                client_request_id, ..
+            }
             | Self::StartThread {
                 client_request_id, ..
             }
@@ -701,6 +748,21 @@ pub enum HostFrame {
     Providers {
         sub_id: String,
         providers: Vec<ServerProviderEntry>,
+    },
+    /// Every open inbox item, whole (answer for `subscribe_inbox`).
+    Inbox {
+        sub_id: String,
+        items: Vec<crate::decision::DecisionItem>,
+    },
+    /// New bot attention events in `sequence` order (answer for `subscribe_attention`).
+    Attention {
+        sub_id: String,
+        events: Vec<crate::attention::ChannelAttentionEvent>,
+    },
+    /// The current host settings (answer for `subscribe_settings`).
+    Settings {
+        sub_id: String,
+        settings: crate::settings::HostSettings,
     },
     /// Drop every card held for this subscription; fresh cards follow.
     CardsReset {

@@ -11,6 +11,8 @@
 /// the log is never migrated.
 /// New values of persisted closed enums, including `RequestKind` and `RequestOutcome`, are
 /// additive under the no-downgrade rule: an older build must not read data written by a newer one.
+/// Step 3h-2 adds `RequestKind` `secret` / `usage_limit`, `RequestOutcome` `expired` / `withdrawn`
+/// and the open enums `RequestOrigin`, `GoatBotAlerts` and `ChannelAttentionKind`, under that rule.
 pub const LOG_FORMAT_VERSION: u32 = 1;
 
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON

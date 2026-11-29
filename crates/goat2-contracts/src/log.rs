@@ -497,6 +497,20 @@ pub struct RequestOpened {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub item: Option<Box<crate::TurnItem>>,
+    /// Who asked; absent = `engine`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub origin: Option<RequestOrigin>,
+    /// When the request expires unanswered, RFC 3339 UTC (v1 `DecisionItem.expiresAt`); the host
+    /// then resolves it `expired`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub expires_at: Option<String>,
+    /// Kind `secret` only, and required there (the store refuses a mismatch): what to ask for.
+    /// Never the value: the answer travels in `answer_secret_request` and is never written here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub secret: Option<crate::RequestSecret>,
 }
 
 /// One choice of a `decision` request.
@@ -526,6 +540,26 @@ crate::open_enum! {
     Resend => "resend",
     /// `resend` request: drop the unknown run.
     Dropped => "dropped",
+    /// The request's `expiresAt` passed unanswered (v1 DecisionInbox.ts:220-233). Silence never
+    /// approves: an expired request decides nothing.
+    Expired => "expired",
+    /// Closed without a person's answer by the engine or the run's end, the asker withdrawing, or
+    /// a usage limit clearing. A person's Cancel on a question or decision also lists as withdrawn
+    /// in inbox history (v1 DecisionInbox.ts:366-373). The host writes `withdrawn` only for its
+    /// own closes; the store's restart settlement keeps writing `cancel` with its restart text,
+    /// which inbox history maps to withdrawn.
+    Withdrawn => "withdrawn",
+    }
+}
+
+crate::open_enum! {
+    /// Who opened a request (structure/71 I-8). Absent on `request.opened` means `engine`.
+    pub enum RequestOrigin => RequestOriginKnown {
+    /// The engine asked (approval, question, sign-in) or the host did for the engine's run.
+    Engine => "engine",
+    /// An agent's own ask (`goat_ask`, `decision.request`), so inbox history and routing never
+    /// guess from an id prefix or a null `runId`.
+    Agent => "agent",
     }
 }
 

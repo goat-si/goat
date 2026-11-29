@@ -1,0 +1,176 @@
+//! Step 3h-2 inbox fold rules: `openResends` beside `openAsks`, `usage_limit` outside both
+//! counts, `expired` / `withdrawn` close a request like `cancel`, and a `secret` request must
+//! say what it asks for (and only it may).
+
+mod common;
+
+use common::*;
+use goat2_thread_store::contract::*;
+
+fn secret_request(id: &str, kind: RequestKind, secret: Option<RequestSecret>) -> LogEvent {
+    LogEvent::RequestOpened(RequestOpened {
+        request_id: RequestId::new(id),
+        run_id: None,
+        item_id: None,
+        kind,
+        summary: "GitHub needs a one-time code".into(),
+        options: None,
+        recommended: None,
+        context: None,
+        item: None,
+        origin: Some(RequestOrigin::Agent),
+        expires_at: Some("2026-11-30T00:00:00.000Z".into()),
+        secret,
+    })
+}
+
+fn code() -> RequestSecret {
+    RequestSecret {
+        kind: SecretRequestKind::Code,
+        label: "GitHub code".into(),
+        reason: "Sign in to finish the push".into(),
+        placeholder: Some("123456".into()),
+        delivery: None,
+        site_origin: Some("https://github.com".into()),
+    }
+}
+
+/// A thread with an unknown run (store-opened `resend:r1`) and an agent question still open.
+fn resend_and_question(store: &goat2_thread_store::Store, t: &ThreadId) -> ThreadCard {
+    store
+        .create_thread(Some(t.clone()), created("s", "/w"))
+        .unwrap();
+    store
+        .append(
+            t,
+            vec![
+                input("i1", "first"),
+                started("r1", &["i1"]),
+                finished("r1", RunOutcome::KnownUnknown),
+                request("q1", None, RequestKind::Question),
+            ],
+        )
+        .unwrap()
+        .card
+}
+
+#[test]
+fn open_resends_counts_resend_holds_beside_open_asks() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    {
+        let (store, _) = open(dir.path());
+        let card = resend_and_question(&store, &t);
+        assert_eq!(card.open_asks, 1, "the question");
+        assert_eq!(card.open_resends, Some(1), "resend:r1");
+        assert_eq!(card.status, ThreadStatus::NeedsYou);
+        // A usage limit is in neither count (bot needs-you strip only).
+        let card = store
+            .append(&t, vec![request("u1", None, RequestKind::UsageLimit)])
+            .unwrap()
+            .card;
+        assert_eq!(card.open_asks, 1);
+        assert_eq!(card.open_resends, Some(1));
+    }
+    // Restart (card.json / index) and a full replay agree.
+    let (store, _) = open(dir.path());
+    let card = store.card(&t).unwrap().unwrap();
+    assert_eq!(card.open_asks, 1);
+    assert_eq!(card.open_resends, Some(1));
+    let (replayed, fold) = replay(dir.path(), "t");
+    assert!(same_card(&replayed, &card));
+    assert_eq!(&fold, &store.fold(&t).unwrap().unwrap());
+    // Dropping the hold takes openResends back to absent, and it is not written.
+    let card = store
+        .append(&t, vec![resolved("resend:r1", RequestOutcome::Dropped)])
+        .unwrap()
+        .card;
+    assert_eq!(card.open_resends, None);
+    assert!(
+        serde_json::to_value(&card)
+            .unwrap()
+            .get("openResends")
+            .is_none()
+    );
+}
+
+#[test]
+fn expired_and_withdrawn_close_requests_and_never_requeue() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    let (store, _) = open(dir.path());
+    resend_and_question(&store, &t);
+    store
+        .append(&t, vec![request("u1", None, RequestKind::UsageLimit)])
+        .unwrap();
+    let out = store
+        .append(
+            &t,
+            vec![
+                resolved("q1", RequestOutcome::Expired),
+                resolved("u1", RequestOutcome::Withdrawn),
+            ],
+        )
+        .unwrap();
+    let open: Vec<_> = out
+        .fold
+        .open_requests
+        .iter()
+        .map(|r| r.request_id.as_str())
+        .collect();
+    assert_eq!(open, vec!["resend:r1"], "both closed; the hold stays");
+    assert_eq!(out.card.open_asks, 0);
+    assert!(out.fold.queued_inputs.is_empty(), "nothing requeued");
+    assert_eq!(
+        out.fold.held_inputs.len(),
+        1,
+        "the unknown run's input is still held"
+    );
+    // A hold closed as withdrawn drops its inputs like cancel; only resend requeues.
+    let out = store
+        .append(&t, vec![resolved("resend:r1", RequestOutcome::Withdrawn)])
+        .unwrap();
+    assert!(out.fold.held_inputs.is_empty());
+    assert!(out.fold.queued_inputs.is_empty());
+    assert_eq!(out.card.open_resends, None);
+}
+
+#[test]
+fn a_secret_request_must_carry_what_it_asks_for_and_only_it_may() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    let (store, _) = open(dir.path());
+    store
+        .create_thread(Some(t.clone()), created("s", "/w"))
+        .unwrap();
+    assert!(
+        store
+            .append(&t, vec![secret_request("s0", RequestKind::Secret, None)])
+            .is_err(),
+        "kind secret without secret"
+    );
+    assert!(
+        store
+            .append(
+                &t,
+                vec![secret_request("q0", RequestKind::Question, Some(code()))]
+            )
+            .is_err(),
+        "secret on another kind"
+    );
+    let out = store
+        .append(
+            &t,
+            vec![secret_request("s1", RequestKind::Secret, Some(code()))],
+        )
+        .unwrap();
+    assert_eq!(
+        out.card.open_asks, 1,
+        "a code request is counted (owner O-3)"
+    );
+    let opened = &out.fold.open_requests[0];
+    assert_eq!(opened.secret, Some(code()));
+    assert_eq!(opened.origin, Some(RequestOrigin::Agent));
+    let (replayed, _) = replay(dir.path(), "t");
+    assert!(same_card(&replayed, &out.card));
+}

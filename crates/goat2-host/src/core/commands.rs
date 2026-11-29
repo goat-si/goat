@@ -189,6 +189,14 @@ fn digest_of(args: &Value) -> Value {
 
 /// Run one command with the dedupe rule.
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
+    // A secret answer is refused before anything keeps it (dedupe cache, logs): lanes E and P2-E
+    // implement delivery (structure/71 I-3). The reply never quotes the answer.
+    if matches!(frame, Command::AnswerSecretRequest { .. }) {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "secret answers are not available yet",
+        ));
+    }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {
         return Err(command_error(Reason::InvalidRequest, "not a command frame"));
     };
@@ -719,6 +727,11 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::MarkRead { .. } => Err(command_error(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
+        )),
+        // Lanes E and P2-E implement host settings (structure/71 I-2).
+        Command::UpdateSettings { .. } => Err(command_error(
+            Reason::NotAvailable,
+            "host settings are not available yet",
         )),
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame")),
     }

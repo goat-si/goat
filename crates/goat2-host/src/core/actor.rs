@@ -617,6 +617,9 @@ impl Actor {
                         options: None,
                         recommended: None,
                         item: None,
+                        origin: None,
+                        expires_at: None,
+                        secret: None,
                     }));
                 }
                 self.append(events);
@@ -1439,6 +1442,9 @@ impl Actor {
                     options: None,
                     recommended: None,
                     item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
                 }));
                 self.append(events);
             }
@@ -1790,6 +1796,9 @@ impl Actor {
                     options: None,
                     recommended: None,
                     item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
                 })]);
                 if recorded.is_none() {
                     // Nobody can see or answer an unrecorded request: decline the engine's
@@ -1906,6 +1915,9 @@ impl Actor {
                 options: None,
                 recommended: None,
                 item: None,
+                origin: None,
+                expires_at: None,
+                secret: None,
             }));
         }
         self.append(events);
@@ -2569,6 +2581,9 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         options: None,
         recommended: None,
         item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
     })
 }
 

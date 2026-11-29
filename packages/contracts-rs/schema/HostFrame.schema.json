@@ -414,6 +414,121 @@
       ],
       "type": "object"
     },
+    "ChannelAttentionEvent": {
+      "description": "v1 `ChannelAttentionEvent`: one attention event for a bot's thread.",
+      "properties": {
+        "botId": {
+          "$ref": "#/$defs/BotId"
+        },
+        "botName": {
+          "type": "string"
+        },
+        "eventId": {
+          "type": "string"
+        },
+        "generation": {
+          "description": "v1 `Schema.Int`, within the safe wire integer range.",
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChannelAttentionKind"
+        },
+        "occurredAt": {
+          "description": "RFC 3339 UTC timestamp.",
+          "type": "string"
+        },
+        "request": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChannelAttentionRequest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sequence": {
+          "description": "At most [crate::limits::MAX_SAFE_WIRE_INTEGER].",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId",
+          "description": "The thread that needs attention (v1 `taskId`)."
+        }
+      },
+      "required": [
+        "botId",
+        "threadId",
+        "eventId",
+        "sequence",
+        "kind",
+        "generation",
+        "occurredAt",
+        "botName"
+      ],
+      "type": "object"
+    },
+    "ChannelAttentionKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "question",
+            "approval",
+            "sign_in",
+            "failed",
+            "finished"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ChannelAttentionRequest": {
+      "description": "v1 `ChannelAttentionRequest` (`ChannelTaskApprovalRef` fields + kind): which request on which thread\nneeds the person. v1 `host` / `environmentId` are not carried (Part 2 is local).",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ChannelAttentionRequestKind"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "requestId",
+        "threadId",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ChannelAttentionRequestKind": {
+      "description": "v1 `ChannelAttentionRequest.kind`: an engine request, or a durable approval handoff.",
+      "enum": [
+        "runtime",
+        "handoff"
+      ],
+      "type": "string"
+    },
     "ChannelBotNote": {
       "properties": {
         "date": {
@@ -1064,6 +1179,228 @@
       ],
       "type": "string"
     },
+    "DecisionDock": {
+      "description": "Destination of an inbox item in the thread's needs-you dock.",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "requestId"
+      ],
+      "type": "object"
+    },
+    "DecisionEscalation": {
+      "description": "v1 `DecisionItem.escalation`: set once the parent agent handed the item to the person.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "by",
+        "at",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "DecisionFrom": {
+      "description": "v1 `DecisionItem.from` (local fields).",
+      "properties": {
+        "parentThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The local thread that launched or delegated the asking thread."
+        },
+        "parentThreadTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "threadTitle": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "DecisionItem": {
+      "description": "v1 `DecisionItem`: one inbox row.",
+      "properties": {
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answeredBy": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answeredByLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "botId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "context": {
+          "type": "string"
+        },
+        "counted": {
+          "default": false,
+          "description": "True when listed and routed to the person; older rows default to false.",
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "dock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionDock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "escalation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionEscalation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expiresAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "$ref": "#/$defs/DecisionFrom"
+        },
+        "humanRequired": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Request kind for a projected pending request."
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/DecisionOption"
+          },
+          "type": "array"
+        },
+        "pending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionPending"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recommended": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "routedTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/DecisionSource"
+        },
+        "status": {
+          "$ref": "#/$defs/DecisionStatus"
+        },
+        "title": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "from",
+        "title",
+        "context",
+        "options",
+        "status",
+        "createdAt",
+        "updatedAt",
+        "humanRequired"
+      ],
+      "type": "object"
+    },
     "DecisionOption": {
       "description": "One choice of a `decision` request.",
       "properties": {
@@ -1084,6 +1421,83 @@
         "consequence"
       ],
       "type": "object"
+    },
+    "DecisionPending": {
+      "description": "v1 `DecisionItem.pending`: the engine request a `pending_request` item projects.",
+      "properties": {
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionPendingApproval"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "questions": {
+          "items": {
+            "$ref": "#/$defs/UserInputQuestion"
+          },
+          "type": "array"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "requestId",
+        "questions"
+      ],
+      "type": "object"
+    },
+    "DecisionPendingApproval": {
+      "description": "v1 `DecisionItem.pending.approval`.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProviderRequestKind"
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "DecisionRoute": {
+      "description": "v1 `DecisionItem.routedTo`: who is asked first while the item is open.",
+      "enum": [
+        "parent",
+        "person"
+      ],
+      "type": "string"
+    },
+    "DecisionSource": {
+      "description": "v1 `DecisionItem.source`: a durable decision, or an engine request projected into the inbox.",
+      "enum": [
+        "decision",
+        "pending_request"
+      ],
+      "type": "string"
+    },
+    "DecisionStatus": {
+      "description": "v1 `DecisionStatus`.",
+      "enum": [
+        "open",
+        "answered",
+        "expired",
+        "withdrawn"
+      ],
+      "type": "string"
     },
     "DeliveredAs": {
       "anyOf": [
@@ -1494,6 +1908,21 @@
       ],
       "type": "object"
     },
+    "GoatBotAlerts": {
+      "anyOf": [
+        {
+          "enum": [
+            "needs_you",
+            "needs_you_and_results",
+            "off"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "HeldInputs": {
       "description": "Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the\nfront of `queuedInputs`; `dropped` discards them.",
       "properties": {
@@ -1516,6 +1945,17 @@
         "runId",
         "inputs"
       ],
+      "type": "object"
+    },
+    "HostSettings": {
+      "description": "Settings the host applies. Each field has a default, so a file written by an older build reads.",
+      "properties": {
+        "goatBotAlerts": {
+          "$ref": "#/$defs/GoatBotAlerts",
+          "default": "needs_you",
+          "description": "Which bot attention events reach the person (v1 `goatBotAlerts`,\ngoatBotSessionRouting.ts:8-10); default `needs_you` (owner O-5)."
+        }
+      },
       "type": "object"
     },
     "IdentityCapabilities": {
@@ -3155,7 +3595,9 @@
             "question",
             "signin",
             "resend",
-            "decision"
+            "decision",
+            "secret",
+            "usage_limit"
           ],
           "type": "string"
         },
@@ -3170,6 +3612,13 @@
         "context": {
           "description": "What the person needs to know to decide (v1 `DecisionItem.context`), at most\n[crate::limits::REQUEST_CONTEXT_MAX_CHARS] characters.",
           "maxLength": 4000,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "When the request expires unanswered, RFC 3339 UTC (v1 `DecisionItem.expiresAt`); the host\nthen resolves it `expired`.",
           "type": [
             "string",
             "null"
@@ -3210,6 +3659,17 @@
             "null"
           ]
         },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who asked; absent = `engine`."
+        },
         "recommended": {
           "description": "Kind `decision`: the recommended option id. Silence never approves it.",
           "type": [
@@ -3230,6 +3690,17 @@
             }
           ]
         },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestSecret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Kind `secret` only, and required there (the store refuses a mismatch): what to ask for.\nNever the value: the answer travels in `answer_secret_request` and is never written here."
+        },
         "summary": {
           "description": "At most [crate::limits::NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
           "type": "string"
@@ -3241,6 +3712,20 @@
         "summary"
       ],
       "type": "object"
+    },
+    "RequestOrigin": {
+      "anyOf": [
+        {
+          "enum": [
+            "engine",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "RequestOutcome": {
       "anyOf": [
@@ -3254,7 +3739,9 @@
             "answered",
             "decided",
             "resend",
-            "dropped"
+            "dropped",
+            "expired",
+            "withdrawn"
           ],
           "type": "string"
         },
@@ -3298,6 +3785,49 @@
       "required": [
         "requestId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    "RequestSecret": {
+      "description": "What a `request.opened` of kind `secret` asks for: [SecretRequest] without its request id,\nstatus and machine (the request and its resolution carry those). No value is ever stored.",
+      "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRequestKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "siteOrigin": {
+          "description": "As [SecretRequest::site_origin].",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "reason"
       ],
       "type": "object"
     },
@@ -3467,6 +3997,35 @@
         "client-boundary"
       ],
       "type": "string"
+    },
+    "SecretDelivery": {
+      "anyOf": [
+        {
+          "enum": [
+            "file"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretRequestKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "login",
+            "code",
+            "secret",
+            "card"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ServerProviderAuth": {
       "description": "v1 `ServerProviderAuth`.",
@@ -4045,6 +4604,16 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "openResends": {
+          "description": "Open `resend` requests (a run waiting for the person's resend or drop), the complement of\n`openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside\n`openAsks`). Omitted when 0; folded by the store with `openAsks`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "parent": {
           "anyOf": [
@@ -5748,6 +6317,75 @@
         "type",
         "subId",
         "providers"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Every open inbox item, whole (answer for `subscribe_inbox`).",
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/DecisionItem"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "inbox",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "items"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "New bot attention events in `sequence` order (answer for `subscribe_attention`).",
+      "properties": {
+        "events": {
+          "items": {
+            "$ref": "#/$defs/ChannelAttentionEvent"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "attention",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "events"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The current host settings (answer for `subscribe_settings`).",
+      "properties": {
+        "settings": {
+          "$ref": "#/$defs/HostSettings"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "settings",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "settings"
       ],
       "type": "object"
     },
