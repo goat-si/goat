@@ -145,7 +145,9 @@ test("2PU-1 new bot: create_bot adds the bot", async ({ page }) => {
 
 test("2D0-1 faces", async ({ page }) => {
   await open(page, "2D0-1");
-  await expect(page.getByText("Every bot is a GOAT.")).toBeVisible();
+  await expect(page.getByText("One face engine for every bot.")).toBeVisible();
+  // Owner FACE FINAL: every face comes from v1's face engine (the GOAT bot's head, members' shapes), in all seven states.
+  for (const state of ["idle", "reading", "working", "waiting", "failed", "finished", "sleeping"]) await expect(page.locator(`[data-bot-face=${state}]`).first()).toBeVisible();
   await sideBySide(page, "2D0-1");
 });
 
