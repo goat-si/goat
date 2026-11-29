@@ -21,9 +21,9 @@ use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, DeliveredAs,
     DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged, InputDelivered,
-    InputId, InputMode, InputSource, ItemCompleted, LogEvent, QueuedInput, RequestId, RequestKind,
-    RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId, RunOutcome,
-    RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItemBody,
+    InputId, InputMode, InputSource, InputSteering, ItemCompleted, LogEvent, QueuedInput,
+    RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted,
+    RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItemBody,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -572,6 +572,14 @@ impl Actor {
                 outcome,
             })
         };
+        // The steer's send boundary, on disk before anything goes to the engine: if this write
+        // fails nothing is sent (the thread fences); if the host dies after the engine may have
+        // taken the steer, the store holds it for resend or drop when the run settles, so it is
+        // never delivered a second time by itself.
+        self.write_durable(vec![LogEvent::InputSteering(InputSteering {
+            input_id: q.input_id.clone(),
+            run_id: run_id.clone(),
+        })])?;
         match session.steer(&turn_id, vec![to_engine(q)]).await {
             SteerResult::Accepted => {
                 // Persisted before the input is acknowledged as steered.

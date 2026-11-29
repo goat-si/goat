@@ -5879,3 +5879,120 @@ async fn a_start_that_fails_after_its_only_input_was_cancelled_writes_no_run() {
     .await;
     eventually("running", || running(&t, &id)).await;
 }
+
+/// Like [first_generation] on a [FlakyStore]: the closure gets the host and the switch that fails
+/// appends carrying one event type; the runtime is dropped afterwards (a crash, no clean stop).
+fn flaky_first_generation<R: Send + 'static>(
+    path: std::path::PathBuf,
+    f: impl FnOnce(
+        T,
+        Arc<std::sync::Mutex<Option<&'static str>>>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = R> + Send>>
+    + Send
+    + 'static,
+) -> R {
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let out = rt.block_on(async move {
+            let fake = FakeEngine::new(manual());
+            let (inner, _) = LaneAStore::open(&path).unwrap();
+            let fail_type = Arc::new(std::sync::Mutex::new(None));
+            let store = FlakyStore {
+                inner,
+                fail: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                fail_type: fail_type.clone(),
+                folds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            };
+            let host = Host::open(
+                opts(&path, 1),
+                Arc::new(store),
+                Arc::new(fake.clone()),
+                StallRecorder::open(&path).unwrap(),
+            )
+            .unwrap();
+            host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+            host.start(&[]).await.unwrap();
+            let t = T {
+                host,
+                fake,
+                _dir: None,
+            };
+            f(t, fail_type).await
+        });
+        drop(rt);
+        out
+    })
+    .join()
+    .unwrap()
+}
+
+fn steers_of(t: &T, id: &ThreadId) -> usize {
+    t.fake
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::Steer { thread_id, .. } if thread_id == id))
+        .count()
+}
+
+#[tokio::test]
+async fn a_steer_whose_send_boundary_cannot_be_written_is_never_sent() {
+    let (t, _fail, fail_type) = flaky_setup(manual()).await;
+    let id = start_user_thread(&t, "steer-boundary", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    *fail_type.lock().unwrap() = Some("input.steering");
+    let _ = t
+        .host
+        .command(send_frame(&id, "steer-boundary-2", InputMode::Steer))
+        .await;
+    eventually("engine stopped", || shut_down(&t, &id)).await;
+    assert_eq!(steers_of(&t, &id), 0, "nothing goes to the engine");
+}
+
+#[tokio::test]
+async fn an_accepted_steer_whose_outcome_is_lost_waits_for_resend_after_a_restart() {
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let id = flaky_first_generation(path.clone(), |t, fail_type| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "steer-lost", Some("go")).await;
+            eventually("running", || running(&t, &id)).await;
+            // The engine takes the steer, but its outcome cannot be written.
+            *fail_type.lock().unwrap() = Some("input.delivered");
+            let _ = t
+                .host
+                .command(send_frame(&id, "steer-lost-2", InputMode::Steer))
+                .await;
+            eventually("engine stopped", || shut_down(&t, &id)).await;
+            assert_eq!(steers_of(&t, &id), 1);
+            id
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fold = t.host.store().fold(&id).unwrap();
+    assert!(fold.pending_steers.is_empty());
+    let held: Vec<String> = fold
+        .held_inputs
+        .iter()
+        .flat_map(|h| h.inputs.iter().map(|q| q.text.clone()))
+        .collect();
+    assert_eq!(
+        held,
+        vec!["steer-lost-2".to_owned()],
+        "held for resend or drop"
+    );
+    assert!(
+        fold.open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Resend),
+        "the person decides"
+    );
+    assert!(
+        !t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { .. } | FakeCall::Steer { .. })),
+        "never delivered a second time by itself"
+    );
+    drop(keep);
+}
