@@ -24,6 +24,8 @@ export interface FakeThread {
   /** Running tool items sent after the replay, as goat2-host resends them (item_started), each with its live output so
    * far and a later chunk (text_append command_output, P3-R live output scene). */
   running?: { item: TurnItem; output: string; later?: string }[];
+  /** Files the thread keeps for its frames (the host's asset service), served by create_asset_url as data: URLs. */
+  assets?: Record<string, { mime: string; body: string }>;
 }
 export interface FakeWorld {
   epoch: string;
@@ -764,8 +766,15 @@ export class FakeHost implements Transport {
       case "change_thread_workspace":
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
-      // P3-R serves these in the real host (html-render and McpApp rows); the demo host does not.
-      case "create_asset_url":
+      // Like the real host's asset service (crates/goat2-host/src/assets), with data: URLs for the demo.
+      case "create_asset_url": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        const asset = t.assets?.[frame.attachmentId];
+        if (!asset) return this.unavailable("attachment_not_found", "not_found", "This attachment is no longer available.");
+        return this.ok({ assetUrl: { relativeUrl: `data:${asset.mime};charset=utf-8,${encodeURIComponent(asset.body)}`, expiresAt: Date.parse(this.opts.now()) + 3_600_000 } });
+      }
+      // P3-R serves this in the real host (McpApp rows); the demo host does not.
       case "mcp_app_request":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "handoff_take_over":

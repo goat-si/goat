@@ -9,3 +9,8 @@ apps/web/src/components/chat/V2ItemInspector.logic.ts
 apps/web/src/components/chat/ShellCommandBlock.tsx
 apps/web/src/components/chat/HighlightedTokens.tsx
 pkg:@goat/client-runtime/state/item-support
+# P3-R html-render rows: v1 frame, dialog and document frame (verbatim); long-lived asset URLs are a seam over create_asset_url
+apps/web/src/components/chat/HtmlRenderFrame.tsx
+apps/web/src/components/chat/HtmlRenderDialog.tsx
+apps/web/src/components/files/BrowserDocumentFrame.tsx
+apps/web/src/components/files/fileSurfaceChrome.tsx

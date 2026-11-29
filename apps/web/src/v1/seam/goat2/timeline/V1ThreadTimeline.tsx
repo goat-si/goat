@@ -17,6 +17,7 @@ import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { installTimelineHost } from "./hostItems.ts";
+import { TimelineThreadContext } from "./threadContext.ts";
 import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
@@ -106,6 +107,8 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     : undefined;
   const undecodable = projected.undecodable.length;
   return (
+    // P3-R: rows that load a thread's kept files (html-render pages) mint their URLs for this thread.
+    <TimelineThreadContext.Provider value={threadId}>
     <MessagesTimeline
       isWorking={isWorking}
       activeTurnInProgress={isWorking}
@@ -154,5 +157,6 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
         ) : null
       }
     />
+    </TimelineThreadContext.Provider>
   );
 }

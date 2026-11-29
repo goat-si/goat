@@ -252,6 +252,23 @@ export function withLiveCommand(w: FakeWorld): FakeWorld {
   return w;
 }
 
+/** Verification scene "v1-html-render" (P3-R): the billing thread's first run ends with the agent publishing an HTML
+ * page (goat html.render -> a finished goat_html_render tool call whose result names the kept page), so v1's html-render
+ * row loading the page through create_asset_url into its sandboxed frame is checked end to end (e2e/htmlrender.spec.ts). */
+export const HTML_RENDER_PAGE = "<!doctype html><html><body><h1 id=t>Sidebar flicker report</h1><p>Rows keep their keys.</p></body></html>";
+export function withHtmlRender(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-a");
+  const at = (t.lines[i] as { at?: string }).at;
+  const page = line(0, at ?? "2026-11-28T15:34:11Z", { type: "item.completed", runId: "run-b1", engineLocator: null,
+    item: item("t-billing", "run-b1", "b1-html", at ?? "2026-11-28T15:34:11Z", { type: "dynamic_tool", toolName: "goat_html_render", input: { title: "Sidebar flicker report" },
+      output: { structuredContent: { htmlRender: { attachmentId: "page-flicker", title: "Sidebar flicker report", height: 240 } } } } as never) });
+  t.lines.splice(i, 0, page);
+  t.lines = t.lines.map((l, n) => ({ ...l, seq: n + 1 }));
+  t.assets = { "page-flicker": { mime: "text/html", body: HTML_RENDER_PAGE } };
+  return w;
+}
+
 export function withOmittedOutput(w: FakeWorld): FakeWorld {
   const t = w.threads["t-billing"]!;
   const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-4");
