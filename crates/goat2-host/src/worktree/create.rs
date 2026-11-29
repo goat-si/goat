@@ -1053,9 +1053,11 @@ pub async fn create_worktree(
         .await;
         if let Err(mut error) = added {
             let registered = registered_with(git, cwd, &path, &lock_reason).await;
-            lock_guard.armed = false;
-            ACTIVE_LOCKS.lock().unwrap().remove(&lock_reason);
+            // The guard stays armed until the unlock finished: a cancellation during it still
+            // releases the lock (the guard's drop unlocks again; unlocking twice is harmless).
             unlock_if_ours(git, cwd, &path, &lock_reason).await;
+            ACTIVE_LOCKS.lock().unwrap().remove(&lock_reason);
+            lock_guard.armed = false;
             if error.detail.contains("already exists") && error.detail.contains("branch") {
                 error.reason = GitFailureReason::BranchAlreadyExists;
             }
@@ -1181,6 +1183,8 @@ async fn registered_with(git: &Git, cwd: &Path, path: &Path, reason: &str) -> bo
 }
 
 async fn unlock_if_ours(git: &Git, cwd: &Path, path: &Path, reason: &str) {
+    #[cfg(test)]
+    test_hooks::pause_before_unlock(path).await;
     if !registered_with(git, cwd, path, reason).await {
         return;
     }
@@ -1204,8 +1208,17 @@ pub async fn release_worktree(git: &Git, cwd: &Path, created: &CreatedWorktree) 
     let Some(reason) = &created.lock_reason else {
         return;
     };
-    ACTIVE_LOCKS.lock().unwrap().remove(reason);
+    // Armed until the unlock finished, so a cancelled release still unlocks.
+    let mut guard = LockGuard {
+        git: git.clone(),
+        cwd: cwd.to_path_buf(),
+        path: created.path.clone(),
+        reason: reason.clone(),
+        armed: true,
+    };
     unlock_if_ours(git, cwd, &created.path, reason).await;
+    ACTIVE_LOCKS.lock().unwrap().remove(reason);
+    guard.armed = false;
 }
 
 #[cfg(test)]
@@ -1216,6 +1229,17 @@ pub(crate) mod test_hooks {
 
     pub(crate) static PAUSE_AFTER_ADD: LazyLock<Mutex<HashSet<String>>> =
         LazyLock::new(Default::default);
+
+    /// Paths whose next unlock stops once (taken on use), so a test can cancel it there.
+    pub(crate) static PAUSE_BEFORE_UNLOCK: LazyLock<Mutex<HashSet<std::path::PathBuf>>> =
+        LazyLock::new(Default::default);
+
+    pub(crate) async fn pause_before_unlock(path: &std::path::Path) {
+        let paused = PAUSE_BEFORE_UNLOCK.lock().unwrap().remove(path);
+        if paused {
+            std::future::pending::<()>().await;
+        }
+    }
 
     pub(crate) async fn pause_after_add(branch: Option<&str>) {
         let paused = branch.is_some_and(|b| PAUSE_AFTER_ADD.lock().unwrap().contains(b));

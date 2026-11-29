@@ -484,7 +484,16 @@ pub(crate) struct LineSplitter {
     partial: Vec<u8>,
     overflow: bool,
     cap: usize,
+    /// The end of the dropped part of an overlong line, to find a PEM opening that the cut hid.
+    dropped_tail: Vec<u8>,
+    dropped_key_opening: bool,
 }
+
+/// What a dropped part must not hide: the start of a PEM block.
+const KEY_OPENING: &[u8] = b"-----BEGIN";
+/// Appended to a cut line whose dropped part opened a PEM block. No END marker carries this
+/// label, so the log hides everything after it (fail closed).
+pub(crate) const DROPPED_KEY_MARKER: &str = " -----BEGIN DROPPED PRIVATE KEY-----";
 
 impl LineSplitter {
     pub(crate) fn new(cap: usize) -> Self {
@@ -492,6 +501,8 @@ impl LineSplitter {
             partial: Vec::new(),
             overflow: false,
             cap,
+            dropped_tail: Vec::new(),
+            dropped_key_opening: false,
         }
     }
     pub(crate) fn push(&mut self, chunk: &[u8], sink: &mut dyn FnMut(&str)) {
@@ -502,6 +513,20 @@ impl LineSplitter {
                 self.partial.push(b);
             } else {
                 self.overflow = true;
+                if !self.dropped_key_opening {
+                    if self.dropped_tail.is_empty() {
+                        // The kept part's end may hold the start of the marker.
+                        let keep = self.partial.len().saturating_sub(KEY_OPENING.len() - 1);
+                        self.dropped_tail.extend_from_slice(&self.partial[keep..]);
+                    }
+                    self.dropped_tail.push(b);
+                    if self.dropped_tail.ends_with(KEY_OPENING) {
+                        self.dropped_key_opening = true;
+                    } else if self.dropped_tail.len() > 2 * KEY_OPENING.len() {
+                        let cut = self.dropped_tail.len() - (KEY_OPENING.len() - 1);
+                        self.dropped_tail.drain(..cut);
+                    }
+                }
             }
         }
     }
@@ -512,12 +537,19 @@ impl LineSplitter {
         }
         let text = String::from_utf8_lossy(&self.partial);
         if self.overflow {
-            sink(&format!("{}…", mask_unfinished(&text)));
+            let marker = if self.dropped_key_opening {
+                DROPPED_KEY_MARKER
+            } else {
+                ""
+            };
+            sink(&format!("{}…{marker}", mask_unfinished(&text)));
         } else {
             sink(&text);
         }
         self.partial.clear();
         self.overflow = false;
+        self.dropped_tail.clear();
+        self.dropped_key_opening = false;
     }
 }
 

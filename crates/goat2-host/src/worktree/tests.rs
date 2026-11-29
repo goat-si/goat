@@ -787,9 +787,19 @@ mod review_round_1 {
         let git = Git::default();
         let (_l, sink) = collect();
         let inp = input(&root, dir.path(), "cancel/me");
-        let created =
-            tokio::time::timeout(Duration::from_secs(3), create_worktree(&git, &inp, &sink)).await;
-        assert!(created.is_err(), "the hook keeps the create running");
+        // Cancel while the post-checkout hook runs: the select drops the create.
+        tokio::select! {
+            _ = create_worktree(&git, &inp, &sink) => panic!("the hook keeps the create running"),
+            ok = async {
+                for _ in 0..600 {
+                    if std::fs::read_to_string(&pidfile).is_ok_and(|s| s.ends_with('\n')) {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                false
+            } => assert!(ok, "the hook started"),
+        }
         let pid: i32 = std::fs::read_to_string(&pidfile)
             .unwrap()
             .trim()
@@ -931,7 +941,9 @@ mod review_round_1 {
         );
         let got = lines.lock().unwrap().clone();
         assert!(
-            got.iter().all(|l| l.chars().count() <= 400),
+            // v1 PARTIAL_LINE_MAX_LENGTH: cut at 4,096 (plus the cut mark); the preparation log
+            // redacts the whole line and then cuts it to 300 for display.
+            got.iter().all(|l| l.chars().count() <= 4_097),
             "lines are bounded"
         );
         assert!(got.contains(&"bye".to_string()), "{got:?}");
@@ -1088,5 +1100,104 @@ mod review_round_2 {
         let text = log.render().unwrap();
         assert!(!text.contains("secret body"), "{text}");
         assert!(log.open_key_depth() <= MAX_OPEN_KEYS);
+    }
+}
+
+mod review_round_3 {
+    //! One test per finding of review round 3 on 0cef32a144.
+    use super::*;
+    use crate::worktree::create::test_hooks::PAUSE_BEFORE_UNLOCK;
+    use crate::worktree::git::{DROPPED_KEY_MARKER, LineSplitter};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn finding_1_a_key_after_column_400_in_setup_output_stays_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: format!(
+                "printf '%s -----BEGIN RSA PRIVATE KEY-----\\n' {}; echo MIIEsecretbody; echo '-----END RSA PRIVATE KEY-----'; echo after",
+                "x".repeat(500)
+            ),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            Arc::new(move |l: &str| log.lock().unwrap().append(l))
+        };
+        run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("MIIEsecretbody"), "{text}");
+        assert!(text.ends_with("after"), "{text}");
+    }
+
+    #[test]
+    fn finding_1_a_cut_line_that_hid_a_key_opening_fails_closed() {
+        let mut lines = LineSplitter::new(4096);
+        let mut out = Vec::new();
+        let mut line = "y".repeat(4500);
+        line.push_str(" -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n");
+        lines.push(line.as_bytes(), &mut |l| out.push(l.to_string()));
+        assert!(
+            out[0].ends_with(DROPPED_KEY_MARKER),
+            "{}",
+            &out[0][out[0].len() - 60..]
+        );
+        let mut log = PreparationLog::new();
+        for l in &out {
+            log.append(l);
+        }
+        log.append("-----END OPENSSH PRIVATE KEY-----");
+        log.append("still hidden");
+        let text = log.render().unwrap();
+        assert!(
+            !text.contains("b3BlbnNzaC1rZXk") && !text.contains("still hidden"),
+            "{text}"
+        );
+        // a cut line without a key opening is just cut
+        let mut plain = LineSplitter::new(16);
+        let mut got = Vec::new();
+        plain.push(b"0123456789abcdefghijk\n", &mut |l| got.push(l.to_string()));
+        assert_eq!(got, ["0123456789abcdef…"]);
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_cancelled_release_still_unlocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let c = create_worktree(&git, &input(&root, dir.path(), "rel/cancel"), &sink)
+            .await
+            .unwrap();
+        PAUSE_BEFORE_UNLOCK.lock().unwrap().insert(c.path.clone());
+        let r = tokio::time::timeout(
+            Duration::from_millis(500),
+            release_worktree(&git, &root, &c),
+        )
+        .await;
+        assert!(r.is_err(), "the release was stopped before its unlock");
+        let mut unlocked = false;
+        for _ in 0..100 {
+            let records = list_worktrees(&git, "t", &root).await.unwrap();
+            let rec = records
+                .iter()
+                .find(|r| r.branch.as_deref() == Some("rel/cancel"))
+                .unwrap();
+            if rec.locked.is_none() {
+                unlocked = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            unlocked,
+            "the cancelled release's guard unlocked the worktree"
+        );
     }
 }
