@@ -441,6 +441,9 @@ pub struct RegistryAgentEngine {
     confirmed: Mutex<HashMap<String, Arc<ConfirmedSignIn>>>,
     /// Probes that went on waiting for the person's consent, per instance.
     detached: Arc<Mutex<HashMap<String, Detached>>>,
+    /// One probe per instance at a time: a second waits until the first answered or went on
+    /// detached (two would both ask the person, and the coordinator declines the older).
+    probing: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl RegistryAgentEngine {
@@ -467,6 +470,7 @@ impl RegistryAgentEngine {
             flows: Arc::default(),
             confirmed: Mutex::new(HashMap::new()),
             detached: Arc::default(),
+            probing: Mutex::new(HashMap::new()),
         }
     }
 
@@ -662,6 +666,11 @@ impl EngineFactory for RegistryAgentEngine {
             }
         };
         let instance_id = target.instance_id.as_str().to_owned();
+        let turn = lock(&self.probing)
+            .entry(instance_id.clone())
+            .or_default()
+            .clone();
+        let _turn = turn.lock().await;
         // A probe that went on waiting for consent: its result once it ended, else the row it
         // showed (one probe per instance at a time).
         {
