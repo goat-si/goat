@@ -265,6 +265,10 @@ struct SourceInner {
     environment_store: OnceLock<Arc<dyn SignInEnvironment>>,
     /// Instance ids whose detached probe ended (the host refreshes them to show its result).
     probe_done: tokio::sync::broadcast::Sender<String>,
+    /// One forced index reload at a time ([SourceInner::reload_index]); the count of finished
+    /// ones lets a probe that waited behind a reload share it.
+    index_reload: tokio::sync::Mutex<()>,
+    index_reloads: std::sync::atomic::AtomicU64,
 }
 
 /// The instance environment variables a credentials sign-in keeps (the host's secrets file).
@@ -306,6 +310,8 @@ impl RegistrySource {
                 host_environment,
                 environment_store: OnceLock::new(),
                 probe_done: tokio::sync::broadcast::channel(64).0,
+                index_reload: tokio::sync::Mutex::new(()),
+                index_reloads: Default::default(),
             }),
         }
     }
@@ -475,6 +481,37 @@ fn to_contract<T: serde::Serialize, U: serde::de::DeserializeOwned>(
                 "The ACP Registry answer does not fit the GOAT 2 wire.",
             ))
         })
+}
+
+impl SourceInner {
+    /// v1 `invalidateCaches` -> `catalog.invalidateIndex()` (driver.ts:842-853), then the
+    /// index refresh v1's probe path runs before inspecting (driver.ts:432-439): drop the
+    /// index's freshness and fetch it again, so a model refresh sees a changed index (GOAT 2's
+    /// probe has no periodic index refresh; without this the cached index would stay). The
+    /// probes of one refresh run at once: one that waited behind a reload in progress shares it
+    /// instead of fetching again. A failed fetch keeps the cached index (v1 ignores it there).
+    /// When the index changed, every agent's resolved launch is dropped, as after a prepare.
+    async fn reload_index(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let seen = self.index_reloads.load(SeqCst);
+        let _one = self.index_reload.lock().await;
+        if self.index_reloads.load(SeqCst) != seen {
+            return;
+        }
+        self.catalog.invalidate_index().await;
+        let changed = self
+            .catalog
+            .refresh_index(None, None)
+            .await
+            .unwrap_or(false);
+        self.index_reloads.fetch_add(1, SeqCst);
+        if changed {
+            let agents: Vec<_> = lock(&self.agents).values().cloned().collect();
+            for agent in agents {
+                agent.forget_resolved().await;
+            }
+        }
+    }
 }
 
 /// One registry agent as a provider driver (v1 `acpRegistry` driver with `agentId`). Its launch
@@ -704,6 +741,22 @@ impl EngineFactory for RegistryAgentEngine {
 
     fn capabilities(&self) -> ProviderCapabilities {
         self.capabilities.clone()
+    }
+
+    /// A model refresh (`refresh_models`) first reloads the registry index
+    /// ([SourceInner::reload_index], v1 `invalidateCaches`); otherwise as [Self::probe_instance].
+    /// v1's other per-instance caches cleared there (learned models, the last accepted catalog,
+    /// the enrichment cache, the coordinator's live configuration) have no GOAT 2 counterpart
+    /// on this probe path yet.
+    async fn probe_instance_with(
+        &self,
+        target: &ProviderTarget,
+        options: &goat2_engine_api::ProbeOptions,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        if options.refresh_models {
+            self.source()?.reload_index().await;
+        }
+        self.probe_instance(target).await
     }
 
     /// v1 `checkAcpRegistryProviderStatus` (driverSnapshots.ts:207-277): inspect without
@@ -1368,5 +1421,106 @@ mod tests {
             Some(&settings)
         );
         assert_eq!(registry_agent_settings("devin").agent_id, "devin");
+    }
+
+    /// The registry index served from memory: swappable, counting fetches.
+    struct CountingIndex {
+        body: Mutex<String>,
+        fetches: std::sync::atomic::AtomicUsize,
+    }
+    struct SharedIndex(Arc<CountingIndex>);
+    #[async_trait]
+    impl RegistryFetch for SharedIndex {
+        async fn fetch(&self, _url: &str) -> Result<Vec<u8>, String> {
+            self.0
+                .fetches
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(lock(&self.0.body).clone().into_bytes())
+        }
+    }
+    struct Offline;
+    #[async_trait]
+    impl ArchiveDownload for Offline {
+        async fn open(
+            &self,
+            _url: &str,
+        ) -> Result<goat2_engine_acp::registry::install::ByteStream, String> {
+            Err("offline".into())
+        }
+    }
+
+    /// Review of b4bc3af362 (LOW 4), v1 driver.ts:842-853 `invalidateCaches` ->
+    /// `catalog.invalidateIndex()`: a probe with `refresh_models` reloads the registry index, so
+    /// Refresh shows a changed index; a default probe keeps the cached one; the probes of one
+    /// refresh share one reload.
+    #[tokio::test]
+    async fn a_model_refresh_reloads_the_registry_index_once() {
+        use goat2_engine_api::ProbeOptions;
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempfile::tempdir().unwrap();
+        let agent = |version: &str| {
+            serde_json::json!({"version": "1.0.0", "agents": [{"id": "example-agent", "name": "Example",
+                "version": version, "description": "test", "authors": ["Example"],
+                "distribution": {"npx": {"package": format!("@example/acp@{version}")}}}]})
+            .to_string()
+        };
+        let index = Arc::new(CountingIndex {
+            body: Mutex::new(agent("1.0.0")),
+            fetches: Default::default(),
+        });
+        let source = RegistrySource::with_transports(
+            dir.path(),
+            CatalogOptions {
+                registry_url: Some("https://registry.test/registry.json".into()),
+                ..CatalogOptions::under(dir.path())
+            },
+            Arc::new(SharedIndex(Arc::clone(&index))),
+            Arc::new(Offline),
+            HostContext {
+                environment: BTreeMap::new(),
+                ..HostContext::current()
+            },
+        );
+        let engine = source.factory("example-agent");
+        let target = |id: &str| ProviderTarget {
+            instance_id: id.into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        let plain = ProbeOptions::default();
+        let reload = ProbeOptions::default().with_refresh_models(true);
+        let first = engine
+            .probe_instance_with(&target("a"), &plain)
+            .await
+            .unwrap();
+        assert_eq!(index.fetches.load(SeqCst), 1);
+        *lock(&index.body) = serde_json::json!({"version": "1.0.0", "agents": []}).to_string();
+        let cached = engine
+            .probe_instance_with(&target("a"), &plain)
+            .await
+            .unwrap();
+        assert_eq!(
+            index.fetches.load(SeqCst),
+            1,
+            "a default probe keeps the cached index"
+        );
+        assert_eq!(cached.message, first.message);
+        let refreshed = engine
+            .probe_instance_with(&target("a"), &reload)
+            .await
+            .unwrap();
+        assert_eq!(index.fetches.load(SeqCst), 2, "a refresh reloads the index");
+        assert_ne!(refreshed.message, first.message, "{refreshed:?}");
+        // Two instances probed by one refresh share one reload.
+        *lock(&index.body) = agent("1.0.0");
+        let (ta, tb) = (target("a"), target("b"));
+        let (a, b) = tokio::join!(
+            engine.probe_instance_with(&ta, &reload),
+            engine.probe_instance_with(&tb, &reload),
+        );
+        assert_eq!(index.fetches.load(SeqCst), 3);
+        assert_eq!(a.unwrap().message, first.message);
+        assert_eq!(b.unwrap().message, first.message);
     }
 }

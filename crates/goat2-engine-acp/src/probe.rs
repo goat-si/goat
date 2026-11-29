@@ -273,6 +273,25 @@ pub async fn probe_instance(
     Ok(probe_provider(&factory).await)
 }
 
+/// `EngineFactory::probe_instance_with`: [probe_instance] with the probe's options. Only
+/// Antigravity keeps a model catalog between probes, so only its check reads them
+/// ([antigravity::check_antigravity_provider_with]); Grok and fx list their models from the CLI
+/// and registry agents from a probe session on every probe.
+pub async fn probe_instance_with(
+    factory: &crate::engine::AcpEngineFactory,
+    target: &goat2_engine_api::ProviderTarget,
+    options: &goat2_engine_api::ProbeOptions,
+) -> Result<ProviderProbeResult, goat2_engine_api::EngineError> {
+    let factory = instance_factory(factory, target)?;
+    if factory.flavor().driver() == "antigravity" {
+        let config = factory.probe_config().clone();
+        return Ok(antigravity::check_antigravity_provider_with(
+            &factory, &config, options,
+        ));
+    }
+    Ok(probe_provider(&factory).await)
+}
+
 /// [probe_instance] for a registry agent, with everything the check found (the advertised
 /// sign-in methods, the inspection) beside the row.
 pub async fn probe_registry_instance(

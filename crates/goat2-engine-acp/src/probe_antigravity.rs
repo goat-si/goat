@@ -11,7 +11,9 @@
 //! - `apps/server/src/provider/Drivers/AntigravityDriver.ts:827-875` (`refreshModels`): the probe
 //!   itself stays fast and never waits on the runtime; the first time it knows nothing about the
 //!   account it starts this catalog check (one disposable session, bounded) in the background,
-//!   and the host probes the instance again when the check ends
+//!   and the host probes the instance again when the check ends. A probe with
+//!   `ProbeOptions::refresh_models` (v1 `refresh_providers {refreshModels: true}`, `ws.ts:2191-2216`)
+//!   starts a new check whatever the earlier one found
 //! - `apps/server/src/provider/AntigravityInstallation.ts:154-226` (managed releases under GOAT 2's
 //!   own data dir)
 
@@ -294,30 +296,75 @@ async fn check_catalog(
     }
 }
 
-/// Start the profile's catalog check in the background when it is due (see
-/// [crate::agents::antigravity_account::AntigravityAccounts::begin_catalog]); when it ends the
-/// host hears the instance changed and probes it again. False: none started (no runtime).
-fn start_catalog(factory: &AcpEngineFactory, config: &ProbeConfig, runtime: &Path) -> bool {
+/// How a probe claims the profile's catalog check.
+#[derive(Clone, Copy)]
+enum Claim {
+    /// Only when it is due ([crate::agents::antigravity_account::AntigravityAccounts::begin_catalog]).
+    Due,
+    /// The person asked to reload the models
+    /// ([crate::agents::antigravity_account::AntigravityAccounts::request_catalog]).
+    Refresh,
+}
+
+/// Start the profile's catalog check in the background when `claim` gets it; when it ends the
+/// host hears the instance changed and probes it again. False: none started (no runtime, or a
+/// refresh queued behind the running check).
+fn start_catalog(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    runtime: &Path,
+    claim: Claim,
+) -> bool {
     let Some(accounts) = factory.flavor().antigravity_accounts() else {
         return false;
     };
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        return false;
-    };
-    let profile = factory.flavor().account_profile();
-    // No profile (a flavor without a resolved launch): no session runs outside it.
-    if profile.as_os_str().is_empty() || !accounts.begin_catalog(&profile) {
+    if tokio::runtime::Handle::try_current().is_err() {
         return false;
     }
-    let factory = factory.clone();
-    let config = config.clone();
-    let runtime = runtime.to_path_buf();
-    handle.spawn(async move {
-        let outcome = catalog_check(&factory, &config, &runtime).await;
-        accounts.end_catalog(&profile, outcome);
-        accounts.notify(&instance_of(&factory, &config));
-    });
+    let profile = factory.flavor().account_profile();
+    // No profile (a flavor without a resolved launch): no session runs outside it.
+    if profile.as_os_str().is_empty() {
+        return false;
+    }
+    let Some(claim) = (match claim {
+        Claim::Due => accounts.begin_catalog(&profile),
+        Claim::Refresh => accounts.request_catalog(&profile),
+    }) else {
+        return false;
+    };
+    spawn_catalog_checks(
+        factory.clone(),
+        config.clone(),
+        runtime.to_path_buf(),
+        claim,
+    );
     true
+}
+
+/// Run the profile's claimed catalog check in the background, then each run a refresh queued
+/// meanwhile ([crate::agents::antigravity_account::AntigravityAccounts::end_catalog]); the host
+/// hears the instance changed after each. The caller holds `claim` and a tokio runtime; once a
+/// sign-in takes the claim over, the loop stops after its current run.
+pub(crate) fn spawn_catalog_checks(
+    factory: AcpEngineFactory,
+    config: ProbeConfig,
+    runtime: PathBuf,
+    claim: crate::agents::antigravity_account::CatalogClaim,
+) {
+    let Some(accounts) = factory.flavor().antigravity_accounts() else {
+        return;
+    };
+    let profile = factory.flavor().account_profile();
+    tokio::spawn(async move {
+        loop {
+            let outcome = catalog_check(&factory, &config, &runtime).await;
+            let again = accounts.end_catalog(&profile, claim, outcome);
+            accounts.notify(&instance_of(&factory, &config));
+            if !again {
+                break;
+            }
+        }
+    });
 }
 
 /// The instance a probe or sign-in is for (the driver's default instance without one).
@@ -405,6 +452,20 @@ pub fn check_antigravity_provider(
     factory: &AcpEngineFactory,
     config: &ProbeConfig,
 ) -> ProviderProbeResult {
+    check_antigravity_provider_with(factory, config, &goat2_engine_api::ProbeOptions::default())
+}
+
+/// [check_antigravity_provider] with the probe's options: with
+/// [goat2_engine_api::ProbeOptions::refresh_models] the probe starts a new catalog check even if
+/// one finished, failed moments ago or found the account signed out (v1 runs `refreshModels` on
+/// each such refresh of an enabled, installed instance, ws.ts:2191-2216 and
+/// AntigravityDriver.ts:827-875), or queues one behind a running check. It still answers at once
+/// with the current row; the check's result reaches the host as any background check's does.
+pub fn check_antigravity_provider_with(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    options: &goat2_engine_api::ProbeOptions,
+) -> ProviderProbeResult {
     let method = match factory.flavor().auth_policy() {
         AuthPolicy::Eager { method_id } => method_id,
         AuthPolicy::OnRequired { method_id } => {
@@ -468,10 +529,12 @@ pub fn check_antigravity_provider(
     let binary_path = Some(runtime.executable.to_string_lossy().into_owned());
     // v1: a managed release's version is known without starting it.
     let known_version = runtime.version.clone();
-    let observed = factory.flavor().observed_account();
-    if observed.is_none() {
-        start_catalog(factory, config, &runtime.executable);
+    if options.refresh_models {
+        start_catalog(factory, config, &runtime.executable, Claim::Refresh);
+    } else if factory.flavor().observed_account().is_none() {
+        start_catalog(factory, config, &runtime.executable, Claim::Due);
     }
+    let observed = factory.flavor().observed_account();
     match observed {
         // v1 onSessionStarted + applyCheck: ready, no message.
         Some(ObservedAccount::SignedIn { models, version }) => ProviderProbeResult {
