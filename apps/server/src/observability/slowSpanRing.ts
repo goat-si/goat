@@ -15,10 +15,11 @@ export const makeBuffer = () => {
   const spans: Array<SlowSpan> = [];
   return {
     add: (span: SlowSpan) => {
-      for (let i = spans.length - 1; i >= 0; i--) {
-        const entry = spans[i];
-        if (entry !== undefined && entry.endTime < span.endTime - 60_000) spans.splice(i, 1);
+      let kept = 0;
+      for (const entry of spans) {
+        if (entry.endTime >= span.endTime - 60_000) spans[kept++] = entry;
       }
+      spans.length = kept;
       const index = spans.findIndex((entry) => entry.durationMs < span.durationMs);
       if (index === -1) {
         if (spans.length < 16) spans.push(span);
