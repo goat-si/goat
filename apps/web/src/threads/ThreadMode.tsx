@@ -259,6 +259,30 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     setSidebarError(null);
     void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + (r.error?.message ?? "the host did not take this.")); });
   };
+  // Regenerate title (v1 Sidebar.tsx:2620-2629, threadTitleRegenerationToast.ts): the host answers once the request
+  // is recorded and writes the outcome on the card later, so each request remembers the card's last outcome and
+  // shows v1's failure or "Title kept" message when a newer one arrives (in the sidebar's message line).
+  const titleWatch = useRef(new Map<string, string | null>());
+  const regenerateTitle = (threadId: string) => {
+    setSidebarError(null);
+    titleWatch.current.set(threadId, snap.cards[threadId]?.lastTitleRegeneration?.requestId ?? null);
+    void client.command({ type: "regenerate_thread_title", threadId }).then((r) => {
+      if (r.ok) return;
+      titleWatch.current.delete(threadId);
+      setSidebarError("Failed to regenerate thread title: " + (r.error?.message ?? "the host did not take this."));
+    });
+  };
+  useEffect(() => {
+    for (const [threadId, before] of titleWatch.current) {
+      const card = snap.cards[threadId];
+      if (!card) { titleWatch.current.delete(threadId); continue; }
+      const last = card.lastTitleRegeneration;
+      if (card.titleRegeneration || !last || last.requestId === before) continue;
+      titleWatch.current.delete(threadId);
+      if (last.outcome === "failed") setSidebarError("Failed to regenerate thread title: " + (last.message ?? "Title generation failed."));
+      else if (last.outcome === "unchanged") setSidebarError("Title kept: the current title already fits this thread.");
+    }
+  }, [snap.cards]);
   const sidebar = ui.sidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
@@ -284,6 +308,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           onUnsnooze={(threadId) => command({ type: "unsnooze_thread", threadId }, "Could not wake")}
           onSetAutoSettle={(threadId, enabled) => command({ type: "set_auto_settle", threadId, enabled }, "Could not update auto-settle")}
           onArchive={(threadId) => command({ type: "archive_thread", threadId, archived: true }, "Could not archive")}
+          onRegenerateTitle={regenerateTitle}
           onError={setSidebarError}
           onMarkRead={markRead} />
       </V1Boundary>}

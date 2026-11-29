@@ -42,6 +42,8 @@ export interface Goat2SidebarCard {
   readonly settledOverride?: string | null | undefined;
   readonly snoozedUntil?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
+  /** A title regeneration in progress (host ThreadCard, lane C C5-7). */
+  readonly titleRegeneration?: { readonly requestId: string } | null | undefined;
 }
 
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ThreadShell));

@@ -1651,3 +1651,14 @@ test("a read that settles while the window is hidden still takes its row out of 
   await expect(row).toHaveCount(0);
   await expect(row2).toHaveCount(0);
 });
+
+test("Regenerate title in the row menu asks the host and the row takes the new title (v1 Sidebar regenerate-title)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  const row = page.locator('[data-sidebar-row="goat2-local:t-copy"]').first();
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Regenerate title", exact: true }).click();
+  await expect.poll(() => received(page, "regenerate_thread_title")).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
+  // The demo host renames to "New conversation" once its generation finishes.
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-copy"]').first()).toContainText("New conversation");
+});
