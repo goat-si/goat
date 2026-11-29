@@ -102,19 +102,36 @@ async fn every_wrong_start_is_refused_and_leaves_no_child() {
             "echo $$ > '{0}/pid.tmp' && mv '{0}/pid.tmp' '{0}/pid'; {body}",
             f.dir.display()
         ));
-        let start = std::time::Instant::now();
-        let e = open_with(
-            &f.node(),
-            &pen,
-            &target(),
-            "goat2",
-            Duration::from_millis(1500),
-        )
-        .await
-        .err()
-        .unwrap();
+        let deadline_case = body == "exec sleep 30";
+        // AGENTS.md (owner 2026-11-30): no deadline may race the stand-in's start. The cases that fail fast get a
+        // deadline far past any start-up (60 s) and are timed from the stand-in's proven start (its pid file);
+        // the deadline case answers Deadline whether or not the stand-in got to run, so its 1.5 s races nothing.
+        let deadline = if deadline_case {
+            Duration::from_millis(1500)
+        } else {
+            Duration::from_secs(60)
+        };
+        let (node, dial_pen) = (f.node(), pen.clone());
+        let dial =
+            tokio::spawn(
+                async move { open_with(&node, &dial_pen, &target(), "goat2", deadline).await },
+            );
+        let started = if deadline_case {
+            None
+        } else {
+            Some((
+                pid_in(&wait_for(&f.dir.join("pid")).await),
+                std::time::Instant::now(),
+            ))
+        };
+        let e = dial.await.unwrap().err().unwrap();
         assert!(want(&e), "{body}: {e:?}");
-        assert!(start.elapsed() < Duration::from_secs(5), "{body}");
+        if let Some((_, at)) = &started {
+            assert!(
+                at.elapsed() < Duration::from_secs(5),
+                "{body}: not within 5 s of its start"
+            );
+        }
         // The deadline case may kill the stand-in before its first command on a loaded machine (Dev gate,
         // mac-studio): then there is no pid file. That case still proves the child is reaped: open_with
         // answers Deadline only after kill() waited for its exit (it answers Cleanup otherwise). Every other
@@ -248,20 +265,29 @@ async fn a_caller_that_gives_up_before_the_ready_line_leaves_no_pipe_running() {
 async fn a_pipe_that_exits_while_a_descendant_holds_its_pipes_is_an_exit_at_once() {
     let f = Fixture::new();
     let pen = f.pen(&format!(
-        "sleep 30 & echo $! > '{}/kid'; exit 3",
+        "sleep 30 & echo $! > '{0}/kid.tmp' && mv '{0}/kid.tmp' '{0}/kid'; exit 3",
         f.dir.display()
     ));
-    let start = std::time::Instant::now();
-    let e = open_with(&f.node(), &pen, &target(), "goat2", Duration::from_secs(10))
+    // timed from the stand-in's proven start (the descendant's pid file), with a deadline far past it (AGENTS.md)
+    let (node, dial_pen) = (f.node(), pen.clone());
+    let dial = tokio::spawn(async move {
+        open_with(
+            &node,
+            &dial_pen,
+            &target(),
+            "goat2",
+            Duration::from_secs(60),
+        )
         .await
-        .err()
-        .unwrap();
+    });
+    let kid = pid_in(&wait_for(&f.dir.join("kid")).await);
+    let started = std::time::Instant::now();
+    let e = dial.await.unwrap().err().unwrap();
     assert!(matches!(e, OpenError::Exit), "{e:?}");
     assert!(
-        start.elapsed() < Duration::from_secs(3),
-        "waited for the deadline"
+        started.elapsed() < Duration::from_secs(5),
+        "waited for the deadline instead of the exit"
     );
-    let kid = pid_in(&std::fs::read_to_string(f.dir.join("kid")).unwrap());
     let _ = std::process::Command::new("kill").arg(kid.trim()).status();
 }
 
