@@ -923,8 +923,9 @@ member's sessions load which relay.
   counts the `tcp` sessions it accepts itself. Service streams it accepts are not counted.
 - Control op `traffic.report`, on the control socket only (the dashboard cannot send it):
   `{"op":"traffic.report","node":N,"relay":R,"in":I,"out":O}` with exactly these members, none null. N is a node id
-  of a current or revoked member of the node's view, R the relay URL the session used (at most 512 bytes; a relay the
-  node does not list, when it reports or when it shows the totals, counts as `""`), I and O integers from 0 to
+  of a current or revoked member of the node's view, R the relay URL the session used, or `direct` for a session on a
+  direct listener (v1.4, "Direct listener") (at most 512 bytes; a relay the node does not list, when it reports or
+  when it shows the totals, counts as `""`), I and O integers from 0 to
   2^53−1: the bytes since that session's last settled report. Answer `{"t":"counted"}`. A refusal is
   `{"error":"..."}` and counts nothing. A node older than this answers that it does not know the op; the session goes
   on unchanged, and it prints nothing either way.

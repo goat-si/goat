@@ -49,6 +49,72 @@ type DirectServer struct {
 	mu      sync.Mutex
 	pending int
 	active  int
+	// live counts the goroutines a socket runs (its read loop, its close); Wait waits for none. stopping refuses
+	// new sockets once Ctx is done, so nothing joins after Wait starts.
+	live     int
+	liveDone *sync.Cond
+	stopping bool
+	// upgraded, when set, runs right after a socket's upgrade, before it is registered (tests).
+	upgraded func()
+}
+
+// enter counts one request's upgrade as live from before the upgrade until leave, so Wait also waits for a socket
+// the HTTP server already let go (hijacked) and that is not registered yet; false once the server is stopping.
+func (s *DirectServer) enter() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping || s.Ctx != nil && s.Ctx.Err() != nil {
+		return false
+	}
+	s.live++
+	return true
+}
+
+func (s *DirectServer) leave() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.live--
+	if s.live == 0 && s.liveDone != nil {
+		s.liveDone.Broadcast()
+	}
+}
+
+// goLive runs f as one of the server's socket goroutines; false (f not run) once Wait has started, and for a new
+// socket (fresh) also once Ctx is done.
+func (s *DirectServer) goLive(fresh bool, f func()) bool {
+	s.mu.Lock()
+	if s.stopping || fresh && s.Ctx != nil && s.Ctx.Err() != nil {
+		s.mu.Unlock()
+		return false
+	}
+	s.live++
+	s.mu.Unlock()
+	go func() {
+		defer func() {
+			s.mu.Lock()
+			s.live--
+			if s.live == 0 && s.liveDone != nil {
+				s.liveDone.Broadcast()
+			}
+			s.mu.Unlock()
+		}()
+		f()
+	}()
+	return true
+}
+
+// Wait stops taking sockets and returns once every socket's goroutines have ended; call it after Ctx is done (each
+// socket then closes within DirectCloseWait).
+func (s *DirectServer) Wait() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stopping = true
+	if s.liveDone == nil {
+		s.liveDone = sync.NewCond(&s.mu)
+	}
+	for s.live > 0 {
+		s.liveDone.Wait()
+	}
 }
 
 // Listen caps the TCP connections ln hands out (DirectMaxConns in all, DirectMaxPerAddr per address), counted from
@@ -94,11 +160,18 @@ func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "websocket only", http.StatusUpgradeRequired)
 		return
 	}
+	if !s.enter() {
+		http.Error(w, "stopping", http.StatusServiceUnavailable)
+		return
+	}
 	if !s.reserve() {
+		// Not counted while it logs and answers: a slow log or client never holds up Wait.
+		s.leave()
 		s.logf("direct: refused a socket from %s (busy)", addrKey(r.RemoteAddr))
 		http.Error(w, "busy", http.StatusTooManyRequests)
 		return
 	}
+	defer s.leave()
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		CompressionMode: websocket.CompressionDisabled,
 		// No browser reaches a node's direct port with a page of its own; the Noise layer authenticates.
@@ -112,6 +185,9 @@ func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Until the node answers, a client may send one message of DirectFirstMessage bytes at most.
 	ws.SetReadLimit(DirectFirstMessage)
+	if s.upgraded != nil {
+		s.upgraded()
+	}
 	base := s.Ctx
 	if base == nil {
 		base = context.Background()
@@ -126,7 +202,12 @@ func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}))
 	context.AfterFunc(ctx, func() { c.Close(wire.CodeOffline) })
-	go c.readLoop()
+	if !s.goLive(true, c.readLoop) {
+		// The node is stopping: this socket never starts.
+		close(c.done)
+		c.ended()
+		return
+	}
 	handoff := time.NewTimer(DirectPendingTimeout)
 	defer handoff.Stop()
 	select {
@@ -418,14 +499,18 @@ func (c *directConn) Close(code uint16) error {
 		c.release()
 		c.in.drop(ErrClosed)
 		c.stopTimers()
-		go func() {
+		closing := func() {
 			// The library's own close waits for the peer and its CloseNow waits for that close, so the cut closes the
 			// TCP connection under it, which also gives back its place in the listener's caps.
 			cut := time.AfterFunc(DirectCloseWait, c.cut)
 			c.ws.Close(websocket.StatusCode(code), "")
 			cut.Stop()
 			c.cut()
-		}()
+		}
+		if !c.s.goLive(false, closing) {
+			// The server is past Wait's start: cut now.
+			c.cut()
+		}
 	})
 	return nil
 }

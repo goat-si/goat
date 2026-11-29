@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -304,4 +305,112 @@ func TestDirectCloseCutsASilentClientsConnection(t *testing.T) {
 		}
 	}
 	t.Fatalf("the silent client's TCP connection still counts %v after the close", DirectCloseWait+3*time.Second)
+}
+
+// Wait also waits for a socket between its upgrade and its registration: the HTTP server no longer tracks it there.
+func TestDirectWaitWaitsForAnUpgradeInFlight(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	accept := make(chan Conn, 4)
+	ds := &DirectServer{NodeID: directTestNode, Accept: accept, Ctx: ctx, Logf: t.Logf}
+	paused, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	ds.upgraded = func() {
+		close(paused)
+		<-resume
+	}
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := ds.Listen(tcp)
+	srv := ds.Server()
+	go srv.Serve(ln)
+	dialed := make(chan error, 1)
+	go func() {
+		_, _, err := websocket.Dial(ctx, "ws://"+tcp.Addr().String()+"/v1/client/"+directTestNode, nil)
+		dialed <- err
+	}()
+	select {
+	case <-paused:
+	case err := <-dialed:
+		t.Fatalf("the dial ended before the upgrade paused: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upgrade never reached the pause")
+	}
+	cancel()
+	srv.Close()
+	waited := make(chan struct{})
+	go func() {
+		ds.Wait()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+		t.Fatal("Wait returned while an upgraded socket was not registered yet")
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	select {
+	case <-waited:
+	case <-time.After(DirectCloseWait + 3*time.Second):
+		t.Fatal("Wait did not return after the upgrade was cleaned up")
+	}
+	dl := ln.(*directListener)
+	dl.mu.Lock()
+	open := dl.total
+	dl.mu.Unlock()
+	if p, a := ds.Counts(); p != 0 || a != 0 || open != 0 {
+		t.Fatalf("after Wait: pending %d active %d tcp %d, want 0 0 0", p, a, open)
+	}
+}
+
+// A refused socket is not counted while the refusal is logged and answered: a log that blocks never holds up Wait.
+func TestDirectWaitDoesNotWaitForABlockedRefusalLog(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	accept := make(chan Conn, 16)
+	blocked, unblock := make(chan struct{}, 1), make(chan struct{})
+	t.Cleanup(sync.OnceFunc(func() { close(unblock) }))
+	ds := &DirectServer{NodeID: directTestNode, Accept: accept, Ctx: ctx, Logf: func(string, ...any) {
+		select {
+		case blocked <- struct{}{}:
+		default:
+		}
+		<-unblock
+	}}
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := ds.Server()
+	go srv.Serve(ds.Listen(tcp))
+	defer srv.Close()
+	url := "ws://" + tcp.Addr().String() + "/v1/client/" + directTestNode
+	for range DirectMaxPending {
+		ws, _, err := websocket.Dial(ctx, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.CloseNow()
+	}
+	go websocket.Dial(ctx, url, nil) // refused: its log blocks
+	select {
+	case <-blocked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refusal was never logged")
+	}
+	cancel()
+	srv.Close()
+	waited := make(chan struct{})
+	go func() {
+		ds.Wait()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+	case <-time.After(DirectCloseWait + 3*time.Second):
+		t.Fatal("Wait is held up by a refusal whose log blocks")
+	}
 }
