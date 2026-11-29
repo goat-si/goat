@@ -10,4 +10,12 @@ export type ThreadChanged = { title?: string, modelSelection?: ModelSelection, r
 /**
  * v1 `archivedAt`: a timestamp archives the thread, `null` unarchives it.
  */
-archivedAt?: string | null, };
+archivedAt?: string | null,
+/**
+ * Pin timestamp; null clears it (v1 orchestrationV2.ts:2061).
+ */
+pinnedAt?: string | null,
+/**
+ * Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).
+ */
+pinOrderKey?: string | null, };

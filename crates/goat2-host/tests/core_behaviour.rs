@@ -69,6 +69,79 @@ async fn setup(script: FakeScript) -> T {
     open_at(&path, Some(dir), FakeEngine::new(script), 1).await
 }
 
+#[tokio::test]
+async fn pin_commands_preserve_and_clear_state_and_dedupe() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "pin-start", None).await;
+    let frame = |kind: &str, key: &str, order: Option<&str>| -> ClientFrame {
+        let mut v =
+            serde_json::json!({"type":kind,"reqId":"r","clientRequestId":key,"threadId":id});
+        if let Some(order) = order {
+            v["orderKey"] = order.into();
+        }
+        serde_json::from_value(v).unwrap()
+    };
+    let pin = frame("pin_thread", "pin-1", Some("a0"));
+    t.host.command(pin.clone()).await.unwrap();
+    let first = t.host.store().card(&id).unwrap();
+    let n = count(&t, &id, "thread.changed");
+    t.host.command(pin).await.unwrap();
+    t.host
+        .command(frame("pin_thread", "pin-2", Some("a1")))
+        .await
+        .unwrap();
+    assert_eq!(count(&t, &id, "thread.changed"), n);
+    assert_eq!(
+        serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap()["pinOrderKey"],
+        "a0"
+    );
+    t.host
+        .command(frame("reorder_pinned_thread", "pin-3", Some("a2")))
+        .await
+        .unwrap();
+    t.host
+        .command(frame("unpin_thread", "pin-4", None))
+        .await
+        .unwrap();
+    let card = serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap();
+    assert!(card.get("pinnedAt").is_none());
+    assert!(card.get("pinOrderKey").is_none());
+    assert!(
+        serde_json::to_value(first)
+            .unwrap()
+            .get("pinnedAt")
+            .is_some()
+    );
+    // A key set by a reorder while unpinned is cleared by unpin (v1 clears both).
+    t.host
+        .command(frame("reorder_pinned_thread", "pin-5", Some("b0")))
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap()["pinOrderKey"],
+        "b0"
+    );
+    t.host
+        .command(frame("unpin_thread", "pin-6", None))
+        .await
+        .unwrap();
+    let card = serde_json::to_value(t.host.store().card(&id).unwrap()).unwrap();
+    assert!(card.get("pinOrderKey").is_none(), "{card}");
+    // An unknown thread is refused like archive_thread, for all three commands.
+    for kind in ["pin_thread", "unpin_thread", "reorder_pinned_thread"] {
+        let mut v = serde_json::json!({"type":kind,"reqId":"r","clientRequestId":format!("{kind}-missing"),"threadId":"nope"});
+        if kind == "reorder_pinned_thread" {
+            v["orderKey"] = "a0".into();
+        }
+        let err = t
+            .host
+            .command(serde_json::from_value(v).unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, "thread_not_found", "{kind}");
+    }
+}
+
 fn manual() -> FakeScript {
     FakeScript {
         auto_finish: false,

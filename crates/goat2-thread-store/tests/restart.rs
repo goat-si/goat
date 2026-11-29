@@ -4,6 +4,41 @@ use common::*;
 use goat2_thread_store::contract::*;
 use goat2_thread_store::{StoreError, testing};
 
+#[test]
+fn pin_state_survives_replay_and_restart_and_can_be_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("pin");
+    let (store, _) = open(dir.path());
+    store
+        .create_thread(Some(t.clone()), created("pin", "/w"))
+        .unwrap();
+    let changed: ThreadChanged = serde_json::from_value(
+        serde_json::json!({"pinnedAt":"2026-11-29T00:00:00Z","pinOrderKey":"a0"}),
+    )
+    .unwrap();
+    store
+        .append(&t, vec![LogEvent::ThreadChanged(changed)])
+        .unwrap();
+    let card = store.card(&t).unwrap().unwrap();
+    assert_eq!(serde_json::to_value(&card).unwrap()["pinOrderKey"], "a0");
+    assert!(same_card(&card, &replay(dir.path(), "pin").0));
+    drop(store);
+    let (store, _) = open(dir.path());
+    assert!(same_card(&card, &store.card(&t).unwrap().unwrap()));
+    let disk: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("threads/pin/card.json")).unwrap())
+            .unwrap();
+    assert_eq!(disk["card"]["pinOrderKey"], "a0");
+    let changed: ThreadChanged =
+        serde_json::from_value(serde_json::json!({"pinnedAt":null,"pinOrderKey":null})).unwrap();
+    store
+        .append(&t, vec![LogEvent::ThreadChanged(changed)])
+        .unwrap();
+    let card = serde_json::to_value(store.card(&t).unwrap().unwrap()).unwrap();
+    assert!(card.get("pinnedAt").is_none());
+    assert!(card.get("pinOrderKey").is_none());
+}
+
 fn settle_with(evidence: Vec<LogEvent>) -> (RunOutcome, ThreadCard) {
     let dir = tempfile::tempdir().unwrap();
     let t = tid("t");

@@ -1735,6 +1735,20 @@
             }
           ]
         },
+        "pinOrderKey": {
+          "description": "v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section\n(drag order); omitted when unset. Cleared on unpin.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinnedAt": {
+          "description": "v1 `pinnedAt` (orchestrationV2.ts:474): when the thread was pinned (`thread.changed\n{pinnedAt}`), RFC 3339 UTC; omitted when not pinned. Host state, not UI state (owner).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "projectId": {
           "anyOf": [
             {
@@ -1806,6 +1820,20 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "pinOrderKey": {
+          "description": "Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pinnedAt": {
+          "description": "Pin timestamp; null clears it (v1 orchestrationV2.ts:2061).",
+          "type": [
+            "string",
+            "null"
           ]
         },
         "runtimeMode": {
