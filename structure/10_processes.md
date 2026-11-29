@@ -77,3 +77,5 @@ pid, startedAt), and `/health` reports the same pid, instance, ownerId, startedA
 ## Built-in browser (P3-B, 2026-11-29)
 
 Electron main also runs the built-in browser manager (`apps/desktop/src/preview`: tab life, input, CDP control session) and one sandboxed guest renderer per open browser tab with the guest preload, on partition `persist:goat2-browser` (never the default session). Site permission prompts (camera/mic/location/clipboard) answer deny until the needs-you dock ask path exists; then they become dock asks.
+
+- Part 3 (P3-G): one `apps/forge-helper` Node process per machine, started by the host on first forge use and restarted on crash (own process group, nice +10); the host passes tokens per request from the secrets module, never in its environment.

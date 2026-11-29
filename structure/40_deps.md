@@ -37,3 +37,4 @@ flowchart BT
 - `crates/goat2-fleet` -> `goat2-contracts`, `libc` (cfg unix only); `crates/goat2-host` -> `goat2-fleet` (R-E, PART4 plan.md:64,72).
 - `crates/goat2-mesh` -> `goat2-contracts` only; Pen 2 (`pen/`, Go) is reached over its control socket, no Go/Rust link (R-D).
 - `crates/goat2-control` -> `goat2-contracts` only (none yet), `openraft` =0.10.1 (serde feature; PRD home.md stack), `serde`/`serde_json`/`thiserror`/`tokio`; dev: `turmoil` 0.7 (PRD part4/plan.md 4.5 tests); `goat2-host` -> `goat2-control` (wires mesh as transport) (R-I).
+- `crates/goat2-host` -> `apps/forge-helper` over a JSON line protocol (process boundary, no Rust/Node link); `apps/forge-helper` -> v1 `packages/source-control-*` lifted (P3-G).
