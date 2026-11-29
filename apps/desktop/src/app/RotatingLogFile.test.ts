@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { RotatingLogFile } from "./RotatingLogFile.ts";
+import { enforceCap, RotatingLogFile } from "./RotatingLogFile.ts";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "goat2-rotating-log-"));
 
@@ -92,11 +93,8 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     const filePath = join(directory, "host.log");
     writeFileSync(filePath, "o".repeat(5000));
     writeFileSync(`${filePath}.1`, "p".repeat(5000));
-    // The trim's temporary path is a non-empty folder, so writing the trimmed copy fails.
-    for (const path of [`${filePath}.trim`, `${filePath}.1.trim`]) {
-      mkdirSync(path);
-      writeFileSync(join(path, "keep"), "x");
-    }
+    // Unreadable files: their newest bytes cannot be read, so trimming fails (removal still works).
+    for (const path of [filePath, `${filePath}.1`]) chmodSync(path, 0o000);
     const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
     // One line: its write rotates the untrimmed live file once.
     log.writeBytes(Buffer.from(`line 99 ${"y".repeat(40)}\n`));
@@ -104,6 +102,32 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     const total = managed.reduce((sum, path) => sum + statSync(path).size, 0);
     assert.ok(total <= 2000, `managed logs hold ${total} bytes`);
     assert.match(readFileSync(filePath, "utf8"), /line 99 /);
+    assert.deepEqual(readdirSync(directory).filter((entry) => entry.includes("trim")), [], "a temp file was left");
+  });
+
++  it("cleanup after a failed trim never deletes a file it did not create", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    // Someone else's file at the old temp name, and an oversized log whose trim fails (folder in the way
+    // of nothing: the log itself is missing, so stat fails).
+    writeFileSync(`${filePath}.trim`, "not ours");
+    new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+    assert.equal(readFileSync(`${filePath}.trim`, "utf8"), "not ours");
+  });
+
+  it("an oversized file that can be neither trimmed nor removed is reported, so rotation does not keep it", { skip: process.platform !== "darwin" }, () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    writeFileSync(filePath, "o".repeat(5000));
+    execFileSync("chflags", ["uchg", filePath]); // immutable: no rewrite, rename or removal
+    try {
+      assert.equal(enforceCap(filePath, 1000), false);
+      assert.equal(enforceCap(join(directory, "missing.log"), 1000), true);
+      writeFileSync(join(directory, "small.log"), "ok");
+      assert.equal(enforceCap(join(directory, "small.log"), 1000), true);
+    } finally {
+      execFileSync("chflags", ["nouchg", filePath]);
+    }
   });
 
   it("never throws when the log cannot be written", () => {

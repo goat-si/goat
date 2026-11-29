@@ -7,8 +7,11 @@
 // write larger than maxBytes keeps only its newest bytes; when rotation fails the live file stops
 // at maxBytes and further lines are dropped until a rotation succeeds; a file over the cap that
 // cannot be trimmed is removed (startup and before each rotation), so the cap holds unless even
-// removal fails (review perf2-1). Nothing here throws into the app: a failed write, rotation, trim
-// or prune is skipped.
+// removal fails (review perf2-1); then rotation stops rather than keep it under a rotated name
+// (review logcap-2). A trim writes a temp file of its own (unique name, exclusive create) and only
+// ever removes that file (review logcap-1). Nothing here throws into the app: a failed write,
+// rotation, trim or prune is skipped.
+import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -34,9 +37,9 @@ const fileSize = (path: string): number => {
   }
 };
 
-/** Keeps only the newest maxBytes of a regular file larger than that. False when it could not. */
+/** Keeps only the newest maxBytes of a regular file larger than that. False when it is still over. */
 function trimToNewest(path: string, maxBytes: number): boolean {
-  const temporary = `${path}.trim`;
+  let temporary: string | null = null;
   try {
     const stat = statSync(path);
     if (!stat.isFile() || stat.size <= maxBytes) return true;
@@ -52,28 +55,34 @@ function trimToNewest(path: string, maxBytes: number): boolean {
     } finally {
       closeSync(fd);
     }
-    writeFileSync(temporary, tail.subarray(0, read));
-    renameSync(temporary, path);
+    const candidate = `${path}.trim-${process.pid}-${randomBytes(6).toString("hex")}`;
+    writeFileSync(candidate, tail.subarray(0, read), { flag: "wx" });
+    temporary = candidate;
+    renameSync(candidate, path);
+    temporary = null;
     return true;
   } catch {
-    // No temp file left behind (only a regular file of ours; a folder in the way is not ours).
-    try {
-      if (statSync(temporary).isFile()) rmSync(temporary, { force: true });
-    } catch {
-      // Nothing there.
+    // Only the temp file this call created is removed; nothing else at a similar name is touched.
+    if (temporary !== null) {
+      try {
+        rmSync(temporary, { force: true });
+      } catch {
+        // Left for the next start; it is not a managed log name.
+      }
     }
     return fileSize(path) <= maxBytes;
   }
 }
 
-/** A managed log over the cap: trimmed to its newest bytes, or removed when that fails. */
-function enforceCap(path: string, maxBytes: number): void {
-  if (trimToNewest(path, maxBytes)) return;
+/** A managed log over the cap: trimmed to its newest bytes, or removed. False when it is still over. */
+export function enforceCap(path: string, maxBytes: number): boolean {
+  if (trimToNewest(path, maxBytes)) return true;
   try {
     rmSync(path, { force: true });
   } catch {
-    // Cannot remove either: writes stop at the cap (writeBytes) until the filesystem recovers.
+    // Cannot remove either.
   }
+  return fileSize(path) <= maxBytes;
 }
 
 export class RotatingLogFile extends Writable {
@@ -128,9 +137,17 @@ export class RotatingLogFile extends Writable {
 
   #rotate(): void {
     try {
-      // Files a failed startup trim left over the cap are trimmed (or removed) before they are kept.
-      enforceCap(this.#path, this.#maxBytes);
-      for (let index = 1; index < this.#maxFiles; index += 1) enforceCap(this.#suffixed(index), this.#maxBytes);
+      // Files a failed startup trim left over the cap are trimmed (or removed) before they are kept;
+      // one that can be neither stops this rotation, and writes stop at the cap (writeBytes) until
+      // the filesystem lets a later rotation through.
+      let withinCap = enforceCap(this.#path, this.#maxBytes);
+      for (let index = 1; index < this.#maxFiles; index += 1) {
+        withinCap = enforceCap(this.#suffixed(index), this.#maxBytes) && withinCap;
+      }
+      if (!withinCap) {
+        this.#size = fileSize(this.#path);
+        return;
+      }
       rmSync(this.#suffixed(this.#maxFiles), { force: true });
       for (let index = this.#maxFiles - 1; index >= 1; index -= 1) {
         try {
