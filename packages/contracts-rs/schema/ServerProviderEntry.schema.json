@@ -974,6 +974,96 @@
       ],
       "type": "object"
     },
+    "ProviderUsageWindow": {
+      "description": "v1 `ServerProviderUsageWindow` (subset): one rate-limit window of an account, e.g. \"Weekly\".",
+      "properties": {
+        "exhausted": {
+          "description": "The engine's own verdict; `false` wins over a full percentage.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Stable per provider, so a sparse update merges with a full probe.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/UsageWindowKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "modelIds": {
+          "description": "When present, this limit applies only to these provider model ids.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "observedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resetsAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usedPercent": {
+          "description": "0 to 100.",
+          "format": "double",
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "windowDurationMins": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "label",
+        "usedPercent"
+      ],
+      "type": "object"
+    },
+    "ProviderWireUsage": {
+      "description": "Provider usage safe for a providers frame. Account identifiers never cross the wire.",
+      "properties": {
+        "checkedAt": {
+          "type": "string"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "windows": {
+          "items": {
+            "$ref": "#/$defs/ProviderUsageWindow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "providerInstanceId",
+        "checkedAt",
+        "windows"
+      ],
+      "type": "object"
+    },
     "RuntimePolicyCapabilities": {
       "description": "v1 `OrchestrationV2RuntimePolicyCapabilities`.",
       "properties": {
@@ -1446,6 +1536,22 @@
         "terminalStatusQuality"
       ],
       "type": "object"
+    },
+    "UsageWindowKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "session",
+            "weekly",
+            "monthly",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1529,6 +1635,10 @@
           "type": "null"
         }
       ]
+    },
+    "usage": {
+      "$ref": "#/$defs/ProviderWireUsage",
+      "description": "Wire-only latest engine-reported usage, absent until reported and never persisted. The\nhost publishes the entire providers frame on changes; account identifiers stay off wire."
     }
   },
   "required": [

@@ -190,6 +190,7 @@ fn auto_settle_candidates_follow_v1() {
     c.children = ChildCounts {
         running: 1,
         total: 1,
+        ..Default::default()
     };
     cases.push(("running child", c));
     let mut c = base.clone();

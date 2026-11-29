@@ -1384,6 +1384,7 @@ impl Providers {
                 probe,
                 auth_flow: state.auth.get(&instance.instance_id).cloned(),
                 install: state.installs.get(&instance.driver).cloned(),
+                usage: None,
                 // Names only: values (paths, secrets) never go on the frame.
                 config: instance.config.keys().cloned().collect(),
                 environment: instance.environment.clone(),
@@ -2169,6 +2170,7 @@ mod model_elsewhere_tests {
             .unwrap(),
             auth_flow: None,
             install: None,
+            usage: None,
             config: Vec::new(),
             environment: Vec::new(),
         }

@@ -247,8 +247,26 @@
       "type": "string"
     },
     "ChildCounts": {
-      "description": "Child counts for a parent card.",
+      "description": "GOAT 2 policy derived from v1: the store derives these wire-only counts from local child\ncards, rebuilds them from the index at open, and recomputes on child publication. It\nrepublishes the parent only when counts change; they are stripped from persisted cards,\ncheckpoints and index. Remote children are excluded; archived children remain in total\nand in done/failed for recorded terminal outcomes, but not running or needs_you.\nRunning means an active run; needs_you means open asks plus resends > 0 (not usage limits),\nand can overlap running. Done requires no active run or queued inputs and a completed\nlatest outcome; failed requires no active run and a failed latest outcome. Interrupted,\nstopped by person, unknown and absent outcomes contribute only to total.\nParent-log child.started/reported remain the bot's record, used by the host for unreported\nchildren, including restart reporting; they do not define running.",
       "properties": {
+        "done": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsYou": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "running": {
           "format": "uint32",
           "maximum": 4294967295,

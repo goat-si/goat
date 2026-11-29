@@ -905,8 +905,26 @@
       "type": "string"
     },
     "ChildCounts": {
-      "description": "Child counts for a parent card.",
+      "description": "GOAT 2 policy derived from v1: the store derives these wire-only counts from local child\ncards, rebuilds them from the index at open, and recomputes on child publication. It\nrepublishes the parent only when counts change; they are stripped from persisted cards,\ncheckpoints and index. Remote children are excluded; archived children remain in total\nand in done/failed for recorded terminal outcomes, but not running or needs_you.\nRunning means an active run; needs_you means open asks plus resends > 0 (not usage limits),\nand can overlap running. Done requires no active run or queued inputs and a completed\nlatest outcome; failed requires no active run and a failed latest outcome. Interrupted,\nstopped by person, unknown and absent outcomes contribute only to total.\nParent-log child.started/reported remain the bot's record, used by the host for unreported\nchildren, including restart reporting; they do not define running.",
       "properties": {
+        "done": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsYou": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "running": {
           "format": "uint32",
           "maximum": 4294967295,
@@ -4987,6 +5005,96 @@
       ],
       "type": "object"
     },
+    "ProviderUsageWindow": {
+      "description": "v1 `ServerProviderUsageWindow` (subset): one rate-limit window of an account, e.g. \"Weekly\".",
+      "properties": {
+        "exhausted": {
+          "description": "The engine's own verdict; `false` wins over a full percentage.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Stable per provider, so a sparse update merges with a full probe.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/UsageWindowKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "modelIds": {
+          "description": "When present, this limit applies only to these provider model ids.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "observedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resetsAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usedPercent": {
+          "description": "0 to 100.",
+          "format": "double",
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "windowDurationMins": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "label",
+        "usedPercent"
+      ],
+      "type": "object"
+    },
+    "ProviderWireUsage": {
+      "description": "Provider usage safe for a providers frame. Account identifiers never cross the wire.",
+      "properties": {
+        "checkedAt": {
+          "type": "string"
+        },
+        "providerInstanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "windows": {
+          "items": {
+            "$ref": "#/$defs/ProviderUsageWindow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "providerInstanceId",
+        "checkedAt",
+        "windows"
+      ],
+      "type": "object"
+    },
     "QueuedInput": {
       "description": "One queued (or held) input as it stands after `input.changed` edits.",
       "properties": {
@@ -5803,6 +5911,10 @@
               "type": "null"
             }
           ]
+        },
+        "usage": {
+          "$ref": "#/$defs/ProviderWireUsage",
+          "description": "Wire-only latest engine-reported usage, absent until reported and never persisted. The\nhost publishes the entire providers frame on changes; account identifiers stay off wire."
         }
       },
       "required": [
@@ -8066,6 +8178,22 @@
             "failed",
             "cancelled",
             "interrupted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "UsageWindowKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "session",
+            "weekly",
+            "monthly",
+            "other"
           ],
           "type": "string"
         },
