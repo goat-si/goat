@@ -28,8 +28,8 @@ describe("GOAT 2 inbox feed", () => {
     expect(count(loading)).toBe(5);
     // A reconnect resets caughtUp: the thread counts its card's asks until it catches up again.
     expect(count({ ...base, cards: { a: card("a", { openAsks: 3 } as Partial<Card>) }, threads: { a: { ...loaded, caughtUp: false } } })).toBe(3);
-    // A resend ask is not in openAsks; a loading thread waiting on one counts it too.
-    expect(count({ connected: true, waiting: ["r"], cards: { r: card("r", { openAsks: 2, needsYou: { kind: "resend", summary: "Resend?" } } as Partial<Card>) }, threads: {} })).toBe(3);
+    // Resend asks are not in openAsks; a loading thread counts its card's open resends too (card.openResends).
+    expect(count({ connected: true, waiting: ["r"], cards: { r: card("r", { openAsks: 2, openResends: 1, needsYou: { kind: "question", summary: "?" } } as Partial<Card>) }, threads: {} })).toBe(3);
     // A waiting card without an ask count still counts once.
     expect(count({ connected: true, waiting: ["c"], cards: { c: card("c") }, threads: {} })).toBe(1);
   });

@@ -13,7 +13,7 @@ import type { ThreadView } from "../host/store.ts";
 /** Waiting threads watched at once (each keeps its log in memory while waiting); the oldest waits first. */
 export const INBOX_WATCH_LIMIT = 200;
 
-export const waitsOnPerson = (card: ThreadCard): boolean => card.status === "needs_you" || (card.openAsks ?? 0) > 0;
+export const waitsOnPerson = (card: ThreadCard): boolean => card.status === "needs_you" || (card.openAsks ?? 0) > 0 || (card.openResends ?? 0) > 0;
 
 type Derived = ReturnType<typeof deriveThreadCached>;
 type InboxThread = { readonly open: Derived["openRequests"]; readonly items: Derived["requestItems"]; readonly caughtUp: boolean };

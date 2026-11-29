@@ -4,6 +4,7 @@
 // worker threads and what waits on the person. place ranks the page's one moving face (header, then list, then rail).
 import { faceFromId } from "@goat2/bot-face";
 import { V1BotFace } from "@v1/surfaces";
+import { cardNeedsYouCount } from "../requests/needsYouCount.ts";
 import { useHostSelector } from "../host/HostProvider.tsx";
 import type { BotRowData } from "../host/store.ts";
 import type { ThreadCard } from "../host/wire.ts";
@@ -26,7 +27,7 @@ export function Face({ bot, size, live = false, place, reading = false }: {
     return out.length > 0 ? out : NO_WORKERS;
   });
   const face = bot.face ?? faceFromId(bot.botId);
-  const waitingCount = bot.card?.openAsks ?? (bot.state === "needs-you" ? 1 : 0);
+  const waitingCount = bot.card ? cardNeedsYouCount(bot.card) : bot.state === "needs-you" ? 1 : 0;
   return (
     <V1BotFace face={face} main={bot.role === "main"} size={size} place={place ?? (live ? "header" : "list")}
       card={bot.card} workers={workers} waitingCount={waitingCount} reading={reading} />

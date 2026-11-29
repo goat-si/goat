@@ -18,8 +18,11 @@ describe("needsYouCount (structure/71)", () => {
   it("keeps an archived thread's open asks", () => {
     expect(needsYouCount([card("x", { archivedAt: "2026-11-29T01:00:00Z", openAsks: 2 })])).toBe(2);
   });
-  it("counts a resend on top of the asks, and an older host's needsYou as one", () => {
-    expect(needsYouCount([card("r", { openAsks: 1, needsYou: { kind: "resend", summary: "resend?" } as ThreadCard["needsYou"] })])).toBe(2);
+  it("counts open resends on top of the asks (card.openResends), and a waiting card without counts as one", () => {
+    expect(needsYouCount([card("r", { openAsks: 1, openResends: 1, needsYou: { kind: "resend", summary: "resend?" } as ThreadCard["needsYou"] })])).toBe(2);
+    // Two resends where the card's newest request is a question: both still count (the card showed only its newest before).
+    expect(needsYouCount([card("q", { openAsks: 1, openResends: 2, needsYou: { kind: "question", summary: "?" } as ThreadCard["needsYou"] })])).toBe(3);
     expect(needsYouCount([card("o", { needsYou: { kind: "question", summary: "?" } as ThreadCard["needsYou"] })])).toBe(1);
+    expect(needsYouCount([card("w", { status: "needs_you" })])).toBe(1);
   });
 });

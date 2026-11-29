@@ -78,10 +78,8 @@ export function goat2InboxFeed(source: Goat2InboxSource): DecisionFeed {
       items.push(...loadedItems(threadId, thread, from));
       continue;
     }
-    // openAsks leaves resend asks out (contracts); like the bell (needsYouCount), a resend card counts one more. Known gap
-    // until lane C's openResends: the card shows a resend only while it is the thread's newest open request, so the count
-    // can grow by one once the thread loads.
-    const asks = Math.max(1, (card.openAsks ?? 0) + (card.needsYou?.kind === "resend" ? 1 : 0));
+    // Open asks plus open resends (card.openResends; openAsks leaves resends out), as the bell counts them, at least one.
+    const asks = Math.max(1, (card.openAsks ?? 0) + (card.openResends ?? 0));
     for (let i = 0; i < asks; i++) {
       items.push(feedItem(JSON.stringify(["pending", threadId, "goat2-loading-" + i]), from, card.needsYou?.summary ?? "", card.updatedAt, threadId, "goat2-loading-" + i));
     }
