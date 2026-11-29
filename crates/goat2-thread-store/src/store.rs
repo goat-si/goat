@@ -376,8 +376,8 @@ pub struct Store {
     /// to finish, then sees the thread (ThreadExists) or, if the first failed, creates it itself.
     creating: Mutex<HashSet<ThreadId>>,
     creating_done: std::sync::Condvar,
-    /// Signalled when a compaction of any thread ends (a delete waits for its thread's one).
-    compaction_done: std::sync::Condvar,
+    /// Test hook: a compaction waits on both barriers right before it writes its segment.
+    compact_pause: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     /// Log syncs share drive cache flushes across threads (Apple group commit).
     sync_group: SyncGroup,
 }
@@ -520,7 +520,7 @@ impl Store {
             delete_pause: Mutex::new(None),
             creating: Mutex::new(HashSet::new()),
             creating_done: std::sync::Condvar::new(),
-            compaction_done: std::sync::Condvar::new(),
+            compact_pause: Mutex::new(None),
             sync_group: SyncGroup::default(),
         };
         let mut report = StartupReport {
@@ -1700,10 +1700,7 @@ impl Store {
     /// as it was (a renamed segment is reconciled at the next start); a failed swap poisons the
     /// thread like a failed sync.
     fn compact(&self, entry: &Arc<Mutex<Slot>>, plan: CompactionPlan) {
-        let done = |slot: &mut Slot| {
-            slot.compacting = false;
-            self.compaction_done.notify_all();
-        };
+        let done = |slot: &mut Slot| slot.compacting = false;
         let id = lock(entry).id.clone();
         let mut renamed = false;
         let prepared = (|| -> Result<bool> {
@@ -1718,6 +1715,11 @@ impl Store {
                 Ok(segment::Layout::Tiled(_))
             ) {
                 return Ok(false);
+            }
+            let pause = lock(&self.compact_pause).clone();
+            if let Some((reached, release)) = pause {
+                reached.wait();
+                release.wait();
             }
             let file = self.open_log_read(&plan.dir.join(LOG_FILE))?;
             let last = plan.cut_seq - 1;
@@ -2468,12 +2470,12 @@ impl Store {
             )));
         }
         // Start from the nearest known line start at or after `before`.
-        let end = slot
+        let start_hint = slot
             .hints
             .range(before..)
             .next()
-            .map(|(_, offset)| *offset)
-            .unwrap_or(slot.len);
+            .map(|(seq, offset)| (*seq, *offset));
+        let end = start_hint.map(|(_, offset)| offset).unwrap_or(slot.len);
         let file = self.open_log_read(&slot.log_path())?;
         let mut out: Vec<LogLine> = Vec::new();
         let mut first_seq = None;
@@ -2511,6 +2513,14 @@ impl Store {
             Ok(!full)
         })?;
         slot.hints.extend(hints);
+        // Nothing scanned because the cached offset of `before` (or a later line) is the hot file's
+        // start: that line is the hot file's first.
+        if hot_first.is_none()
+            && let Some((seq, offset)) = start_hint
+            && offset == slot.header_end
+        {
+            hot_first = Some(seq);
+        }
         // Older lines of a compacted log are in sealed segments: page on into them, newest first.
         // Segments never change once written, so they are read after the thread lock is released.
         let segments = match hot_first.filter(|f| !full && *f > 1 && before > 1) {
@@ -2531,9 +2541,16 @@ impl Store {
                 // Segment lines are contiguous from seg.first: a line's seq is its position, so only
                 // the lines that end up on the page are decoded.
                 let mut seq = seg.first;
+                let segment_error = |detail: String| StoreError::CorruptLog {
+                    thread: id_text.clone(),
+                    detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
+                };
                 segment::for_each_line(seg, |raw| -> Result<bool> {
                     if seq >= before {
                         return Ok(false);
+                    }
+                    if seq > seg.last {
+                        return Err(segment_error(format!("more lines than seq {}", seg.last)));
                     }
                     seq += 1;
                     window_bytes += raw.len() + 1;
@@ -2547,6 +2564,13 @@ impl Store {
                     }
                     Ok(true)
                 })?;
+                if seq < before.min(seg.last + 1) {
+                    return Err(segment_error(format!(
+                        "ends at seq {} instead of {}",
+                        seq - 1,
+                        seg.last
+                    )));
+                }
                 let newest = seq - 1;
                 for (i, raw) in window.iter().rev().enumerate() {
                     let parsed = line::decode(raw).map_err(|detail| StoreError::CorruptLog {
@@ -2620,7 +2644,16 @@ impl Store {
                     index += count;
                     continue;
                 }
+                let corrupt = |detail: String| StoreError::CorruptLog {
+                    thread: slot.id.to_string(),
+                    detail: format!("segment {}-{}: {detail}", seg.first, seg.last),
+                };
+                let mut seen = 0u64;
                 segment::for_each_line(&seg, |raw| -> Result<bool> {
+                    seen += 1;
+                    if seen > count {
+                        return Err(corrupt(format!("more than {count} lines")));
+                    }
                     index += 1;
                     if index > after {
                         out.push(String::from_utf8_lossy(raw).into_owned());
@@ -2629,6 +2662,9 @@ impl Store {
                 })?;
                 if out.len() >= limit as usize {
                     return Ok(out);
+                }
+                if seen != count {
+                    return Err(corrupt(format!("{seen} lines instead of {count}")));
                 }
             }
         }
@@ -2672,17 +2708,17 @@ impl Store {
     }
 
     fn delete_thread_inner(&self, id: &ThreadId, stop_after_rename: bool) -> Result<()> {
-        let slot = self
+        let entry = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        let mut slot = lock(&slot);
+        let mut slot = lock(&entry);
         // A compaction writes into the folder by path without the thread lock: let it finish, so it
         // can never write into a folder that a same-id create reuses.
+        // (A short poll: one store-wide Condvar cannot wait on different slot mutexes.)
         while slot.compacting {
-            slot = self
-                .compaction_done
-                .wait(slot)
-                .unwrap_or_else(|p| p.into_inner());
+            drop(slot);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            slot = lock(&entry);
         }
         if slot.is_deleted() {
             return Err(StoreError::ThreadMissing(id.to_string()));
@@ -2797,6 +2833,15 @@ pub mod testing {
         barriers: Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>,
     ) {
         *lock(&store.create_pause) = barriers;
+    }
+
+    /// Make every compaction wait on `reached` and then `release` right before it writes its segment
+    /// (without the thread lock); `None` turns the pause off.
+    pub fn pause_compactions(
+        store: &Store,
+        barriers: Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>,
+    ) {
+        *lock(&store.compact_pause) = barriers;
     }
 
     /// Make `delete_thread` wait on the four barriers (see `Store::delete_pause`); `None` turns

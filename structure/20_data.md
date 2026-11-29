@@ -8,7 +8,7 @@
   bots/<botId>.json            BotProfile {botId, name, purpose, face{shape,color,goat}, role main|member, sessionThreadId, defaultModelSelection}; main bot GOAT created on first start
   logs/stalls.ndjson           event-loop / blocking stall records
   threads/<threadId>/
-    goat.jsonl                 ONLY source of truth, append-only, line = {v, seq, at, ...event}
+    goat.jsonl                 ONLY source of truth, append-only (compaction swaps it for header + checkpoint + tail), line = {v, seq, at, ...event}
     goat.<first>-<last>.jsonl.zst  sealed older lines of a compacted goat.jsonl (zstd); goat.jsonl then starts at a checkpoint
     card.json                  {"v":1,"card":ThreadCard,"fold":Fold}, atomic replace
     blobs/<itemId>.txt         bodies > 64 KB

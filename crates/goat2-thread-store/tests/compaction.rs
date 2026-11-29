@@ -390,3 +390,58 @@ fn a_folder_without_goat_jsonl_never_stops_the_store_from_opening() {
     let out = store.read(&tid("t"), None);
     assert!(matches!(out, Err(StoreError::CorruptLog { .. })), "{out:?}");
 }
+
+#[test]
+fn paging_back_works_when_the_cut_seq_is_a_cached_offset() {
+    // Review 24 HIGH: when the cut checkpoint's seq is a multiple of 64, a read that scanned it
+    // cached its offset (the hot file's start); a later page before it scanned nothing and skipped
+    // the segments.
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_with(dir.path(), 1, Faults::default());
+    // Each run is 7 lines (6 + checkpoint) after thread.created: run 9's checkpoint is seq 64, and
+    // with a 1-byte threshold every run's checkpoint is a cut.
+    fill(&store, 9);
+    let t = tid("t");
+    assert_eq!(hot_first_line(dir.path()).seq, 64);
+    assert_eq!(store.read_page(&t, 65, 1).unwrap().lines[0].seq, 64);
+    let page = store.read_page(&t, 64, 7).unwrap();
+    let seqs: Vec<u64> = page.lines.iter().map(|l| l.seq).collect();
+    assert_eq!(seqs, (57..64).collect::<Vec<_>>());
+    assert!(page.has_more);
+    assert_eq!(page_all(&store).len(), 64);
+}
+
+#[test]
+fn deletes_wait_for_compactions_of_different_threads() {
+    // Review 24 MAJOR: one store-wide Condvar waited on by different slot mutexes panics on macOS.
+    use std::sync::{Arc, Barrier};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(open_with(dir.path(), 1, Faults::default()));
+    for name in ["x", "y"] {
+        let t = tid(name);
+        store
+            .create_thread(Some(t.clone()), created(name, "/w"))
+            .unwrap();
+        let (reached, release) = (Arc::new(Barrier::new(2)), Arc::new(Barrier::new(2)));
+        testing::pause_compactions(&store, Some((reached.clone(), release.clone())));
+        let appender = {
+            let (store, t) = (store.clone(), t.clone());
+            std::thread::spawn(move || store.append(&t, full_run("r1", "i1", "go")).map(|_| ()))
+        };
+        reached.wait();
+        testing::pause_compactions(&store, None);
+        let deleter = {
+            let (store, t) = (store.clone(), t.clone());
+            std::thread::spawn(move || store.delete_thread(&t))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(
+            !deleter.is_finished(),
+            "the delete waits for the compaction"
+        );
+        release.wait();
+        appender.join().unwrap().unwrap();
+        deleter.join().unwrap().unwrap();
+        assert!(!dir.path().join("threads").join(name).exists());
+    }
+}

@@ -128,6 +128,7 @@ pub fn write(
             .truncate(true)
             .open(&partial)?;
         let mut encoder = zstd::stream::write::Encoder::new(out, LEVEL)?;
+        encoder.include_checksum(true)?;
         let mut reader = src.try_clone()?;
         reader.seek(SeekFrom::Start(start))?;
         io::copy(&mut reader.take(end - start), &mut encoder)?;
