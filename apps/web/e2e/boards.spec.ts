@@ -1347,3 +1347,32 @@ test("New worktree takes its base from the host's refs (list_refs, lane R-REF): 
   await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
   expect((await received(page, "start_thread"))[0]).toMatchObject({ workspaceStrategy: { type: "worktree", baseRef: "feature/billing", startFromOrigin: true } });
 });
+
+test("an answer's single newlines render as line breaks, in the thread view and the bot chat (owner 2026-11-30, GOAT 2 delta to v1's Insight-only breaks)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const lines = Array.from({ length: 12 }, (_, i) => String(i + 1)).join("\n");
+  await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item("t-billing", "run-b2", "it-lines", T0, { type: "assistant_message", messageId: "m-lines", text: lines, streaming: false }) });
+  const answer = page.locator("[data-timeline=t-billing] p", { hasText: "12" }).last();
+  await expect(answer.locator("br")).toHaveCount(11);
+  // A blank line still makes a new paragraph, and markdown blocks keep their shape.
+  await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item("t-billing", "run-b2", "it-paras", T0, { type: "assistant_message", messageId: "m-paras", text: "first\nline\n\n- a\n- b", streaming: false }) });
+  const tl = page.locator("[data-timeline=t-billing]");
+  await expect(tl.locator("p", { hasText: "first" }).last().locator("br")).toHaveCount(1);
+  await expect(tl.locator("li", { hasText: /^a$/ }).last()).toBeVisible();
+  // A table and a fenced code block render as before: cells stay cells, code keeps its newlines and gets no line breaks.
+  await fakeAppend(page, "t-billing", { type: "item.completed", runId: "run-b2", engineLocator: null,
+    item: item("t-billing", "run-b2", "it-blocks", T0, { type: "assistant_message", messageId: "m-blocks", text: "| k | v |\n| --- | --- |\n| one | 1 |\n| two | 2 |\n\n```ts\nconst a = 1;\nconst b = 2;\n```", streaming: false }) });
+  const table = tl.locator("table", { hasText: "two" }).last();
+  await expect(table.locator("tbody tr")).toHaveCount(2);
+  await expect(table.locator("br")).toHaveCount(0);
+  const code = tl.locator("pre", { hasText: "const b = 2;" }).last();
+  await expect(code).toContainText("const a = 1;");
+  await expect(code.locator("br")).toHaveCount(0);
+
+  await open(page, "2R-1");
+  await fakeAppend(page, "t-reviewer", { type: "item.completed", runId: "run-r9", engineLocator: null,
+    item: item("t-reviewer", "run-r9", "it-bot-lines", T0, { type: "assistant_message", messageId: "m-bot-lines", text: "one\ntwo\nthree", streaming: false }) });
+  await expect(page.locator("[data-bot-markdown] p", { hasText: "three" }).last().locator("br")).toHaveCount(2);
+});
