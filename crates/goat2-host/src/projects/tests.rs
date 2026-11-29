@@ -165,6 +165,8 @@ fn an_unreadable_or_newer_file_is_refused_and_left_alone() {
 
 // v1 ProjectCommands.test.ts "rejects a workspace root held by another active project" and
 // ProjectService.test.ts "rejects a workspace another active project holds".
+#[cfg(unix)]
+#[cfg(unix)]
 #[test]
 fn the_same_folder_is_refused_under_any_spelling() {
     let env = env();
@@ -624,16 +626,23 @@ fn a_folder_sync_failure_after_the_rename_keeps_memory_equal_to_disk() {
     projects
         .fail_dir_sync
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let renamed = projects
-        .update(ProjectPatch {
-            title: Some(text("Renamed")),
-            ..ProjectPatch::new(pid("p1"))
-        })
-        .unwrap();
+    let result = projects.update(ProjectPatch {
+        title: Some(text("Renamed")),
+        ..ProjectPatch::new(pid("p1"))
+    });
+    // Applied but not durable: the caller hears about it, and memory holds what the file holds.
+    assert!(
+        matches!(result, Err(ProjectsError::NotDurable { .. })),
+        "{result:?}"
+    );
     projects
         .fail_dir_sync
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(projects.get(&pid("p1"), false), Some(renamed.clone()));
+    let renamed = projects.get(&pid("p1"), false).unwrap();
+    assert_eq!(renamed.title.as_str(), "Renamed");
+    let on_disk: ProjectsFile =
+        serde_json::from_slice(&std::fs::read(env.data.join(PROJECTS_FILE_NAME)).unwrap()).unwrap();
+    assert_eq!(on_disk.projects, vec![renamed]);
     // A later change builds on the renamed row instead of overwriting it with the old one.
     let pinned = projects
         .update(ProjectPatch {
@@ -750,6 +759,8 @@ fn while_live_runs_only_for_a_live_project() {
     ));
 }
 
+#[cfg(unix)]
+#[cfg(unix)]
 #[test]
 fn an_update_naming_the_current_root_is_no_move() {
     // v1 ProjectService.ts:508: the current root is dropped from the command. Here it is compared with
@@ -1076,4 +1087,98 @@ fn the_live_list_follows_every_change() {
         rx.borrow_and_update().is_empty(),
         "deleted projects leave the list"
     );
+}
+
+// Another process holding projects.json (review round 2): the lock is an OS file lock, so a second
+// process is refused too. The child is this test binary running the ignored lock_holder_child test.
+#[test]
+fn another_process_holding_projects_json_is_refused() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let env = env();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "projects::tests::lock_holder_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("P5P_LOCK_HOLDER_PATH", env.data.join(PROJECTS_FILE_NAME))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    loop {
+        let line = lines.next().expect("child output").unwrap();
+        if line.contains("LOCK HELD") {
+            break;
+        }
+    }
+    match Projects::open(env.options()) {
+        Err(ProjectsError::Busy { .. }) => {}
+        other => panic!("{:?}", other.err()),
+    }
+    // Closing the child's stdin lets it exit, which releases the lock.
+    child.stdin.take().unwrap().flush().unwrap();
+    assert!(child.wait().unwrap().success());
+    env.open();
+}
+
+#[test]
+#[ignore = "child process of another_process_holding_projects_json_is_refused"]
+fn lock_holder_child() {
+    use std::io::Read;
+    let Some(path) = std::env::var_os("P5P_LOCK_HOLDER_PATH") else {
+        return;
+    };
+    let _projects = Projects::open(ProjectsOptions {
+        path: PathBuf::from(path),
+        home: None,
+        fsync: false,
+    })
+    .unwrap();
+    println!("LOCK HELD");
+    let mut rest = Vec::new();
+    std::io::stdin().read_to_end(&mut rest).unwrap();
+}
+
+// Windows (review round 2, paths.rs same_file without a stable file id): a letter-case spelling on an
+// ordinary (case-insensitive) folder is the same folder.
+#[cfg(windows)]
+#[test]
+fn windows_letter_case_spellings_of_one_folder_conflict() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("Dev"))).unwrap();
+    let result = projects.create(create("p2", &env.repos.join("DEV")));
+    assert!(
+        matches!(result, Err(ProjectsError::Conflict { .. })),
+        "{result:?}"
+    );
+}
+
+// Windows case-sensitive folders (fsutil file setCaseSensitiveInfo): `dev` and `Dev` are two folders and
+// both may be projects. Ignored by default: marking a folder case-sensitive needs fsutil and the
+// Windows feature behind it; run with --ignored on a Windows host.
+#[cfg(windows)]
+#[test]
+#[ignore = "needs fsutil file setCaseSensitiveInfo on the test machine"]
+fn windows_case_sensitive_folders_stay_distinct() {
+    let env = env();
+    let status = std::process::Command::new("fsutil.exe")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(&env.repos)
+        .arg("enable")
+        .status()
+        .expect("fsutil runs");
+    assert!(
+        status.success(),
+        "fsutil could not mark the folder case-sensitive"
+    );
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("dev"))).unwrap();
+    projects.create(create("p2", &env.repo("Dev"))).unwrap();
+    assert_eq!(projects.list(false).len(), 2);
 }

@@ -73,6 +73,15 @@ pub enum ProjectsError {
     /// Another open instance (in this process or another) owns the file.
     #[error("{path} is already open in another GOAT host")]
     Busy { path: PathBuf },
+    /// The change is in `projects.json` and in memory, but syncing its folder failed, so a crash may
+    /// still lose it (the thread store reports the same case as an error, fsutil.rs:95). A keyed retry
+    /// replays the change if the file kept it, or plans it again if it did not.
+    #[error("Project operation '{operation}' was applied but may not survive a crash: {detail}")]
+    NotDurable {
+        operation: &'static str,
+        project_id: Option<ProjectId>,
+        detail: String,
+    },
     #[error("Project operation '{operation}' failed{}: {detail}", project_id.as_ref().map(|p| format!(" for {p}")).unwrap_or_default())]
     Operation {
         operation: &'static str,
@@ -357,7 +366,8 @@ impl Projects {
         };
         if file.projects.len() != before {
             prune_receipts(&mut file.receipts, now);
-            this.write(&file, "purge-deleted", None)?;
+            // The sweep is housekeeping: a failed folder sync is logged by write and open goes on.
+            let _ = this.write(&file, "purge-deleted", None)?;
         }
         this.live.send_replace(live_rows(&file));
         *this.lock() = file;
@@ -383,14 +393,15 @@ impl Projects {
     }
 
     /// Write the rows. A failure before the rename leaves the old file and returns an error. Once the
-    /// rename is done the file holds the new rows, so a failing folder sync after it is logged and the
-    /// write counts as done: the caller then takes the rows into memory, keeping memory equal to disk.
+    /// rename is done the file holds the new rows: the caller takes them into memory, keeping memory
+    /// equal to disk, and a failing folder sync after it comes back as `Ok(Some(reason))` so the caller
+    /// can report the change as applied but not durable.
     fn write(
         &self,
         file: &ProjectsFile,
         operation: &'static str,
         project_id: Option<&ProjectId>,
-    ) -> Result<(), ProjectsError> {
+    ) -> Result<Option<String>, ProjectsError> {
         let fail = |detail: String| ProjectsError::Operation {
             operation,
             project_id: project_id.cloned(),
@@ -408,7 +419,7 @@ impl Projects {
             self.options.fsync,
             fail_dir_sync,
         ) {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(None),
             Err(WriteFailure::NotWritten(e)) => Err(fail(e.to_string())),
             Err(WriteFailure::NotDurable(e)) => {
                 tracing::warn!(
@@ -417,7 +428,7 @@ impl Projects {
                     error = %e,
                     "projects.json was replaced but its folder could not be synced"
                 );
-                Ok(())
+                Ok(Some(e.to_string()))
             }
         }
     }
@@ -620,11 +631,18 @@ impl Projects {
             });
         }
         prune_receipts(&mut staged.receipts, now);
-        self.write(&staged, "dispatch-project-command", Some(&project_id))?;
+        let not_durable = self.write(&staged, "dispatch-project-command", Some(&project_id))?;
         if planned.is_ok() {
             self.live.send_replace(live_rows(&staged));
         }
         *file = staged;
+        if let Some(detail) = not_durable {
+            return Err(ProjectsError::NotDurable {
+                operation: "dispatch-project-command",
+                project_id: Some(project_id),
+                detail,
+            });
+        }
         planned.map_err(|rejection| rejection_error(&project_id, rejection))
     }
 
