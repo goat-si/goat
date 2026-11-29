@@ -114,7 +114,7 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
         })
         .await;
         assert_eq!(res["ok"], false, "{res}");
-        assert!(res.to_string().contains("not_available"), "{res}");
+        assert_eq!(res["error"]["reason"], "not_available", "{res}");
         assert!(
             res.get("value").is_none_or(|v| v.get("deduped").is_none()),
             "{res}"

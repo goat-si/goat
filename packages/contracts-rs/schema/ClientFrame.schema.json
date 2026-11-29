@@ -658,7 +658,7 @@
       "type": "object"
     },
     {
-      "description": "The person's answer to a `secret` request (structure/71 I-3). The value is never logged,\nstored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking\nthread without writing it to the log. Answered by `command_result`: ok, or an error whose\n`reason` is a [crate::secret::SecretRequestFailureReason] value (v1 `secretRequest.ts:53-84`).",
+      "description": "The person's answer to a `secret` request (structure/71 I-3). The value is never logged,\nstored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking\nthread without writing it to the log. Answered by `command_result`: ok, or an error whose\n`reason` is a [crate::secret::SecretRequestFailureReason] value when the answer itself failed\n(v1 `secretRequest.ts:53-84`), or one of the generic command reasons every command can return\n(`not_available`, `invalid_request`, `thread_not_found`, `request_not_found`). Until lanes E\nand P2-E deliver answers, the host refuses every answer with `not_available`.",
       "properties": {
         "answer": {
           "$ref": "#/$defs/SecretRequestAnswer"
