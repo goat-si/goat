@@ -5996,3 +5996,167 @@ async fn an_accepted_steer_whose_outcome_is_lost_waits_for_resend_after_a_restar
     );
     drop(keep);
 }
+
+fn mode_of(t: &T, id: &ThreadId) -> goat2_contracts::RuntimeMode {
+    t.host.store().card(id).unwrap().engine.runtime_mode
+}
+
+fn start_frame(
+    key: &str,
+    kind: ThreadKind,
+    bot_id: Option<&str>,
+    parent: Option<&ThreadId>,
+) -> ClientFrame {
+    ClientFrame::StartThread {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        kind,
+        title: Some(key.into()),
+        bot_id: bot_id.map(goat2_contracts::BotId::new),
+        parent: parent.cloned(),
+        model_selection: selection(),
+        runtime_mode: None,
+        cwd: Some("/tmp".into()),
+        text: None,
+        mode: None,
+    }
+}
+
+async fn mcp_child(t: &T, parent: &ThreadId, key: &str) -> ThreadId {
+    send(t, parent, key, "work", InputMode::Followup).await;
+    eventually("parent running", || running(t, parent)).await;
+    let me = caller(t, parent).await;
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: key.into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    assert!(t.fake.finish_turn(parent, "started"));
+    eventually("parent idle", || !running(t, parent)).await;
+    child
+}
+
+#[tokio::test]
+async fn every_start_without_a_mode_is_full_access() {
+    use goat2_contracts::RuntimeMode::FullAccess;
+    let t = setup(manual()).await;
+    let bot = main_bot(&t);
+    assert_eq!(mode_of(&t, &bot), FullAccess, "the main bot");
+    let member = t
+        .host
+        .command(ClientFrame::CreateBot {
+            req_id: "r-fa-member".into(),
+            client_request_id: "fa-member".into(),
+            name: "Member".into(),
+            purpose: "help".into(),
+            face: goat2_contracts::BotFace {
+                shape: "circle".into(),
+                color: "blue".into(),
+                goat: false,
+            },
+            model_selection: selection(),
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        mode_of(&t, &member),
+        FullAccess,
+        "a bot made with create_bot"
+    );
+    let user = start_user_thread(&t, "fa-user", None).await;
+    assert_eq!(mode_of(&t, &user), FullAccess, "a person's thread");
+    let bot_thread = t
+        .host
+        .command(start_frame("fa-bot", ThreadKind::Bot, Some("goat"), None))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(mode_of(&t, &bot_thread), FullAccess, "a bot thread");
+    let ui_worker = t
+        .host
+        .command(start_frame(
+            "fa-worker",
+            ThreadKind::Worker,
+            None,
+            Some(&bot),
+        ))
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert_eq!(
+        mode_of(&t, &ui_worker),
+        FullAccess,
+        "a worker started from the UI"
+    );
+    let child = mcp_child(&t, &bot, "fa-mcp").await;
+    assert_eq!(
+        mode_of(&t, &child),
+        FullAccess,
+        "a child started by MCP thread.start"
+    );
+}
+
+#[tokio::test]
+async fn a_lowered_mode_stays_and_children_never_start_above_it() {
+    use goat2_contracts::RuntimeMode::ApprovalRequired;
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let bot = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let bot = main_bot(&t);
+            t.host
+                .command(ClientFrame::ChangeThread {
+                    req_id: "r".into(),
+                    client_request_id: "lower".into(),
+                    thread_id: bot.clone(),
+                    model_selection: None,
+                    runtime_mode: Some(ApprovalRequired),
+                    follow_up_mode: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(mode_of(&t, &bot), ApprovalRequired);
+            let ui_worker = t
+                .host
+                .command(start_frame(
+                    "low-worker",
+                    ThreadKind::Worker,
+                    None,
+                    Some(&bot),
+                ))
+                .await
+                .unwrap()
+                .thread_id
+                .unwrap();
+            assert_eq!(
+                mode_of(&t, &ui_worker),
+                ApprovalRequired,
+                "UI worker of a lowered parent"
+            );
+            let child = mcp_child(&t, &bot, "low-mcp").await;
+            assert_eq!(
+                mode_of(&t, &child),
+                ApprovalRequired,
+                "MCP child of a lowered parent"
+            );
+            bot
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    assert_eq!(
+        mode_of(&t, &bot),
+        ApprovalRequired,
+        "the lowered mode survives a restart"
+    );
+    drop(keep);
+}
