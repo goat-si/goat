@@ -2123,6 +2123,7 @@ impl Actor {
                 {
                     item.run_id = Some(run.run_id.clone());
                     item.thread_id = self.id.clone();
+                    item.redact_screen_tool();
                     self.host.item_started(&self.id, item);
                 }
             }
@@ -2162,6 +2163,7 @@ impl Actor {
                 let mut item = *item;
                 item.run_id = Some(run_id.clone());
                 item.thread_id = self.id.clone();
+                item.redact_screen_tool();
                 let item_id = item.id.clone();
                 if active
                     && let TurnItemBody::AssistantMessage { phase, text, .. } = &item.body

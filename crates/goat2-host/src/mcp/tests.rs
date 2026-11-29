@@ -290,6 +290,8 @@ async fn screen_direct_and_nested_calls_share_admission_without_a_surface() {
         json!({"code":"x", "limits":{"unknown":1}}),
         json!({"code":"x", "invocationToken":"wrong"}),
         json!({"code":"a".repeat(65537)}),
+        json!({"code":"x", "UNKNOWN_CANARY":true}),
+        json!({"code":"SOURCE_CANARY", "title":"TITLE_CANARY\n", "invocationToken":"TOKEN_CANARY"}),
     ] {
         for direct in [true, false] {
             let (name, payload) = if direct {
@@ -297,10 +299,17 @@ async fn screen_direct_and_nested_calls_share_admission_without_a_surface() {
             } else {
                 ("goat_call", json!({"path":"screen.run", "args":bad}))
             };
-            assert_eq!(
-                call(&url, "good", name, payload).await["error"]["reason"],
-                "invalid_params"
-            );
+            let answer = call(&url, "good", name, payload).await;
+            assert_eq!(answer["error"]["reason"], "invalid_params");
+            assert_eq!(answer["error"]["message"], "invalid screen run arguments");
+            for canary in [
+                "UNKNOWN_CANARY",
+                "SOURCE_CANARY",
+                "TITLE_CANARY",
+                "TOKEN_CANARY",
+            ] {
+                assert!(!answer.to_string().contains(canary));
+            }
         }
     }
     for (token, reason) in [

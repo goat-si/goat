@@ -21,6 +21,7 @@ fn encoded_len<T: serde::Serialize>(value: &T) -> Result<usize> {
 /// out. Returns the full field text to write to the blob. Items with no blob field that are still
 /// too large are refused.
 pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
+    item.item.redact_screen_tool();
     let omitted: Option<&mut Option<bool>> = match &mut item.item.body {
         TurnItemBody::CommandExecution {
             output,

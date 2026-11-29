@@ -403,6 +403,72 @@ pub struct TurnItem {
     pub body: TurnItemBody,
 }
 
+impl TurnItem {
+    /// Keep screen source, input, output and provider-supplied labels out of GOAT frames and logs.
+    /// Other tool calls retain their existing representation.
+    pub fn redact_screen_tool(&mut self) {
+        let TurnItemBody::DynamicTool {
+            tool_name,
+            input,
+            output,
+            output_omitted,
+            tool_summary,
+        } = &mut self.body
+        else {
+            return;
+        };
+        let Some(name) = tool_name.as_deref() else {
+            return;
+        };
+        let parts = name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+        let direct = parts.clone().any(|part| {
+            matches!(
+                part,
+                "goat_screen_run" | "mcp__goat__goat_screen_run" | "mcp_goat_goat_screen_run"
+            )
+        });
+        let dispatcher = parts.clone().any(|part| {
+            matches!(
+                part,
+                "goat_call" | "mcp__goat__goat_call" | "mcp_goat_goat_call"
+            )
+        });
+        let is_screen = direct || (dispatcher && screen_call_input(input));
+        if !is_screen {
+            return;
+        }
+        self.title = Some("Screen tool".into());
+        *tool_name = Some("goat_screen_run".into());
+        *input = serde_json::Value::Null;
+        *output = None;
+        *output_omitted = None;
+        *tool_summary = None;
+    }
+}
+
+fn screen_call_input(input: &serde_json::Value) -> bool {
+    let parsed;
+    let mut value = if let Some(text) = input.as_str() {
+        parsed = match serde_json::from_str::<serde_json::Value>(text) {
+            Ok(value) => value,
+            Err(_) => return false,
+        };
+        &parsed
+    } else {
+        input
+    };
+    loop {
+        match value.get("path").and_then(serde_json::Value::as_str) {
+            Some("screen.run" | "goat_screen_run") => return true,
+            Some("surface.call" | "goat_call") => match value.get("args") {
+                Some(args) => value = args,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+}
+
 /// The `type`-tagged part of a [TurnItem].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(

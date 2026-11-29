@@ -46,6 +46,8 @@ mod title {
     use super::*;
     fn valid(s: &str) -> bool {
         s.chars().count() <= 80
+            && s.chars()
+                .any(|c| !crate::serde_util::is_ecmascript_whitespace(c))
             && !s.contains([
                 '\r', '\n', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}',
             ])
@@ -63,6 +65,17 @@ mod title {
         }
         s.serialize(ser)
     }
+}
+
+fn title_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    // Separate searches avoid the ECMAScript '$' match before a final newline. The explicit
+    // whitespace set also has the same meaning in JavaScript and Go RE2.
+    schemars::json_schema!({
+        "type": "string",
+        "maxLength": 80,
+        "pattern": "[^\\t\\r\\n\\x0B\\x0C \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}]",
+        "not": {"pattern": "[\\r\\n\\x0B\\x0C\u{85}\u{2028}\u{2029}]"}
+    })
 }
 
 mod token {
@@ -260,11 +273,7 @@ pub struct ScreenRunRequest {
     pub reset: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "title")]
     #[ts(as = "Option<String>", optional)]
-    #[schemars(
-        with = "String",
-        length(max = 80),
-        regex(pattern = "^[^\\r\\n\\x0B\\x0C\u{85}\u{2028}\u{2029}]*$")
-    )]
+    #[schemars(schema_with = "title_schema")]
     pub title: Option<String>,
     #[serde(
         default,
@@ -287,9 +296,9 @@ pub struct ScreenRunRequest {
 impl std::fmt::Debug for ScreenRunRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ScreenRunRequest")
-            .field("code", &self.code)
+            .field("code_bytes", &self.code.len())
             .field("reset", &self.reset)
-            .field("title", &self.title)
+            .field("title", &self.title.as_ref().map(|_| "[REDACTED]"))
             .field("limits", &self.limits)
             .field(
                 "invocation_token",

@@ -110,7 +110,10 @@
     },
     "title": {
       "maxLength": 80,
-      "pattern": "^[^\\r\\n\\x0B\\x0C  ]*$",
+      "not": {
+        "pattern": "[\\r\\n\\x0B\\x0C  ]"
+      },
+      "pattern": "[^\\t\\r\\n\\x0B\\x0C    -     　﻿]",
       "type": "string"
     }
   },

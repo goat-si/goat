@@ -420,8 +420,11 @@ async fn dispatch(
 ) -> SurfaceResult {
     match path {
         "screen.run" => {
-            host.screen_run(caller, decode!(args, e, goat2_contracts::ScreenRunRequest))
-                .await
+            let request = match serde_json::from_value::<goat2_contracts::ScreenRunRequest>(args) {
+                Ok(request) => request,
+                Err(_) => return invalid(e, "invalid screen run arguments".into()),
+            };
+            host.screen_run(caller, request).await
         }
         "thread.start" => {
             let a = decode!(args, e, api::ThreadStartArgs);
@@ -535,7 +538,12 @@ impl Service {
             _ => Ok(()),
         };
         if let Err(err) = valid {
-            return invalid(e, err.to_string());
+            let message = if path == "screen.run" {
+                "invalid screen run arguments".into()
+            } else {
+                err.to_string()
+            };
+            return invalid(e, message);
         }
         let caller = match self.host.caller(&grant).await {
             Ok(c) => c,

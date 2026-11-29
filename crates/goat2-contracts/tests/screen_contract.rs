@@ -1,4 +1,4 @@
-use goat2_contracts::{ScreenRunLimitsInput, ScreenRunRequest, codegen};
+use goat2_contracts::{ScreenRunLimitsInput, ScreenRunRequest, TurnItem, codegen};
 use serde_json::{Value, json};
 
 fn parity(value: Value, expected: bool) {
@@ -77,14 +77,18 @@ fn source_schema_counts_characters_but_serde_enforces_utf8_bytes() {
 #[test]
 fn title_and_token_boundaries_match_schema_and_debug_redacts() {
     let schema = codegen::schema_value::<ScreenRunRequest>();
-    assert!(
-        !schema["properties"]["title"]["pattern"]
-            .as_str()
-            .unwrap()
-            .contains("\\u"),
-        "the advertised title pattern must also work with Go RE2"
-    );
+    let title_schema = &schema["properties"]["title"];
+    for pattern in [&title_schema["pattern"], &title_schema["not"]["pattern"]] {
+        assert!(
+            !pattern.as_str().unwrap().contains("\\u"),
+            "the advertised title patterns must also work with Go RE2"
+        );
+    }
     for (title, ok) in [
+        ("".into(), false),
+        (" \t\u{a0}\u{feff}".into(), false),
+        ("\u{1680}\u{2007}\u{202f}\u{205f}\u{3000}".into(), false),
+        (" a ".into(), true),
         ("a".repeat(80), true),
         ("a".repeat(81), false),
         ("😀".repeat(80), true),
@@ -109,9 +113,14 @@ fn title_and_token_boundaries_match_schema_and_debug_redacts() {
     ] {
         parity(json!({"code":"x", "invocationToken":candidate}), ok);
     }
-    let request: ScreenRunRequest =
-        serde_json::from_value(json!({"code":"x", "invocationToken":token})).unwrap();
-    assert!(!format!("{request:?}").contains(&token));
+    let request: ScreenRunRequest = serde_json::from_value(
+        json!({"code":"CODE_CANARY", "title":"TITLE_CANARY", "invocationToken":token}),
+    )
+    .unwrap();
+    let debug = format!("{request:?}");
+    for canary in [token.as_str(), "CODE_CANARY", "TITLE_CANARY"] {
+        assert!(!debug.contains(canary));
+    }
 }
 
 #[test]
@@ -151,4 +160,74 @@ fn every_limit_has_matching_positive_lowering_only_bounds() {
         ..ScreenRunLimitsInput::default()
     };
     assert!(serde_json::to_value(limits).is_err());
+}
+
+#[test]
+fn screen_tool_redaction_covers_provider_names_and_nested_dispatch() {
+    fn item(name: &str, input: Value) -> TurnItem {
+        serde_json::from_value(json!({
+            "id":"item", "threadId":"thread", "runId":null,
+            "providerThreadId":null, "providerTurnId":null, "nativeItemRef":null,
+            "parentItemId":null, "ordinal":1, "status":"running", "title":"TITLE_CANARY",
+            "startedAt":null, "completedAt":null, "updatedAt":"2026-11-30T00:00:00Z",
+            "type":"dynamic_tool", "toolName":name, "input":input,
+            "output":"OUTPUT_CANARY", "toolSummary":"SUMMARY_CANARY"
+        }))
+        .unwrap()
+    }
+    let cases = [
+        ("goat_screen_run", json!({"code":"SOURCE_CANARY"})),
+        (
+            "mcp__goat__goat_screen_run",
+            json!({"code":"SOURCE_CANARY"}),
+        ),
+        (
+            "Run mcp_goat_goat_screen_run?",
+            json!({"code":"SOURCE_CANARY"}),
+        ),
+        (
+            "mcp__goat__goat_call",
+            json!({"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}),
+        ),
+        (
+            "goat_call",
+            json!({"path":"goat_screen_run", "args":{"code":"SOURCE_CANARY"}}),
+        ),
+        (
+            "goat_call",
+            json!({"path":"surface.call", "args":{"path":"screen.run", "args":{"code":"SOURCE_CANARY"}}}),
+        ),
+        (
+            "goat_call",
+            json!("{\"path\":\"screen.run\",\"args\":{\"code\":\"SOURCE_CANARY\"}}"),
+        ),
+    ];
+    for (name, input) in cases {
+        let mut item = item(name, input);
+        item.redact_screen_tool();
+        let redacted = serde_json::to_string(&item).unwrap();
+        for canary in [
+            "SOURCE_CANARY",
+            "TITLE_CANARY",
+            "OUTPUT_CANARY",
+            "SUMMARY_CANARY",
+        ] {
+            assert!(!redacted.contains(canary), "{name}");
+        }
+        let once = item.clone();
+        item.redact_screen_tool();
+        assert_eq!(item, once, "redaction is idempotent");
+    }
+    for (name, input) in [
+        ("other_tool", json!({"code":"SOURCE_CANARY"})),
+        (
+            "mcp__goat__goat_call",
+            json!({"path":"thread.read", "args":{"code":"SOURCE_CANARY"}}),
+        ),
+    ] {
+        let mut item = item(name, input);
+        let original = item.clone();
+        item.redact_screen_tool();
+        assert_eq!(item, original, "non-screen items remain unchanged");
+    }
 }
