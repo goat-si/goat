@@ -2651,6 +2651,11 @@ export const log_event__run_started_acp_registry = {
 } satisfies LogEvent;
 
 export const log_event__thread_changed = {
+  "modelSelection": {
+    "instanceId": "claude",
+    "model": "test"
+  },
+  "providerInstanceId": "claude",
   "type": "thread.changed"
 } satisfies LogEvent;
 
@@ -3781,6 +3786,11 @@ export const log_line__run_started_acp_registry = {
 
 export const log_line__thread_changed = {
   "at": "2026-11-28T10:00:00Z",
+  "modelSelection": {
+    "instanceId": "claude",
+    "model": "test"
+  },
+  "providerInstanceId": "claude",
   "seq": 1,
   "type": "thread.changed",
   "v": 1

@@ -164,17 +164,18 @@ test("catalog: Add an installed provider, Install and add a missing one, install
   await item("muse").getByRole("button", { name: "Install and add" }).click();
   await expect(row(page, "muse")).toContainText("Installing");
   expect(await sent(page, "provider_install_start")).toEqual([expect.objectContaining({ instanceId: "muse" })]);
-  for (const [id, name] of [["kiro", "Kiro CLI"], ["qwen-code", "Qwen Code"]] as const) {
+  // Instance ids follow v1's rule (acpRegistry_<slug of the name>), never the raw agent id.
+  for (const [id, name, instanceId] of [["kiro", "Kiro CLI", "acpRegistry_kiro_cli"], ["qwen-code", "Qwen Code", "acpRegistry_qwen_code"]] as const) {
     await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
     await main(page).getByLabel("Search providers and agents").fill(name.split(" ")[0]!);
     await item(`acp:${id}`).getByRole("button", { name: "Install and add" }).click();
-    await expect(row(page, `acp-${id}`)).toContainText(name);
+    await expect(row(page, instanceId)).toContainText(name);
   }
   expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro", "qwen-code"]);
   expect(await sent(page, "set_provider_instance")).toEqual([
     expect.objectContaining({ instanceId: "grok", enabled: true }), expect.objectContaining({ instanceId: "muse", enabled: true }),
-    expect.objectContaining({ instanceId: "acp-kiro", driver: "acpRegistry", acpAgentId: "kiro", enabled: true }),
-    expect.objectContaining({ instanceId: "acp-qwen-code", driver: "acpRegistry", acpAgentId: "qwen-code", enabled: true }),
+    expect.objectContaining({ instanceId: "acpRegistry_kiro_cli", driver: "acpRegistry", acpAgentId: "kiro", enabled: true }),
+    expect.objectContaining({ instanceId: "acpRegistry_qwen_code", driver: "acpRegistry", acpAgentId: "qwen-code", enabled: true }),
   ]);
   await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
   await main(page).getByRole("button", { name: "Cloud", exact: true }).click();
@@ -430,4 +431,45 @@ test("Details: a path the host refuses stays in the field with the reason", asyn
   await main(page).getByRole("button", { name: "Set", exact: true }).first().click();
   await expect(main(page).getByRole("alert")).toContainText("not available in the demo host");
   await expect(main(page).getByLabel("Program path")).toHaveValue("~/bin/codex-dev");
+});
+
+test("catalog: one add at a time, so two registry agents never pick the same instance id", async ({ page }) => {
+  await page.goto("/?fake=1QAN-2&latency=800");
+  const item = (key: string) => main(page).locator(`[data-catalog-item="${key}"]`);
+  await item("acp:kiro").getByRole("button", { name: "Install and add" }).click();
+  await expect(item("acp:kiro").getByRole("button", { name: "Installing\u2026" })).toBeDisabled();
+  await expect(item("acp:qwen-code").getByRole("button", { name: "Install and add" })).toBeDisabled(); // before the host answered
+  await expect(row(page, "acpRegistry_kiro_cli")).toContainText("Kiro CLI");
+  expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro"]);
+});
+
+test("catalog: closing and reopening it while an add runs keeps every action locked", async ({ page }) => {
+  await page.goto("/?fake=1QAN-2&latency=1500");
+  const item = (key: string) => main(page).locator(`[data-catalog-item="${key}"]`);
+  await item("acp:kiro").getByRole("button", { name: "Install and add" }).click();
+  await row(page, "codex").click(); // leave the catalog before the host answered
+  await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
+  await expect(item("acp:kiro").getByRole("button", { name: "Installing\u2026" })).toBeDisabled();
+  await expect(item("acp:qwen-code").getByRole("button", { name: "Install and add" })).toBeDisabled();
+  await expect(row(page, "acpRegistry_kiro_cli")).toContainText("Kiro CLI");
+  expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro"]);
+});
+
+test("catalog: a refusal that arrives after the catalog was reopened still shows there", async ({ page }) => {
+  await page.goto("/?fake=1QAN-2&latency=1200");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Record<string, unknown> }).__goat2Fake as unknown as {
+      command: (f: { type: string; reqId: string; acpAgentId?: string }) => unknown; emit: (f: unknown) => void;
+    };
+    const original = fake.command.bind(fake);
+    fake.command = (f) => f.type === "set_provider_instance" && f.acpAgentId === "kiro"
+      ? fake.emit({ type: "command_result", reqId: f.reqId, ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "acpRegistry_kiro_cli already runs agent other; it cannot become kiro", retryable: false } })
+      : original(f);
+  });
+  const item = (key: string) => main(page).locator(`[data-catalog-item="${key}"]`);
+  await item("acp:kiro").getByRole("button", { name: "Install and add" }).click();
+  await row(page, "codex").click(); // leave before the host answered
+  await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
+  await expect(main(page).getByText("acpRegistry_kiro_cli already runs agent other; it cannot become kiro")).toBeVisible();
+  await expect(item("acp:qwen-code").getByRole("button", { name: "Install and add" })).toBeEnabled();
 });
