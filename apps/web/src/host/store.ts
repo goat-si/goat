@@ -32,6 +32,9 @@ export interface ThreadView {
 export interface HostState {
   cardsSubId: string | null;
   cardsCaughtUp: boolean;
+  /** Counts accepted cards_reset frames: a reset and its replay can reach a listener in one animation frame on the same
+   * subscription, so readers that must know a reset happened (P5-N notifications) compare this. */
+  cardsResets?: number;
   cardCursor: CardCursor | null;
   cards: Record<string, ThreadCard>;
   bots: Record<string, BotProfile>;
@@ -73,7 +76,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
   switch (frame.type) {
     case "cards_reset":
       if (frame.subId !== state.cardsSubId) return none(state);
-      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null });
+      return none({ ...state, cards: {}, bots: {}, cardsCaughtUp: false, cardCursor: null, cardsResets: (state.cardsResets ?? 0) + 1 });
     case "card_changed": {
       if (frame.subId !== state.cardsSubId) return none(state);
       const prev = state.cards[frame.card.id];
