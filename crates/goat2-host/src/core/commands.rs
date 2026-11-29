@@ -1300,6 +1300,16 @@ impl WsHost for Host {
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         Some(self.inner.terminals.clone())
     }
+
+    fn watch_cursor(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (
+        Vec<goat2_contracts::AgentCursorSnapshot>,
+        tokio::sync::mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
+    ) {
+        self.inner.cursor.subscribe(thread_id)
+    }
 }
 
 #[cfg(test)]
