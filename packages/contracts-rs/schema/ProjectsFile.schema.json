@@ -1,5 +1,61 @@
 {
   "$defs": {
+    "KnownProjectReceiptError": {
+      "description": "Why a recorded call was rejected (v1 `ProjectMutationError` causes).",
+      "oneOf": [
+        {
+          "description": "Another project already holds this workspace.",
+          "properties": {
+            "conflictingProjectId": {
+              "$ref": "#/$defs/ProjectId"
+            },
+            "type": {
+              "const": "workspace_conflict",
+              "type": "string"
+            },
+            "workspaceRoot": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "workspaceRoot",
+            "conflictingProjectId"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "type": {
+              "const": "missing_project",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "type": {
+              "const": "invariant",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "detail"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
       "properties": {
@@ -74,6 +130,10 @@
             "string",
             "null"
           ]
+        },
+        "hasCustomTitle": {
+          "description": "Set once someone renames the project (v1 `OrchestrationProjectShell.hasCustomTitle`,\norchestrationProject.ts:11-13): a folder-default title can equal the repository name, so\ngrouped labels need this to tell a chosen name apart. The host sets it on a title update and\nkeeps it once set (v1 ProjectStore.ts:189-194, 262).",
+          "type": "boolean"
         },
         "id": {
           "$ref": "#/$defs/ProjectId"
@@ -268,6 +328,96 @@
     "ProjectId": {
       "description": "A project the thread belongs to (card index column).",
       "type": "string"
+    },
+    "ProjectReceipt": {
+      "description": "The receipt of one keyed project call (v1 ProjectService.ts:276-355), kept in [ProjectsFile] and\nwritten in the same atomic write as the change it records, so a crash never leaves one without\nthe other. A retry with the same `clientRequestId` replays it (accepted: the current project;\nrejected: the same rejection) instead of running again; the same key for another tool or project\nis refused (v1 ProjectService.ts:331-335). A rejection that wrote nothing still writes its\nreceipt. The host keeps receipts for 24 hours, at most [PROJECT_RECEIPTS_MAX], pruned on each write.",
+      "properties": {
+        "at": {
+          "description": "RFC 3339 UTC.",
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "error": {
+          "$ref": "#/$defs/ProjectReceiptError"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectReceiptStatus"
+        },
+        "tool": {
+          "$ref": "#/$defs/ProjectReceiptTool"
+        }
+      },
+      "required": [
+        "clientRequestId",
+        "tool",
+        "projectId",
+        "at",
+        "status"
+      ],
+      "type": "object"
+    },
+    "ProjectReceiptError": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KnownProjectReceiptError"
+        },
+        {
+          "properties": {
+            "type": {
+              "not": {
+                "enum": [
+                  "workspace_conflict",
+                  "missing_project",
+                  "invariant"
+                ]
+              },
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A recorded rejection: a known cause, or one from a newer build kept as written."
+    },
+    "ProjectReceiptStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "accepted",
+            "rejected"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectReceiptTool": {
+      "anyOf": [
+        {
+          "enum": [
+            "project.create",
+            "project.update",
+            "project.delete"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ProjectScript": {
       "description": "v1 ProjectScript (project.ts:35-50). Optional fields are absent when unset; v1 refuses null.",
@@ -513,6 +663,14 @@
       "items": {
         "$ref": "#/$defs/Project"
       },
+      "type": "array"
+    },
+    "receipts": {
+      "description": "Receipts of keyed project calls ([ProjectReceipt]); omitted when empty.",
+      "items": {
+        "$ref": "#/$defs/ProjectReceipt"
+      },
+      "maxItems": 200,
       "type": "array"
     },
     "version": {

@@ -1,0 +1,364 @@
+//! Agent (MCP) inputs and results for the six v1 `project.*` tools, lifted from GOAT v1 at 916b5ccc1b2:
+//! `apps/server/src/mcp/toolkits/project/tools.ts:71-128` (parameters and success schemas),
+//! `packages/contracts/src/project.ts:194-222` (`ProjectCreatePayload`, `ProjectUpdatePayload`),
+//! `packages/contracts/src/sourceControl.ts:51-83` (clone) and
+//! `apps/server/src/mcp/toolkits/keyedParameters.ts:5-12` (`clientRequestId`). The host keeps the retry
+//! receipts of create and delete in `projects.json` ([crate::ProjectReceipt]).
+//!
+//! These are tool inputs: an absent optional field means "not given". In [ProjectUpdateInput] a
+//! nullable field reads absent (unchanged), `null` (clear) or a value (set), as v1
+//! `Schema.optional(Schema.NullOr(..))`.
+
+use std::sync::LazyLock;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize, de};
+use ts_rs::TS;
+
+use crate::card::ThreadEnvModeKnown;
+use crate::ids::ProjectId;
+use crate::model::ModelSelection;
+use crate::project::{
+    KnownProjectIcon, Project, ProjectScript, ProjectText, SourceControlProviderKind, text_type,
+};
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+text_type! {
+    /// v1 `OrchestratorMcpHost` (orchestratorMcp.ts:123): another machine's host name, at most 255.
+    McpHost { max: Some(255), raw_max: false, pattern: None }
+}
+text_type! {
+    /// v1 `KeyedClientRequestId` (keyedParameters.ts:5): the retry key of a write, at most 256. A repeat
+    /// with the same key and arguments returns the first call's result; the same key with other
+    /// arguments, or for another tool or project, is refused.
+    KeyedClientRequestId { max: Some(256), raw_max: false, pattern: None }
+}
+
+fn list_limit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    let v = u32::deserialize(d)?;
+    if !(1..=100).contains(&v) {
+        return Err(de::Error::custom("limit must be 1 to 100"));
+    }
+    Ok(Some(v))
+}
+
+/// `project.list` parameters (tools.ts:74-78).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "McpHost")]
+    pub host: Option<McpHost>,
+    /// Offset into the current project snapshot (v1 NonNegativeInt).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::safe_u64_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "u64")]
+    pub cursor: Option<u64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "list_limit"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "u32", extend("minimum" = 1, "maximum" = 100))]
+    pub limit: Option<u32>,
+}
+
+/// `project.list` success (tools.ts:79-83).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectListResult {
+    pub projects: Vec<Project>,
+    /// Required, `null` on the last page (v1 `Schema.NullOr(NonNegativeInt)`).
+    #[serde(with = "crate::serde_util::safe_u64_opt")]
+    #[ts(as = "Option<u64>")]
+    #[schemars(with = "crate::serde_util::Nullable<u64>")]
+    pub next_cursor: Option<u64>,
+    /// The SSH host this came from; absent for this environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host: Option<String>,
+}
+
+/// `project.read` parameters (tools.ts:89).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectReadInput {
+    pub project_id: ProjectId,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "McpHost")]
+    pub host: Option<McpHost>,
+}
+
+/// `project.read` success (tools.ts:90): the project, and the host it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectReadResult {
+    #[serde(flatten)]
+    #[ts(flatten)]
+    pub project: Project,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub host: Option<String>,
+}
+
+/// `project.create` parameters (tools.ts:96-101; `ProjectCreatePayload` project.ts:194-200 with
+/// `workspaceRoot` optional: without it GOAT creates a Git repository from the title in its own
+/// projects folder).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCreateInput {
+    pub title: ProjectText,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub workspace_root: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub create_workspace_root_if_missing: Option<bool>,
+    /// Absent or null: no default model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub default_model_selection: Option<ModelSelection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<ProjectScript>")]
+    pub scripts: Option<Vec<ProjectScript>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "KeyedClientRequestId")]
+    pub client_request_id: Option<KeyedClientRequestId>,
+}
+
+/// `project.create` success (tools.ts:102): the project; `commitError` explains a failed first commit
+/// of a title-only creation (the project exists either way).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCreateResult {
+    #[serde(flatten)]
+    #[ts(flatten)]
+    pub project: Project,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub commit_error: Option<String>,
+}
+
+/// `project.update` parameters (tools.ts:108; `ProjectUpdatePayload` project.ts:203-222). Omitted fields
+/// stay unchanged. The result is the updated [Project].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectUpdateInput {
+    pub project_id: ProjectId,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub title: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub workspace_root: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nullable"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<ModelSelection>")]
+    pub default_model_selection: Option<Option<ModelSelection>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub auto_pull: Option<bool>,
+    /// v1 `ProjectIconOverride`: only the known kinds are accepted from a tool.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nullable"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<KnownProjectIcon>")]
+    pub project_icon: Option<Option<KnownProjectIcon>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nullable"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<ProjectText>")]
+    pub favicon_path: Option<Option<ProjectText>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nullable"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<ThreadEnvModeKnown>")]
+    pub default_thread_env_mode: Option<Option<ThreadEnvModeKnown>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Vec<ProjectScript>")]
+    pub scripts: Option<Vec<ProjectScript>>,
+    /// Pinned projects lead project pickers.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub pinned: Option<bool>,
+    /// Archived projects leave pickers; threads and files are kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub archived: Option<bool>,
+}
+
+/// `project.delete` parameters (tools.ts:113-117). A project with threads needs `force: true`; its
+/// threads are deleted first, the repository directory stays. The result is the deleted [Project].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDeleteInput {
+    pub project_id: ProjectId,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub force: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "KeyedClientRequestId")]
+    pub client_request_id: Option<KeyedClientRequestId>,
+}
+
+/// v1 `SourceControlCloneProtocol` (sourceControl.ts:51), a tool input, so closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceControlCloneProtocol {
+    Auto,
+    Ssh,
+    Https,
+}
+
+/// `project.clone` parameters (v1 `SourceControlCloneRepositoryInput`, sourceControl.ts:69-75). It only
+/// clones; register the returned `cwd` with `project.create`. A nonempty destination is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCloneInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "SourceControlProviderKind")]
+    pub provider: Option<SourceControlProviderKind>,
+    /// owner/name on the provider.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub repository: Option<ProjectText>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectText")]
+    pub remote_url: Option<ProjectText>,
+    pub destination_path: ProjectText,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "SourceControlCloneProtocol")]
+    pub protocol: Option<SourceControlCloneProtocol>,
+}
+
+/// v1 `SourceControlRepositoryInfo` (sourceControl.ts:54-59).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceControlRepositoryInfo {
+    pub provider: SourceControlProviderKind,
+    pub name_with_owner: ProjectText,
+    pub url: ProjectText,
+    pub ssh_url: ProjectText,
+}
+
+/// `project.clone` success (v1 `SourceControlCloneRepositoryResult`, sourceControl.ts:78-82).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCloneResult {
+    pub cwd: ProjectText,
+    pub remote_url: ProjectText,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<SourceControlRepositoryInfo>")]
+    pub repository: Option<SourceControlRepositoryInfo>,
+}

@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "SourceControlCloneProtocol": {
+      "description": "v1 `SourceControlCloneProtocol` (sourceControl.ts:51), a tool input, so closed.",
+      "enum": [
+        "auto",
+        "ssh",
+        "https"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`project.clone` parameters (v1 `SourceControlCloneRepositoryInput`, sourceControl.ts:69-75). It only\nclones; register the returned `cwd` with `project.create`. A nonempty destination is refused.",
+  "properties": {
+    "destinationPath": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "protocol": {
+      "$ref": "#/$defs/SourceControlCloneProtocol"
+    },
+    "provider": {
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^\\s*(?:[a-z][a-z0-9-]*)\\s*$",
+      "type": "string"
+    },
+    "remoteUrl": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "repository": {
+      "description": "owner/name on the provider.",
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    }
+  },
+  "required": [
+    "destinationPath"
+  ],
+  "title": "ProjectCloneInput",
+  "type": "object"
+}

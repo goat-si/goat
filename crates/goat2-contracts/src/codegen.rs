@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 33] = [
+pub const ROOTS: [&str; 44] = [
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -47,6 +47,17 @@ pub const ROOTS: [&str; 33] = [
     "LogEvent",
     "LogHeader",
     "LogLine",
+    "Project",
+    "ProjectCloneInput",
+    "ProjectCloneResult",
+    "ProjectCreateInput",
+    "ProjectCreateResult",
+    "ProjectDeleteInput",
+    "ProjectListInput",
+    "ProjectListResult",
+    "ProjectReadInput",
+    "ProjectReadResult",
+    "ProjectUpdateInput",
     "ProjectsFile",
     "ProviderCapabilities",
     "ProviderProbeResult",
@@ -141,6 +152,17 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GoatProjectFile>(&cfg)?;
         export::<HostSettingsFile>(&cfg)?;
         export::<ProjectsFile>(&cfg)?;
+        export::<Project>(&cfg)?;
+        export::<ProjectCloneInput>(&cfg)?;
+        export::<ProjectCloneResult>(&cfg)?;
+        export::<ProjectCreateInput>(&cfg)?;
+        export::<ProjectCreateResult>(&cfg)?;
+        export::<ProjectDeleteInput>(&cfg)?;
+        export::<ProjectListInput>(&cfg)?;
+        export::<ProjectListResult>(&cfg)?;
+        export::<ProjectReadInput>(&cfg)?;
+        export::<ProjectReadResult>(&cfg)?;
+        export::<ProjectUpdateInput>(&cfg)?;
         export::<HostFrame>(&cfg)?;
         export::<LogEvent>(&cfg)?;
         export::<LogHeader>(&cfg)?;
@@ -229,23 +251,37 @@ pub fn render_limits() -> String {
 }
 
 /// Bound every `uint64` to `maximum: 2^53-1` and every `int64` to `+/-(2^53-1)`, matching serde_util.
+/// A field that declares a tighter bound (e.g. `extend("maximum" = 100)`) keeps it.
 fn safe_integer(schema: &mut Schema) {
     let Some(obj) = schema.as_object_mut() else {
         return;
     };
+    let cap_max = |obj: &mut serde_json::Map<String, serde_json::Value>, cap: i128| {
+        let keep = obj
+            .get("maximum")
+            .and_then(|m| {
+                m.as_i64()
+                    .map(i128::from)
+                    .or_else(|| m.as_u64().map(i128::from))
+            })
+            .is_some_and(|m| m <= cap);
+        if !keep {
+            obj.insert("maximum".into(), serde_json::Value::from(cap as i64));
+        }
+    };
     match obj.get("format").and_then(|f| f.as_str()) {
-        Some("uint64") => {
-            obj.insert("maximum".into(), limits::MAX_SAFE_WIRE_INTEGER.into());
-        }
-        Some("uint32") => {
-            obj.insert("maximum".into(), u32::MAX.into());
-        }
+        Some("uint64") => cap_max(obj, limits::MAX_SAFE_WIRE_INTEGER as i128),
+        Some("uint32") => cap_max(obj, u32::MAX as i128),
         Some("int64") => {
-            obj.insert("maximum".into(), limits::MAX_SAFE_WIRE_INTEGER.into());
-            obj.insert(
-                "minimum".into(),
-                (-(limits::MAX_SAFE_WIRE_INTEGER as i64)).into(),
-            );
+            cap_max(obj, limits::MAX_SAFE_WIRE_INTEGER as i128);
+            let floor = -(limits::MAX_SAFE_WIRE_INTEGER as i64);
+            let keep = obj
+                .get("minimum")
+                .and_then(|m| m.as_i64())
+                .is_some_and(|m| m >= floor);
+            if !keep {
+                obj.insert("minimum".into(), floor.into());
+            }
         }
         _ => {}
     }
@@ -296,6 +332,17 @@ pub fn render_json_schemas() -> Files {
     schema_file::<GoatProjectFile>(&mut files, "GoatProjectFile");
     schema_file::<HostSettingsFile>(&mut files, "HostSettingsFile");
     schema_file::<ProjectsFile>(&mut files, "ProjectsFile");
+    schema_file::<Project>(&mut files, "Project");
+    schema_file::<ProjectCloneInput>(&mut files, "ProjectCloneInput");
+    schema_file::<ProjectCloneResult>(&mut files, "ProjectCloneResult");
+    schema_file::<ProjectCreateInput>(&mut files, "ProjectCreateInput");
+    schema_file::<ProjectCreateResult>(&mut files, "ProjectCreateResult");
+    schema_file::<ProjectDeleteInput>(&mut files, "ProjectDeleteInput");
+    schema_file::<ProjectListInput>(&mut files, "ProjectListInput");
+    schema_file::<ProjectListResult>(&mut files, "ProjectListResult");
+    schema_file::<ProjectReadInput>(&mut files, "ProjectReadInput");
+    schema_file::<ProjectReadResult>(&mut files, "ProjectReadResult");
+    schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
     schema_file::<HostFrame>(&mut files, "HostFrame");
     schema_file::<LogEvent>(&mut files, "LogEvent");
     schema_file::<LogHeader>(&mut files, "LogHeader");
@@ -359,6 +406,17 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "server_provider_entry",
         "goat_project_file",
         "projects_file",
+        "project",
+        "project_clone_input",
+        "project_clone_result",
+        "project_create_input",
+        "project_create_result",
+        "project_delete_input",
+        "project_list_input",
+        "project_list_result",
+        "project_read_input",
+        "project_read_result",
+        "project_update_input",
         "host_settings_file",
         "agent_cursor_snapshot",
         "diff_scope",

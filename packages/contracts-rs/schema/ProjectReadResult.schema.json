@@ -1,0 +1,519 @@
+{
+  "$defs": {
+    "ModelSelection": {
+      "description": "v1 `ModelSelection`: provider instance, model and model options.",
+      "properties": {
+        "instanceId": {
+          "$ref": "#/$defs/ProviderInstanceId"
+        },
+        "model": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/ProviderOptionSelection"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "instanceId",
+        "model"
+      ],
+      "type": "object"
+    },
+    "ProjectIcon": {
+      "anyOf": [
+        {
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "lucide",
+              "type": "string"
+            },
+            "monogram": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            },
+            "monogramText": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[a-z0-9]+(?:-[a-z0-9]+)*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "emoji": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "\\S",
+              "type": "string"
+            },
+            "kind": {
+              "const": "emoji",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "emoji"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/ProjectIconColor"
+            },
+            "kind": {
+              "const": "monogram",
+              "type": "string"
+            },
+            "text": {
+              "maxLength": 32,
+              "minLength": 1,
+              "pattern": "^\\s*(?:[\\p{L}\\p{N}][\\p{L}\\p{N}\\p{M}\\u200c\\u200d]*)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "color"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "not": {
+                "enum": [
+                  "lucide",
+                  "emoji",
+                  "monogram"
+                ]
+              },
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProjectIconColor": {
+      "anyOf": [
+        {
+          "enum": [
+            "gray",
+            "red",
+            "orange",
+            "amber",
+            "yellow",
+            "lime",
+            "green",
+            "emerald",
+            "teal",
+            "cyan",
+            "sky",
+            "blue",
+            "indigo",
+            "violet",
+            "purple",
+            "fuchsia",
+            "pink",
+            "rose"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "ProjectScript": {
+      "description": "v1 ProjectScript (project.ts:35-50). Optional fields are absent when unset; v1 refuses null.",
+      "properties": {
+        "async": {
+          "type": "boolean"
+        },
+        "autoOpenPreview": {
+          "type": "boolean"
+        },
+        "checkInSharedCheckout": {
+          "description": "Lets the check also run for threads in the shared checkout.",
+          "type": "boolean"
+        },
+        "command": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/$defs/ProjectScriptIcon"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "previewUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "runAsCheck": {
+          "description": "Runs when a thread's run completes; GOAT records its exit code beside the reported tests.",
+          "type": "boolean"
+        },
+        "runOnSettle": {
+          "type": "boolean"
+        },
+        "runOnWorktreeCreate": {
+          "type": "boolean"
+        },
+        "stopOnSettle": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "command",
+        "icon",
+        "runOnWorktreeCreate"
+      ],
+      "type": "object"
+    },
+    "ProjectScriptIcon": {
+      "anyOf": [
+        {
+          "enum": [
+            "play",
+            "test",
+            "lint",
+            "configure",
+            "build",
+            "debug"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderInstanceId": {
+      "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    },
+    "ProviderOptionSelection": {
+      "description": "v1 `ProviderOptionSelection`, e.g. `{id: \"reasoningEffort\", value: \"xhigh\"}`.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ProviderOptionSelectionValue"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "ProviderOptionSelectionValue": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "description": "v1 `ProviderOptionSelectionValue`: a trimmed string or a boolean."
+    },
+    "RepositoryIdentity": {
+      "description": "v1 RepositoryIdentity (environment.ts:414-425). The sidebar groups projects by\n`origin.canonicalKey ?? canonicalKey` (v1 repositoryGroupingKeyOf, environment.ts:428-430).",
+      "properties": {
+        "canonicalKey": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "displayName": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/RepositoryIdentityLocator"
+        },
+        "name": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "origin": {
+          "$ref": "#/$defs/RepositoryOrigin"
+        },
+        "owner": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^\\s*(?:[a-z][a-z0-9-]*)\\s*$",
+          "type": "string"
+        },
+        "rootPath": {
+          "description": "Work tree root, or the git dir for a bare repository.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "webUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "canonicalKey",
+        "locator"
+      ],
+      "type": "object"
+    },
+    "RepositoryIdentityLocator": {
+      "description": "v1 RepositoryIdentityLocator (environment.ts:400-404).",
+      "properties": {
+        "remoteName": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "remoteUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/RepositoryLocatorSource"
+        }
+      },
+      "required": [
+        "source",
+        "remoteName",
+        "remoteUrl"
+      ],
+      "type": "object"
+    },
+    "RepositoryLocatorSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "git-remote"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RepositoryOrigin": {
+      "description": "v1 RepositoryOrigin (environment.ts:407-411).",
+      "properties": {
+        "canonicalKey": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "displayName": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "remoteUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "canonicalKey"
+      ],
+      "type": "object"
+    },
+    "ThreadEnvMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "worktree"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`project.read` success (tools.ts:90): the project, and the host it came from.",
+  "properties": {
+    "archivedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "autoPull": {
+      "description": "Opt-in: background sync performs network I/O and may move the checkout.",
+      "type": "boolean"
+    },
+    "createdAt": {
+      "type": "string"
+    },
+    "defaultModelSelection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModelSelection"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "defaultThreadEnvMode": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadEnvMode"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "deletedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "faviconPath": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hasCustomTitle": {
+      "description": "Set once someone renames the project (v1 `OrchestrationProjectShell.hasCustomTitle`,\norchestrationProject.ts:11-13): a folder-default title can equal the repository name, so\ngrouped labels need this to tell a chosen name apart. The host sets it on a title update and\nkeeps it once set (v1 ProjectStore.ts:189-194, 262).",
+      "type": "boolean"
+    },
+    "host": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "id": {
+      "$ref": "#/$defs/ProjectId"
+    },
+    "pinnedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "projectIcon": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ProjectIcon"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "repositoryIdentity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RepositoryIdentity"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "scripts": {
+      "items": {
+        "$ref": "#/$defs/ProjectScript"
+      },
+      "type": "array"
+    },
+    "title": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "updatedAt": {
+      "type": "string"
+    },
+    "workspaceRoot": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "title",
+    "workspaceRoot",
+    "defaultModelSelection",
+    "scripts",
+    "createdAt",
+    "updatedAt",
+    "deletedAt"
+  ],
+  "title": "ProjectReadResult",
+  "type": "object"
+}

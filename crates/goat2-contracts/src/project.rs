@@ -135,6 +135,7 @@ macro_rules! text_type {
         }
     };
 }
+pub(crate) use text_type;
 
 text_type! {
     /// v1 TrimmedNonEmptyString (baseSchemas.ts).
@@ -551,6 +552,18 @@ pub struct RepositoryIdentity {
 pub struct Project {
     pub id: ProjectId,
     pub title: ProjectText,
+    /// Set once someone renames the project (v1 `OrchestrationProjectShell.hasCustomTitle`,
+    /// orchestrationProject.ts:11-13): a folder-default title can equal the repository name, so
+    /// grouped labels need this to tell a chosen name apart. The host sets it on a title update and
+    /// keeps it once set (v1 ProjectStore.ts:189-194, 262).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "bool")]
+    pub has_custom_title: Option<bool>,
     pub workspace_root: ProjectText,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
@@ -602,6 +615,156 @@ pub struct ProjectsFile {
     #[schemars(with = "u32", extend("const" = 1))]
     pub version: u32,
     pub projects: Vec<Project>,
+    /// Receipts of keyed project calls ([ProjectReceipt]); omitted when empty.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "bounded_receipts"
+    )]
+    #[ts(optional, as = "Option<Vec<ProjectReceipt>>")]
+    #[schemars(length(max = 200))]
+    pub receipts: Vec<ProjectReceipt>,
+}
+
+crate::open_enum! {
+    /// The keyed tool a receipt records (v1 `commandType`, ProjectService.ts:276-355).
+    pub enum ProjectReceiptTool => ProjectReceiptToolKnown {
+        Create => "project.create",
+        Update => "project.update",
+        Delete => "project.delete",
+    }
+}
+
+crate::open_enum! {
+    /// Whether the recorded call took effect. A rejected call is replayed too, never re-planned
+    /// (v1 ProjectService.ts:315-321, 336-354).
+    pub enum ProjectReceiptStatus => ProjectReceiptStatusKnown {
+        Accepted => "accepted",
+        Rejected => "rejected",
+    }
+}
+
+/// Why a recorded call was rejected (v1 `ProjectMutationError` causes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum KnownProjectReceiptError {
+    /// Another project already holds this workspace.
+    WorkspaceConflict {
+        workspace_root: ProjectText,
+        conflicting_project_id: ProjectId,
+    },
+    MissingProject,
+    Invariant {
+        detail: String,
+    },
+}
+
+const KNOWN_RECEIPT_ERRORS: [&str; 3] = ["workspace_conflict", "missing_project", "invariant"];
+
+/// A rejection of a type this build does not know, kept as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct UnknownProjectReceiptError(pub Map<String, Value>);
+
+impl ts_rs::TS for UnknownProjectReceiptError {
+    type WithoutGenerics = Self;
+    type OptionInnerType = Self;
+    fn name(cfg: &ts_rs::Config) -> String {
+        <Self as ts_rs::TS>::inline(cfg)
+    }
+    fn inline(_: &ts_rs::Config) -> String {
+        "{ type: string, [key: string]: unknown }".to_owned()
+    }
+    fn decl(cfg: &ts_rs::Config) -> String {
+        format!(
+            "type UnknownProjectReceiptError = {};",
+            <Self as ts_rs::TS>::inline(cfg)
+        )
+    }
+    fn decl_concrete(cfg: &ts_rs::Config) -> String {
+        <Self as ts_rs::TS>::decl(cfg)
+    }
+}
+
+impl JsonSchema for UnknownProjectReceiptError {
+    fn inline_schema() -> bool {
+        true
+    }
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "UnknownProjectReceiptError".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "object",
+            "required": ["type"],
+            "properties": {"type": {"type": "string", "not": {"enum": KNOWN_RECEIPT_ERRORS}}},
+        })
+    }
+}
+
+/// A recorded rejection: a known cause, or one from a newer build kept as written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(untagged)]
+pub enum ProjectReceiptError {
+    Known(KnownProjectReceiptError),
+    Unknown(UnknownProjectReceiptError),
+}
+
+impl<'de> Deserialize<'de> for ProjectReceiptError {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let map = Map::<String, Value>::deserialize(deserializer)?;
+        match map.get("type") {
+            Some(Value::String(t)) if KNOWN_RECEIPT_ERRORS.contains(&t.as_str()) => {
+                KnownProjectReceiptError::deserialize(Value::Object(map))
+                    .map(Self::Known)
+                    .map_err(de::Error::custom)
+            }
+            Some(Value::String(_)) => Ok(Self::Unknown(UnknownProjectReceiptError(map))),
+            _ => Err(de::Error::custom("a receipt error needs a string type")),
+        }
+    }
+}
+
+/// The receipt of one keyed project call (v1 ProjectService.ts:276-355), kept in [ProjectsFile] and
+/// written in the same atomic write as the change it records, so a crash never leaves one without
+/// the other. A retry with the same `clientRequestId` replays it (accepted: the current project;
+/// rejected: the same rejection) instead of running again; the same key for another tool or project
+/// is refused (v1 ProjectService.ts:331-335). A rejection that wrote nothing still writes its
+/// receipt. The host keeps receipts for 24 hours, at most [PROJECT_RECEIPTS_MAX], pruned on each write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectReceipt {
+    pub client_request_id: crate::project_ops::KeyedClientRequestId,
+    pub tool: ProjectReceiptTool,
+    pub project_id: ProjectId,
+    /// RFC 3339 UTC.
+    pub at: String,
+    pub status: ProjectReceiptStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectReceiptError")]
+    pub error: Option<ProjectReceiptError>,
+}
+
+/// At most this many receipts in `projects.json`.
+pub const PROJECT_RECEIPTS_MAX: usize = 200;
+
+fn bounded_receipts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ProjectReceipt>, D::Error> {
+    let items = Vec::<ProjectReceipt>::deserialize(d)?;
+    if items.len() > PROJECT_RECEIPTS_MAX {
+        return Err(de::Error::custom(format!(
+            "at most {PROJECT_RECEIPTS_MAX} receipts"
+        )));
+    }
+    Ok(items)
 }
 
 mod projects_file_version {

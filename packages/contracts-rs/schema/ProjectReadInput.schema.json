@@ -1,0 +1,26 @@
+{
+  "$defs": {
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`project.read` parameters (tools.ts:89).",
+  "properties": {
+    "host": {
+      "maxLength": 255,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "projectId": {
+      "$ref": "#/$defs/ProjectId"
+    }
+  },
+  "required": [
+    "projectId"
+  ],
+  "title": "ProjectReadInput",
+  "type": "object"
+}

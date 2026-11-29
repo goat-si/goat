@@ -1,0 +1,12 @@
+{
+  "root": "project_update_input",
+  "input": {
+    "projectId": "prj_goat",
+    "title": "  GOAT  ",
+    "favicon_path_ignored": 1
+  },
+  "output": {
+    "projectId": "prj_goat",
+    "title": "GOAT"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "$defs": {
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`project.delete` parameters (tools.ts:113-117). A project with threads needs `force: true`; its\nthreads are deleted first, the repository directory stays. The result is the deleted [Project].",
+  "properties": {
+    "clientRequestId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "force": {
+      "type": "boolean"
+    },
+    "projectId": {
+      "$ref": "#/$defs/ProjectId"
+    }
+  },
+  "required": [
+    "projectId"
+  ],
+  "title": "ProjectDeleteInput",
+  "type": "object"
+}
