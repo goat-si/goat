@@ -199,6 +199,14 @@ pub enum EngineEvent {
         stream_kind: goat2_contracts::ContentStreamKind,
         text: String,
     },
+    /// A tool item started and is still running (status `running`, body without output): Codex
+    /// `item/started`, Claude `tool_use`, ACP `tool_call` pending. Never stored; the host shows it live
+    /// (`HostFrame::ItemStarted`) until [EngineEvent::ItemCompleted] with the same item id supersedes it.
+    /// Output streams as [EngineEvent::ContentDelta] (`command_output`).
+    ItemStarted {
+        turn_id: String,
+        item: Box<TurnItem>,
+    },
     /// A finished item.
     ItemCompleted {
         turn_id: String,
