@@ -357,3 +357,12 @@ test("no middle-button clicks (Linux primary-selection paste); admitLeaseCall re
   assert.ok(!("kind" in admitted) && admitted.params !== extra && admitted.params["ignoreCache"] === true);
   assert.equal((admitLeaseCall({ boundThreadId: "t2", ref, current: live, leaseLive: true, method: "Page.reload", requestId: `${E}.c:1` }) as { reason?: string }).reason, "not_owner");
 });
+
+test("a dropped thread's old ledger handle reserves nothing (review P3 on 1fd146a)", () => {
+  const ledger = createReceiptLedger(E, 8);
+  const stale = ledger.forThread("t1");
+  ledger.dropThread("t1");
+  assert.equal(stale.reserve(`${E}.c:7`, "x").kind, "replay");
+  assert.equal(stale.reserveOpen(`${E}.c:8`, "https://a").kind, "unknown");
+  assert.equal(ledger.forThread("t1").reserve(`${E}.c:9`, "x").kind, "new");
+});

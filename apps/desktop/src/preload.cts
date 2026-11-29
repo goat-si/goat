@@ -60,6 +60,7 @@ const PREVIEW_CHANNELS = {
   PREVIEW_GET_CONFIG_CHANNEL: "desktop:preview-get-config",
   PREVIEW_STATE_CHANGE_CHANNEL: "desktop:preview-state-change",
   PREVIEW_OPEN_LINK_CHANNEL: "desktop:preview-open-link",
+  PREVIEW_AGENT_TAB_CHANNEL: "desktop:preview-agent-tab",
   PREVIEW_CAPTURE_SCREENSHOT_CHANNEL: "desktop:preview-capture-screenshot",
   PREVIEW_REVEAL_ARTIFACT_CHANNEL: "desktop:preview-reveal-artifact",
   PREVIEW_COPY_ARTIFACT_CHANNEL: "desktop:preview-copy-artifact",
@@ -117,6 +118,17 @@ const preview: DesktopPreviewBridge = Object.freeze({
     };
     ipcRenderer.on(C.PREVIEW_OPEN_LINK_CHANNEL, wrappedListener);
     return () => ipcRenderer.removeListener(C.PREVIEW_OPEN_LINK_CHANNEL, wrappedListener);
+  },
+  onAgentTab: (listener) => {
+    const wrappedListener = (_event: Electron.IpcRendererEvent, request: unknown) => {
+      if (typeof request !== "object" || request === null) return;
+      const { action, threadKey, tabId, url } = request as Record<string, unknown>;
+      if (typeof threadKey !== "string" || typeof tabId !== "string") return;
+      if (action === "open" && typeof url === "string") listener({ action, threadKey, tabId, url });
+      else if (action === "close") listener({ action, threadKey, tabId });
+    };
+    ipcRenderer.on(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);
+    return () => ipcRenderer.removeListener(C.PREVIEW_AGENT_TAB_CHANNEL, wrappedListener);
   },
   captureScreenshot: (tabId) => ipcRenderer.invoke(C.PREVIEW_CAPTURE_SCREENSHOT_CHANNEL, { tabId }),
   revealArtifact: (path) => ipcRenderer.invoke(C.PREVIEW_REVEAL_ARTIFACT_CHANNEL, { path }),

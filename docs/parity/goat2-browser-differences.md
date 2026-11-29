@@ -143,3 +143,11 @@ by the owner:
   observed strict until they navigate or reload: fields and editable elements carry only their kind and filled state.
 - **Fragments under 3 characters** and **values a page re-encodes itself** are not recognised.
 - **Geometry numbers** are page-controlled.
+
+### Agent tabs (automation port, slice I1)
+
+An agent opens its tabs as Browser tabs of its thread's right panel, added in the background: the person's current tab,
+their new-tab placeholder and the panel's open or closed state stay as they are, and the guest starts at once (the
+"no guest until shown" rule does not apply to agent tabs; at most 6 per thread and 24 per app). v1 ran agent tabs as
+server Playwright sessions. After an app restart an agent tab comes back as an ordinary Browser tab of the thread (no
+guest until shown); the port no longer drives it, and the agent opens a new one.

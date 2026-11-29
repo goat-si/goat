@@ -93,6 +93,7 @@ export type AutomationRefusalReason =
   | "not_in_control"
   | "no_history_entry"
   | "params_not_allowed"
+  | "tab_limit"
   | "disconnected";
 
 export interface AutomationRefusal {
@@ -520,7 +521,10 @@ export const refusal = (reason: AutomationRefusalReason, message: string): Autom
   message,
 });
 
-/** The per-call checks every lease call and event repeats (amendment 1). */
+/**
+ * The per-call checks every lease call and event repeats (amendment 1). A lease send goes through admitLeaseCall,
+ * which also returns the params to send; checkLeaseCall alone never authorises sending the caller's params.
+ */
 export function checkLeaseCall(input: {
   /** The thread the port is bound to (authenticated channel). */
   readonly boundThreadId: string;
@@ -641,8 +645,14 @@ function createThreadLedger(epoch: string, limit: number, spent: ReadonlyMap<str
     return match ? { epoch: match[1] as string, client: `${match[1]}.${match[2]}`, seq: Number(match[3]) } : null;
   };
   const unknown = (requestId: string): AutomationReceipt => ({ kind: "unknown", requestId, reason: "not_in_ledger" });
+  /** Set by dropThread: a stale handle reserves nothing (review P3 on 1fd146a). */
+  let closed = false;
   return {
+    close(): void {
+      closed = true;
+    },
     reserve(requestId: string, fingerprint: string): Reservation {
+      if (closed) return { kind: "replay", receipt: unknown(requestId) };
       const id = parse(requestId);
       if (id === null)
         return { kind: "refused", receipt: refusal("request_id_required", "A request id must be <epoch>.<client>:<seq>.") };
@@ -771,6 +781,7 @@ export function createReceiptLedger(epoch: string, limitPerThread = 1024) {
     dropThread(threadId: string): void {
       const ledger = threads.get(threadId);
       if (ledger === undefined) return;
+      ledger.close();
       tombstones.set(threadId, new Map(ledger.spent()));
       threads.delete(threadId);
     },
