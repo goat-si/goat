@@ -6,6 +6,6 @@
 pub mod phases;
 
 pub use phases::{
-    CallKey, CursorHideReason, CursorPhaseEvent, HostCallGuard, ScreenCursorPhases,
+    CallKey, CursorHideReason, CursorPhaseEvent, CursorSink, HostCallGuard, ScreenCursorPhases,
     ScreenTargetKind, ScreenTargetRef,
 };
