@@ -885,14 +885,13 @@ async fn a_run_being_cancelled_while_the_next_one_runs_never_reads_as_an_earlier
     let thread_lock = svc.thread_lock(&fx.thread).lock_owned().await;
     write(&fx.repo, "b.txt", "two\n");
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
-    let starting = {
-        let (svc, thread, cwd) = (svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
-        tokio::spawn(async move { svc.before_run(&thread, &cwd, &RunId::new("run-3")).await })
-    };
     // run-3 is active (its run.started is written before its baseline settles run-2).
     let run3 = RunId::new("run-3");
     let run2 = RunId::new("run-2");
-    let during = svc
+    // Read before run-3's start arms its 300 ms deadline: until that deadline cancels run-2's
+    // seal the host state is exactly this, and a read racing the deadline on a loaded machine
+    // could see the cancellation already done (mac-studio gate flake, 2026-11-30).
+    let waiting = svc
         .diff_list(
             &fx.thread,
             fx.cwd(),
@@ -903,12 +902,42 @@ async fn a_run_being_cancelled_while_the_next_one_runs_never_reads_as_an_earlier
         )
         .await;
     assert_eq!(
-        during.state,
+        waiting.state,
         DiffListState::WaitingForCheckpoint,
-        "{during:?}"
+        "{waiting:?}"
     );
-    assert_eq!(during.run_id, Some(run2.clone()));
-    starting.await.unwrap();
+    assert_eq!(waiting.run_id, Some(run2.clone()));
+    let mut starting = {
+        let (svc, thread, cwd) = (svc.clone(), fx.thread.clone(), fx.cwd().to_owned());
+        tokio::spawn(async move { svc.before_run(&thread, &cwd, &RunId::new("run-3")).await })
+    };
+    // While the start waits and then cancels run-2's seal, run-2 reads as itself (waiting, then
+    // unavailable), never as run-1, however the reads and the deadline interleave.
+    loop {
+        let during = svc
+            .diff_list(
+                &fx.thread,
+                fx.cwd(),
+                &DiffScope::Turn,
+                Some(&run2),
+                false,
+                Some(&run3),
+            )
+            .await;
+        assert_eq!(during.run_id, Some(run2.clone()), "{during:?}");
+        assert!(
+            matches!(
+                during.state,
+                DiffListState::WaitingForCheckpoint | DiffListState::Unavailable
+            ),
+            "{during:?}"
+        );
+        if starting.is_finished() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    (&mut starting).await.unwrap();
     drop(thread_lock);
     let after = svc
         .diff_list(
