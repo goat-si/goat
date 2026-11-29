@@ -27,6 +27,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as EventSinkBatch from "./EventSinkBatch.ts";
+import * as LiveOverlayFeed from "./LiveOverlayFeed.ts";
+import { makeOverlayCheckpointRegistrar } from "./EventSinkOverlay.ts";
 import {
   EventSinkWriteError,
   EventSinkStreamError,
@@ -112,20 +114,27 @@ const layerBase: Layer.Layer<
         .pipe(Effect.map((thread) => thread.lineage.relationshipToParent === "subagent")),
     );
     // Recorded before publication, so an interrupted publish cannot lose a committed outcome.
+    const liveOverlayFeed = yield* Effect.serviceOption(LiveOverlayFeed.LiveOverlayFeed);
+    const registerCheckpoint = makeOverlayCheckpointRegistrar(liveOverlayFeed);
     const publishStoredEvents = (
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: CommitOutcomes,
     ) =>
-      runOutcomes
-        .record(outcomes.runs)
-        .pipe(
-          Effect.andThen(outcomes.scheduledChanged ? scheduledRuns.publish : Effect.void),
-          Effect.andThen(eventStore.publishCommitted(events)),
-          Effect.andThen(publishLiveEvents(events)),
-        );
+      registerCheckpoint(events).pipe(
+        Effect.andThen(
+          runOutcomes
+            .record(outcomes.runs)
+            .pipe(
+              Effect.andThen(outcomes.scheduledChanged ? scheduledRuns.publish : Effect.void),
+              Effect.andThen(eventStore.publishCommitted(events)),
+              Effect.andThen(publishLiveEvents(events)),
+            ),
+        ),
+      );
 
     const batch = yield* EventSinkBatch.make(
       (cause) => new EventSinkWriteError({ eventCount: 0, cause }),
+      Option.getOrUndefined(liveOverlayFeed)?.publicationLane,
     );
     const commitThenPublish = batch.commitThenPublish;
 

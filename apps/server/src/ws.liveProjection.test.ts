@@ -2,6 +2,8 @@ import { assert, it } from "@effect/vitest";
 import {
   EventId,
   MessageId,
+  NodeId,
+  RunId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2StoredEvent,
@@ -14,6 +16,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { vi } from "vite-plus/test";
 import { idleThreadProjection, liveThreadShell } from "./mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
+import * as LiveOverlayFeed from "./orchestration-v2/LiveOverlayFeed.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { subscribeOrchestrationV2Thread } from "./ws.ts";
@@ -274,4 +277,107 @@ it.effect("thread resume replays a deleted thread's deletion and nothing recorde
       ["thread.deleted"],
     );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
+it.effect(
+  "negotiates the live overlay synchronization marker without changing legacy streams",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:overlay-negotiation");
+      const run = (acceptLiveOverlays: boolean) =>
+        subscribeOrchestrationV2Thread({
+          threadId,
+          afterSequence: 0,
+          requestCompletionMarker: true,
+          acceptLiveOverlays,
+        }).pipe(
+          Effect.flatMap((stream) =>
+            Stream.runCollect(Stream.take(stream, acceptLiveOverlays ? 2 : 1)),
+          ),
+          Effect.map((items) => Array.from(items, (item) => item.kind)),
+          Effect.provideService(ThreadManagement.ThreadManagementService, {
+            ensureLegacyTranscript: () => Effect.void,
+            streamStoredEventsFrom: () => Stream.never,
+          } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+        );
+      assert.deepStrictEqual(yield* run(false), ["synchronized"]);
+      assert.deepStrictEqual(yield* run(true), ["live-overlay-sync", "synchronized"]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.merge(ReplayTestLayer, LiveOverlayFeed.layer))),
+);
+
+it.effect("reconciles a checkpoint that commits while a thread snapshot loads", () =>
+  Effect.gen(function* () {
+    const feed = yield* LiveOverlayFeed.LiveOverlayFeed;
+    const threadId = ThreadId.make("thread:overlay-snapshot-race");
+    const runId = RunId.make("run:overlay-snapshot-race");
+    const nodeId = NodeId.make("node:overlay-snapshot-race");
+    const node = {
+      id: nodeId,
+      threadId,
+      runId,
+      parentNodeId: null,
+      rootNodeId: nodeId,
+      kind: "root_turn" as const,
+      status: "running" as const,
+      countsForRun: true,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: null,
+      completedAt: null,
+    };
+    const input = { threadId, runId, payload: { kind: "node" as const, node } };
+    let latestRevision = 0;
+    const management = {
+      ensureLegacyTranscript: () => Effect.void,
+      getThreadSnapshot: () =>
+        Effect.gen(function* () {
+          const prior = yield* feed.publish(input);
+          yield* feed.publicationLane.withPermit(
+            feed.checkpointCommitted(input, prior.revision, 1),
+          );
+          return {
+            snapshotSequence: 1,
+            projection: idleThreadProjection(liveThreadShell(threadId)),
+          };
+        }),
+      streamStoredEventsFrom: () => Stream.never,
+    } as unknown as ThreadManagement.ThreadManagementService["Service"];
+    const stream = yield* subscribeOrchestrationV2Thread({
+      threadId,
+      requestCompletionMarker: true,
+      acceptLiveOverlays: true,
+    }).pipe(Effect.provideService(ThreadManagement.ThreadManagementService, management));
+    const items = yield* stream.pipe(
+      Stream.tap((item) =>
+        item.kind === "synchronized"
+          ? feed.publish(input).pipe(
+              Effect.tap((overlay) =>
+                Effect.sync(() => {
+                  latestRevision = overlay.revision;
+                }),
+              ),
+              Effect.orDie,
+              Effect.asVoid,
+            )
+          : Effect.void,
+      ),
+      Stream.take(4),
+      Stream.runCollect,
+      Effect.map((items) => Array.from(items)),
+      Effect.provideService(ThreadManagement.ThreadManagementService, management),
+    );
+    assert.deepStrictEqual(
+      items.map((item) => item.kind),
+      ["live-overlay-sync", "snapshot", "synchronized", "live-overlay"],
+    );
+    const overlay = items[3];
+    assert.strictEqual(
+      overlay?.kind === "live-overlay" ? overlay.revision : undefined,
+      latestRevision,
+    );
+    assert.isFalse(overlay !== undefined && "sequence" in overlay);
+  }).pipe(Effect.scoped, Effect.provide(Layer.merge(ReplayTestLayer, LiveOverlayFeed.layer))),
 );
