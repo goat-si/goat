@@ -111,6 +111,9 @@ export interface ModelPickerProps {
   disabled?: boolean;
   /** The host's refusal of the last choice, shown next to the trigger. */
   error?: string | null;
+  /** A started thread's driver (v1 lockedProvider): only its models are offered (gap G9). */
+  lockedProvider?: string | null;
+  lockedContinuationGroupKey?: string | null;
 }
 export declare const ModelPicker: ComponentType<ModelPickerProps>;
 /** Settings > bot: the Model row (board 1QYE-2). onChange null until the bot has a thread. */
@@ -228,6 +231,8 @@ export declare const V1ThreadComposer: ComponentType<{
 }>;
 
 /** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
+/** A bot's answer drawn by v1's ChatMarkdown, as the thread timeline draws an assistant message (gap G8); brings its own [data-v1] boundary. */
+export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
 /** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
 export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
 export declare const V1InboxSidebarRow: ComponentType;

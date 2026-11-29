@@ -255,7 +255,17 @@ test("composer: model control picks the model, effort control sets reasoning and
   await picker.getByRole("button", { name: "Add GPT-6 Luna to favorites" }).click();
   await picker.getByRole("button", { name: "Favorites", exact: true }).click();
   await expect(picker.getByRole("listitem")).toHaveCount(1);
-  // A red-dot provider: its sign-in in place of the list, its models dimmed and not pickable.
+  // Reviewer's thread has started on Codex, so Claude is locked out here (gap G9); its red dot still says it needs you.
+  await expect(picker.getByRole("button", { name: "Claude (needs you)" })).toHaveAttribute("aria-disabled", "true");
+});
+
+test("model list: a red-dot provider offers its sign-in in place of its list, its models dimmed and not pickable", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  await page.evaluate(() => { window.open = () => null; });
+  // A new thread has not started, so every provider is open to it.
+  await page.getByRole("button", { name: "New thread" }).first().click();
+  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
+  const picker = page.getByRole("dialog", { name: "Choose a model" });
   await picker.getByRole("button", { name: "Claude (needs you)" }).click();
   await expect(picker).toContainText("Claude needs sign-in");
   await expect(picker.getByRole("button", { name: "Claude Opus 5.5", exact: true })).toBeDisabled();
@@ -266,13 +276,15 @@ test("composer: model control picks the model, effort control sets reasoning and
 });
 
 test("composer: a model without reasoning steps shows no effort control", async ({ page }) => {
-  await page.goto("/?fake=2R-1");
-  await page.getByRole("button", { name: "Reviewer model: gpt-6.1-sol" }).click();
+  await page.goto("/?fake=1NEM-1");
+  // A new thread picks across providers (a started one keeps its provider, gap G9).
+  await page.getByRole("button", { name: "New thread" }).first().click();
+  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
   const picker = page.getByRole("dialog", { name: "Choose a model" });
   await picker.getByRole("button", { name: "Cursor", exact: true }).click();
   await picker.getByRole("button", { name: "Auto", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Reviewer model: auto" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Reviewer reasoning:/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "New thread model: auto" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^New thread reasoning:/ })).toHaveCount(0);
 });
 
 test("bot settings: the same picker changes the main bot's model", async ({ page }) => {
@@ -295,6 +307,29 @@ test("thread view: the composer picker changes the open thread's model; a new th
   await page.getByRole("textbox", { name: "Message" }).fill("hello");
   await page.keyboard.press("Enter");
   await expect.poll(() => sent(page, "start_thread")).toEqual([expect.objectContaining({ modelSelection: { instanceId: "codex", model: "gpt-6-luna" } })]);
+});
+
+test("a started thread keeps its provider: other providers are disabled with v1's reason, a new thread picks freely (gap G9)", async ({ page }) => {
+  await page.goto("/?fake=1NEM-1");
+  await page.getByRole("button", { name: /model: gpt-6\.1-sol$/ }).click();
+  const picker = page.getByRole("dialog", { name: "Choose a model" });
+  const reason = "Cursor is unavailable in this thread. Start a new thread to switch providers.";
+  const cursor = picker.getByRole("button", { name: reason, exact: true });
+  await expect(cursor).toHaveAttribute("aria-disabled", "true");
+  // Clicking it does not open Cursor's list, and no search reaches another provider's models.
+  await cursor.click({ force: true });
+  await expect(picker.getByRole("button", { name: "Composer 2", exact: true })).toHaveCount(0);
+  await picker.getByRole("textbox", { name: "Search models" }).fill("Composer");
+  await expect(picker).toContainText("No model matches.");
+  // Both Codex accounts share the driver, so both stay open (v1 locks the driver, not the instance).
+  await picker.getByRole("textbox", { name: "Search models" }).fill("Terra");
+  await expect(picker.getByRole("button", { name: "GPT-6.1 Terra · Codex · Personal", exact: true })).toBeVisible();
+  await expect(picker.getByRole("button", { name: "GPT-6.1 Terra · Codex · Work", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  // A new thread has not started: nothing is locked.
+  await page.getByRole("button", { name: "New thread" }).first().click();
+  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
+  await expect(page.getByRole("dialog", { name: "Choose a model" }).locator("[data-locked-out]")).toHaveCount(0);
 });
 
 test("bot panel edit opens the bot's settings page", async ({ page }) => {

@@ -1,0 +1,59 @@
+// The provider lock of a started thread, from GOAT v1 (goat 916b5ccc1b2): once a thread has started (v1
+// lib/chatThreadActions.ts:124-128 threadHasStarted: a run, items or a session), its driver is locked and the model
+// picker offers only that provider's models (components/ChatView.logic.ts:909-935 deriveLockedProvider); every other
+// provider shows disabled with v1's reason (components/chat/ModelPickerContent.tsx:439-446 matchesLockedProvider,
+// :804-805). Switching provider means starting a new thread (owner decision on gap G9).
+//
+// GOAT 2 reads it from the thread card: the session is card.engineRef (its driver is v1's runtime.providerName); a run,
+// an answer or a finished run stands for v1's latestRun / itemCount. A registry agent locks to its own agent id (v1
+// lockedContinuationGroupKey).
+import type { ThreadCard } from "../host/wire.ts";
+import { useProviderEntries } from "./context.tsx";
+import { title } from "./view.ts";
+import type { ServerProviderEntry } from "./wire.ts";
+
+export interface ProviderLock {
+  readonly driver: string;
+  /** A registry agent's id: the lock holds to that agent (v1 continuationGroupKey). */
+  readonly acpAgentId: string | null;
+}
+
+/** v1 ProviderDriverKind values a card can name (crates/goat2-contracts card.rs EngineDriver). */
+const DRIVER_KINDS = new Set(["codex", "claudeAgent", "grok", "fx", "antigravity", "opencode", "cursor", "muse", "pi", "omo", "acpRegistry"]);
+
+type LockCard = Pick<ThreadCard, "engineRef" | "engine" | "status" | "latestAnswerExcerpt" | "latestRunCompletedAt">;
+
+/** v1 threadHasStarted for a GOAT 2 card. */
+export function threadHasStarted(card: LockCard | null | undefined): boolean {
+  if (!card) return false;
+  return card.engineRef !== null || card.status !== "idle" || card.latestAnswerExcerpt.length > 0 || (card.latestRunCompletedAt ?? null) !== null;
+}
+
+/** v1 deriveLockedProvider: null until the thread starts; then its session's driver, else its instance's driver. */
+export function deriveProviderLock(card: LockCard | null | undefined, entries: ReadonlyArray<Pick<ServerProviderEntry, "instanceId" | "driver" | "acpAgentId">>): ProviderLock | null {
+  if (!card || !threadHasStarted(card)) return null;
+  const session = card.engineRef?.driver;
+  if (session) return typeof session === "string" ? { driver: session, acpAgentId: null } : { driver: "acpRegistry", acpAgentId: session.acpRegistry.agentId };
+  const instanceId = card.engine.providerInstanceId;
+  const entry = entries.find((e) => e.instanceId === instanceId);
+  // A missing catalog entry must not unlock a started thread: v1 falls back to the instance id when it names a driver.
+  if (entry) return { driver: entry.driver, acpAgentId: entry.driver === "acpRegistry" ? entry.acpAgentId ?? null : null };
+  return DRIVER_KINDS.has(instanceId) ? { driver: instanceId, acpAgentId: null } : null;
+}
+
+/** v1 matchesLockedProvider. */
+export function matchesProviderLock(entry: Pick<ServerProviderEntry, "driver" | "acpAgentId">, lock: ProviderLock | null): boolean {
+  if (lock === null) return true;
+  if (entry.driver !== lock.driver) return false;
+  return lock.acpAgentId === null || entry.acpAgentId === lock.acpAgentId;
+}
+
+/** v1's tooltip for a provider the lock rules out (ModelPickerContent.tsx:804-805). */
+export const lockedProviderReason = (entry: ServerProviderEntry) =>
+  `${title(entry)} is unavailable in this thread. Start a new thread to switch providers.`;
+
+/** The lock for a thread card with the live provider list. */
+export function useProviderLock(card: LockCard | null | undefined): ProviderLock | null {
+  const entries = useProviderEntries() ?? [];
+  return deriveProviderLock(card, entries);
+}

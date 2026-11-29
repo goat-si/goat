@@ -17,6 +17,7 @@ import { openProviders } from "./navigation.ts";
 import { addedProviders, providerState, title, titleParts, iconOf } from "./view.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import { FAINT, FONT, INK, LINE, Logo, MUTED, Toggle, text } from "./ui.tsx";
+import { lockedProviderReason, matchesProviderLock, type ProviderLock } from "./lock.ts";
 
 export interface Selection { instanceId: string; model: string; options?: Array<{ id: string; value: string | boolean }> }
 
@@ -120,7 +121,7 @@ function StatusDot({ ring }: { ring: string }) {
 
 type Layer = "effort" | "model";
 
-export function ModelChip({ selection, onChange, label, disabled, error, applying, variant = "composer" }: {
+export function ModelChip({ selection, onChange, label, disabled, error, applying, locked = null, variant = "composer" }: {
   selection: Selection;
   /** A model change is waiting for the host: sending waits too, so the chip says why (review 17). */
   applying?: boolean;
@@ -129,6 +130,8 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
   label: string;
   disabled?: boolean;
   error?: string | null;
+  /** A started thread's provider lock (v1 lockedProvider, providers/lock.ts): only that provider's models are offered. */
+  locked?: ProviderLock | null;
   /** composer: compact controls that open upward; field: the bot settings fields that open below. */
   variant?: "composer" | "field";
 }) {
@@ -192,7 +195,7 @@ export function ModelChip({ selection, onChange, label, disabled, error, applyin
           {layer === "effort" ? (
             <EffortLayer model={model} entry={entry} selection={selection} onPick={onChange} onModels={() => setLayer("model")} />
           ) : (
-            <ModelPicker entries={entries} selection={selection} width={composer ? 420 : 440} onPick={onChange} onClose={() => setLayer(null)} />
+            <ModelPicker entries={entries} selection={selection} width={composer ? 420 : 440} onPick={onChange} onClose={() => setLayer(null)} locked={locked} />
           )}
         </div>
       ) : null}
@@ -273,18 +276,23 @@ function EffortLayer({ model, entry, selection, onPick, onModels }: {
   );
 }
 
-export function ModelPicker({ entries, selection, width, onPick, onClose }: {
-  entries: ServerProviderEntry[]; selection: Selection; width: number; onPick: (s: Selection) => void; onClose: () => void;
+export function ModelPicker({ entries, selection, width, onPick, onClose, locked = null }: {
+  entries: ServerProviderEntry[]; selection: Selection; width: number; onPick: (s: Selection) => void; onClose: () => void; locked?: ProviderLock | null;
 }) {
   const favorites = useFavorites();
-  const providers = useMemo(() => addedProviders(entries, []).filter((e) => e.enabled), [entries]);
-  const [tab, setTab] = useState<string>(providers.some((p) => p.instanceId === selection.instanceId) ? selection.instanceId : "favorites");
+  // A started thread's lock (v1 ModelPickerContent.tsx:542-568): providers it rules out go last, disabled, with v1's reason.
+  const providers = useMemo(() => {
+    const added = addedProviders(entries, []).filter((e) => e.enabled);
+    return [...added.filter((e) => matchesProviderLock(e, locked)), ...added.filter((e) => !matchesProviderLock(e, locked))];
+  }, [entries, locked]);
+  const [tab, setTab] = useState<string>(providers.some((p) => p.instanceId === selection.instanceId && matchesProviderLock(p, locked)) ? selection.instanceId : "favorites");
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const tabEntry = providers.find((p) => p.instanceId === tab);
   const tabNeed = !q && tabEntry ? needsYou(tabEntry) : null;
   const rows: Array<{ entry: ServerProviderEntry; model: ServerProviderModel }> = [];
   for (const p of providers) {
+    if (!matchesProviderLock(p, locked)) continue;
     if (!q && tab !== "favorites" && p.instanceId !== tab) continue;
     for (const m of p.probe.models) {
       if (tab === "favorites" && !q && !favorites.includes(favoriteKey(p.instanceId, m.slug))) continue;
@@ -304,8 +312,9 @@ export function ModelPicker({ entries, selection, width, onPick, onClose }: {
         <RailButton label="Favorites" active={tab === "favorites"} onClick={() => setTab("favorites")}><Star filled /></RailButton>
         <div style={{ backgroundColor: "#ECECEC", flexShrink: 0, height: 1, marginBlock: 2, width: 18 }} />
         {providers.map((p) => (
-          <RailButton key={p.instanceId} label={needsYou(p) ? `${title(p)} (needs you)` : title(p)} active={tab === p.instanceId} onClick={() => setTab(p.instanceId)}
-            needs={needsYou(p) !== null}>
+          // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
+          <RailButton key={p.instanceId} label={needsYou(p) ? `${title(p)} (needs you)` : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p)}
+            active={tab === p.instanceId} onClick={() => setTab(p.instanceId)} needs={needsYou(p) !== null} lockedOut={!matchesProviderLock(p, locked)}>
             <Logo icon={iconOf(p)} />
           </RailButton>
         ))}
@@ -417,12 +426,17 @@ function Star({ filled }: { filled: boolean }) {
   );
 }
 
-/** A rail button. A provider that needs you: icon dimmed (0.45), red status dot at full opacity (board 2O3S-0). */
-function RailButton({ children, label, active, needs, onClick }: { children: ReactNode; label: string; active: boolean; needs?: boolean; onClick: () => void }) {
+/**
+ * A rail button. A provider that needs you: icon dimmed (0.45), red status dot at full opacity (board 2O3S-0). A provider
+ * a started thread's lock rules out: disabled at half opacity (v1 ModelPickerSidebar.tsx:139-160).
+ */
+function RailButton({ children, label, active, needs, lockedOut = false, onClick }: { children: ReactNode; label: string; active: boolean; needs?: boolean; lockedOut?: boolean; onClick: () => void }) {
   const bg = active ? "#EDEDED" : "#FFFFFF";
+  const off = lockedOut;
   return (
-    <button type="button" aria-pressed={active} aria-label={label} title={label} onClick={onClick}
-      style={{ all: "unset", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, height: 32, justifyContent: "center", width: 32, cursor: "pointer", ...(active ? { backgroundColor: bg } : {}) }}>
+    <button type="button" aria-pressed={active} aria-label={label} title={label} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined}
+      onClick={off ? undefined : onClick}
+      style={{ all: "unset", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, height: 32, justifyContent: "center", width: 32, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
       <span style={{ display: "flex", height: 16, position: "relative", width: 16 }}>
         <span style={{ display: "flex", ...(needs ? { opacity: 0.45 } : {}) }}>{children}</span>
         {needs ? <StatusDot ring={bg} /> : null}

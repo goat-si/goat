@@ -20,7 +20,7 @@ import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
 import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
-import { installProviderPort, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1InboxScreen } from "@v1/surfaces";
+import { installProviderPort, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
@@ -28,6 +28,7 @@ import { ProvidersProvider } from "./providers/context.tsx";
 import { ProvidersMode } from "./providers/ProvidersMode.tsx";
 import { setProvidersOpener } from "./providers/navigation.ts";
 import { BotSettingsMain } from "./providers/BotSettings.tsx";
+import { useProviderLock } from "./providers/lock.ts";
 import { followUpModeOf } from "./host/followUpMode.ts";
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
@@ -336,13 +337,15 @@ function RailSearchPopover({ rows, railBots, onAdd, onClose }: { rows: BotRowDat
 /** Settings > GOAT Bot: the bot's model (board 1QYE-2), the same picker and change_thread as the composer. */
 function BotSettingsPage({ bot }: { bot: BotRowData | null }) {
   const { change, error, selection } = useThreadModelChange(bot?.threadId ?? null, bot?.card?.engine.modelSelection);
+  const locked = useProviderLock(bot?.card);
   if (!bot) return <div style={{ padding: 32, color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>Loading bots…</div>;
-  return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} />;
+  return <BotSettingsMain name={bot.name} purpose={bot.purpose || null} selection={selection ?? DEFAULT_SELECTION} onChange={change} error={error} locked={locked} />;
 }
 
 function BotModelPicker({ bot }: { bot: BotRowData }) {
   const { change, error, selection, applying } = useThreadModelChange(bot.threadId, bot.card?.engine.modelSelection);
-  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} />;
+  const locked = useProviderLock(bot.card);
+  return <ModelChip selection={selection ?? DEFAULT_SELECTION} onChange={change} label={bot.name} error={error} applying={applying} locked={locked} />;
 }
 
 function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string) => void }) {
@@ -369,7 +372,8 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
   for (const e of thread.entries) {
     if (e.kind === "user" && e.source === "system") items.push(<P.RoutineLine key={e.key} text={`${e.text} · ${clock(e.at)}`} />);
     else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
-    else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={e.text} />);
+    // Gap G8: the bot's answer is markdown, drawn by v1's ChatMarkdown inside the board's gray bubble.
+    else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key} />} />);
     else if (e.kind === "child") {
       const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
       items.push(<P.ChildRow key={e.key} text={`${e.task}${worked}`} root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })} />);

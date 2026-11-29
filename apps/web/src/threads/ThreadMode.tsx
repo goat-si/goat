@@ -21,6 +21,7 @@ import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./rea
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { useProviderLock } from "../providers/lock.ts";
 import { followUpModeOf } from "../host/followUpMode.ts";
 import { publishMainComposer, useMainComposer } from "./mainComposer.ts";
 
@@ -253,6 +254,8 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
     return r;
   };
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection);
+  // Gap G9: once the thread has started, its provider is locked (v1 deriveLockedProvider); a new thread picks freely.
+  const providerLock = useProviderLock(card);
   const [newSelection, setNewSelection] = useState<Selection>(DEFAULT_SELECTION);
   // Runtime mode (v1 ComposerFooterModeControls): a new thread starts in Full access (owner 2026-11-29, goat2 2bcd4d9);
   // an open thread shows its own mode, and a change applies from its next turn (change_thread runtimeMode).
@@ -427,7 +430,7 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
           input={<textarea className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} />}
-          picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} />}
+          picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           send={dock.primary ?? sendButton} />
       </>
