@@ -5,8 +5,10 @@
 // canonical integer suffixes, as v1). GOAT 2 additions (review perf-1/2): startup trims a live or
 // rotated file already over maxBytes (logs written before the cap existed) to its newest bytes; a
 // write larger than maxBytes keeps only its newest bytes; when rotation fails the live file stops
-// at maxBytes and further lines are dropped until a rotation succeeds. Nothing here throws into the
-// app: a failed write, rotation, trim or prune is skipped.
+// at maxBytes and further lines are dropped until a rotation succeeds; a file over the cap that
+// cannot be trimmed is removed (startup and before each rotation), so the cap holds unless even
+// removal fails (review perf2-1). Nothing here throws into the app: a failed write, rotation, trim
+// or prune is skipped.
 import {
   appendFileSync,
   closeSync,
@@ -32,11 +34,12 @@ const fileSize = (path: string): number => {
   }
 };
 
-/** Keeps only the newest maxBytes of a regular file larger than that. Errors leave the file as it was. */
-function trimToNewest(path: string, maxBytes: number): void {
+/** Keeps only the newest maxBytes of a regular file larger than that. False when it could not. */
+function trimToNewest(path: string, maxBytes: number): boolean {
+  const temporary = `${path}.trim`;
   try {
     const stat = statSync(path);
-    if (!stat.isFile() || stat.size <= maxBytes) return;
+    if (!stat.isFile() || stat.size <= maxBytes) return true;
     const tail = Buffer.alloc(maxBytes);
     const fd = openSync(path, "r");
     let read = 0;
@@ -49,11 +52,27 @@ function trimToNewest(path: string, maxBytes: number): void {
     } finally {
       closeSync(fd);
     }
-    const temporary = `${path}.trim`;
     writeFileSync(temporary, tail.subarray(0, read));
     renameSync(temporary, path);
+    return true;
   } catch {
-    // Leave it; the next rotation or start tries again.
+    // No temp file left behind (only a regular file of ours; a folder in the way is not ours).
+    try {
+      if (statSync(temporary).isFile()) rmSync(temporary, { force: true });
+    } catch {
+      // Nothing there.
+    }
+    return fileSize(path) <= maxBytes;
+  }
+}
+
+/** A managed log over the cap: trimmed to its newest bytes, or removed when that fails. */
+function enforceCap(path: string, maxBytes: number): void {
+  if (trimToNewest(path, maxBytes)) return;
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // Cannot remove either: writes stop at the cap (writeBytes) until the filesystem recovers.
   }
 }
 
@@ -77,8 +96,8 @@ export class RotatingLogFile extends Writable {
       // Writes fail quietly below if the folder cannot exist.
     }
     this.#pruneOverflowBackups();
-    trimToNewest(path, maxBytes);
-    for (let index = 1; index <= this.#maxFiles; index += 1) trimToNewest(this.#suffixed(index), maxBytes);
+    enforceCap(path, maxBytes);
+    for (let index = 1; index <= this.#maxFiles; index += 1) enforceCap(this.#suffixed(index), maxBytes);
     this.#size = fileSize(path);
   }
 
@@ -109,6 +128,9 @@ export class RotatingLogFile extends Writable {
 
   #rotate(): void {
     try {
+      // Files a failed startup trim left over the cap are trimmed (or removed) before they are kept.
+      enforceCap(this.#path, this.#maxBytes);
+      for (let index = 1; index < this.#maxFiles; index += 1) enforceCap(this.#suffixed(index), this.#maxBytes);
       rmSync(this.#suffixed(this.#maxFiles), { force: true });
       for (let index = this.#maxFiles - 1; index >= 1; index -= 1) {
         try {

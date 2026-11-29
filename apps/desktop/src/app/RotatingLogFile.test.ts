@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -85,6 +85,25 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     });
     log?.writeBytes(Buffer.from("still logging\n"));
     assert.equal(readFileSync(filePath, "utf8"), "still logging\n");
+  });
+
++  it("when an oversized log cannot be trimmed it is removed, so the cap still holds and no temp file is left", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    writeFileSync(filePath, "o".repeat(5000));
+    writeFileSync(`${filePath}.1`, "p".repeat(5000));
+    // The trim's temporary path is a non-empty folder, so writing the trimmed copy fails.
+    for (const path of [`${filePath}.trim`, `${filePath}.1.trim`]) {
+      mkdirSync(path);
+      writeFileSync(join(path, "keep"), "x");
+    }
+    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+    // One line: its write rotates the untrimmed live file once.
+    log.writeBytes(Buffer.from(`line 99 ${"y".repeat(40)}\n`));
+    const managed = [filePath, `${filePath}.1`].filter((path) => existsSync(path));
+    const total = managed.reduce((sum, path) => sum + statSync(path).size, 0);
+    assert.ok(total <= 2000, `managed logs hold ${total} bytes`);
+    assert.match(readFileSync(filePath, "utf8"), /line 99 /);
   });
 
   it("never throws when the log cannot be written", () => {
