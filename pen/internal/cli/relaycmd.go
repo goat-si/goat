@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -407,13 +408,13 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	err = srv.Serve(ln)
 	stop()
 	serr := <-saved
-	if !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
 	if serr != nil {
-		return fmt.Errorf("meter state not saved at shutdown: %w", serr)
+		serr = fmt.Errorf("meter state not saved at shutdown: %w", serr)
 	}
-	return nil
+	if !errors.Is(err, http.ErrServerClosed) {
+		return errors.Join(err, serr)
+	}
+	return serr
 }
 
 // meterKeeper loads --meter-state into rs and saves it once right away, so a state file the relay
@@ -428,6 +429,12 @@ func meterKeeper(c serveConfig, rs *relayserver.Server) (func(final bool) error,
 			fmt.Fprintln(c.trafficLog, "goat2-pen relay: metering without --meter-state: a restart starts every count at zero")
 		}
 		return func(bool) error { return nil }, nil
+	}
+	// A save the process did not live to finish leaves its temporary file; nothing reads it.
+	if old, _ := filepath.Glob(filepath.Join(filepath.Dir(c.meterState), "."+filepath.Base(c.meterState)+".tmp*")); len(old) > 0 {
+		for _, f := range old {
+			os.Remove(f)
+		}
 	}
 	b, err := os.ReadFile(c.meterState)
 	switch {
@@ -486,7 +493,18 @@ func writeFileAtomic(path string, perm os.FileMode, write func(io.Writer) error)
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return state.Replace(tmp, path)
+	if err = state.Replace(tmp, path); err != nil {
+		return err
+	}
+	// Sync the folder so a power cut cannot bring the old file back. Windows cannot open a folder
+	// for syncing, so only unix systems try.
+	if runtime.GOOS != "windows" {
+		if d, derr := os.Open(filepath.Dir(path)); derr == nil {
+			d.Sync()
+			d.Close()
+		}
+	}
+	return nil
 }
 
 func runRelayServe(args []string, stdout, stderr io.Writer) int {

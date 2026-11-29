@@ -108,6 +108,9 @@ func (s *Server) RestoreMeter(b []byte) error {
 	}
 	now := s.traffic.clock()
 	_, burst := (&account{}).refillLocked(now, s.Meter)
+	// A clock that moved back a little since the save (across midnight, say) must not stop the
+	// relay: a month or day up to a day after now is kept as saved, and rolls only forward.
+	skewed := now.Add(24 * time.Hour)
 	accounts := make(map[string]*account, len(st.Accounts))
 	for _, a := range st.Accounts {
 		id := a.ID
@@ -124,18 +127,19 @@ func (s *Server) RestoreMeter(b []byte) error {
 			return bad("bad month")
 		}
 		month := y*12 + m - 1
-		if month > monthOf(now) || a.Day < 0 || a.Day > now.Unix()/86400 {
+		if month > monthOf(skewed) || a.Day < 0 || a.Day > skewed.Unix()/86400 {
 			return bad("month or day after now")
 		}
-		if math.IsNaN(a.Tokens) || a.Tokens < 0 || a.Tokens > burst {
-			return bad("control allowance outside 0..burst")
+		if math.IsNaN(a.Tokens) || a.Tokens < 0 {
+			return bad("negative control allowance")
 		}
 		for _, c := range []uint64{a.Used, a.ToNode, a.FromNode, a.ControlFree, a.ControlOver} {
 			if c > maxCount {
 				return bad("count out of range")
 			}
 		}
-		acct := &account{month: month, day: a.Day, tokens: a.Tokens,
+		// An operator may have lowered --control-burst-mib since the save: keep at most the burst.
+		acct := &account{month: month, day: a.Day, tokens: min(a.Tokens, burst),
 			usage: Usage{Month: a.Month, Used: a.Used, ToNode: a.ToNode, FromNode: a.FromNode, ControlFree: a.ControlFree, ControlOver: a.ControlOver}}
 		if a.RefilledMs != 0 {
 			// A refill time after now would never let the allowance refill: start it from now.

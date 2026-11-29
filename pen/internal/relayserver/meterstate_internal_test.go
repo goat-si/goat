@@ -79,15 +79,14 @@ func TestRestoreRefusesADamagedSnapshot(t *testing.T) {
 		return fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":%d%s}]}`, id, today, fields)
 	}
 	for name, b := range map[string]string{
-		"not JSON":             `{"v":2,"accounts":`,
-		"version 1":            `{"v":1,"accounts":[]}`,
-		"bad id":               strings.Replace(acct(""), id, "x", 1),
-		"bad month":            strings.Replace(acct(""), "2026-11", "2026-13", 1),
-		"month after now":      strings.Replace(acct(""), "2026-11", "2026-12", 1),
-		"day after now":        strings.Replace(acct(""), fmt.Sprint(today), fmt.Sprint(today+1), 1),
-		"allowance over burst": acct(`,"tokens":4001`),
-		"negative allowance":   acct(`,"tokens":-1`),
-		"count near a wrap":    acct(`,"used":9223372036854775807`),
+		"not JSON":           `{"v":2,"accounts":`,
+		"version 1":          `{"v":1,"accounts":[]}`,
+		"bad id":             strings.Replace(acct(""), id, "x", 1),
+		"bad month":          strings.Replace(acct(""), "2026-11", "2026-13", 1),
+		"month after now":    strings.Replace(acct(""), "2026-11", "2027-01", 1),
+		"day after now":      strings.Replace(acct(""), fmt.Sprint(today), fmt.Sprint(today+2), 1),
+		"negative allowance": acct(`,"tokens":-1`),
+		"count near a wrap":  acct(`,"used":9223372036854775807`),
 		"listed twice": fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":%d},{"id":%q,"month":"2026-11","day":%d}]}`,
 			id, today, id, today),
 	} {
@@ -101,6 +100,35 @@ func TestRestoreRefusesADamagedSnapshot(t *testing.T) {
 	}
 	if err := s.RestoreMeter([]byte(`{"v":2,"accounts":[]}`)); err == nil || !strings.Contains(err.Error(), "after") {
 		t.Fatalf("a second restore over live counts: %v", err)
+	}
+}
+
+// Review P2/P3 on d012183ef: a burst lowered since the save caps the restored allowance instead of
+// stopping the relay, and a clock a little behind the save (across midnight) still restores.
+func TestRestoreCapsTheAllowanceAndToleratesAClockSlightlyBehind(t *testing.T) {
+	id := newID(t).NodeID()
+	s := restoring() // burst 4000
+	b := fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-12","day":20788,"used":9,"tokens":9000}]}`, id)
+	if err := s.RestoreMeter([]byte(b)); err != nil {
+		t.Fatal(err)
+	}
+	if a := s.accounts[id]; a.tokens != 4000 {
+		t.Fatalf("restored allowance %v, want it capped at the burst 4000", a.tokens)
+	}
+	if u, _ := s.Usage(id); u.Used != 9 || u.Month != "2026-12" {
+		t.Fatalf("usage %+v under a clock a day behind, want the saved month kept", u)
+	}
+}
+
+// A clock set back across a month boundary keeps the month's count: counts roll only forward.
+func TestAClockSetBackNeverResetsTheCap(t *testing.T) {
+	lv, clk := meterLive(t, 1000)
+	clk.Add(12*time.Hour + 30*time.Minute) // 2026-12-01 00:30 UTC
+	n := lv.uplink(newID(t), true)
+	lv.answered(t, n, false, 100)
+	clk.Add(-time.Hour) // back into November
+	if u := usage(t, lv.s, n); u.Used != 100 || u.Month != "2026-12" || u.FromNode != 100 {
+		t.Fatalf("usage %+v after the clock went back, want December's 100 kept", u)
 	}
 }
 

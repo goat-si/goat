@@ -138,9 +138,11 @@ relay sees only ciphertext, so the dialer declares the channel outside Noise.
   allowance left) from a 0600 file at start and writes it right away, again each minute in which an account was
   charged (or after a failed write), and once more at shutdown; serve exits with an error when that last write fails.
   A clean restart loses nothing; a crash loses what was counted since the last successful write (at most a minute
-  while writes succeed). A file it cannot read whole or whose values it could not have counted (a month or day after
-  now, an allowance above the burst, a count near a wrap), or a path it cannot write, stops the relay instead of
-  starting from zero. Without it a restart starts every count at zero and the relay says so on stderr.
+  while writes succeed). A file it cannot read whole or whose values it could not have counted (a month or day more
+  than a day after now, a negative allowance, a count near a wrap), or a path it cannot write, stops the relay instead
+  of starting from zero; an allowance above a burst lowered since the save is cut to the burst. Months and days roll
+  only forward, so a clock set back never resets a count. Without it a restart starts every count at zero and the
+  relay says so on stderr.
   The relay keeps at most 2^20 accounts, forgetting idle ones first (a full map is scanned for them at most once a
   minute); while it has no room for a node's
   account, that node's metered sessions are refused 4429 and its control is not counted, and each new session asks again.

@@ -175,15 +175,16 @@ func monthOf(t time.Time) int {
 	return t.Year()*12 + int(t.Month()) - 1
 }
 
-// rollLocked starts a new month's or day's counts when now has passed into one.
+// rollLocked starts a new month's or day's counts when now has passed into one. It only rolls
+// forward: a clock set back keeps the counts it has (it never resets the cap).
 func (a *account) rollLocked(now time.Time) {
 	now = now.UTC()
-	if m := monthOf(now); m != a.month {
+	if m := monthOf(now); m > a.month {
 		a.month = m
 		a.usage.Month = fmt.Sprintf("%04d-%02d", now.Year(), int(now.Month()))
 		a.usage.Used = 0
 	}
-	if d := now.Unix() / 86400; d != a.day {
+	if d := now.Unix() / 86400; d > a.day {
 		a.day = d
 		a.usage.ToNode, a.usage.FromNode, a.usage.ControlFree, a.usage.ControlOver = 0, 0, 0, 0
 	}

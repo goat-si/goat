@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -126,5 +127,69 @@ func TestServeSavesTheMeterLastAndReportsAFailedFinalSave(t *testing.T) {
 	}
 	if err := run(t, t.TempDir(), true); err == nil || !strings.Contains(err.Error(), "not saved at shutdown") {
 		t.Fatalf("a final save that failed: %v, want an error", err)
+	}
+}
+
+// A save that failed is retried by the next one even when nothing was charged in between.
+func TestAFailedMeterSaveIsRetried(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "meter.json")
+	save, err := meterKeeper(serveConfig{meterState: path}, meteredRelay())
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(path)
+	os.Chmod(dir, 0o500)
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	if err := save(true); err == nil {
+		t.Fatal("a save into a read-only folder succeeded")
+	}
+	os.Chmod(dir, 0o700)
+	if err := save(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the next save did not retry the failed one: %v", err)
+	}
+}
+
+// failingListener fails Accept once fail is closed, as a listener whose socket broke.
+type failingListener struct {
+	net.Listener
+	fail chan struct{}
+}
+
+func (l failingListener) Accept() (net.Conn, error) {
+	<-l.fail
+	return nil, errors.New("listener broke")
+}
+
+// When Serve fails for another reason than a shutdown, serve still runs the final save and
+// reports the failure.
+func TestServeSavesTheMeterWhenServeFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "meter.json")
+	c, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--metered-cap-mib", "1", "--meter-state", path}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.trafficLog = &bytes.Buffer{}
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inner.Close()
+	ln := failingListener{inner, make(chan struct{})}
+	err = serveOn(context.Background(), c, ln, func(string) {
+		os.Remove(path)
+		close(ln.fail)
+	}, relayserver.Hooks{})
+	if err == nil || !strings.Contains(err.Error(), "listener broke") {
+		t.Fatalf("serve: %v, want the listener's error", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("no final save after Serve failed: %v", err)
 	}
 }
