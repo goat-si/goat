@@ -2307,7 +2307,7 @@ impl Actor {
                 self.host
                     .inner
                     .providers
-                    .record_usage(instance.as_ref(), usage);
+                    .record_usage(&self.host, instance.as_ref(), usage);
             }
             EngineEvent::AuthRequired {
                 key,

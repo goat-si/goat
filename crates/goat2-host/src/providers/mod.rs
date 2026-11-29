@@ -945,6 +945,10 @@ impl Providers {
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
+        // The signed-out account's rate limits are not this instance's any more (lane E read
+        // of 9514279a23d, P2); dropped also if the agent's own sign-out fails.
+        forget_usage(&mut self.state.lock().expect("providers"), instance_id);
+        self.publish(host);
         let result = bounded(factory.auth_logout(&target)).await;
         // Re-probed in a task, also when the agent's own sign-out failed (the driver may have
         // forgotten the sign-in anyway): this answers a command and must not wait on a probe.
@@ -1052,6 +1056,11 @@ impl Providers {
             let mut s = self.state.lock().expect("providers");
             if !keep(s.auth.get(instance_id)) {
                 return Ok(false);
+            }
+            // A finished sign-in may be another account: the old limits go until the engine
+            // reports the new ones.
+            if state.phase == ProviderAuthPhase::Succeeded {
+                forget_usage(&mut s, instance_id);
             }
             s.auth.insert(instance_id.to_owned(), state);
         }
@@ -1287,6 +1296,7 @@ impl Providers {
     /// instance than the session's is dropped (a driver can only speak for its own account).
     pub fn record_usage(
         &self,
+        host: &Host,
         session_instance: Option<&goat2_contracts::ids::ProviderInstanceId>,
         usage: goat2_contracts::ProviderUsageSnapshot,
     ) {
@@ -1298,10 +1308,13 @@ impl Providers {
             usage.provider_instance_id.to_string(),
             usage.account_id.clone(),
         );
-        let mut state = self.state.lock().expect("providers");
-        state.usage_seq += 1;
-        let seq = state.usage_seq;
-        state.usage.insert(key, (seq, usage));
+        {
+            let mut state = self.state.lock().expect("providers");
+            state.usage_seq += 1;
+            let seq = state.usage_seq;
+            state.usage.insert(key, (seq, usage));
+        }
+        self.publish(host);
     }
 
     /// The rate limits recorded last for this instance (any account), account id cleared: what
@@ -1310,17 +1323,7 @@ impl Providers {
         &self,
         instance_id: &str,
     ) -> Option<goat2_contracts::ProviderUsageSnapshot> {
-        let state = self.state.lock().expect("providers");
-        state
-            .usage
-            .iter()
-            .filter(|((instance, _), _)| instance == instance_id)
-            .map(|(_, entry)| entry)
-            .max_by_key(|(seq, _)| *seq)
-            .map(|(_, usage)| goat2_contracts::ProviderUsageSnapshot {
-                account_id: None,
-                ..usage.clone()
-            })
+        latest_usage_in(&self.state.lock().expect("providers"), instance_id)
     }
 
     /// Rows of listed instances that have a probe result; one still waiting for its first probe
@@ -1384,7 +1387,7 @@ impl Providers {
                 probe,
                 auth_flow: state.auth.get(&instance.instance_id).cloned(),
                 install: state.installs.get(&instance.driver).cloned(),
-                usage: None,
+                usage: latest_usage_in(state, &instance.instance_id).map(Into::into),
                 // Names only: values (paths, secrets) never go on the frame.
                 config: instance.config.keys().cloned().collect(),
                 environment: instance.environment.clone(),
@@ -1482,6 +1485,32 @@ fn invalidate_probes(state: &mut State, instance_id: &str) {
         *generation
     };
     state.row_gens.insert(instance_id.to_owned(), generation);
+    // The rate limits were the old settings' account (another home, environment or sign-in).
+    forget_usage(state, instance_id);
+}
+
+/// Drop every rate-limit snapshot of this instance (all accounts).
+fn forget_usage(state: &mut State, instance_id: &str) {
+    state
+        .usage
+        .retain(|(instance, _), _| instance != instance_id);
+}
+
+/// The rate limits recorded last for this instance (any account), account id cleared.
+fn latest_usage_in(
+    state: &State,
+    instance_id: &str,
+) -> Option<goat2_contracts::ProviderUsageSnapshot> {
+    state
+        .usage
+        .iter()
+        .filter(|((instance, _), _)| instance == instance_id)
+        .map(|(_, entry)| entry)
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, usage)| goat2_contracts::ProviderUsageSnapshot {
+            account_id: None,
+            ..usage.clone()
+        })
 }
 
 fn save(path: &Path, instances: &[ProviderInstance]) -> std::io::Result<()> {
@@ -2246,5 +2275,110 @@ mod deadline_tests {
         for (step, host) in ends_first {
             assert!(step < host, "{step:?} must end before {host:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use std::sync::Arc;
+
+    use crate::api::WsHost;
+    use std::time::{Duration, Instant};
+
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use goat2_contracts::ids::ProviderInstanceId;
+    use goat2_contracts::{ProviderAuthPhase, ProviderAuthState, ProviderUsageSnapshot};
+
+    fn snapshot(at: &str) -> ProviderUsageSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "providerInstanceId": "codex",
+            "accountId": "acct-secret",
+            "checkedAt": at,
+            "windows": [],
+        }))
+        .unwrap()
+    }
+
+    /// The providers list carries the instance's latest rate limits without the account id, and
+    /// drops them when the account may have changed: a sign-in environment write or removal, a
+    /// finished sign-in, a sign-out (lane E read of 9514279a23d, P2).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn usage_shows_on_the_list_and_goes_when_the_account_may_change() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let _rx = host.watch_providers();
+        let start = Instant::now();
+        while host.current_providers().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no first list");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let providers = &host.inner.providers;
+        let codex = ProviderInstanceId::new("codex".to_owned());
+        let shown = |host: &Host| {
+            host.current_providers()
+                .unwrap()
+                .into_iter()
+                .find(|e| e.instance_id.as_str() == "codex")
+                .unwrap()
+                .usage
+        };
+        assert_eq!(shown(&host), None, "absent until an engine reports");
+
+        providers.record_usage(&host, Some(&codex), snapshot("2026-11-30T00:00:01Z"));
+        let usage = shown(&host).expect("on the list");
+        assert_eq!(usage.checked_at, "2026-11-30T00:00:01Z");
+        let wire = serde_json::to_string(&host.current_providers().unwrap()).unwrap();
+        assert!(!wire.contains("acct-secret"), "no account id on the wire");
+
+        providers
+            .store_sign_in_environment(
+                &host,
+                "codex",
+                [("OPENAI_API_KEY".to_owned(), "sk-test".to_owned())].into(),
+            )
+            .unwrap();
+        assert_eq!(shown(&host), None, "a sign-in environment write");
+
+        providers.record_usage(&host, Some(&codex), snapshot("2026-11-30T00:00:02Z"));
+        assert!(shown(&host).is_some());
+        providers
+            .forget_sign_in_environment(&host, "codex")
+            .unwrap();
+        assert_eq!(shown(&host), None, "a sign-in environment removal");
+
+        providers.record_usage(&host, Some(&codex), snapshot("2026-11-30T00:00:03Z"));
+        assert!(shown(&host).is_some());
+        let signed_in: ProviderAuthState = serde_json::from_value(serde_json::json!({
+            "instanceId": "codex",
+            "phase": "succeeded",
+            "flowId": null,
+            "authorizationUrl": null,
+            "expiresAt": null,
+            "message": null,
+        }))
+        .unwrap();
+        assert_eq!(signed_in.phase, ProviderAuthPhase::Succeeded);
+        providers.record_auth(&host, "codex", signed_in).unwrap();
+        assert_eq!(shown(&host), None, "a finished sign-in");
+
+        providers.record_usage(&host, Some(&codex), snapshot("2026-11-30T00:00:04Z"));
+        assert!(shown(&host).is_some());
+        let _ = providers.auth_logout(&host, "codex").await;
+        assert_eq!(
+            shown(&host),
+            None,
+            "a sign-out, whatever the agent answered"
+        );
     }
 }
