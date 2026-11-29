@@ -78,6 +78,7 @@ export class FakeHost implements Transport {
   private providerSubs = new Map<string, () => void>(); // subId -> stop
   private settingsSubs = new Set<string>();
   private projectSubs = new Set<string>();
+  private hostStatusSubs = new Set<string>();
   private settings: HostSettings = { goatBotAlerts: "needs_you" };
   readonly terminals = new FakeTerminals({
     schedule: (run) => this.schedule(run),
@@ -103,7 +104,7 @@ export class FakeHost implements Transport {
   close() { this.closed = true; this.drop(); }
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.terminals.resetConnection();
+    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -156,6 +157,7 @@ export class FakeHost implements Transport {
         this.providerSubs.delete(frame.subId);
         this.settingsSubs.delete(frame.subId);
         this.projectSubs.delete(frame.subId);
+        this.hostStatusSubs.delete(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
       case "subscribe_inbox":
@@ -168,6 +170,15 @@ export class FakeHost implements Transport {
         this.settingsSubs.add(frame.subId);
         this.emit({ type: "settings", subId: frame.subId, settings: this.settings });
         return;
+      case "subscribe_host_status": {
+        this.hostStatusSubs.add(frame.subId);
+        const since = this.opts.now();
+        this.emit({ type: "host_status", subId: frame.subId,
+          pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
+          disk: { level: "ok", since, availableBytes: 0, totalBytes: 0 },
+          admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null } });
+        return;
+      }
       case "subscribe_projects":
         this.projectSubs.add(frame.subId);
         this.emit({ type: "projects", subId: frame.subId, projects: [] });

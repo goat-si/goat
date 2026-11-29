@@ -1,0 +1,13 @@
+{
+  "root": "host_pressure_reason",
+  "input": {
+    "signal": "cpu",
+    "level": "elevated",
+    "message": "  CPU busy  "
+  },
+  "output": {
+    "signal": "cpu",
+    "level": "elevated",
+    "message": "CPU busy"
+  }
+}

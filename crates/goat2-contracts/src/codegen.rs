@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 67] = [
+pub const ROOTS: [&str; 71] = [
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -43,6 +43,10 @@ pub const ROOTS: [&str; 67] = [
     "Fold",
     "GoatProjectFile",
     "HostFrame",
+    "HostPressureReason",
+    "HostPressure",
+    "HostDiskPressure",
+    "HostAdmission",
     "HostSettingsFile",
     "LogEvent",
     "LogHeader",
@@ -187,6 +191,10 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ProjectReadResult>(&cfg)?;
         export::<ProjectUpdateInput>(&cfg)?;
         export::<HostFrame>(&cfg)?;
+        export::<HostPressureReason>(&cfg)?;
+        export::<HostPressure>(&cfg)?;
+        export::<HostDiskPressure>(&cfg)?;
+        export::<HostAdmission>(&cfg)?;
         export::<LogEvent>(&cfg)?;
         export::<LogHeader>(&cfg)?;
         export::<LogLine>(&cfg)?;
@@ -260,7 +268,10 @@ pub fn render_limits() -> String {
     let mut out = String::from(HEADER);
     macro_rules! constant {
         ($($name:ident),* $(,)?) => {
-            $(out.push_str(&format!("export const {} = {};\n", stringify!($name), limits::$name));)*
+            $(if stringify!($name) == "MAX_CONCURRENT_RUNS" {
+                out.push_str("/** Upper bound for GOAT2_MAX_RUNS; the host default has no fixed run cap. */\n");
+            }
+            out.push_str(&format!("export const {} = {};\n", stringify!($name), limits::$name));)*
         };
     }
     constant!(
@@ -393,6 +404,10 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ProjectReadResult>(&mut files, "ProjectReadResult");
     schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
     schema_file::<HostFrame>(&mut files, "HostFrame");
+    schema_file::<HostPressureReason>(&mut files, "HostPressureReason");
+    schema_file::<HostPressure>(&mut files, "HostPressure");
+    schema_file::<HostDiskPressure>(&mut files, "HostDiskPressure");
+    schema_file::<HostAdmission>(&mut files, "HostAdmission");
     schema_file::<LogEvent>(&mut files, "LogEvent");
     schema_file::<LogHeader>(&mut files, "LogHeader");
     schema_file::<LogLine>(&mut files, "LogLine");
@@ -468,6 +483,10 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "log_header",
         "client_frame",
         "host_frame",
+        "host_pressure_reason",
+        "host_pressure",
+        "host_disk_pressure",
+        "host_admission",
         "provider_capabilities",
         "thread_card",
         "card_file",

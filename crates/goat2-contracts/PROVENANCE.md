@@ -133,3 +133,11 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 - `ThreadOrganizeInput` / `Result`, `ThreadOrganizeAction`: `apps/server/src/mcp/toolkits/thread/tools.ts:46-76`; `sequence` `orchestrationV2.ts:3698-3700`, snooze requires `snoozedUntil` as documented in `packages/contracts/src/agentSurface/entries/thread.ts:884-896`.
 - `OrchestratorMcpThreadSearchInput`, `OrchestratorMcpThreadSearchMatch`, `OrchestratorMcpThreadSearchResult`: `packages/contracts/src/orchestratorMcp.ts:606-677`; query 2–200 and limit 1–50 from `threadSearch.ts:15-25`, status from `orchestratorMcp.ts:395-399`, result hosts `:407-408`.
 - The schema constrains string lengths in Unicode code points and before normalization; serde uses UTF-16 units after ECMAScript trimming, like v1. Padded or astral strings at a limit may therefore disagree. Timestamp schema checks RFC 3339 syntax; serde also checks calendar dates and offset ranges. RFC 3339 validation is applied for these timestamps as specified for this slice.
+
+## Host status
+
+- `HostPressureLevel` and `HostPressureSignal`: `packages/contracts/src/hostPressure.ts:13-17` @ `916b5ccc1b2`. Open enums are a GOAT 2 forward-compatibility adaptation.
+- `HostPressureReason.signal`, `.level`, `.message`: same file lines 19-25. GOAT 2 bounds and trims the message and preserves unknown enum values.
+- `HostPressure.level`, `.since`, `.reasons`, `.loadPerCore`, `.eventLoopDelayMs`: same file lines 27-37; GOAT 2 caps reasons at 16 and validates the numeric and timestamp fields.
+- `HostDiskPressure.level`, `.since`, `.availableBytes`, `.totalBytes`: same file lines 39-53; GOAT 2 omits `path` to keep data-directory paths off frames.
+- `HostAdmission` and the `subscribe_host_status` / `host_status` frames are new GOAT 2 contracts for the dynamic admission decision; no host classification or admission behavior is added here.
