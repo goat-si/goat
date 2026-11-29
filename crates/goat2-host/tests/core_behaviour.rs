@@ -6388,3 +6388,69 @@ async fn a_failed_engine_start_records_its_reason_once() {
         .unwrap();
     assert_eq!(reason, "engine start failed: transport down");
 }
+
+#[tokio::test]
+async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
+    // The engine starts its turn and the agent calls GOAT at once, while start_turn has not
+    // answered the host yet (lane D: Part 1 criterion 5, fake codex calls ~1 ms after
+    // turn/started). One call, no retry.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "early-mcp", "work", InputMode::Followup).await;
+    eventually("the engine started its turn", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let token = t
+        .fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if thread_id == bot => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap();
+    let grant = t.host.grant(&token).expect("token valid");
+    let me = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("the run is published before start_turn answers");
+    assert_eq!(
+        Some(me.run_id.clone()),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "early".into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    assert_eq!(
+        t.host
+            .store()
+            .card(&child)
+            .unwrap()
+            .parent
+            .unwrap()
+            .thread_id,
+        bot
+    );
+}

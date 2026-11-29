@@ -1227,6 +1227,22 @@ impl Actor {
         };
         let inputs =
             engine_inputs(&self.host.inner.store, card.side_chat_of.as_ref(), &batch).await;
+        // The engine can call GOAT's MCP as soon as its turn starts, before start_turn answers:
+        // publish this run (and the live session) for the MCP checks now, not only when this
+        // message is done. If the start fails, the sync after the message clears it again.
+        let (pgen, slot) = (self.pgen, permit.slot());
+        self.host.runtime_update(&self.id, |rt| {
+            if rt.active_run.as_ref() != Some(&run_id) {
+                rt.report = None;
+                rt.notified.clear();
+                rt.last_answer.clear();
+            }
+            rt.busy = true;
+            rt.active_run = Some(run_id.clone());
+            rt.run_slot = Some(slot);
+            rt.session_alive = true;
+            rt.process_generation = pgen;
+        });
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()
