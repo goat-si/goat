@@ -10,6 +10,7 @@ import {
   createBoundedQueue,
   createReceiptLedger,
   createTabSecretMemory,
+  REQUEST_ID_PATTERN,
   EFFECTING_CDP_METHODS,
   guardCdpPayload,
   type AgentTabRef,
@@ -150,30 +151,6 @@ test("a full queue delivers one overflow notice and ends the subscription", () =
   assert.equal(queue.ended, true);
 });
 
-test("the receipt ledger answers again after a lost channel; an evicted or unseen request is unknown, never nothing-sent", () => {
-  const ledger = createReceiptLedger(2);
-  assert.deepEqual(ledger.get("r0"), { kind: "unknown", requestId: "r0", reason: "not_in_ledger" });
-  ledger.record("r1", { kind: "dispatched", requestId: "r1", ref, at: 1 });
-  ledger.record("r2", { kind: "unknown", requestId: "r2", ref, at: 2, reason: "lost_channel" });
-  ledger.record("r3", { kind: "dispatched", requestId: "r3", ref, at: 3 });
-  // r1 was dispatched, then evicted: after a lost channel it must not look retryable.
-  const evicted = ledger.get("r1");
-  assert.equal(evicted.kind, "unknown");
-  assert.notEqual(evicted.kind, "refused");
-  assert.equal(ledger.get("r2")?.kind, "unknown");
-  assert.equal(ledger.get("r3")?.kind, "dispatched");
-});
-
-test("an openAgentTab request replays its tab while the tab lives, and not after it closed", () => {
-  const ledger = createReceiptLedger(1);
-  ledger.rememberOpen("open-1", ref);
-  for (let i = 0; i < 5; i++) ledger.record(`other-${i}`, { kind: "dispatched", requestId: `other-${i}`, ref, at: i });
-  assert.deepEqual(ledger.openFor("open-1"), ref);
-  ledger.forgetTab(ref.tabId);
-  assert.equal(ledger.openFor("open-1"), null);
-});
-
-
 test("a sensitive node's object value keeps no raw sibling or nested field (P3-S probe on c7bf24b)", () => {
   const ax = {
     nodes: [
@@ -248,24 +225,132 @@ test("P1-4: a sensitive TEXTAREA or AX node keeps only protocol metadata; text c
   assert.ok(axOut.ok && !JSON.stringify(axOut.payload).includes("zebra42"), JSON.stringify(axOut.ok && axOut.payload));
 });
 
-test("P1-5: the tab's secret memory masks an earlier value after the field changed, and forgets nothing until cleared", () => {
-  const memory = createTabSecretMemory(3);
-  memory.add("first-pass");
-  memory.add("filled-secret");
-  memory.add("cookie-before-rotation");
-  // The field now holds a new value; the earlier one echoes in the console.
-  memory.add("second-pass");
-  const out = guardCdpPayload({ log: "was filled-secret and second-pass" }, rules(new Set(), memory.values()));
-  assert.ok(out.ok && !/filled-secret|second-pass/.test(JSON.stringify(out.payload)), JSON.stringify(out.ok && out.payload));
-  assert.equal(memory.size, 3);
-  memory.clear();
-  assert.equal(memory.size, 0);
-});
-
 test("P1-6: effecting lease methods need a requestId; reads do not", () => {
   for (const method of EFFECTING_CDP_METHODS) assert.ok(CDP_ALLOWED_METHODS.has(method), method);
   assert.equal(checkLeaseCall({ ref, current: live, leaseLive: true, method: "Input.dispatchMouseEvent" })?.reason, "request_id_required");
   assert.equal(checkLeaseCall({ ref, current: live, leaseLive: true, method: "Input.dispatchMouseEvent", requestId: "r9" }), null);
   assert.equal(checkLeaseCall({ ref, current: live, leaseLive: true, method: "Page.reload" })?.reason, "request_id_required");
   assert.equal(checkLeaseCall({ ref, current: live, leaseLive: true, method: "DOM.getDocument" }), null);
+});
+
+const dispatched = (requestId: string) => ({ kind: "dispatched" as const, requestId, ref, at: 1 });
+
+test("ledger: an unseen id is unknown/not_in_ledger, never nothing-sent; a reserved id answers lost_channel until settled", () => {
+  const ledger = createReceiptLedger(4);
+  assert.deepEqual(ledger.get("c:1"), { kind: "unknown", requestId: "c:1", reason: "not_in_ledger" });
+  assert.deepEqual(ledger.reserve("c:1", "click#1"), { kind: "new" });
+  assert.equal(ledger.get("c:1").kind, "unknown");
+  ledger.settle("c:1", dispatched("c:1"));
+  assert.equal(ledger.get("c:1").kind, "dispatched");
+});
+
+test("ledger round 2 P1-6: reservation is atomic, ids bind to their operation, receipts are monotonic", () => {
+  const ledger = createReceiptLedger(4);
+  assert.equal(ledger.reserve("c:1", "click#1").kind, "new");
+  // A second reserve of the same id while in flight never dispatches.
+  const again = ledger.reserve("c:1", "click#1");
+  assert.ok(again.kind === "replay" && again.receipt.kind === "unknown");
+  const other = ledger.reserve("c:1", "type#2");
+  assert.ok(other.kind === "refused" && other.receipt.reason === "request_id_reused");
+  ledger.settle("c:1", dispatched("c:1"));
+  // A late refusal cannot overwrite the dispatched receipt.
+  const late = ledger.settle("c:1", { kind: "refused", reason: "lease_lost", nothingSent: true, message: "late" });
+  assert.equal(late.kind, "dispatched");
+  assert.equal(ledger.get("c:1").kind, "dispatched");
+  const replay = ledger.reserve("c:1", "click#1");
+  assert.ok(replay.kind === "replay" && replay.receipt.kind === "dispatched");
+  const bad = ledger.reserve("no-seq", "x");
+  assert.ok(bad.kind === "refused" && bad.receipt.reason === "request_id_required");
+  assert.ok(REQUEST_ID_PATTERN.test("host7:42") && !REQUEST_ID_PATTERN.test("host7"));
+});
+
+test("ledger round 2 P1-6: an evicted id never dispatches again, even after a lost channel", () => {
+  const ledger = createReceiptLedger(2);
+  for (const seq of [1, 2, 3, 4]) {
+    assert.equal(ledger.reserve(`c:${seq}`, `op${seq}`).kind, "new");
+    ledger.settle(`c:${seq}`, dispatched(`c:${seq}`));
+  }
+  // c:1 and c:2 were dispatched and evicted: a retry after a lost channel must not dispatch.
+  for (const seq of [1, 2]) {
+    const retry = ledger.reserve(`c:${seq}`, `op${seq}`);
+    assert.ok(retry.kind === "replay" && retry.receipt.kind === "unknown", JSON.stringify(retry));
+  }
+  // Another client's ids are unaffected; a new seq dispatches.
+  assert.equal(ledger.reserve("d:1", "op").kind, "new");
+  assert.equal(ledger.reserve("c:5", "op5").kind, "new");
+  // In-flight reservations are never evicted.
+  for (const seq of [6, 7, 8]) { ledger.reserve(`c:${seq}`, "x"); ledger.settle(`c:${seq}`, dispatched(`c:${seq}`)); }
+  assert.equal(ledger.get("c:5").kind, "unknown");
+  const stillFlying = ledger.reserve("c:5", "op5");
+  assert.ok(stillFlying.kind === "replay" && stillFlying.receipt.kind === "unknown");
+});
+
+test("an openAgentTab request replays its tab while the tab lives, and not after it closed", () => {
+  const ledger = createReceiptLedger(1);
+  ledger.rememberOpen("c:1", ref);
+  for (const seq of [2, 3, 4]) { ledger.reserve(`c:${seq}`, "x"); ledger.settle(`c:${seq}`, dispatched(`c:${seq}`)); }
+  assert.deepEqual(ledger.openFor("c:1"), ref);
+  ledger.forgetTab(ref.tabId);
+  assert.equal(ledger.openFor("c:1"), null);
+});
+
+test("round 2 P1-1: secret memory never evicts; when full it says so (the port then refuses lease output)", () => {
+  const memory = createTabSecretMemory(3);
+  assert.equal(memory.add("first-secret"), true);
+  memory.add("b-secret");
+  memory.add("c-secret");
+  assert.equal(memory.add("d-secret"), false);
+  assert.equal(memory.full, true);
+  // The first secret is still protected.
+  assert.ok(memory.values().includes("first-secret"));
+  const out = guardCdpPayload({ log: "echo first-secret" }, rules(new Set(), memory.values()));
+  assert.ok(out.ok && !JSON.stringify(out.payload).includes("first-secret"));
+  memory.clear();
+  assert.equal(memory.size, 0);
+  assert.equal(memory.full, false);
+});
+
+test("round 2 P1-2: a sensitive node keeps only allowlisted attributes by original name; contenteditable nodes are classified", () => {
+  const node = { nodeId: 3, nodeName: "INPUT", attributes: ["type", "password", "value", "zebra-old", "title", "zebra-old", "data-history", "zebra-older", "name", "pw"] };
+  const out = guardCdpPayload(node, rules());
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  assert.ok(!text.includes("zebra-old") && !text.includes("zebra-older"), text);
+  assert.ok(text.includes('"password"') && text.includes('"pw"'), text);
+  // A known secret equal to an attribute name cannot rename "value" into something that escapes the check.
+  const renamed = guardCdpPayload(node, rules(new Set(), ["value"]));
+  assert.ok(renamed.ok && !JSON.stringify(renamed.payload).includes("zebra-old"));
+  // A contenteditable DIV the implementation marks sensitive (CSS-masked) is classified too.
+  const div = { nodeId: 4, nodeName: "DIV", attributes: ["contenteditable", "true", "style", "-webkit-text-security: disc"], children: [{ nodeId: 5, nodeName: "#text", nodeValue: "typed-zebra" }] };
+  const divOut = guardCdpPayload(div, { ...rules(), isSensitiveNode: (n: FieldLikeNode) => n["nodeName"] === "DIV" });
+  assert.ok(divOut.ok && !JSON.stringify(divOut.payload).includes("typed-zebra"), JSON.stringify(divOut.ok && divOut.payload));
+});
+
+test("round 2 P1-3: in a flat AX list a sensitive parent's separately listed descendants lose their text; unplaced nodes too", () => {
+  const ax = {
+    nodes: [
+      { nodeId: "1", childIds: ["2"], role: { type: "role", value: "RootWebArea" }, name: { type: "computedString", value: "Login" } },
+      { nodeId: "2", parentId: "1", backendDOMNodeId: 9, childIds: ["3"], role: { type: "role", value: "textbox" } },
+      { nodeId: "3", parentId: "2", backendDOMNodeId: 10, childIds: [], role: { type: "role", value: "StaticText" }, name: { type: "computedString", value: "old-zebra-text" } },
+      { nodeId: "7", parentId: "99", childIds: [], role: { type: "role", value: "StaticText" }, name: { type: "computedString", value: "orphan-zebra" } },
+    ],
+  };
+  const out = guardCdpPayload(ax, rules(new Set([9])));
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  assert.ok(!text.includes("old-zebra-text") && !text.includes("orphan-zebra"), text);
+  assert.ok(text.includes("Login"), text);
+});
+
+test("round 2 P1-4: URL- and form-encoded secrets and complete numeric tokens are masked", () => {
+  const known = ["zebra 42!", "1000000000000000000000"];
+  const out = guardCdpPayload({ a: "q=zebra%2042!", b: "q=zebra+42%21", c: "big 1e+21 here", d: { type: "number", value: 1e21 } }, rules(new Set(), known));
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  assert.ok(!text.includes("zebra%2042") && !text.includes("zebra+42") && !text.includes("1e+21") && !text.includes("1e21"), text);
+});
+
+test("round 2 P1-5: a lease call needs controller agent", () => {
+  assert.equal(checkLeaseCall({ ref, current: { ...live, controller: "none" }, leaseLive: true, method: "DOM.getDocument" })?.reason, "not_in_control");
+  assert.equal(checkLeaseCall({ ref, current: { ...live, controller: "none" }, leaseLive: true, method: "Input.dispatchMouseEvent", requestId: "c:1" })?.reason, "not_in_control");
 });

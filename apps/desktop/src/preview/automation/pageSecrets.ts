@@ -8,6 +8,9 @@
 // GOAT 2 change in dottedPattern (review FAIL on 937f254, P1-3): v1 matched values shorter than four characters only
 // as whole words, so "prefix123suffix" kept a sensitive "123"; here every known value masks wherever it stands
 // (over-masking ordinary text that contains a short secret, never under-masking).
+// GOAT 2 change in dottedPattern (review FAIL on 9696e78, P1-4): each value is also matched URL-encoded and
+// form-encoded (the encodings v1 secretForms.ts encodedForms already applies to filled secrets), so "zebra 42!" is
+// masked as "zebra%2042!" and "zebra+42%21" too.
 import { redactCookieValues, type Span } from "./cookieValues.ts";
 import { playwrightQuoted } from "./secretForms.ts";
 
@@ -86,7 +89,15 @@ export const dottedPattern = (values: ReadonlyArray<string>) => {
     .flatMap((value) => {
       const json = JSON.stringify(value).slice(1, -1);
       const quoted = playwrightQuoted(value);
-      const forms = [value, json, quoted].flatMap((form) => [form, form.replaceAll("'", "''")]);
+      const encoded = (() => {
+        try {
+          return [encodeURIComponent(value), encodeURI(value), new URLSearchParams({ v: value }).toString().slice(2)];
+        } catch {
+          // An unpaired surrogate has no URL form for a page to echo.
+          return [];
+        }
+      })();
+      const forms = [value, json, quoted, ...encoded].flatMap((form) => [form, form.replaceAll("'", "''")]);
       return [...new Set(forms)].map((form) => ({ form, word: false }));
     })
     // Longest first, so a form inside another never leaves the rest showing.

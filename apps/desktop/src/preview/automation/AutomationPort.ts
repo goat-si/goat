@@ -24,6 +24,13 @@
 // keeps only protocol metadata; the tab's secret memory keeps earlier field values, filled values and rotated cookie
 // values for the tab's life; effecting lease calls carry request ids and receipts.
 //
+// Delta after review FAIL on 9696e78 (round 2): secret memory never evicts (full -> lease output refused); every node
+// is classified (contenteditable / CSS-masked included) and a sensitive node keeps only allowlisted attributes by
+// their original names; sensitivity spreads to descendants listed separately (flat AX) and unresolved ancestry fails
+// closed; URL- and form-encoded secret forms; complete numeric tokens (decimal, exponent); lease calls need
+// controller "agent"; the ledger reserves atomically, binds an id to its operation, settles once and never lets an
+// evicted id dispatch again (request ids are "<client>:<seq>").
+//
 // Delta after P3-S review of 053e86579c:
 // - Dynamic masking (blocker 1): every outgoing string first goes through maskDynamic, built by the implementation
 //   with v1's pageSecrets (./pageSecrets.ts) from the values the page currently holds in sensitive fields and the
@@ -67,6 +74,8 @@ export type AutomationRefusalReason =
   | "field_mismatch"
   | "redaction_refused"
   | "request_id_required"
+  | "request_id_reused"
+  | "not_in_control"
   | "disconnected";
 
 export interface AutomationRefusal {
@@ -223,6 +232,7 @@ export function checkLeaseCall(input: {
   if (current.devtoolsOpen) return refusal("devtools_open", "DevTools holds this tab's debugger.");
   if (!input.leaseLive) return refusal("lease_lost", "The CDP lease has ended.");
   if (current.controller === "human") return refusal("user_in_control", "The person has control of this tab.");
+  if (current.controller !== "agent") return refusal("not_in_control", `Tab ${ref.tabId} is not under agent control.`);
   if (input.method !== undefined && !CDP_ALLOWED_METHODS.has(input.method))
     return refusal("method_not_allowed", `${input.method} is not available on an automation lease.`);
   if (input.method !== undefined && EFFECTING_CDP_METHODS.has(input.method) && !input.requestId)
@@ -232,7 +242,6 @@ export function checkLeaseCall(input: {
 
 // An image or video data URL anywhere in a string (a CSS background, a thumbnail field) is pixel readback.
 const PIXEL_DATA_URL = /data:(?:image|video)\//i;
-const FIELD_NODE_NAMES: ReadonlySet<string> = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 /**
  * The only keys of a sensitive node that leave the port as they are (walked like everything else): protocol identity
  * and structure, never content. Every other key of a sensitive node (value, nodeValue, children, name, description,
@@ -251,13 +260,55 @@ const SENSITIVE_NODE_SAFE_KEYS: ReadonlySet<string> = new Set([
   "parentId",
   "role",
 ]);
+/**
+ * Attributes of a sensitive node whose values leave the port (walked); every other attribute value is replaced.
+ * Names are compared as the page wrote them, before any masking (round 2 P1-2: value, title, data-* kept old values).
+ */
+const SENSITIVE_NODE_SAFE_ATTRIBUTES: ReadonlySet<string> = new Set(["autocomplete", "id", "inputmode", "name", "role", "type"]);
 
-/** A DOM node (DOM.getDocument / describeNode shape) or an AX node (backendDOMNodeId) that may carry a field value. */
+/** A DOM node (DOM.getDocument / describeNode shape) or an AX node (nodeId + backendDOMNodeId / childIds). */
 export type FieldLikeNode = Readonly<Record<string, unknown>>;
 
-const isFieldLike = (value: Readonly<Record<string, unknown>>): boolean =>
+/** Every node is classified, not only form fields: contenteditable and CSS-masked elements too (round 2 P1-2). */
+const isNodeLike = (value: Readonly<Record<string, unknown>>): boolean =>
   typeof value["backendDOMNodeId"] === "number" ||
-  (typeof value["nodeName"] === "string" && FIELD_NODE_NAMES.has(value["nodeName"].toUpperCase()));
+  typeof value["backendNodeId"] === "number" ||
+  typeof value["nodeName"] === "string" ||
+  (typeof value["nodeId"] === "string" && Array.isArray(value["childIds"]));
+
+/**
+ * Flat AX lists (getFullAXTree / getPartialAXTree / queryAXTree: `nodes` with nodeId, parentId, childIds): the ids
+ * of nodes below a sensitive node, and of nodes whose parent is not in the list and that the implementation cannot
+ * place (no backendDOMNodeId): both are treated as sensitive (round 2 P1-3, fail closed).
+ */
+function sensitiveAxIds(nodes: ReadonlyArray<unknown>, isSensitive: (node: FieldLikeNode) => boolean): ReadonlySet<string> {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const node of nodes)
+    if (node !== null && typeof node === "object" && typeof (node as Record<string, unknown>)["nodeId"] === "string")
+      byId.set((node as Record<string, unknown>)["nodeId"] as string, node as Record<string, unknown>);
+  const out = new Set<string>();
+  const queue: string[] = [];
+  for (const [id, node] of byId) {
+    const parentId = node["parentId"];
+    const unplaced = typeof parentId === "string" && !byId.has(parentId) && typeof node["backendDOMNodeId"] !== "number";
+    if (unplaced || isSensitive(node)) {
+      out.add(id);
+      queue.push(id);
+    }
+  }
+  const children = new Map<string, string[]>();
+  for (const [id, node] of byId) {
+    const kids = Array.isArray(node["childIds"]) ? (node["childIds"] as unknown[]).filter((kid): kid is string => typeof kid === "string") : [];
+    children.set(id, [...(children.get(id) ?? []), ...kids]);
+    const parentId = node["parentId"];
+    if (typeof parentId === "string") children.set(parentId, [...(children.get(parentId) ?? []), id]);
+  }
+  while (queue.length > 0) {
+    const id = queue.shift() as string;
+    for (const kid of children.get(id) ?? []) if (!out.has(kid)) { out.add(kid); queue.push(kid); }
+  }
+  return out;
+}
 
 /**
  * What a CDP result or event may carry out of the port (fail closed):
@@ -277,7 +328,11 @@ export function guardCdpPayload(
     /** pageSecrets.maskSecrets(dottedPattern(knownFieldValues), cookies), built per call from the tab's secret memory. */
     readonly maskDynamic: (text: string) => string;
     readonly redactText: (text: string) => string;
-    /** isSensitiveField on the node's DOM attributes, or a field shown masked by CSS (-webkit-text-security). */
+    /**
+     * True for a node that holds or shows a secret: isSensitiveField on its DOM attributes, an element shown masked by
+     * CSS (-webkit-text-security) or a contenteditable inside one, or any node whose DOM ancestor is sensitive (the
+     * implementation resolves AX nodes through backendDOMNodeId). Called for every node in the payload.
+     */
     readonly isSensitiveNode: (node: FieldLikeNode) => boolean;
     /** pageSecrets.protectedNumbers(knownFieldValues). */
     readonly protectedNumbers: ReadonlySet<number>;
@@ -285,32 +340,43 @@ export function guardCdpPayload(
   },
 ): { readonly ok: true; readonly payload: unknown } | { readonly ok: false; readonly refusal: AutomationRefusal } {
   let readback = false;
+  // Complete numeric tokens, decimals and exponents included (round 2 P1-4: "1e+21" kept a protected number).
   const maskNumbersInText = (text: string) =>
     rules.protectedNumbers.size === 0
       ? text
-      : text.replace(/\d+/g, (digits) => (rules.protectedNumbers.has(Number(digits)) ? rules.replacement : digits));
+      : text.replace(/\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi, (token) => (rules.protectedNumbers.has(Number(token)) ? rules.replacement : token));
   const text = (value: string) => {
     if (PIXEL_DATA_URL.test(value)) readback = true;
     return rules.redactText(maskNumbersInText(rules.maskDynamic(value)));
   };
-  const walk = (value: unknown, typedParent = false): unknown => {
+  let axSensitive: ReadonlySet<string> = new Set();
+  const walk = (value: unknown, typedParent = false, inherited = false): unknown => {
     if (typeof value === "string") return text(value);
     if ((typeof value === "number" || typeof value === "bigint") && typedParent && rules.protectedNumbers.has(Number(value)))
       return rules.replacement;
-    if (Array.isArray(value)) return value.map((each) => walk(each));
+    if (Array.isArray(value)) return value.map((each) => walk(each, false, inherited));
     if (value === null || typeof value !== "object") return value;
     const node = value as Record<string, unknown>;
+    if (Array.isArray(node["nodes"])) axSensitive = new Set([...axSensitive, ...sensitiveAxIds(node["nodes"] as unknown[], rules.isSensitiveNode)]);
     const typed = typeof node["type"] === "string";
-    const sensitive = isFieldLike(node) && rules.isSensitiveNode(node);
+    const nodeLike = isNodeLike(node);
+    const sensitive =
+      nodeLike &&
+      (inherited || rules.isSensitiveNode(node) || (typeof node["nodeId"] === "string" && axSensitive.has(node["nodeId"])));
     return Object.fromEntries(
       Object.entries(node).map(([key, entry]) => {
-        if (!sensitive) return [key, walk(entry, typed)];
+        if (!sensitive) return [key, walk(entry, typed, inherited)];
         if (key === "attributes" && Array.isArray(entry)) {
-          const attrs = entry.map((each) => walk(each));
-          for (let i = 0; i + 1 < attrs.length; i += 2) if (attrs[i] === "value") attrs[i + 1] = rules.replacement;
+          // Names as the page wrote them decide; only allowlisted attribute values leave, walked.
+          const attrs: unknown[] = [];
+          for (let i = 0; i + 1 < entry.length; i += 2) {
+            const name = entry[i];
+            const safe = typeof name === "string" && SENSITIVE_NODE_SAFE_ATTRIBUTES.has(name.toLowerCase());
+            attrs.push(walk(name), safe ? walk(entry[i + 1]) : rules.replacement);
+          }
           return [key, attrs];
         }
-        if (SENSITIVE_NODE_SAFE_KEYS.has(key)) return [key, walk(entry, typed)];
+        if (SENSITIVE_NODE_SAFE_KEYS.has(key)) return [key, walk(entry, typed, true)];
         return [key, Array.isArray(entry) ? [] : rules.replacement];
       }),
     );
@@ -324,8 +390,10 @@ export function guardCdpPayload(
 /**
  * The secret values a tab has shown or been given, kept in memory for the life of the tab so an earlier value echoed
  * later is still masked (P1-5): sensitive field values the port observed (current and previous), values filled with
- * fillSecret, cookie values before and after rotation. Bounded; the oldest goes first. Never persisted, logged,
- * emitted or returned; cleared when the tab closes and on dispose.
+ * fillSecret, cookie values before and after rotation. It never evicts (round 2 P1-1): at capacity add() answers
+ * false and `full` turns true, and the port then refuses every lease result and event for that tab with
+ * redaction_refused until the tab closes (fail closed). Never persisted, logged, emitted or returned; cleared when
+ * the tab closes and on dispose.
  * P3-B-internal (agreed with P3-S on 947c3b2): values() feeds only maskDynamic/protectedNumbers inside the port; it
  * never crosses AutomationPort, logs, events, debug serialization or receipts.
  * Residual: JavaScript strings cannot be zeroized; clear() drops the references, and the engine frees the memory
@@ -333,21 +401,30 @@ export function guardCdpPayload(
  */
 export function createTabSecretMemory(limit = 512) {
   const values = new Set<string>();
+  let full = false;
   return {
-    add(value: string): void {
-      if (value === "") return;
-      values.delete(value);
+    /** false when the memory is full: the value is NOT remembered and the tab's lease output must be refused. */
+    add(value: string): boolean {
+      if (value === "" || values.has(value)) return true;
+      if (values.size >= limit) {
+        full = true;
+        return false;
+      }
       values.add(value);
-      while (values.size > limit) values.delete(values.values().next().value as string);
+      return true;
     },
     values(): ReadonlyArray<string> {
       return [...values];
     },
     clear(): void {
       values.clear();
+      full = false;
     },
     get size(): number {
       return values.size;
+    },
+    get full(): boolean {
+      return full;
     },
   };
 }
@@ -382,23 +459,74 @@ export function createBoundedQueue(maxQueued: number, deliver: (event: Automatio
   };
 }
 
+/** A request id: "<client>:<seq>", seq a non-negative integer that grows per client (P3-S: hostGeneration + counter). */
+export const REQUEST_ID_PATTERN = /^([^:\s]{1,128}):(\d{1,15})$/;
+
+/** What reserve() decided: only "new" may dispatch; everything else sends nothing. */
+export type Reservation =
+  | { readonly kind: "new" }
+  | { readonly kind: "replay"; readonly receipt: AutomationReceipt }
+  | { readonly kind: "refused"; readonly receipt: AutomationRefusal };
+
 /**
- * Receipts by requestId, kept for the host to ask again after a lost channel (amendment 5). Values never enter. A
- * request the ledger does not hold answers unknown/not_in_ledger: eviction never turns into "nothing was sent".
- * openAgentTab requests are kept apart for the life of their tab so a repeat replays the same tab.
+ * Receipts by requestId (round 2 P1-6). A call first reserve()s its id with a fingerprint of the operation (method and
+ * arguments, never a secret value): the reservation is atomic (synchronous: two reserves of one id cannot both win),
+ * a reused id with another fingerprint is refused (request_id_reused), an id in flight or already answered replays
+ * (unknown or its receipt) without dispatching, and an id at or below the client's eviction high-water mark replays
+ * unknown/not_in_ledger, so an evicted request can never dispatch twice. settle() is monotonic: the first receipt of
+ * a reservation is final. In-flight reservations are never evicted. openAgentTab ids are kept for the life of their
+ * tab and replay the same tab.
  */
 export function createReceiptLedger(limit = 1024) {
-  const receipts = new Map<string, AutomationReceipt>();
+  const receipts = new Map<string, { readonly fingerprint: string; readonly receipt: AutomationReceipt }>();
+  const inFlight = new Map<string, string>();
+  const evictedHighWater = new Map<string, number>();
   const opens = new Map<string, AgentTabRef>();
+  const parse = (requestId: string) => {
+    const match = REQUEST_ID_PATTERN.exec(requestId);
+    return match ? { client: match[1] as string, seq: Number(match[2]) } : null;
+  };
+  const unknown = (requestId: string): AutomationReceipt => ({ kind: "unknown", requestId, reason: "not_in_ledger" });
   return {
-    record(requestId: string, receipt: AutomationReceipt): AutomationReceipt {
-      receipts.delete(requestId);
-      receipts.set(requestId, receipt);
-      while (receipts.size > limit) receipts.delete(receipts.keys().next().value as string);
+    reserve(requestId: string, fingerprint: string): Reservation {
+      const id = parse(requestId);
+      if (id === null)
+        return { kind: "refused", receipt: refusal("request_id_required", "A request id must be <client>:<seq>.") };
+      const answered = receipts.get(requestId);
+      if (answered !== undefined)
+        return answered.fingerprint === fingerprint
+          ? { kind: "replay", receipt: answered.receipt }
+          : { kind: "refused", receipt: refusal("request_id_reused", `${requestId} was used for another operation.`) };
+      const flying = inFlight.get(requestId);
+      if (flying !== undefined)
+        return flying === fingerprint
+          ? { kind: "replay", receipt: { kind: "unknown", requestId, reason: "lost_channel" } }
+          : { kind: "refused", receipt: refusal("request_id_reused", `${requestId} was used for another operation.`) };
+      if (id.seq <= (evictedHighWater.get(id.client) ?? -1)) return { kind: "replay", receipt: unknown(requestId) };
+      inFlight.set(requestId, fingerprint);
+      return { kind: "new" };
+    },
+    /** The first receipt of a reservation; later settles of the same id are ignored. */
+    settle(requestId: string, receipt: AutomationReceipt): AutomationReceipt {
+      const fingerprint = inFlight.get(requestId);
+      const answered = receipts.get(requestId);
+      if (answered !== undefined) return answered.receipt;
+      if (fingerprint === undefined) return unknown(requestId);
+      inFlight.delete(requestId);
+      receipts.set(requestId, { fingerprint, receipt });
+      while (receipts.size > limit) {
+        const oldest = receipts.keys().next().value as string;
+        receipts.delete(oldest);
+        const id = parse(oldest);
+        if (id) evictedHighWater.set(id.client, Math.max(evictedHighWater.get(id.client) ?? -1, id.seq));
+      }
       return receipt;
     },
     get(requestId: string): AutomationReceipt {
-      return receipts.get(requestId) ?? { kind: "unknown", requestId, reason: "not_in_ledger" };
+      const answered = receipts.get(requestId);
+      if (answered !== undefined) return answered.receipt;
+      if (inFlight.has(requestId)) return { kind: "unknown", requestId, reason: "lost_channel" };
+      return unknown(requestId);
     },
     /** The tab an earlier openAgentTab with this requestId opened, while that tab lives. */
     openFor(requestId: string): AgentTabRef | null {
