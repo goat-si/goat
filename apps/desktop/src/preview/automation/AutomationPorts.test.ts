@@ -62,6 +62,7 @@ function harness(openWaitMs = 1000) {
                 },
                 onEvent: (listener) => (eventListeners.add(listener), () => eventListeners.delete(listener)),
                 onDetach: (listener) => (detachListeners.add(listener), () => detachListeners.delete(listener)),
+                devtoolsOpen: () => devtools,
               }
             : null,
       state: (id) => tabs.get(id) ?? null,
@@ -95,6 +96,7 @@ function harness(openWaitMs = 1000) {
   };
   return {
     ports, tabs, calls, opens, set, remove, attach, sent, cdpEvent, detach,
+    listenerCount: () => eventListeners.size + detachListeners.size,
     setDevtools: (value: boolean) => (devtools = value),
     setSendResult: (value: unknown) => (sendResult = value),
     setSendFails: (value: boolean) => (sendFails = value),
@@ -358,4 +360,48 @@ test("I2 lease ends: debugger detach, replaced guest, dispose; DevTools refuses 
   h.setDevtools(true);
   const fresh = h.ports.portFor(THREAD);
   assert.equal(((await fresh.cdp({ ...ref, generation: 2 })) as { reason?: string }).reason, "devtools_open");
+});
+
+test("I2 fix-forward: one lease per tab and port, listeners always removed, every end path (review P2/P3 on 6f21f94)", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref, runtime } = await openTab(h, port);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const first = (await port.cdp(ref)) as CdpLease;
+  for (let i = 0; i < 20; i++) await port.cdp(ref);
+  assert.equal(h.listenerCount(), 2);
+  assert.equal(((await first.send("Page.getLayoutMetrics", {})) as { reason?: string }).reason, "lease_lost");
+  // end()
+  const byEnd = (await port.cdp(ref)) as CdpLease;
+  byEnd.end();
+  assert.equal(h.listenerCount(), 0);
+  // a failed read ends the lease
+  const failing = (await port.cdp(ref)) as CdpLease;
+  h.setSendFails(true);
+  assert.equal(((await failing.send("Page.getLayoutMetrics", {})) as { reason?: string }).reason, "lease_lost");
+  h.setSendFails(false);
+  assert.equal(h.listenerCount(), 0);
+  // DevTools opening refuses sends on a live lease
+  const devtoolsLease = (await port.cdp(ref)) as CdpLease;
+  h.setDevtools(true);
+  assert.equal(((await devtoolsLease.send("Page.getLayoutMetrics", {})) as { reason?: string }).reason, "devtools_open");
+  h.setDevtools(false);
+  devtoolsLease.end();
+  // a closed tab
+  await port.cdp(ref);
+  h.remove(runtime);
+  await flush();
+  assert.equal(h.listenerCount(), 0);
+  assert.ok(events.some((event) => event.kind === "lease_lost" && event.reason === "tab_closed"));
+});
+
+test("I2 fix-forward: destroy ends every live lease", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref } = await openTab(h, port);
+  await port.cdp(ref);
+  assert.equal(h.listenerCount(), 2);
+  h.ports.destroy();
+  assert.equal(h.listenerCount(), 0);
 });

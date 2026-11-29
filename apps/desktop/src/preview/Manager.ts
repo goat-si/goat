@@ -7,6 +7,7 @@
 import { createControlSessions } from "./ControlSession.ts";
 import { createGuestInput } from "./Input.ts";
 import { createAutomationPorts } from "./automation/AutomationPorts.ts";
+import { PreviewAutomationDevToolsOpenError } from "./ManagerErrors.ts";
 import type { DesktopPreviewAgentTabRequest, DesktopPreviewTabDefaults, PreviewForwardedShortcut } from "./previewContracts.ts";
 import type { PreviewArtifactPort, PreviewPort } from "./previewPort.ts";
 import { createRecording, type Recording } from "./Recording.ts";
@@ -44,6 +45,7 @@ export const createPreviewManager = (
   // The automation port (P3-B; P3-S's host channel calls automation.portFor(threadKey)). Agent tabs open in the
   // renderer's Browser tab, which hears about them through subscribeAgentTabRequests (ipc.ts forwards them).
   const agentTabListeners = new Set<(request: DesktopPreviewAgentTabRequest) => void>();
+  const lifecycleEnabled = new WeakSet<Electron.Debugger>();
   const emitAgentTab = (request: DesktopPreviewAgentTabRequest): void => {
     for (const listener of [...agentTabListeners]) listener(request);
   };
@@ -64,13 +66,20 @@ export const createPreviewManager = (
         let session: Awaited<ReturnType<typeof control.ensureControlSession>>;
         try {
           session = await control.ensureControlSession(wc);
-        } catch {
-          return wc.isDestroyed() ? null : "devtools_open";
+        } catch (error) {
+          if (wc.isDestroyed()) return null;
+          // Only DevTools is reported as DevTools; another debugger or a failed attach is "unavailable".
+          return error instanceof PreviewAutomationDevToolsOpenError || wc.isDevToolsOpened() ? "devtools_open" : "unavailable";
         }
-        // Lifecycle events for the lease (content-free after projection); failures leave them off.
-        void session.debugger.sendCommand("Page.setLifecycleEventsEnabled", { enabled: true }).catch(() => undefined);
         const debuggerOf = session.debugger;
+        // Lifecycle events for leases, once per debugger session (content-free after projection; nothing else on the
+        // session reads them, so they stay on for its life). Failures leave them off.
+        if (!lifecycleEnabled.has(debuggerOf)) {
+          lifecycleEnabled.add(debuggerOf);
+          void debuggerOf.sendCommand("Page.setLifecycleEventsEnabled", { enabled: true }).catch(() => undefined);
+        }
         return {
+          devtoolsOpen: () => wc.isDestroyed() || wc.isDevToolsOpened(),
           send: (method, params) => debuggerOf.sendCommand(method, params),
           onEvent: (listener) => {
             const onMessage = (_event: Electron.Event, method: string, params: unknown) => listener(method, params);

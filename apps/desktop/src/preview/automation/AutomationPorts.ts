@@ -50,12 +50,14 @@ export interface AutomationCdpSession {
   send(method: string, params: Record<string, unknown>): Promise<unknown>;
   onEvent(listener: (method: string, params: unknown) => void): () => void;
   onDetach(listener: () => void): () => void;
+  /** DevTools holds (or is opening on) the guest. */
+  devtoolsOpen(): boolean;
 }
 
 /** The Manager surface the port needs (runtime tab ids). */
 export interface AutomationTabSource {
   /** The tab's debugger session, "devtools_open" while DevTools holds it, or null without a live guest. */
-  cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | null>;
+  cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | "unavailable" | null>;
   state(runtimeTabId: string): DesktopPreviewTabState | null;
   subscribe(listener: (runtimeTabId: string, state: DesktopPreviewTabState) => void): () => void;
   navigate(runtimeTabId: string, url: string): Promise<void>;
@@ -115,6 +117,8 @@ export function createAutomationPorts(deps: {
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
   let destroyed = false;
+  /** Every live lease of every port, so destroy() can end them (review P3 on 6f21f94). */
+  const allLeases = new Set<(reason: AutomationRefusal["reason"]) => void>();
 
   const refOf = (runtimeTabId: string, tab: AgentTab): AgentTabRef => ({ threadId: tab.threadKey, tabId: runtimeTabId, generation: tab.generation });
   const emit = (runtimeTabId: string, tab: AgentTab, state: DesktopPreviewTabState | null, reset?: SurfaceResetReason) => {
@@ -177,18 +181,19 @@ export function createAutomationPorts(deps: {
     const ends = new Set<() => void>();
     /** This port's subscribers (lease events go only to the port that holds the lease). */
     const own = new Set<(event: AutomationEvent) => void>();
-    /** Live leases of this port: lease id -> end with a reason. */
-    const leases = new Map<string, (reason: AutomationRefusal["reason"]) => void>();
+    /** Live leases of this port: lease id -> its tab and end (one per tab: review P2 on 6f21f94). */
+    const leases = new Map<string, { readonly tabId: string; readonly end: (reason: AutomationRefusal["reason"]) => void }>();
     let leaseSeq = 0;
     const offState = (() => {
       // A state change that ends the agent's hold on a tab ends its leases.
       const onState = (event: AutomationEvent, eventThread: string) => {
         if (eventThread !== threadKey || event.kind !== "state") return;
-        for (const [leaseId, endLease] of [...leases]) {
-          if (!leaseId.startsWith(`${event.ref.tabId}#`)) continue;
-          if (event.reset === "closed") endLease("tab_closed");
-          else if (event.reset === "guest_replaced") endLease("stale_generation");
-          else if (event.controller === "human") endLease("user_in_control");
+        for (const lease of [...leases.values()]) {
+          if (lease.tabId !== event.ref.tabId) continue;
+          if (event.reset === "closed") lease.end("tab_closed");
+          else if (event.reset === "guest_replaced") lease.end("stale_generation");
+          else if (event.controller === "human") lease.end("user_in_control");
+          else if (event.controller !== "agent") lease.end("not_in_control");
         }
       };
       listeners.add(onState);
@@ -312,20 +317,25 @@ export function createAutomationPorts(deps: {
         if ("kind" in checked) return checked;
         const session = await deps.tabs.cdp(ref.tabId);
         if (session === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+        if (session === "unavailable") return refusal("lease_lost", "The tab's debugger is not available.");
         if (session === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
         const recheck = live(ref);
         if ("kind" in recheck) return recheck;
-        const leaseId = `${ref.tabId}#${++leaseSeq}`;
+        // One live lease per tab and port: a new one ends the previous (its listeners come off the shared debugger).
+        for (const lease of [...leases.values()]) if (lease.tabId === ref.tabId) lease.end("lease_lost");
+        const leaseId = `lease-${++leaseSeq}`;
         let leaseLive = true;
         const offs: Array<() => void> = [];
         const endLease = (reason: AutomationRefusal["reason"] | null) => {
           if (!leaseLive) return;
           leaseLive = false;
           leases.delete(leaseId);
+          allLeases.delete(endLease);
           for (const off of offs.splice(0)) off();
           if (reason !== null) for (const listener of [...own]) listener({ kind: "lease_lost", ref, leaseId, reason });
         };
-        leases.set(leaseId, endLease);
+        leases.set(leaseId, { tabId: ref.tabId, end: endLease });
+        allLeases.add(endLease);
         offs.push(
           session.onDetach(() => endLease("lease_lost")),
           session.onEvent((method, params) => {
@@ -346,7 +356,7 @@ export function createAutomationPorts(deps: {
             const admitted = admitLeaseCall({
               boundThreadId: threadKey,
               ref,
-              current: tab && !tab.closed && state ? { threadId: tab.threadKey, generation: tab.generation, controller: tab.controller, devtoolsOpen: false } : null,
+              current: tab && !tab.closed && state ? { threadId: tab.threadKey, generation: tab.generation, controller: tab.controller, devtoolsOpen: session.devtoolsOpen() } : null,
               leaseLive: leaseLive && !disposed && !destroyed,
               method,
               ...(params ? { params } : {}),
@@ -357,6 +367,8 @@ export function createAutomationPorts(deps: {
               try {
                 return { result: projectCdpResult(method, await session.send(method, admitted.params)) ?? {} };
               } catch {
+                // The lease cannot tell a protocol error from a gone debugger: it ends, and the agent leases again.
+                endLease("lease_lost");
                 return refusal("lease_lost", `${method} failed on the page.`);
               }
             }
@@ -434,7 +446,7 @@ export function createAutomationPorts(deps: {
       dispose() {
         if (disposed) return;
         disposed = true;
-        for (const endLease of [...leases.values()]) endLease("disconnected");
+        for (const lease of [...leases.values()]) lease.end("disconnected");
         offState();
         for (const end of [...ends]) end();
       },
@@ -448,6 +460,7 @@ export function createAutomationPorts(deps: {
     /** App quit: stop following tab state; every port answers disconnected and waiting opens settle. */
     destroy(): void {
       destroyed = true;
+      for (const endLease of [...allLeases]) endLease("disconnected");
       offTabs();
       listeners.clear();
       for (const [runtimeTabId, settle] of [...pendingOpens]) {
