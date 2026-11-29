@@ -9,7 +9,7 @@
 // - the delivered tail (last TAIL_CHARS characters): a new delivery is checked joined to it, so a value split at a
 //   call boundary is caught (contiguous rule);
 // - a coverage map per secret form (value, JSON, URL- and form-encoded, digits of a numeric value; compared in lower
-//   case) for values of COVERAGE_MIN_VALUE characters or more: every delivered whole token of 3 or more characters
+//   case) for values of COVERAGE_MIN_VALUE (3) characters or more: every delivered whole token of 3 or more characters
 //   (whitespace- or punctuation-delimited; numeric spellings normalised) that is a substring of a form marks the
 //   positions it covers. A delivery that would complete a form's coverage is refused redaction_refused, and nothing
 //   of it is recorded (non-adjacent rule);
@@ -30,7 +30,8 @@ import { buildObservationMasking, maskAcrossSlots, type ObservationMasking, type
 import type { Cookies } from "./pageSecrets.ts";
 
 export const TAIL_CHARS = 4096;
-export const COVERAGE_MIN_VALUE = 6;
+/** Values (and forms) of 3 characters or more are tracked (P3-S recheck of 13dc2f5: 4- and 5-character values too). */
+export const COVERAGE_MIN_VALUE = 3;
 export const MIN_FRAGMENT = 3;
 const PROJECTION_PADDING = ["A".repeat(64), "0".repeat(64)];
 
@@ -166,7 +167,10 @@ export function createDeliverySessions(input: {
   };
 
   return {
-    /** Adds secrets a tab of this recipient holds or GOAT filled. false: a cap was hit and the recipient is lost. */
+    /**
+     * Adds secrets a tab of this recipient holds or GOAT filled. false: a cap was hit and the recipient is lost.
+     * Closing a tab does not remove anything here: the union and history belong to the thread (P3-S, 2026-11-30).
+     */
     remember(recipient: string, values: ReadonlyArray<string>, cookies: Cookies = []): boolean {
       const session = sessionFor(recipient);
       if (session === null) return false;

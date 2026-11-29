@@ -196,3 +196,18 @@ test("value size caps are checked before encoding (review P2-3 on 13dc2f5)", () 
   const many = sessions();
   assert.equal(many.remember("u", Array.from({ length: 100 }, (_, i) => "v".repeat(16_000) + i)), false);
 });
+
+test("3-, 4- and 5-character values: overlapping fragments across calls cannot complete them (P3-S recheck of 13dc2f5)", () => {
+  const all = sessions();
+  all.remember("t", ["k7q", "ab12", "abcde"]);
+  // A 3-character value is masked wherever it stands.
+  const three = observe(all, page("t", "a", ["see k7q now"]));
+  assert.ok("delivery" in three && !seen([three]).includes("k7q"));
+  // 4: ab1 then b12.
+  assert.ok("delivery" in observe(all, page("t", "a", ["ab1 weather"])));
+  assert.equal((observe(all, page("t", "b", ["news b12"])) as { kind?: string }).kind, "refused");
+  // 5: abc then cde, with unrelated text and another tab between.
+  assert.ok("delivery" in observe(all, page("t", "a", ["abc"])));
+  assert.ok("delivery" in observe(all, page("t", "b", ["unrelated paragraph"])));
+  assert.equal((observe(all, page("t", "a", ["cde"])) as { kind?: string }).kind, "refused");
+});
