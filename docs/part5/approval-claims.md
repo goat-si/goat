@@ -87,6 +87,15 @@ Memory (Host): `authority_locks` (map of per-thread tokio mutexes), `target_lock
 `(kind, key)`), `authority_dirty: Mutex<HashSet<ThreadId>>` (a leaf std mutex), `approval_gate`
 (closed until startup reconciliation ends), `claims_in_flight` (for shutdown, section 4.4).
 
+**Newer goat2 (after this document's base).** goat2 `31322fc` ("keyed store API for domains that settle
+their own MCP key") adds `KeyStore::{reserve_in, state_in, admit_in, complete_in, unknown_in,
+release_in, orphan_unknown_in}` on a transaction the caller holds through `with_db`. The approvals
+domain should use them so the row and the opening call's MCP key move in the same transaction:
+`admit_in` with the insert at open, `complete_in` (or `unknown_in`) with `executing → done`, and
+`orphan_unknown_in` with the startup step that turns `executing` into `unknown` (section 3, step 3).
+`DOMAINS` is still empty and `mcp/key_domains/` still absent there; the rest of this document is
+unchanged by it.
+
 ### 1.2 Transitions
 
 | Step | Who runs it | Locks (in order) | SQLite CAS | Log line on the owner |
