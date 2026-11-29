@@ -145,7 +145,7 @@ All on 127.0.0.1, JSON in and out, CORS open so the page may call it too.
     { "name": "hidden", "at": 1795953600123, "visibilityState": "hidden", "longtasks": [],
       "notificationBanners": 0 },
     { "name": "focus", "at": 1795953604150, "longtasks": [{ "start": 1234.5, "duration": 61.0 }],
-      "notificationBanners": 0, "firstInteractionMs": 4.2 },
+      "notificationBanners": 0, "firstInteractionMs": 4.2, "firstTaskMs": 6.1 },
     { "name": "drop", "at": 1795953606200, "longtasks": [], "notificationBanners": 0, "notificationReevalMs": 3.1 }
   ]
 }
@@ -159,12 +159,14 @@ fails the phase) and `notificationBanners` (banners shown in it). Per phase also
 
 - `hidden`: `visibilityState`, the `document.visibilityState` the app's page reported during the phase. It must be
   `"hidden"`; a second Playwright page in front of the app usually does not hide it.
-- `return` and `focus`: `firstInteractionMs`, the measured first-interaction delay.
+- `return` and `focus`: `firstInteractionMs`, the measured first-interaction delay (a key press's input delay),
+  and `firstTaskMs`, the delay of the page's first task after the window shows again or the focus burst starts
+  (return work a key press can miss). Both at most 16 ms.
 - `drop`: `notificationReevalMs`, the time the notification re-evaluation took on reconnect.
 - `epoch`: `resetRenderMs`, the time from the `cards_reset` reaching the client to the reset cards on screen (at
   most 50 ms), and `cardsAfterReset`, how many cards the app shows after it (every card: 10,000).
 
-Every delay is a non-negative number of ms. `firstInteractionMs` and `notificationReevalMs` are optional in other
+Every delay is a non-negative number of ms (an explicit `null` is malformed). `firstInteractionMs`, `firstTaskMs` and `notificationReevalMs` are optional in other
 phases, but gated wherever they are reported. Phases with the same name are taken together (each entry must carry its fields). The spec marks each
 phase with `POST /phase` using the same name and the same `at`, so the host's counts and the spec's cover the same
 window.
@@ -173,10 +175,10 @@ window.
 
 | Phase | What the spec does | Gates |
 |---|---|---|
-| `boot` | load the app, wait for 10,000 cards | not gated |
+| `boot` | load the app, wait for 10,000 cards | not gated, except that a delay it reports (like any other phase) must be a valid number within its budget |
 | `hidden` | hide the app (its page must report `visibilityState: "hidden"`) | no long task, no banner, no stream re-subscription, the browser's streaming CPU <= 5% (fake host reported, not gated) |
-| `return` | back to the app | no long task, no banner, no stream re-subscription, first interaction <= 16 ms |
-| `focus` | a burst of focus events (CDP focus emulation) | no long task, no banner, no stream re-subscription, first interaction <= 16 ms |
+| `return` | back to the app | no long task, no banner, no stream re-subscription, first interaction and first task <= 16 ms |
+| `focus` | a burst of focus events (CDP focus emulation) | no long task, no banner, no stream re-subscription, first interaction and first task <= 16 ms |
 | `drop` | `POST /drop`, wait for the reconnect | no long task, no banner, notification re-evaluation <= 16 ms; `POST /drop` called in the phase; a connection closed by the drop and a new connection opened in the phase, whose first `subscribe_cards` resumes from the last cursor delivered to the dropped one; every `subscribe_cards` with a cursor and resumed; no `cards_reset` |
 | `overflow` | `POST /overflow`, wait for the catch-up to render | no long task, no banner, no stream re-subscription; `POST /overflow` called in the phase; every overflow answered by a written in-place catch-up (at least one) that resumed from the last cursor delivered to
 that subscription and sent exactly the cards changed since, once each at their latest cardSeq, in one push of its
