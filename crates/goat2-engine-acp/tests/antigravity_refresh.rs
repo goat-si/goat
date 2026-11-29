@@ -308,3 +308,84 @@ async fn a_refresh_after_a_sign_in_request_checks_again() {
     );
     assert_eq!(again.message.as_deref(), Some(SIGN_IN_MESSAGE));
 }
+
+/// Pool review of 5bb8359c74 (P2): v1 bounds the whole catalog check by 90 s, its process scope's
+/// close included (`Effect.scoped` then `Effect.timeoutOrElse`, AntigravityDriver.ts:842-853). A
+/// session delete that never answers therefore ends the check at the bound, and the agent's
+/// process group is killed then. On tokio's paused clock: a blocking wait for the agent's
+/// `session/delete` keeps the clock still while the real agent starts (tokio does not
+/// auto-advance while a `spawn_blocking` task runs), so the bound falls inside the delete, before
+/// the delete's own 5 s timeout. Every blocking wait is bounded only as a hang guard.
+#[tokio::test(start_paused = true)]
+async fn a_hung_session_delete_ends_at_the_bound_and_kills_the_agent() {
+    use goat2_engine_acp::probe::antigravity::{REFRESH_TIMED_OUT, catalog_check_within};
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("delete");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // The agent writes "delete" on session/delete and holds the FIFO open: EOF means it is dead.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let reader = fifo.clone();
+    std::thread::spawn(move || {
+        use std::io::{BufRead, Read};
+        let mut reader = std::io::BufReader::new(std::fs::File::open(reader).unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let _ = tx.send(line);
+        let _ = reader.read_to_end(&mut Vec::new());
+        let _ = tx.send("gone".into());
+    });
+    let rx = Arc::new(std::sync::Mutex::new(rx));
+    let next = |rx: Arc<std::sync::Mutex<std::sync::mpsc::Receiver<String>>>| {
+        tokio::task::spawn_blocking(move || rx.lock().unwrap().recv_timeout(GUARD))
+    };
+    let deleted = next(rx.clone());
+    let env = BTreeMap::from([
+        ("GOAT_ACP_ANTIGRAVITY".to_owned(), "1".to_owned()),
+        ("GOAT_ACP_SESSION_DELETE".to_owned(), "1".to_owned()),
+        (
+            "GOAT_ACP_SESSION_DELETE_HANG".to_owned(),
+            fifo.to_string_lossy().into_owned(),
+        ),
+    ]);
+    let flavor = Antigravity {
+        launch: Some(AntigravityLaunch {
+            installation: AntigravityInstallation::external(PathBuf::from(MOCK)),
+            profile: AntigravityProfile::new(&dir.path().join("profile"), "true".into()),
+            runtime_temp_directory: None,
+            base_env: Some(Default::default()),
+        }),
+        ..Default::default()
+    };
+    let factory = AcpEngineFactory::new(Arc::new(flavor));
+    let config = ProbeConfig {
+        cwd: Some(dir.path().to_path_buf()),
+        launch: Some(LaunchSpec {
+            binary: None,
+            args: Vec::new(),
+            env,
+        }),
+        ..Default::default()
+    };
+    let bound = std::time::Duration::from_secs(1);
+    let began = tokio::time::Instant::now();
+    let outcome = catalog_check_within(&factory, &config, Path::new(MOCK), bound).await;
+    let seen = deleted
+        .await
+        .unwrap()
+        .expect("hang guard: the agent got session/delete");
+    assert_eq!(seen, "delete\n");
+    assert_eq!(outcome, Err(REFRESH_TIMED_OUT.to_owned()));
+    assert_eq!(began.elapsed(), bound, "the bound covers the delete");
+    // The clock stands still during this wait, so no stop timer can end the agent: only the kill
+    // at the bound does.
+    let gone = next(rx).await.unwrap();
+    assert_eq!(
+        gone.as_deref(),
+        Ok("gone"),
+        "the agent's process group is killed"
+    );
+}

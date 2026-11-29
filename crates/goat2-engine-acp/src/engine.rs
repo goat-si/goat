@@ -2116,6 +2116,17 @@ pub struct AcpSession {
 }
 
 impl AcpSession {
+    /// Kill the agent's whole process group now, without the graceful stop (a bounded check ran
+    /// out of time while it cleaned up). A process another task holds is already being stopped
+    /// (the connection closed, or a stop that kills its group when dropped).
+    pub(crate) fn kill_now(&self) {
+        if let Ok(mut child) = self.shared.child.try_lock()
+            && let Some(child) = child.as_mut()
+        {
+            child.kill_group();
+        }
+    }
+
     /// What `initialize` reported.
     pub fn initialize_info(&self) -> InitializeInfo {
         self.shared.init.get().cloned().unwrap_or_default()

@@ -637,7 +637,8 @@ async fn antigravity_signs_in_from_settings_with_the_cli_code() {
 /// gives that check up, so a refresh afterwards starts a new one (before, the check stayed
 /// running under the aborted sign-in's claim and every refresh only queued behind it). The
 /// runtime reports each catalog start on a FIFO, then waits on a FIFO of that start's own (so
-/// the release reaches only the new check): nothing sleeps.
+/// the release reaches only the new check): nothing sleeps. It also counts its starts, so the
+/// test proves no other agy process ran; every wait is bounded only as a hang guard.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_cancelled_sign_in_check_leaves_refresh_working() {
@@ -733,8 +734,23 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
         "{checking:?}"
     );
     check_started("the refresh starts a new catalog check").await;
-    std::fs::write(gate(2), "go\n").unwrap();
+    // Opening the FIFO waits for the second check to read it; a thread keeps that wait bounded.
+    let (released, release) = tokio::sync::oneshot::channel();
+    let second = gate(2);
+    std::thread::spawn(move || {
+        std::fs::write(second, "go\n").unwrap();
+        let _ = released.send(());
+    });
+    tokio::time::timeout(guard, release)
+        .await
+        .expect("the second check waits on its gate")
+        .unwrap();
     heard.changed().await;
+    let starts = std::fs::read_to_string(&count).unwrap();
+    assert_eq!(
+        starts, "x\nx\n",
+        "the sign-in's check and the refresh's, no other agy"
+    );
     let ready = factory.probe().await.unwrap();
     assert_eq!(ready.status, ServerProviderState::Ready, "{ready:?}");
     assert_eq!(ready.auth.status, ServerProviderAuthStatus::Authenticated);

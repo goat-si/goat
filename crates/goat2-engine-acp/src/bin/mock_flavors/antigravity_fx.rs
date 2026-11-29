@@ -167,6 +167,10 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                 if flag("GOAT_ACP_ANTIGRAVITY_APPEND") {
                     caps["_meta"] = json!({"antigravity": {"systemPrompt": {"append": true}}});
                 }
+                // GOAT 2 test knob (the shared agent answers or hangs on session/delete).
+                if flag("GOAT_ACP_SESSION_DELETE") {
+                    caps["sessionCapabilities"]["delete"] = json!({});
+                }
                 agent.respond(id, json!({
                     "protocolVersion": 1,
                     "agentCapabilities": caps,

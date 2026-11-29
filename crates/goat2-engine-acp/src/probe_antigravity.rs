@@ -244,11 +244,35 @@ pub fn resolve_antigravity_executable(
 /// `timeout`. The session's setup reaches the account state through the flavor's
 /// `session_started` hook; a sign-in request (the flavor's `sign_in_required`) ends it at once,
 /// so it never waits on a browser (the accounts wake it). The session is deleted and the agent
-/// stopped.
+/// stopped. v1 applies `Effect.scoped` and then `Effect.timeoutOrElse("90 seconds")` (:842-853),
+/// so its bound covers the whole run, the process scope's close included: here `timeout` covers
+/// the start, the session delete and the shutdown, and on expiry the agent's process group is
+/// killed, so a hung cleanup cannot keep the check running.
 async fn check_catalog(
     factory: AcpEngineFactory,
     spec: goat2_engine_api::SessionSpec,
     timeout: std::time::Duration,
+) -> Result<(), String> {
+    let mut started = None;
+    let run = run_catalog_check(&factory, spec, &mut started);
+    match tokio::time::timeout(timeout, run).await {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            // Dropping the run stopped a start in flight (its process group is killed on drop);
+            // a started session is killed here.
+            if let Some(started) = started {
+                started.session.kill_now();
+            }
+            Err(REFRESH_TIMED_OUT.to_owned())
+        }
+    }
+}
+
+/// [check_catalog] without its bound; a started session is kept in `started` for the caller.
+async fn run_catalog_check(
+    factory: &AcpEngineFactory,
+    spec: goat2_engine_api::SessionSpec,
+    started: &mut Option<crate::engine::StartedAcp>,
 ) -> Result<(), String> {
     use goat2_engine_api::EngineSession;
     let signed_out = || {
@@ -259,8 +283,6 @@ async fn check_catalog(
     };
     let start = factory.start_inner(spec);
     tokio::pin!(start);
-    let deadline = tokio::time::sleep(timeout);
-    tokio::pin!(deadline);
     let wake = factory
         .flavor()
         .antigravity_accounts()
@@ -276,21 +298,21 @@ async fn check_catalog(
             return Ok(());
         }
         tokio::select! {
-            started = &mut start => {
-                return match started {
-                    Ok(started) => {
-                        let _ = started
+            outcome = &mut start => {
+                return match outcome {
+                    Ok(acp) => {
+                        let acp = started.insert(acp);
+                        let _ = acp
                             .session
                             .delete_session(super::PROBE_SESSION_DELETE_TIMEOUT)
                             .await;
-                        started.session.shutdown().await;
+                        acp.session.shutdown().await;
                         Ok(())
                     }
                     Err(_) if signed_out() => Ok(()),
                     Err(_) => Err(REFRESH_FAILED.to_owned()),
                 };
             }
-            () = &mut deadline => return Err(REFRESH_TIMED_OUT.to_owned()),
             () = &mut signed_out_now => {}
         }
     }
@@ -358,7 +380,7 @@ pub(crate) fn spawn_catalog_checks(
     tokio::spawn(async move {
         // The claim was handed here outside the profiles lock: a sign-in that took the check
         // over since runs its own check, so this run starts no session.
-        if !hold.is_current() {
+        if !hold.start_run() {
             return;
         }
         let outcome = catalog_check(&factory, &config, &runtime).await;
@@ -411,16 +433,10 @@ pub(crate) async fn catalog_check(
     config: &ProbeConfig,
     runtime: &Path,
 ) -> Result<(), String> {
-    let profile = factory.flavor().account_profile();
-    let cwd = profile.join("antigravity-acp").join("catalog-check");
-    if profile.as_os_str().is_empty() || std::fs::create_dir_all(&cwd).is_err() {
-        return Err(REFRESH_FAILED.to_owned());
-    }
-    let mut launch = config.launch.clone().unwrap_or_default();
-    launch.binary = Some(runtime.to_path_buf());
-    let env: std::collections::BTreeMap<String, String> = launch
-        .env
+    let env: std::collections::BTreeMap<String, String> = config
+        .launch
         .iter()
+        .flat_map(|launch| launch.env.iter())
         .map(|(k, v)| (k.clone(), v.clone()))
         .chain(std::env::vars().filter(|(k, _)| k.starts_with("GOAT_ANTIGRAVITY_")))
         .collect();
@@ -429,6 +445,24 @@ pub(crate) async fn catalog_check(
         HEALTH_CHECK_TIMEOUT_MS,
         &env,
     );
+    catalog_check_within(factory, config, runtime, timeout).await
+}
+
+/// [catalog_check] bounded by `timeout` (tests pass a short one).
+#[doc(hidden)]
+pub async fn catalog_check_within(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    runtime: &Path,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let profile = factory.flavor().account_profile();
+    let cwd = profile.join("antigravity-acp").join("catalog-check");
+    if profile.as_os_str().is_empty() || std::fs::create_dir_all(&cwd).is_err() {
+        return Err(REFRESH_FAILED.to_owned());
+    }
+    let mut launch = config.launch.clone().unwrap_or_default();
+    launch.binary = Some(runtime.to_path_buf());
     let spec = super::probe_spec(&cwd, Some(launch));
     check_catalog(factory.clone(), spec, timeout).await
 }
@@ -764,17 +798,29 @@ mod tests {
     /// Pool review of 58fbfdc75a (P1): a refresh queued behind a check is handed to a new task
     /// when the check ends or its holder is aborted; a sign-in's recheck between that handoff and
     /// the task's first step takes the check over, so the task starts no session and the sign-in
-    /// keeps the check. The current-thread runtime runs the spawned task only once the test
-    /// awaits, which places the recheck in that gap without a sleep.
+    /// keeps the check, with the refresh still queued: the sign-in's end runs it once (pool
+    /// review of 5bb8359c74, P2). The current-thread runtime runs the spawned task only once the
+    /// test awaits, which places the recheck in that gap without a sleep. The runtime records
+    /// each process start, so the test counts the agy processes that ran; every wait is bounded
+    /// only as a hang guard.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_rerun_a_sign_in_took_over_before_it_ran_starts_no_session() {
         use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
         use crate::agents::antigravity_account::CatalogCheck;
         use crate::agents::antigravity_auth::AntigravityProfile;
+        const GUARD: std::time::Duration = std::time::Duration::from_secs(20);
         let dir = tempfile::tempdir().unwrap();
         let agent = dir.path().join("agy");
-        executable(&agent, b"#!/bin/sh\nexit 1\n");
+        let marker = dir.path().join("starts");
+        let script = format!("#!/bin/sh\necho start >> '{}'\nexit 1\n", marker.display());
+        executable(&agent, script.as_bytes());
+        let started = || {
+            std::fs::read_to_string(&marker)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
         let flavor = Antigravity {
             launch: Some(AntigravityLaunch {
                 installation: AntigravityInstallation::external(agent.clone()),
@@ -789,27 +835,63 @@ mod tests {
         let profile = factory.flavor().account_profile();
         let (seen, mut starts) = tokio::sync::mpsc::unbounded_channel();
         accounts.watch_check_starts(seen);
-        for aborted in [false, true] {
+        let (changed, mut ended) = tokio::sync::mpsc::unbounded_channel();
+        accounts.on_change(std::sync::Arc::new(move |id: &str| {
+            let _ = changed.send(id.to_owned());
+        }));
+        let config = ProbeConfig::default();
+        for (round, aborted) in [false, true].into_iter().enumerate() {
             let claim = accounts.request_catalog(&profile).expect("starts");
             assert_eq!(accounts.request_catalog(&profile), None); // a refresh queued behind it
-            let hold = hold_catalog(&factory, &ProbeConfig::default(), &agent, claim).unwrap();
+            let hold = hold_catalog(&factory, &config, &agent, claim).unwrap();
             if aborted {
                 drop(hold);
             } else {
                 hold.end(Ok(()));
             }
             let sign_in = accounts.recheck(&profile).expect("kept");
-            let (rerun, current) = starts.recv().await.expect("the rerun task runs");
+            let step = tokio::time::timeout(GUARD, starts.recv());
+            let (rerun, current) = step
+                .await
+                .expect("hang guard")
+                .expect("the rerun task runs");
             assert_ne!(rerun, claim, "aborted: {aborted}");
             assert!(
                 !current,
                 "aborted: {aborted}: the superseded rerun started a session"
             );
             assert_eq!(accounts.catalog(&profile), CatalogCheck::Running);
-            // The sign-in still holds the check; its end leaves it done with nothing queued.
-            assert_eq!(accounts.end_catalog(&profile, sign_in, Ok(())), None);
-            assert_eq!(accounts.catalog(&profile), CatalogCheck::Done);
-            assert!(starts.try_recv().is_err());
+            assert_eq!(
+                started(),
+                round,
+                "aborted: {aborted}: no agy process started"
+            );
+            // The sign-in still holds the check, the refresh still queued: the sign-in's end runs
+            // it once, as a fresh claim that starts agy.
+            hold_catalog(&factory, &config, &agent, sign_in)
+                .unwrap()
+                .end(Ok(()));
+            let step = tokio::time::timeout(GUARD, starts.recv());
+            let (next, current) = step.await.expect("hang guard").expect("the refresh runs");
+            assert!(
+                current && next != rerun && next != sign_in,
+                "aborted: {aborted}"
+            );
+            let end = tokio::time::timeout(GUARD, ended.recv());
+            assert_eq!(
+                end.await.expect("hang guard").as_deref(),
+                Some("antigravity")
+            );
+            assert_eq!(
+                started(),
+                round + 1,
+                "aborted: {aborted}: one agy process per refresh"
+            );
+            assert!(matches!(
+                accounts.catalog(&profile),
+                CatalogCheck::Failed { .. }
+            ));
+            assert!(starts.try_recv().is_err() && ended.try_recv().is_err());
         }
     }
 }
