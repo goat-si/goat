@@ -7785,6 +7785,75 @@ async fn restart_stale_sessions_does_not_wait_past_its_deadline_for_a_busy_actor
     eventually("busy session stopped", || shutdowns_of(&t, &busy) == 1).await;
 }
 
+#[tokio::test]
+async fn running_items_are_live_scoped_and_removed_on_completion_and_run_end() {
+    use goat2_host::api::ThreadLive;
+    use goat2_host::engine::EngineEvent;
+
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "running-items", Some("go")).await;
+    let other = start_user_thread(&t, "running-items-other", None).await;
+    eventually("turn started", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    let (mut live, _) = t.host.watch_thread(&id);
+    let (mut unrelated, _) = t.host.watch_thread(&other);
+    let before = events(&t, &id);
+    let mut item = late_text(&other, "live-item", "running");
+    item.run_id = None;
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemStarted {
+            turn_id: turn.clone(),
+            item: Box::new(item.clone())
+        }
+    ));
+    let started = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let ThreadLive::ItemStarted(item) = live.recv().await.unwrap() {
+                break item;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(started.thread_id, id);
+    assert!(started.run_id.is_some());
+    assert!(unrelated.try_recv().is_err());
+    assert_eq!(events(&t, &id), before);
+    let snapshot = t.host.running_items(&id);
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].id, item.id);
+
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(item),
+            locator: None
+        }
+    ));
+    eventually("item completed", || {
+        item_run(&t, &id, "live-item").is_some()
+    })
+    .await;
+    assert!(t.host.running_items(&id).is_empty());
+    let item = late_text(&id, "second-live", "running");
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemStarted {
+            turn_id: turn,
+            item: Box::new(item)
+        }
+    ));
+    eventually("second item started", || {
+        !t.host.running_items(&id).is_empty()
+    })
+    .await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    assert!(t.host.running_items(&id).is_empty());
+}
+
 /// Rate limits (EngineEvent::ProviderUsage) are session-level: kept during a run and while the
 /// thread is idle, for the session's own instance only, and shown without the account id.
 #[tokio::test]

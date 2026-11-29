@@ -1798,6 +1798,31 @@ impl WsHost for Host {
         self.watch(thread_id)
     }
 
+    fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>> {
+        let order = self.publish_order(thread_id);
+        let _ordered = order.lock().expect("publish order");
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(thread_id)
+            .map(|live| live.running_items.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<goat2_contracts::TurnItem>) -> bool {
+        // No publish-order lock: appends hold it across the store write, and this runs per live
+        // frame per subscriber. A completion appended but not yet published can let one start
+        // through; its item.completed line follows in the same queue and the web drops the row.
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(thread_id)
+            .and_then(|live| live.running_items.get(&item.id))
+            .is_some_and(|current| Arc::ptr_eq(current, item))
+    }
+
     async fn command(&self, command: Command) -> CommandReply {
         handle(self, command).await
     }

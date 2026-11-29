@@ -1193,6 +1193,7 @@ impl Actor {
     /// Interrupt the running turn; if the engine cannot, stop its process so the old turn
     /// cannot keep running, and end the run.
     async fn interrupt_or_fence(&mut self, turn_id: &str) {
+        self.host.running_items_clear(&self.id);
         let ok = match &self.session {
             Some(s) => s.session.interrupt(turn_id).await.is_ok(),
             None => false,
@@ -2097,10 +2098,15 @@ impl Actor {
                         .stream_text(&self.id, &item_id, stream_kind, &text);
                 }
             }
-            // Contract only (P3-C slice 4): no engine emits ItemStarted yet, and the host does not
-            // forward it as HostFrame::ItemStarted until P3-R's forwarding lands (owner decision; lane B
-            // emits it from Codex item/started). Never stored either way: item.completed carries the item.
-            EngineEvent::ItemStarted { .. } => {}
+            EngineEvent::ItemStarted { turn_id, mut item } => {
+                if let Phase::Running(run) = &self.phase
+                    && run.turn_id == turn_id
+                {
+                    item.run_id = Some(run.run_id.clone());
+                    item.thread_id = self.id.clone();
+                    self.host.item_started(&self.id, item);
+                }
+            }
             EngineEvent::ItemCompleted {
                 turn_id,
                 item,
@@ -3586,6 +3592,7 @@ impl Actor {
     }
 
     fn drop_session(&mut self) {
+        self.host.running_items_clear(&self.id);
         self.signin_keys.clear();
         self.undeclined_signin_keys.clear();
         self.settled_signin_keys.clear();

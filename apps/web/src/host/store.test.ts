@@ -214,6 +214,51 @@ describe("send when idle never queues (lane SQ)", () => {
   });
 });
 
+describe("running tool items (P3-R, HostFrame item_started)", () => {
+  const cmd = (id: string, status: "running" | "completed" = "running") =>
+    ({ ...item("t", "r1", id, "2026-11-28T01:00:00Z", { type: "command_execution", input: "pnpm test" }), status }) as never;
+  const started = (id: string, subId = "s1"): HostFrame => ({ type: "item_started", subId, threadId: "t", item: cmd(id) });
+  it("keeps one running item per id (a start sent twice replaces itself) and ignores stale subscriptions", () => {
+    let s = run(withSub(), started("c1"), started("c1"), started("c2"));
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c1", "c2"]);
+    expect(apply(s, started("c3", "stale")).state).toBe(s);
+  });
+  it("drops a running item on its item.completed, all on run.finished and thread_reset", () => {
+    let s = run(withSub(), started("c1"), started("c2"));
+    s = run(s, ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: cmd("c1", "completed") })));
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
+    s = run(s, ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "completed" })));
+    expect(s.threads.t!.running).toEqual({});
+    s = run(s, started("c3"), { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
+    expect(s.threads.t!.running).toEqual({});
+  });
+  it("a start replayed after its item.completed is ignored; needs_you keeps the rest, the run ending drops them", () => {
+    let s = run(withSub(), ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: cmd("c1", "completed") })), started("c1"));
+    expect(s.threads.t!.running).toEqual({});
+    s = run({ ...s, cardsSubId: "c1" }, started("c2"), { type: "card_changed", subId: "c1", card: card("t", 2, { status: "needs_you" }) });
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 3, { status: "running" }) });
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 4, { status: "idle" }) });
+    expect(s.threads.t!.running).toEqual({});
+  });
+});
+
+describe("resetCount (P3-A: a reset is observable even when its replay keeps the same epoch and cursor)", () => {
+  it("counts each thread_reset of the subscription, keeps the count across the reset, ignores stale ones", () => {
+    const reset: HostFrame = { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e1" };
+    let s = withSub();
+    expect(s.threads.t!.resetCount).toBe(0);
+    s = run(s, ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })), reset);
+    expect(s.threads.t!.resetCount).toBe(1);
+    expect(s.threads.t!.lines).toEqual([]);
+    // Same epoch again (a coalesced reset + replay): still visible as a new reset.
+    s = run(s, ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })), reset);
+    expect(s.threads.t!.resetCount).toBe(2);
+    expect(apply(s, { ...reset, subId: "stale" } as HostFrame).state).toBe(s);
+  });
+});
+
 describe("fenced threads (lane C C5-3)", () => {
   it("a fenced card reads as stopped: failed, nothing waiting on the person, fenced kept; others unchanged", () => {
     const fence = { at: "2026-11-30T00:00:00Z", reason: "log_write_failed" };

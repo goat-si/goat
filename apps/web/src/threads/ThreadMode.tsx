@@ -11,7 +11,7 @@ import { reviewComments as lineComments, NewThreadCanvas, NewThreadDetailsToggle
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
-import type { ThreadCard } from "../host/wire.ts";
+import type { ThreadCard, TurnItem } from "../host/wire.ts";
 import { FENCED_TEXT, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip } from "../planned/registry.ts";
@@ -304,6 +304,7 @@ export function WorkFold({ e, nowIso }: { e: Extract<TranscriptEntry, { kind: "w
 
 /** A fenced thread streams nothing (one object, so the timeline memo holds). */
 const NO_STREAMING: Readonly<Record<string, string>> = {};
+const NO_RUNNING: Readonly<Record<string, TurnItem>> = {};
 
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
@@ -553,7 +554,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
           <div className="relative flex min-h-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} onOpenThread={onStarted}
+          <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(card.id) }}
             pending={pending}

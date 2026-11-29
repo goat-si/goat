@@ -280,6 +280,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
   streaming: Readonly<Record<string, string>>;
   streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;
+  /** Tool items still running (HostFrame item_started), drawn as v1 running items until their item.completed. */
+  running?: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
   onOpenThread: (threadId: string) => void;
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;

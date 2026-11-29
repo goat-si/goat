@@ -800,6 +800,7 @@ byte-identical; P3-R adds the switch, proves both on GOAT 2 log lines, and batch
 | apps/web/src/host/demoWorld.ts withExploredReads, scenes.ts / HostProvider.tsx scenes "v1-toolcalls", "settings-general" | - | verification scenes (not boards) |
 | apps/web/src/v1/seam/goat2/timeline/toolCallDisplay.test.ts, apps/web/e2e/toolcalls.spec.ts, host store/client tests | - | Codex (commandActions) and Claude (Read / Grep dynamic tools) reads and searches -> "Explored N files, M searches"; the four modes on GOAT 2 lines; the Settings > General switch end to end |
 | apps/web/e2e/minimap.spec.ts + demoWorld.ts withMinimapTurns (scene "v1-minimap"), apps/web/src/v1/seam/goat2/timeline/partThreeItems.test.ts | components/chat/TimelineMinimap.tsx, timelineMinimapGeometry.ts:2 (lane F lift) | v1's minimap in a GOAT 2 thread (3 strips, jump to a message, none for 1 message); file_search / checkpoint / thread_created decode and draw as v1 (no engine emits them yet) |
+| apps/web/src/host/store.ts ThreadView.running + item_started, projectThread.ts withStreaming running items, V1ThreadTimeline / surfaces.types running prop | v1 running turn items (projection turnItems with status running from item/started; v1 resolveItemPosition) | new (P3-R 2e web): running tool items from HostFrame item_started drawn by v1's lifted rows as running items; replaced by id (a start sent twice is one row, lane E review), dropped on item.completed, run.finished, thread_reset and when the card stops running (the host clears its set silently on interrupt / session drop); a start replayed after its completion is ignored. Tests: store.test.ts (mutation-checked), projectThread.test.ts |
 
 ### Build wiring for the lifted tree (P2-M for lanes F and P2-M; devlog 070 Revision A2 and audit-3 residuals)
 
@@ -1835,6 +1836,11 @@ Paper M7a-W (file 01M8J7ND26Y5SZHT62RK4X71JG, "Fleet — Analysis tab, light the
 | `apps/web/src/v1/seam/goat2/fleet/FleetAnalysis.tsx` | v1 apps/web/src/components/fleet/fleetTelemetry.ts (fleetHostRows, hottestHost, hottestReading, signalTier, recordHostSamples, sparklinePath; lifted verbatim in slice C), FleetConsole.tsx (sample clock, Threads/Hosts sections) | new composition per the board with v1's telemetry logic. v1's FleetConsole.tsx itself is not lifted: it is a card above the graph reading v1 environment/server-config atoms and a throughput atom that walks every thread shell (O(T) per change, PRD perf.md #14). Board sections with no GOAT 2 source yet (mesh row, 1h throughput, quota, alerts, OpenCodex Home, events) are not drawn; v1's "Reported" (SSH launches) has no GOAT 2 equivalent. Load shows per core (the host sample carries no absolute load) |
 | `apps/web/src/v1/seam/goat2/fleet/fleetAdapter.ts` entries / observedAt / history | v1 apps/web/src/components/fleet/fleetConsoleTelemetry.ts:52-108 (reads, module-level history, observedAt) | adapted: the view keeps each machine's v1 host entry, receive time and the recordHostSamples history, kept by the adapter for as long as Fleet is open (across Table and Analysis). GOAT 2's sample has no time of its own, so a snapshot whose readings are unchanged (sent for a run-count change) reuses its entry and adds no point (slice D3) |
 
+### Timeline additions (lane P3-R, 2026-11-29)
+
+| GOAT 2 path | v1 source @916b5ccc1b2 | How / why |
+|---|---|---|
+| crates/goat2-host/src/core/{actor.rs,mod.rs}, src/api.rs, src/ws/mod.rs | packages/client-runtime/src/state/threadDetail.ts:62-82 | New host live channel and bounded running-item snapshot supports v1's distinction between running and completed tool items; GOAT 2 keeps starts ephemeral and lets the completed log item supersede them. |
 ## goat2-control control record (lane R-I slice 1, 2026-11-30), from goat-si/goat `916b5ccc1b2` (MIT) and databendlabs/openraft `v0.10.1` (MIT OR Apache-2.0)
 
 PRD home.md ("실제 스택", "임대와 순번", "Home이 꺼졌을 때 시간표"), part4/plan.md (goat2-control row, 4.5 "릴레이 위 openraft", "기기 사이 버전 차이", "시험").

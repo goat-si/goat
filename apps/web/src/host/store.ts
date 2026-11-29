@@ -23,6 +23,19 @@ export interface ThreadView {
   streaming: Record<string, string>;
   /** What each unfinished item streams (text_append streamKind; the first delta fixes it, absent = assistant_text). */
   streamKinds: Record<string, ContentStreamKind>;
+  /**
+   * Tool items still running (HostFrame item_started, live only, never logged; P3-R). Keyed by item id, so a start the
+   * host sends twice (snapshot + live, lane E review of ec28262) replaces itself. Dropped when the item's item.completed
+   * line arrives, when its run finishes, on thread_reset, and when the card stops running (the host clears its own
+   * set silently on interrupt / session drop).
+   */
+  running: Record<string, TurnItem>;
+  /**
+   * How many thread_reset frames this view has taken (P3-A request). A reset and its replay can reach listeners in one
+   * coalesced notification with the same epoch and cursor, so a controller that must drop state derived from the
+   * pre-reset history watches this instead. Kept across the reset itself; 0 for a new view.
+   */
+  resetCount: number;
   /** Latest live token usage (thread_usage frame, not stored by the host); the card's contextUsage is the fallback. */
   usage: { usage: ThreadTokenUsageSnapshot; updatedAt: string } | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
@@ -62,7 +75,7 @@ export const emptyState = (): HostState => ({
 
 export const emptyThread = (threadId: string, subId: string | null): ThreadView => ({
   threadId, subId, caughtUp: false, cursor: null, lines: [], hasOlder: false, pageReqId: null,
-  streaming: {}, streamKinds: {}, usage: null, checkpointFold: null,
+  streaming: {}, streamKinds: {}, running: {}, resetCount: 0, usage: null, checkpointFold: null,
 });
 
 /** Merge lines by seq (dedupe, ascending). */
@@ -112,7 +125,16 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (frame.subId !== state.cardsSubId) return none(state);
       const prev = state.cards[frame.card.id];
       if (prev && prev.cardSeq > frame.card.cardSeq) return none(state);
-      return none({ ...state, cards: { ...state.cards, [frame.card.id]: presentFenced(frame.card) } });
+      const cards = { ...state.cards, [frame.card.id]: presentFenced(frame.card) };
+      const view = state.threads[frame.card.id];
+      // The run ended: the host may have cleared its running set without a line (interrupt, session drop).
+      // needs_you keeps them: an approval or question opens while the run (and the tool awaiting it) is still live,
+      // and the host does not resend the start after the answer (review P1 on a273536).
+      const ended = frame.card.status === "idle" || frame.card.status === "queued" || frame.card.status === "failed";
+      if (view && ended && Object.keys(view.running).length > 0) {
+        return none({ ...state, cards, threads: { ...state.threads, [frame.card.id]: { ...view, running: {} } } });
+      }
+      return none({ ...state, cards });
     }
     case "card_removed": {
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -132,7 +154,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
-      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId) })), frame.threadId));
+      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1 })), frame.threadId));
     case "thread_event": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
@@ -147,6 +169,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           if (v.lines.length === 0) next.hasOlder = line.seq > 1;
           next.checkpointFold = line.fold;
         }
+        if (line.type === "item.completed" && next.running[line.item.id] !== undefined) {
+          const { [line.item.id]: _started, ...rest } = next.running;
+          next.running = rest;
+        }
+        if (line.type === "run.finished" && Object.keys(next.running).length > 0) next.running = {};
         if (line.type === "item.completed" && next.streaming[line.item.id] !== undefined) {
           const { [line.item.id]: _done, ...rest } = next.streaming;
           const { [line.item.id]: _kind, ...kinds } = next.streamKinds;
@@ -168,6 +195,13 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       return none(withThread(state, frame.threadId, (v) => ({
         ...v, lines: mergeLines(frame.lines, v.lines), hasOlder: frame.hasMore, pageReqId: null,
       })));
+    }
+    case "item_started": {
+      const t = state.threads[frame.threadId];
+      if (!t || t.subId !== frame.subId) return none(state);
+      // Its item.completed already arrived (a start replayed late): the finished item wins.
+      if (t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.item.id)) return none(state);
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, running: { ...v.running, [frame.item.id]: frame.item } })));
     }
     case "text_append": {
       const t = state.threads[frame.threadId];

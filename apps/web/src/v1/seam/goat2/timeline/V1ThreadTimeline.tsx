@@ -62,14 +62,14 @@ const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
-  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false, stopped = false, onRetryWorkspacePreparation } = props;
+  const { threadId, lines, streaming, streamKinds, running, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false, stopped = false, onRetryWorkspacePreparation } = props;
   const listRef = useRef<LegendListRef | null>(null);
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
   const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines), [threadId, lines]);
   const projected = useMemo(
-    () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}) }),
-    [projectedLines, threadId, streaming, streamKinds],
+    () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
+    [projectedLines, threadId, streaming, streamKinds, running],
   );
   for (const bad of projected.undecodable) {
     const key = `${threadId}:${bad.itemId}`;
