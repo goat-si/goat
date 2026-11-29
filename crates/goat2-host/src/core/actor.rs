@@ -126,6 +126,12 @@ pub enum Msg {
         crate::thread_actions::OrganizeOp,
         Reply<goat2_contracts::ThreadCard>,
     ),
+    /// The thread's own agent settles it during its turn: arm a settle for when `run_id` ends
+    /// (v1 ThreadManagementService.ts:1661-1673). Answers false when that run is not active.
+    ArmSettleAfter {
+        run_id: RunId,
+        reply: Reply<bool>,
+    },
     ChildResult {
         outcome: ChildOutcome,
         delivered_in_wait: bool,
@@ -165,6 +171,7 @@ impl std::fmt::Debug for Msg {
             Msg::Resolve(..) => "resolve",
             Msg::Queue(..) => "queue",
             Msg::Organize(..) => "organize",
+            Msg::ArmSettleAfter { .. } => "arm_settle_after",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",
             Msg::Started { .. } => "started",
@@ -207,6 +214,22 @@ struct Session {
     driver: goat2_contracts::EngineDriver,
 }
 
+/// An armed end-of-turn settle (v1 ThreadSettlementAfterRun.ts `make` / `settleAfterRun`).
+struct SettleAfter {
+    /// The run the agent asked from; it settles once, after that run.
+    run_id: RunId,
+    /// Steers that run had taken when the settle was asked: a later one leaves the thread
+    /// active (v1 :124-133, a steer completed after `requestedAt`).
+    steers: usize,
+    /// The asked run ended completed; from here only automatic follow-ups may run before the
+    /// settle (v1 :37-73).
+    run_done: bool,
+    /// v1 gives up after `SETTLE_AFTER_RUN_WAIT_MS` (24 h, ThreadManagementService.ts:464).
+    deadline: Instant,
+}
+
+const SETTLE_AFTER_RUN_WAIT: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
 struct Actor {
     host: Host,
     id: ThreadId,
@@ -237,6 +260,9 @@ struct Actor {
     /// Runless engine requests of this session (`SessionRequestOpened`): engine key -> request.
     /// Open until the person answers, the engine closes it, or the session ends.
     session_requests: Vec<(String, RequestId)>,
+    /// An end-of-turn settle the thread's own agent asked for (`thread.organize` settle during
+    /// its turn; v1 ThreadSettlementAfterRun.ts). Kept in memory only, as v1 kept its fiber.
+    settle_after: Option<SettleAfter>,
     /// Session request keys already answered or closed in this session (each at most once).
     settled_session_keys: std::collections::HashSet<String>,
     /// Continuation inputs of this session (`ContinuationRequested`): input -> engine key.
@@ -288,6 +314,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         live_subagents: std::collections::HashMap::new(),
         session_requests: Vec::new(),
         settled_session_keys: std::collections::HashSet::new(),
+        settle_after: None,
         continuations: Vec::new(),
         tx: tx.clone(),
     };
@@ -519,6 +546,23 @@ impl Actor {
                 let result = self.organize(op).await;
                 let _ = reply.send(result);
                 self.maybe_start();
+            }
+            Msg::ArmSettleAfter { run_id, reply } => {
+                let armed = match &self.phase {
+                    Phase::Running(run) if run.run_id == run_id => {
+                        // A repeat re-arms the same run (v1: it settles that run once however
+                        // often it is armed); steers count from the newest request.
+                        self.settle_after = Some(SettleAfter {
+                            run_id,
+                            steers: run.steered.len(),
+                            run_done: false,
+                            deadline: Instant::now() + SETTLE_AFTER_RUN_WAIT,
+                        });
+                        true
+                    }
+                    _ => false,
+                };
+                let _ = reply.send(Ok(armed));
             }
             Msg::ChildResult {
                 outcome,
@@ -1467,6 +1511,18 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         }
+        // A follow-up that is not an automatic wake leaves an end-of-turn settle undone (v1
+        // ThreadSettlementAfterRun.ts:37-56).
+        if self.settle_after.as_ref().is_some_and(|s| s.run_done) {
+            let continuations: Vec<InputId> =
+                self.continuations.iter().map(|(i, _)| i.clone()).collect();
+            if !batch
+                .iter()
+                .all(|q| crate::thread_actions::rules::is_automatic(q, &continuations))
+            {
+                self.settle_after = None;
+            }
+        }
         // A continuation the engine offered runs alone, through start_continuation; it is
         // consumed by this start whatever the engine answers.
         let continuation = match batch.as_slice() {
@@ -2386,6 +2442,7 @@ impl Actor {
         self.host.forget_wait_mode(&run.run_id);
         self.host.stream_clear(&self.id);
         let run_id = run.run_id.clone();
+        let steered = run.steered.len();
         drop(run);
         let status = match outcome {
             RunOutcome::Completed => ChildResultStatus::Completed,
@@ -2393,9 +2450,67 @@ impl Actor {
             RunOutcome::Interrupted => ChildResultStatus::Interrupted,
             RunOutcome::KnownUnknown | RunOutcome::Unknown(_) => ChildResultStatus::KnownUnknown,
         };
+        self.settle_after_run_ended(&run_id, &outcome, steered);
         self.after_run(Some(run_id), status).await;
         self.arm_idle();
         self.maybe_start();
+        self.try_settle_after().await;
+    }
+
+    /// A run ended while an end-of-turn settle is armed (v1 ThreadSettlementAfterRun.ts
+    /// `make` :115-135 for the asked run, `settleAfterRun` :66-73 for its follow-ups).
+    fn settle_after_run_ended(&mut self, run_id: &RunId, outcome: &RunOutcome, steered: usize) {
+        let Some(armed) = &mut self.settle_after else {
+            return;
+        };
+        let keep = if Instant::now() > armed.deadline {
+            false
+        } else if armed.run_id == *run_id {
+            // Only a completed run settles, and not when a steer joined it after the request.
+            armed.run_done = true;
+            *outcome == RunOutcome::Completed && steered <= armed.steers
+        } else {
+            // An automatic follow-up that did not complete leaves the thread active.
+            !armed.run_done || *outcome == RunOutcome::Completed
+        };
+        if !keep {
+            self.settle_after = None;
+        }
+    }
+
+    /// Settle now if an armed end-of-turn settle's run is done and nothing but held automatic
+    /// wakes is left (v1 ThreadSettlementAfterRun.ts:37-93). Automatic wakes still to run make
+    /// it wait for their runs; a queued message of a person or a parent leaves the thread
+    /// active.
+    async fn try_settle_after(&mut self) {
+        if !self.settle_after.as_ref().is_some_and(|s| s.run_done) {
+            return;
+        }
+        if !matches!(self.phase, Phase::Idle) {
+            return;
+        }
+        let continuations: Vec<InputId> =
+            self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        let pending = self.pending();
+        if pending
+            .iter()
+            .any(|q| !crate::thread_actions::rules::is_automatic(q, &continuations))
+        {
+            self.settle_after = None;
+            return;
+        }
+        if !pending.is_empty() && !self.held {
+            return;
+        }
+        self.settle_after = None;
+        let op = crate::thread_actions::OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        };
+        if let Err(refusal) = self.organize(op).await {
+            // v1 drops a refused settle-after-run (:86-92).
+            tracing::debug!(thread = %self.id, reason = %refusal.message, "end-of-turn settle skipped");
+        }
     }
 
     /// After a run of a worker: report to the parent (waiters first, then the parent's log).
