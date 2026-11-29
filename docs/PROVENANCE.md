@@ -1130,4 +1130,3 @@ Perf vs v1: v1's settlement sweep read candidate projections from SQLite every m
 | packages/secret-redaction/fixtures.json | new | the drift guard: both engines must produce exactly these outputs (vitest and `secrets::redact::tests`), each also checked idempotent; a Rust test checks the `include_str!` path stays the workspace file. |
 
 Follow-up: `goat2-engine-codex` `src/scrub.rs` moves onto this ruleset (lane B, told when this merges). Perf: rules compile once (lazy); each text rule is one linear regex pass, no backtracking engine in Rust.
-
