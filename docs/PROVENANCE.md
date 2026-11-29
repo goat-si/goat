@@ -241,7 +241,7 @@ per-(thread, process generation) MCP tokens, stall recorder (stall.rs), engine g
 Source: goat-si/goat `origin/dev` 916b5ccc1b2. Layout: v1 `apps/web/src/<X>` -> `apps/web/src/v1/<X>`, v1 `packages/<pkg>/src/<Y>` -> `apps/web/src/v1/packages/<pkg>/src/<Y>`.
 Every lifted file is **verbatim** (byte-identical, imports included). The exact file list is `scripts/v1-lift.d/*.txt` (base.txt and providers.txt P2-M, timeline.txt, contracts.txt and sidebar.txt lane F) plus the pure modules `scripts/v1-lift.py` lifts transitively (AUTO_LIFT); `python3 scripts/v1-lift.py --check` fails if any lifted file differs from v1. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
 
-Lifted: 756 files.
+Lifted: 758 files.
 
 | GOAT 2 path (under apps/web/src/v1/) | v1 path @916b5ccc | files | How |
 |---|---|---|---|

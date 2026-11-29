@@ -227,9 +227,14 @@ test("thread title bar from v1: toggle, back, forward, GOAT logo; bell and count
   await open(page, "1NEM-1");
   const bar = page.locator("[data-thread-titlebar]");
   const labels = await bar.locator("button, a").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
-  expect(labels).toEqual(["Toggle main sidebar", "Go back", "Go forward", "GOAT"]);
-  await expect(bar.getByRole("link", { name: "GOAT" })).toContainText("GOAT");
-  await expect(page.locator("[data-thread-sidebar-bell]")).toContainText("2");
+  expect(labels.slice(0, 4)).toEqual(["Toggle main sidebar", "Go back", "Go forward", "Open GOAT Bot"]);
+  await expect(bar.getByRole("link", { name: "Open GOAT Bot" })).toContainText("GOAT");
+  // Bell count (structure/71): t-auth approval + t-csv question + Reviewer's decision + Browser Hand's sign-in.
+  await expect(bar.locator("[data-thread-sidebar-bell]")).toContainText("4");
+  // The bell sits after the logo in the same row, never under it.
+  const logoBox = (await bar.getByRole("link", { name: "Open GOAT Bot" }).boundingBox())!;
+  const bellBox = (await bar.locator("[data-thread-sidebar-bell]").boundingBox())!;
+  expect(bellBox.x).toBeGreaterThanOrEqual(logoBox.x + logoBox.width);
   // Back / forward walk the places the person went (v1 navigationHistory over window.history).
   await expect(bar.getByLabel("Go back")).toBeDisabled();
   await page.locator("[data-thread-row=t-auth]").click();
@@ -242,11 +247,23 @@ test("thread title bar from v1: toggle, back, forward, GOAT logo; bell and count
   // Collapsed: the GOAT horns only.
   await bar.getByLabel("Toggle main sidebar").click();
   await expect(page.locator("[data-sidebar-col] [data-thread-row]")).toHaveCount(0);
-  await expect(bar.getByRole("link", { name: "GOAT" })).not.toContainText("GOAT");
+  await expect(bar.getByRole("link", { name: "Open GOAT Bot" })).not.toContainText("GOAT");
+  await expect(bar.locator("[data-thread-sidebar-bell]")).toHaveCount(0);
   await bar.getByLabel("Toggle main sidebar").click();
   // The logo opens the GOAT bot home.
-  await bar.getByRole("link", { name: "GOAT" }).click();
+  await bar.getByRole("link", { name: "Open GOAT Bot" }).click();
   await expect(page.getByLabel("Message GOAT")).toBeVisible();
+});
+
+test("back after starting a thread from New thread returns to where the person was, not to the empty draft", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const bar = page.locator("[data-thread-titlebar]");
+  await page.getByLabel("New thread").click();
+  await page.getByLabel("Message", { exact: true }).fill("A new one");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect(page.locator("[data-timeline]")).toContainText("A new one");
+  await bar.getByLabel("Go back").click();
+  await expect(page.locator("[data-timeline=t-billing]")).toBeVisible();
 });
 
 test("thread mode: open a thread from the rail and back to bots", async ({ page }) => {
