@@ -12,6 +12,7 @@ pub mod cursor;
 pub mod engine;
 pub mod lifecycle;
 pub mod mcp;
+pub mod pressure;
 pub mod providers;
 pub mod server;
 pub mod stall;

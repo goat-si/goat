@@ -31,7 +31,7 @@ struct StartInFlight {
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
     ENGINE_IDLE_STOP_SECS, ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT,
-    MAX_CHILDREN_PER_BOT, MAX_CONCURRENT_RUNS, MAX_CONCURRENT_STARTS,
+    MAX_CHILDREN_PER_BOT, MAX_CONCURRENT_STARTS,
 };
 use goat2_contracts::{
     BotId, BotProfile, ChildResultStatus, ContentStreamKind, ItemId, LogEvent, NotifyKind,
@@ -54,7 +54,9 @@ pub struct HostOptions {
     pub ui_token: String,
     /// Working folder for bots and threads started without one.
     pub default_cwd: String,
-    pub max_runs: usize,
+    /// A fixed cap on runs at once (GOAT2_MAX_RUNS, tests); None = admission by host pressure
+    /// alone (owner decision 2026-11-29).
+    pub max_runs: Option<usize>,
     pub max_starts: usize,
     pub max_children: usize,
     pub idle_stop: Duration,
@@ -67,6 +69,11 @@ pub struct HostOptions {
     /// How long a background subagent that reported its end keeps its origin turn and the
     /// engine's idle protection while its finished item is still on the way.
     pub subagent_item_grace: Duration,
+    /// Reads this machine for host pressure; None = [crate::pressure::SystemSampler] on the
+    /// data folder's volume and the host's stall recorder.
+    pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
+    pub pressure_settings: crate::pressure::Settings,
+    pub pressure_interval: Duration,
 }
 
 impl HostOptions {
@@ -81,7 +88,7 @@ impl HostOptions {
             host_generation,
             ui_token,
             default_cwd,
-            max_runs: MAX_CONCURRENT_RUNS,
+            max_runs: None,
             max_starts: MAX_CONCURRENT_STARTS,
             max_children: MAX_CHILDREN_PER_BOT,
             idle_stop: Duration::from_secs(ENGINE_IDLE_STOP_SECS),
@@ -91,6 +98,9 @@ impl HostOptions {
             memory_sample: Duration::from_secs(ENGINE_MEMORY_SAMPLE_SECS),
             max_wait: Duration::from_secs(60),
             subagent_item_grace: Duration::from_secs(60),
+            pressure_sampler: None,
+            pressure_settings: crate::pressure::Settings::default(),
+            pressure_interval: crate::pressure::SAMPLE_INTERVAL,
         }
     }
 }
@@ -176,6 +186,8 @@ pub(crate) struct Inner {
     pub opts: HostOptions,
     pub store: Arc<dyn ThreadStore>,
     pub sched: Arc<Scheduler>,
+    pub pressure: Arc<crate::pressure::Monitor>,
+    pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
@@ -306,6 +318,14 @@ impl Host {
         let host = Self {
             inner: Arc::new(Inner {
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
+                pressure: Arc::new(crate::pressure::Monitor::new(
+                    opts.pressure_settings.clone(),
+                    std::time::SystemTime::now(),
+                )),
+                pressure_now: tokio::sync::watch::channel(crate::pressure::Snapshot::quiet(
+                    std::time::SystemTime::now(),
+                ))
+                .0,
                 opts,
                 store,
                 stall,
@@ -437,6 +457,7 @@ impl Host {
         commands::load_bots(self)?;
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
+        self.spawn_pressure_monitor();
         // Providers are probed on demand (first subscription or an explicit refresh), never at
         // startup: a probe runs the provider's CLI, which a host that nobody shows providers to
         // (tests, parity replays) must not do.
@@ -1021,6 +1042,84 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+
+    /// Read this machine every pressure interval (v1 HostPressureMonitor: 30 s) and hand the
+    /// level to run admission. The first reading is taken at once; a level only rises after
+    /// the sustain time, so a fresh host admits runs as before.
+    fn spawn_pressure_monitor(&self) {
+        let host = self.clone();
+        let sampler: Arc<dyn crate::pressure::Sampler> = match &self.inner.opts.pressure_sampler {
+            Some(sampler) => sampler.clone(),
+            None => Arc::new(crate::pressure::SystemSampler::new(
+                self.inner.opts.data_dir.clone(),
+                Some(self.inner.stall.clone()),
+            )),
+        };
+        let task = tokio::spawn(async move {
+            let interval = host.inner.opts.pressure_interval;
+            let mut tick = tokio::time::interval(interval);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                let sampler = sampler.clone();
+                let Ok(sample) = tokio::task::spawn_blocking(move || sampler.sample()).await else {
+                    continue;
+                };
+                host.pressure_reading(&sample);
+            }
+        });
+        self.track(&task);
+    }
+
+    /// Feed one reading to the pressure monitor and admission.
+    pub fn pressure_reading(&self, sample: &crate::pressure::Sample) {
+        let snapshot = self.inner.pressure.feed(
+            sample,
+            self.inner.opts.pressure_interval,
+            std::time::SystemTime::now(),
+        );
+        let before = self.inner.pressure_now.borrow().level;
+        if snapshot.level != before {
+            if snapshot.level == crate::pressure::Level::Ok {
+                tracing::info!(level = snapshot.level.as_str(), "host pressure cleared");
+            } else {
+                tracing::warn!(
+                    level = snapshot.level.as_str(),
+                    reason = %snapshot.busy_message(),
+                    "host pressure"
+                );
+            }
+            self.inner.stall.note(
+                "pressure",
+                serde_json::json!({
+                    "level": snapshot.level.as_str(),
+                    "reasons": snapshot.reasons.iter().map(|r| r.message.clone()).collect::<Vec<_>>(),
+                }),
+            );
+        }
+        self.inner.sched.set_level(snapshot.level);
+        self.inner.pressure_now.send_replace(snapshot);
+    }
+
+    /// This machine's pressure as last read (v1 HostPressure / HostDiskPressure).
+    pub fn pressure(&self) -> crate::pressure::Snapshot {
+        self.inner.pressure_now.borrow().clone()
+    }
+
+    /// Wakes on every pressure reading.
+    pub fn watch_pressure(&self) -> tokio::sync::watch::Receiver<crate::pressure::Snapshot> {
+        self.inner.pressure_now.subscribe()
+    }
+
+    /// Runs at once, runs waiting, and the threads held by pressure (lane C's HostAdmission).
+    pub fn admission(&self) -> sched::Admission {
+        self.inner.sched.admission()
+    }
+
+    /// Wakes when admission changes.
+    pub fn watch_admission(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.sched.watch()
     }
 
     /// Sample every live engine group once (idle-stopped processes have no session).

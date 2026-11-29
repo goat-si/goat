@@ -85,6 +85,20 @@ impl StallRecorder {
             .sum()
     }
 
+    /// The longest recorded stall that ended after `since`, in ms (0 without one): host
+    /// pressure's event-loop signal.
+    pub fn longest_stall_ms_since(&self, since: Instant) -> u64 {
+        self.inner
+            .recent
+            .lock()
+            .expect("stall")
+            .iter()
+            .filter(|(at, _)| *at >= since)
+            .map(|(_, ms)| *ms)
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Time a synchronous section; record it when it takes longer than the threshold.
     pub fn time<T>(&self, kind: &str, fields: impl FnOnce() -> Value, f: impl FnOnce() -> T) -> T {
         let start = Instant::now();
