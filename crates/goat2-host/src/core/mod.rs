@@ -561,7 +561,8 @@ impl Host {
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();
-        commands::load_bots(self)?;
+        crate::bot::registry::load_bots(self)?;
+        crate::bot::start(self);
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
@@ -1322,6 +1323,11 @@ impl Host {
             .lock()
             .expect("tokens")
             .retain(|_, g| &g.thread_id != id);
+    }
+
+    /// The bot profiles now.
+    pub(crate) fn bots_snapshot(&self) -> Vec<BotProfile> {
+        self.inner.bots.lock().expect("bots").clone()
     }
 
     pub(crate) fn bot(&self, id: &BotId) -> Option<BotProfile> {
