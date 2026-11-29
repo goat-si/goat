@@ -1955,6 +1955,17 @@ R-D proposal (goat2_mesh thread, 2026-11-30): Pen service names allow no dot, so
 Perf: one connection per peer instead of one per call (no Noise handshake per heartbeat over Pen); snapshot bytes halved against a number array.
 Review round 1 (NEAR-PASS on a6f334e9725) fixed: openraft's 200 ms snapshot deadline (`install_snapshot_timeout`) is 10 x election max (18 s direct, 60 s relay): at relay latency a joining member never caught up within 60 s, now one send (turmoil `over_a_relay_a_joining_member_gets_the_snapshot_in_one_send`); the stall clock skips time spent writing and new requests never restart it (`new_requests_on_a_dead_line_do_not_keep_it_open` fails if they do); `start_new_home` also refuses a folder with a log or vote and no snapshot; `serve_line` holds at most 64 requests and a panicking handler frees its place; `read_frame` grows its buffer as bytes arrive; `RaftRequest::sender` for the host's identity check.
 
+## goat2-control status for Settings › Home and write deadlines (lane R-I slice 6, 2026-11-30)
+
+R-E request (goat2_fleet_ui, Paper J6 "Settings › Machines › Home"): Home machine, leader / voters, handover state, paused writes with a reason.
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| `crates/goat2-control/src/status.rs` `ControlStatus`, `node.rs` `ControlNode::status` | (new) | one node's view: lineage, recovered_from, superseded_by, Home, leader, standing_in, members (voter / learner, leading; on the leader: last heard and caught up), quorum (leader only: voters, answering within election max + 2 heartbeats, needed), writes open or paused with a reason (no leader: none named, or a follower without a recent contact, which then names no leader; too few answering: openraft's own CheckQuorum rule, no quorum ack within election max unless the only voter; superseded); quorum counts from the newest config during a membership change; None while the node shuts down, hand-back progress, timings. Computed on the node's runtime (openraft's instants read as 0 elsewhere). Witness role is known only for this node; alwaysOn and machine kind are fleet data (goat2-fleet) |
+| `crates/goat2-control/src/reclaim.rs` `HandBack`, `HomeReclaim::progress` | (new) | waiting for Home / catching up / steady N of 5 min / flap hold (the later of the hold's end and 5 steady minutes) / handing (up to the 2 min retry window), published by the reclaim task |
+| `crates/goat2-control/src/wire.rs` `write_frame_within` | (new) | slice-5 final-review P3: frames go out in 64 KiB pieces, each within the stall limit, so a write stuck on a dead path ends and closes the line (test fails without it) |
+| `tests/failover.rs` | (changed) | status checked through Home off (stand-in sees 2 of 3, waiting for Home; a follower names the leader only), Home back (steady countdown), Home leading again (direct and relay), and a lone voter (writes paused, no leader) |
+
 ## goat2-fleet placement attempts and admission (lane R-H slice 1, 2026-11-30), from goat-si/goat `916b5ccc1b2` (MIT)
 
 PRD part4/plan.md §1 fleet row ("시도마다 키와 대상 고정, unknown은 그 대상에 고정, 기기마다 최대 스레드 수로 거절") and the goat2-fleet crate row. The record side (resolve, started, not started, run again, prune) is R-I's goat2-control state machine (merged 92ba030d045); this slice is the placer and target logic on top of it, pure, so goat2-fleet stays on goat2-contracts only and the host wires both. The v1 files live under `apps/server/src/fleet/admission/` (the lane brief's `apps/server/src/fleet/PlacementAttempts.ts` path is one folder off).

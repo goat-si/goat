@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use goat2_control::disk::{ControlDir, DiskLogStore};
 use goat2_control::node::FenceCheckError;
+use goat2_control::reclaim::HandBack;
 use goat2_control::state::{Command, ControlState, LineageId, Response, TOKEN_LINEAGE_SHIFT};
+use goat2_control::status::{MemberRole, PauseReason, Writes};
 use goat2_control::store::{MemLogStore, StateMachineStore};
 use goat2_control::wire::{Dialer, StreamTransport, serve_line};
 use goat2_control::{
@@ -607,6 +609,28 @@ fn reclaim_after_return(timings: ControlTimings, sim: turmoil::Sim<'static>) {
     let (stand_in, _) = c.wait_leader(&[2, 3], Duration::from_secs(30));
     let term = term_of(&c, stand_in);
     c.advance(Duration::from_secs(30));
+    // Settings › Home while Home is off: the stand-in sees 2 of 3 answering, writes still go
+    // through, and it waits for Home; a follower knows who leads, not who answers.
+    let st = c.run("st-out", stand_in, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert!(st.standing_in, "{st:?}");
+    assert_eq!(st.home.as_deref(), Some("home"));
+    assert_eq!(st.leader.as_deref(), Some(NAMES[stand_in as usize - 1]));
+    assert_eq!(st.hand_back, Some(HandBack::WaitingForHome));
+    assert_eq!(
+        st.quorum.map(|q| (q.voters, q.answering, q.needed)),
+        Some((3, 2, 2))
+    );
+    assert_eq!(st.writes, Writes::Open);
+    assert_eq!(st.members.iter().filter(|m| m.voter).count(), 3);
+    let other = if stand_in == 2 { 3 } else { 2 };
+    let fo = c.run("st-follower", other, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert_eq!(fo.leader, st.leader);
+    assert_eq!(fo.role, MemberRole::Voter);
+    assert!(fo.quorum.is_none() && fo.hand_back.is_none(), "{fo:?}");
 
     // Home comes back on its own log and state. PreVote: it rejoins without a new term.
     c.sim.bounce("home");
@@ -614,8 +638,22 @@ fn reclaim_after_return(timings: ControlTimings, sim: turmoil::Sim<'static>) {
     c.step_until(Duration::from_secs(30), |c| {
         c.agreed_leader(&ALL) == Some(stand_in)
     });
+    let mut seen_steady = false;
     while c.agreed_leader(&ALL) != Some(1) {
         let since = c.sim.elapsed() - back;
+        if !seen_steady && since >= Duration::from_secs(120) {
+            // Home is back and steady: the stand-in counts down the 5 minutes.
+            let st = c.run("st-back", stand_in, |n| async move {
+                n.status().await.expect("status")
+            });
+            let Some(HandBack::Steady { remaining_ms, .. }) = st.hand_back else {
+                panic!("{st:?}")
+            };
+            assert!((60_000..=200_000).contains(&remaining_ms), "{remaining_ms}");
+            assert_eq!(st.quorum.map(|q| q.answering), Some(3));
+            seen_steady = true;
+            continue;
+        }
         assert!(since < Duration::from_secs(360), "Home never led again");
         assert!(
             since >= Duration::from_secs(300) || c.agreed_leader(&ALL) == Some(stand_in),
@@ -632,6 +670,12 @@ fn reclaim_after_return(timings: ControlTimings, sim: turmoil::Sim<'static>) {
     }
     let took = c.sim.elapsed() - back;
     eprintln!("RECLAIM_MS {}", took.as_millis());
+    assert!(seen_steady);
+    let st = c.run("st-home", 1, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert!(!st.standing_in && st.hand_back.is_none(), "{st:?}");
+    assert_eq!(st.leader.as_deref(), Some("home"));
     assert!(
         took >= Duration::from_secs(300),
         "Home led again after only {took:?}"
@@ -684,6 +728,21 @@ fn new_home_and_rejoin(timings: ControlTimings, sim: turmoil::Sim<'static>, k: u
     });
     c.crash(1);
     c.crash(3);
+    // Alone, studio cannot write: Settings › Home says so.
+    c.advance(k * Duration::from_secs(10));
+    let st = c.run("st-alone", studio, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert_eq!(
+        st.writes,
+        Writes::Paused {
+            reason: PauseReason::NoLeader
+        },
+        "{st:?}"
+    );
+    // ... and names no leader (its last one is gone), so the UI never shows both.
+    assert!(st.leader.is_none() && !st.standing_in, "{st:?}");
+    assert!(st.members.iter().all(|m| !m.leading), "{st:?}");
     let (old, applied) = c.run("read-old", studio, |n| async move {
         let applied = n
             .raft()
@@ -1321,4 +1380,40 @@ async fn a_promotion_refuses_a_folder_with_a_log_and_no_snapshot() {
     .await;
     let err = r.err().expect("refused").to_string();
     assert!(err.contains("holds another record"), "{err}");
+}
+
+/// A leader that no longer hears a majority reports writes paused as soon as openraft refuses
+/// them (CheckQuorum: no quorum ack within election max), not two heartbeats later.
+#[test]
+fn a_leader_without_a_majority_reports_writes_paused() {
+    let mut c = Cluster::new(ControlTimings::direct(), sim(60));
+    let (leader, _) = c.wait_leader(&ALL, Duration::from_secs(10));
+    c.advance(Duration::from_secs(1));
+    let st = c.run("st-ok", leader, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert_eq!(st.writes, Writes::Open, "{st:?}");
+    for o in others(leader) {
+        c.crash(o);
+    }
+    // Past election max (1.8 s), within election max + 2 heartbeats (2.4 s).
+    c.advance(Duration::from_millis(2_100));
+    let st = c.run("st-alone", leader, |n| async move {
+        n.status().await.expect("status")
+    });
+    assert_eq!(
+        st.writes,
+        Writes::Paused {
+            reason: PauseReason::TooFewAnswering
+        },
+        "{st:?}"
+    );
+    let refused = c.run("p-alone", leader, |n| async move {
+        n.propose(Command::SetHome {
+            machine: "home".into(),
+        })
+        .await
+        .is_err()
+    });
+    assert!(refused, "openraft refuses the write too");
 }

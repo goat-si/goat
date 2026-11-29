@@ -59,7 +59,27 @@ impl Frame {
     }
 }
 
+#[cfg(test)]
 async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> io::Result<()> {
+    write_frame_within(w, frame, DEFAULT_STALL).await
+}
+
+/// Writes one frame in pieces, each of which must go out within `stall`: a path that died
+/// while a large frame (a snapshot) was going out fails the write instead of blocking the line
+/// for good; a slow path that keeps moving is fine.
+async fn write_frame_within<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    frame: &Frame,
+    stall: std::time::Duration,
+) -> io::Result<()> {
+    async fn within(
+        stall: std::time::Duration,
+        f: impl Future<Output = io::Result<()>>,
+    ) -> io::Result<()> {
+        tokio::time::timeout(stall, f)
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no write progress"))?
+    }
     let body = serde_json::to_vec(frame)?;
     if body.len() > MAX_FRAME {
         return Err(io::Error::new(
@@ -67,9 +87,11 @@ async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, frame: &Frame) -> io::Res
             "frame too large",
         ));
     }
-    w.write_u32(body.len() as u32).await?;
-    w.write_all(&body).await?;
-    w.flush().await
+    within(stall, w.write_all(&(body.len() as u32).to_be_bytes())).await?;
+    for piece in body.chunks(64 << 10) {
+        within(stall, w.write_all(piece)).await?;
+    }
+    within(stall, w.flush()).await
 }
 
 async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> io::Result<Frame> {
@@ -129,7 +151,11 @@ type Line = mpsc::Sender<(RaftRequest, Reply)>;
 
 /// How long a line may leave a request unanswered without any frame arriving before it is taken
 /// for dead (a path that died without a reset: partition, relay drop) and closed, so the next call
-/// dials again. Above every round trip and below an election (relay RTT up to 1.9 s, PRD home.md).
+/// dials again. Above every round trip (relay RTT up to 1.9 s, PRD home.md) and the relay heartbeat
+/// (3 s), so a live line always answers in time; below the 10 s a relay follower waits without a
+/// heartbeat before it campaigns, so a dead line is redialled before an election starts. Writes
+/// are bounded by it too (each 64 KiB piece), so a write stuck on a dead path ends within it
+/// and with it any wait on replies queued behind that write.
 pub const DEFAULT_STALL: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// A [`ControlTransport`] over one line per peer, dialled on first use and again after it broke.
@@ -221,7 +247,7 @@ async fn run_client_line<S: AsyncRead + AsyncWrite + Send + Unpin + 'static>(
                 next += 1;
                 pending.insert(next, reply);
                 let writing = tokio::time::Instant::now();
-                if write_frame(&mut wr, &Frame::req(next, req)).await.is_err() {
+                if write_frame_within(&mut wr, &Frame::req(next, req), stall).await.is_err() {
                     break;
                 }
                 // Time spent writing is progress, not silence (a large snapshot over a slow
@@ -289,7 +315,9 @@ where
             Some((id, res)) = done.recv() => {
                 in_flight -= 1;
                 if let Some(res) = res
-                    && write_frame(&mut wr, &Frame::res(id, res)).await.is_err()
+                    && write_frame_within(&mut wr, &Frame::res(id, res), DEFAULT_STALL)
+                        .await
+                        .is_err()
                 {
                     break;
                 }

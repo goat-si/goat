@@ -192,6 +192,10 @@ pub struct ControlNode {
     term_writer: tokio::task::AbortHandle,
     /// Hands leadership back to Home (`crate::reclaim`); aborted on drop like `term_writer`.
     reclaim: tokio::task::AbortHandle,
+    /// The reclaim task's view of the hand-back to Home (Some while leading a stand-in term).
+    hand_back: tokio::sync::watch::Receiver<Option<crate::reclaim::HandBack>>,
+    /// The runtime the node runs on.
+    rt: tokio::runtime::Handle,
     /// A witness's last-resort election (`witness_watch`); None on a campaigning voter.
     witness: Option<tokio::task::AbortHandle>,
     /// Shuts the record down when it is superseded.
@@ -251,12 +255,14 @@ impl ControlNode {
             started_tx,
         ))
         .abort_handle();
+        let (hand_back_tx, hand_back) = tokio::sync::watch::channel(None);
         let reclaim = tokio::spawn(crate::reclaim::run_home_reclaim(
             id,
             raft.clone(),
             state.clone(),
             std::time::Duration::from_millis(timings.election_max_ms + 2 * timings.heartbeat_ms),
             std::time::Duration::from_millis(timings.heartbeat_ms),
+            hand_back_tx,
         ))
         .abort_handle();
         let (pauses, paused) = tokio::sync::watch::channel((0, std::time::Duration::ZERO));
@@ -274,6 +280,8 @@ impl ControlNode {
             term_started,
             term_writer,
             reclaim,
+            hand_back,
+            rt: tokio::runtime::Handle::current(),
             witness,
             stopper,
             pauses,
@@ -560,6 +568,24 @@ impl ControlNode {
         RaftResponse::Reply(transport::serve(&self.raft, request.rpc).await)
     }
 
+    /// This node's view of the record, for Settings › Home (see [`crate::status`]); None while the
+    /// node shuts down. Evaluated on
+    /// the node's own runtime: the ages come from its clock, and a caller on another runtime would
+    /// read them as 0.
+    pub async fn status(&self) -> Option<crate::status::ControlStatus> {
+        let v = StatusView {
+            id: self.id,
+            lineage: self.lineage.clone(),
+            raft: self.raft.clone(),
+            state: self.state.clone(),
+            superseded_by: self.superseded.borrow().clone(),
+            witness: self.witness.is_some(),
+            hand_back: *self.hand_back.borrow(),
+        };
+        // None while the node's runtime shuts down.
+        self.rt.spawn(build_status(v)).await.ok()
+    }
+
     /// This replica's applied state, unconfirmed (see [`Self::check_fence`] for a confirmed
     /// answer). Once [`Self::superseded`] is set the state is frozen at the old record: the host
     /// checks that first and reads the newer record instead.
@@ -717,5 +743,139 @@ async fn write_term_starts(
         if metrics.changed().await.is_err() {
             return;
         }
+    }
+}
+
+/// What [`ControlNode::status`] reads, moved onto the node's runtime.
+struct StatusView {
+    id: NodeId,
+    lineage: LineageId,
+    raft: Raft,
+    state: StateMachineStore,
+    superseded_by: Option<LineageId>,
+    witness: bool,
+    hand_back: Option<crate::reclaim::HandBack>,
+}
+
+async fn build_status(v: StatusView) -> crate::status::ControlStatus {
+    use crate::status::{
+        ControlStatus, MemberRole, MemberStatus, PauseReason, Quorum, TimingsView, Writes,
+    };
+    let m = v.raft.metrics().borrow_watched().clone();
+    let (home, recovered_from) = v
+        .state
+        .read(|s| (s.home.clone(), s.recovered_from.clone()))
+        .await;
+    let superseded_by = v.superseded_by.clone();
+    let config = v.raft.config();
+    let membership = m.membership_config.membership();
+    let leading = m.state == ServerState::Leader;
+    let answer_window = std::time::Duration::from_millis(
+        config.election_timeout_max + 2 * config.heartbeat_interval,
+    );
+    let heard = |id: &NodeId| -> Option<std::time::Duration> {
+        if *id == v.id {
+            return Some(std::time::Duration::ZERO);
+        }
+        m.heartbeat
+            .as_ref()?
+            .get(id)
+            .cloned()
+            .flatten()
+            .map(|t| t.elapsed())
+    };
+    let machine_of = |id: NodeId| membership.get_node(&id).map(|n| n.addr.clone());
+    let voters: std::collections::BTreeSet<NodeId> = membership.voter_ids().collect();
+    // A follower keeps naming its last leader after it is gone: only a recent contact counts.
+    let leader_id = m.current_leader.filter(|_| {
+        leading
+            || m.last_leader_contact
+                .as_ref()
+                .is_some_and(|t| t.elapsed() < answer_window)
+    });
+    // During a membership change the newest config is the one being moved to.
+    let newest: std::collections::BTreeSet<NodeId> = membership
+        .get_joint_config()
+        .last()
+        .cloned()
+        .unwrap_or_default();
+    let mut members: Vec<MemberStatus> = membership
+        .nodes()
+        .map(|(id, node)| MemberStatus {
+            node_id: *id,
+            machine: node.addr.clone(),
+            voter: voters.contains(id),
+            leading: leader_id == Some(*id),
+            last_heard_ms: leading
+                .then(|| heard(id).map(|d| d.as_millis() as u64))
+                .flatten(),
+            caught_up: leading.then(|| {
+                *id == v.id
+                    || m.replication
+                        .as_ref()
+                        .and_then(|r| r.get(id).cloned().flatten())
+                        .map(|l| l.index())
+                        >= m.last_log_index
+            }),
+        })
+        .collect();
+    members.sort_by_key(|s| (!s.voter, s.node_id));
+    let quorum = leading.then(|| Quorum {
+        voters: newest.len(),
+        answering: newest
+            .iter()
+            .filter(|v| heard(v).is_some_and(|d| d < answer_window))
+            .count(),
+        needed: newest.len() / 2 + 1,
+    });
+    // openraft's own rule (CheckQuorum, proposer/leader.rs): a leader writes while a quorum acked
+    // within election max, and always as the only voter.
+    let quorum_fresh = voters.len() == 1 && voters.contains(&v.id)
+        || m.last_quorum_acked.as_ref().is_some_and(|t| {
+            t.elapsed() < std::time::Duration::from_millis(config.election_timeout_max)
+        });
+    let writes = if superseded_by.is_some() {
+        Writes::Paused {
+            reason: PauseReason::Superseded,
+        }
+    } else if leader_id.is_none() {
+        Writes::Paused {
+            reason: PauseReason::NoLeader,
+        }
+    } else if leading && !quorum_fresh {
+        Writes::Paused {
+            reason: PauseReason::TooFewAnswering,
+        }
+    } else {
+        Writes::Open
+    };
+    let leader = leader_id.and_then(machine_of);
+    let role = if !voters.contains(&v.id) {
+        MemberRole::Learner
+    } else if v.witness {
+        MemberRole::Witness
+    } else {
+        MemberRole::Voter
+    };
+    ControlStatus {
+        node_id: v.id,
+        role,
+        lineage: v.lineage.clone(),
+        recovered_from,
+        superseded_by,
+        standing_in: leader.is_some() && home.is_some() && leader != home,
+        home,
+        leader,
+        members,
+        quorum,
+        writes,
+        hand_back: if leading { v.hand_back } else { None },
+        timings: TimingsView {
+            heartbeat_ms: config.heartbeat_interval,
+            election_min_ms: config.election_timeout_min,
+            election_max_ms: config.election_timeout_max,
+            reclaim_stable_ms: crate::reclaim::RECLAIM_STABLE.as_millis() as u64,
+            flap_window_ms: crate::reclaim::FLAP_WINDOW.as_millis() as u64,
+        },
     }
 }

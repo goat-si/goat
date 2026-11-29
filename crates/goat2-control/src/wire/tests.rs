@@ -246,3 +246,39 @@ fn a_vote_names_its_candidate_as_sender() {
     };
     assert_eq!(r.sender(), 7);
 }
+
+/// The far end is never read: writes stop moving once the pipe is full.
+#[derive(Default, Clone)]
+struct Blackhole {
+    dials: Arc<AtomicUsize>,
+    kept: Arc<Mutex<Vec<DuplexStream>>>,
+}
+
+impl Dialer for Blackhole {
+    type Stream = DuplexStream;
+    async fn dial(&self, _: NodeId, _: &str) -> io::Result<DuplexStream> {
+        self.dials.fetch_add(1, Ordering::SeqCst);
+        let (near, far) = tokio::io::duplex(1024);
+        self.kept.lock().unwrap().push(far);
+        Ok(near)
+    }
+}
+
+/// A large frame going out on a path that stopped moving fails its call and closes the line,
+/// so the next call dials again (the stall check alone runs only between writes).
+#[tokio::test]
+async fn a_write_that_stops_moving_closes_the_line() {
+    let dialer = Blackhole::default();
+    let t = StreamTransport::with_stall(dialer.clone(), Duration::from_millis(50));
+    let big = RaftRequest {
+        lineage: LineageId {
+            n: 1,
+            id: "x".repeat(200_000),
+        },
+        ..req(1)
+    };
+    let r = tokio::time::timeout(Duration::from_secs(2), t.call(2, "studio", big)).await;
+    assert!(matches!(r, Ok(Err(TransportError::Network(_)))), "{r:?}");
+    let _ = tokio::time::timeout(Duration::from_millis(100), t.call(2, "studio", req(1))).await;
+    assert_eq!(dialer.dials.load(Ordering::SeqCst), 2);
+}
