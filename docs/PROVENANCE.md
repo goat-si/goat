@@ -1643,3 +1643,12 @@ Review r2 fixes (on `4aab573`): a card candidate no longer consumes the characte
 Review r3 fix (on `09030c1`): a query parameter name no longer matches `?`, so the rule cannot rescan the rest of the text from every `?` (quadratic in JavaScript's backtracking engine: 60,000 `?` took 3.5 s; Rust's engine is linear). `?a?token=x` now reads the name `token` (redacted). Perf guard: vitest runs every rule family on 20,000-200,000-unit adversarial inputs under 1 s each.
 
 Follow-up: `goat2-engine-codex` `src/scrub.rs` moves onto this ruleset (lane B, told when this merges). Perf: rules compile once (lazy); each text rule is one linear regex pass, no backtracking engine in Rust.
+
+## Fleet Analysis tab (lane R-E slice D2, 2026-11-30), from goat-si/goat `916b5ccc1b2` (MIT)
+
+Paper M7a-W (file 01M8J7ND26Y5SZHT62RK4X71JG, "Fleet — Analysis tab, light theme"; GOAT 2 renders light only).
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| `apps/web/src/v1/seam/goat2/fleet/FleetAnalysis.tsx` | v1 apps/web/src/components/fleet/fleetTelemetry.ts (fleetHostRows, hottestHost, hottestReading, signalTier, recordHostSamples, sparklinePath; lifted verbatim in slice C), FleetConsole.tsx (sample clock, Threads/Hosts sections) | new composition per the board with v1's telemetry logic. v1's FleetConsole.tsx itself is not lifted: it is a card above the graph reading v1 environment/server-config atoms and a throughput atom that walks every thread shell (O(T) per change, PRD perf.md #14). Board sections with no GOAT 2 source yet (mesh row, 1h throughput, quota, alerts, OpenCodex Home, events) are not drawn; v1's "Reported" (SSH launches) has no GOAT 2 equivalent. Load shows per core (the host sample carries no absolute load) |
+| `apps/web/src/v1/seam/goat2/fleet/fleetAdapter.ts` entries / observedAt | v1 apps/web/src/components/fleet/fleetConsoleTelemetry.ts:52-108 (reads, history, observedAt) | adapted: the view keeps each machine's v1 host entry and receive time, so history records each new reading once |

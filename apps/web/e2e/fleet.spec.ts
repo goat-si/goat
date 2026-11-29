@@ -23,9 +23,29 @@ test("Fleet Table tab shows this device from the host's fleet feed", async ({ pa
   await expect(row).toContainText("56%"); // 9 of 16 GiB
   await expect(row).toContainText("59%"); // 582 of 994 GiB used
   await expect(page.locator("[data-fleet-sidebar]")).toContainText("This Mac · 2 running");
-  // Analysis is not served yet: the tab is visible and disabled.
-  await expect(screen.getByRole("tab", { name: "Analysis" })).toBeDisabled();
   await page.screenshot({ path: join(out, "fleet-m7.png") });
+});
+
+test("Fleet Analysis tab shows this device's telemetry (Paper M7a-W)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1");
+  await page.getByTitle("Fleet").click();
+  await page.getByRole("tab", { name: "Analysis" }).click();
+  const analysis = page.locator("[data-fleet-analysis]");
+  await expect(analysis.getByRole("heading", { name: "Fleet" })).toBeVisible();
+  await expect(analysis.getByRole("status")).toHaveText("2 running");
+  await expect(analysis).toContainText("HOTTEST");
+  await expect(analysis).toContainText("HOSTS 1/1");
+  const host = analysis.locator("[data-fleet-host]");
+  await expect(host).toHaveCount(1);
+  await expect(host).toContainText("This device");
+  await expect(host).toContainText("23%"); // CPU
+  await expect(host).toContainText("56%"); // memory
+  await expect(host).toContainText("0.3"); // load per core
+  // The tab is remembered and Table brings the table back.
+  await page.screenshot({ path: join(out, "fleet-m7a.png") });
+  await page.getByRole("tab", { name: "Table" }).click();
+  await expect(page.locator("[data-fleet-screen]").getByRole("table")).toBeVisible();
 });
 
 test("a refusal after a snapshot shows its reason and the machine as last known", async ({ page }) => {
@@ -44,4 +64,6 @@ test("a refusal after a snapshot shows its reason and the machine as last known"
   // The connection is open: the machines say last known, not reconnecting.
   await expect(page.locator("[data-fleet-sidebar]")).toContainText("This Mac · Last known");
   await expect(page.locator("[data-fleet-screen]")).not.toContainText("Reconnecting");
+  // The last-known running count is dimmed like the bars (slice D1).
+  await expect(page.locator("[data-fleet-running]")).toHaveCSS("opacity", "0.55");
 });

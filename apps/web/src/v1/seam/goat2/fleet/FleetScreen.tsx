@@ -10,6 +10,7 @@ import { FleetGraph } from "../../../components/fleet/FleetGraph";
 import { FleetConnectionIcon } from "../../../components/fleet/FleetConnectionGlyph";
 import { fleetConnectionLegend } from "../../../components/fleet/fleetConnection";
 import { createGoat2FleetAdapter, type Goat2FleetView } from "./fleetAdapter";
+import { FleetAnalysis } from "./FleetAnalysis";
 
 export type FleetTab = "table" | "analysis";
 
@@ -239,6 +240,13 @@ export function FleetScreen(props: FleetScreenProps) {
   const live = props.live && props.unavailable === null;
   const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
   const toggle = (id: string) => props.onSelectMachine(props.selectedMachineId === id ? null : id);
+  if (props.tab === "analysis" && view !== null) {
+    return (
+      <div data-fleet-screen="" style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflow: "hidden" }}>
+        <FleetAnalysis view={view} live={live} unavailable={props.unavailable} tabs={<Tabs tab={props.tab} onTab={props.onTab} analysis />} />
+      </div>
+    );
+  }
   return (
     <div data-fleet-screen="" style={{ boxSizing: "border-box", flex: "1 1 0%", minHeight: 0, overflowY: "auto", paddingBottom: 24, paddingInline: 40, paddingTop: 28 }}>
       <div style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 22, maxWidth: 760 }}>
@@ -251,7 +259,7 @@ export function FleetScreen(props: FleetScreenProps) {
                 : props.unavailable === null ? summaryLine(view, live) : `Last known · ${props.unavailable}`}
             </div>
           </div>
-          <Tabs tab={props.tab} onTab={props.onTab} analysis={false} />
+          <Tabs tab={props.tab} onTab={props.onTab} analysis />
         </div>
         {view === null
           ? props.unavailable !== null ? <Message>{props.unavailable}</Message> : null

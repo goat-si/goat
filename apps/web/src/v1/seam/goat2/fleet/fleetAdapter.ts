@@ -19,6 +19,10 @@ export interface Goat2FleetView {
   readonly records: ReadonlyMap<string, Goat2FleetMachine>;
   /** The host turned the feed off after this snapshot: every machine is last known (the connection is still open). */
   readonly refused: boolean;
+  /** Each machine's reading as v1's host entry (what heat and the Analysis sparklines read), by machine id. */
+  readonly entries: ReadonlyMap<string, HostStatusEntry>;
+  /** When this client received the snapshot (epoch ms). */
+  readonly observedAt: number;
 }
 
 /** v1 presentFleetConnection labels (client-runtime state/fleetConnection.ts:45-72); Paper M7 copy for the GOAT 2 states. */
@@ -106,6 +110,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
     const heat = new Map<string, FleetMachineHeat>();
     const samples = new Map<string, HostSample>();
     const records = new Map<string, Goat2FleetMachine>();
+    const entries = new Map<string, HostStatusEntry>();
     let running = 0;
     let attention = 0;
     let answering = 0;
@@ -116,7 +121,12 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       connections.set(machine.id, connectionOf(record, live, refused));
       if (record.sample != null) samples.set(machine.id, record.sample);
       const previous = lastView?.heat.get(machine.id);
-      heat.set(machine.id, record.sample == null ? NO_FLEET_HEAT : fleetMachineHeat(entryOf(record.sample, live, seenAt), previous?.tier));
+      // A new snapshot is a new reading; a same snapshot seen again (reconnect) keeps its entry and time.
+      const entry = input === lastInput ? lastView?.entries.get(machine.id) : undefined;
+      const reading = entry === undefined ? entryOf(record.sample, true, seenAt) : entry;
+      if (reading !== undefined) entries.set(machine.id, reading);
+      heat.set(machine.id, record.sample == null || reading === undefined ? NO_FLEET_HEAT
+        : fleetMachineHeat(live ? reading : ({ ...reading, reachability: "unreachable", lastKnown: true } as HostStatusEntry), previous?.tier));
       if (machine.answering) {
         answering += 1;
         running += machine.running;
@@ -139,6 +149,8 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       samples,
       records,
       refused,
+      entries,
+      observedAt: input === lastInput && lastView !== null ? lastView.observedAt : seenAt,
     };
     lastInput = input;
     lastLive = live;
