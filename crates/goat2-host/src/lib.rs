@@ -14,5 +14,6 @@ pub mod providers;
 pub mod server;
 pub mod stall;
 pub mod store;
+pub mod terminal;
 pub mod util;
 pub mod ws;
