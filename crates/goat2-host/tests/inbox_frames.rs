@@ -1,7 +1,8 @@
 //! Step 3h-2 frames through the real server before lanes E and P2-E implement them: the three
 //! feeds answer not_available with their subId, update_settings and answer_secret_request answer
 //! a not_available command_result, and a secret answer never appears in any frame (refused
-//! before the dedupe cache, generic bad_frame when malformed).
+//! before the dedupe cache, generic bad_frame when malformed). The fleet feed (lane R-E) answers
+//! with this device's live sample.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -73,7 +74,6 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
     let mut all = Vec::new();
 
     for (frame, sub) in [
-        (json!({"type":"subscribe_fleet","subId":"fleet"}), "fleet"),
         (json!({"type":"subscribe_inbox","subId":"inbox"}), "inbox"),
         (
             json!({"type":"subscribe_attention","subId":"att","afterSequence":3}),
@@ -86,6 +86,46 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
         })
         .await;
         assert_eq!(err["code"], "not_available", "{err}");
+    }
+
+    // Lane R-E's fleet feed: this device alone, online, with its real reading once it is taken.
+    ws.send(Message::text(
+        json!({"type":"subscribe_fleet","subId":"fleet"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let fleet = until(&mut ws, &mut all, |f| {
+        f["type"] == "fleet"
+            && f["subId"] == "fleet"
+            && f["snapshot"]["machines"][0]["sample"].is_object()
+    })
+    .await;
+    let parsed: goat2_contracts::HostFrame = serde_json::from_value(fleet.clone()).unwrap();
+    let goat2_contracts::HostFrame::Fleet { snapshot, .. } = parsed else {
+        panic!("{fleet}")
+    };
+    assert_eq!(snapshot.machines.len(), 1, "{fleet}");
+    let machine = &snapshot.machines[0];
+    assert_eq!(machine.status.state, goat2_contracts::MachineState::Online);
+    assert_eq!(
+        machine.status.version.as_deref(),
+        Some(goat2_host::server::version().as_str())
+    );
+    assert!(!machine.status.machine.name.is_empty());
+    // The id is the persisted device id (v1 environment-id in the data dir), not the hostname.
+    let device_id = std::fs::read_to_string(dir.path().join("environment-id")).unwrap();
+    assert_eq!(machine.status.machine.node_id, device_id.trim());
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        let sample = machine.sample.as_ref().unwrap();
+        assert!(sample.cpu_percent <= 100, "{fleet}");
+        assert!(sample.memory_total_bytes > 0, "{fleet}");
+        assert!(
+            sample.memory_used_bytes <= sample.memory_total_bytes,
+            "{fleet}"
+        );
+        assert!(sample.load_per_core.is_some(), "{fleet}");
+        assert!(sample.disk.total_bytes > 0, "{fleet}");
+        assert_eq!(sample.admission.running, 0, "{fleet}");
     }
 
     // Lane E's host status feed: the whole value at once (no fixed run cap on the real host).
@@ -177,4 +217,50 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
             "a frame echoed the secret: {text}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_invalid_device_id_turns_the_fleet_feed_off_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    // A hand-edited id lane C refuses: never rewritten, the feed says why it is off.
+    std::fs::write(dir.path().join("environment-id"), "not a valid id\n").unwrap();
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let fake = FakeEngine::new(FakeScript::default());
+    let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake)))
+        .await
+        .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    ws.send(Message::text(
+        json!({"type":"subscribe_fleet","subId":"fleet"}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let mut all = Vec::new();
+    let err = until(&mut ws, &mut all, |f| f["subId"] == "fleet").await;
+    assert_eq!(err["type"], "error", "{err}");
+    assert_eq!(err["code"], "not_available", "{err}");
+    assert!(
+        err["message"].as_str().unwrap().contains("device id"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("environment-id")).unwrap(),
+        "not a valid id\n"
+    );
 }

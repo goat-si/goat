@@ -67,6 +67,11 @@ pub fn read(disk_path: &Path) -> Reading {
 /// on machines with 100+ cores).
 const TICKS_WRAP_32: bool = cfg!(target_os = "macos");
 
+/// This machine's hostname (v1 HostProcess.Hostname = Node os.hostname()); a display name only.
+pub fn hostname() -> Option<String> {
+    sys::hostname()
+}
+
 /// CPU busy between two (idle, total) tick readings, or None when the counters did not move.
 /// `wrap32`: the counters are 32-bit and the difference is taken modulo 2^32.
 pub fn utilization(prev: (u64, u64), now: (u64, u64), wrap32: bool) -> Option<f64> {
@@ -93,6 +98,18 @@ mod sys {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
+
+    /// gethostname(2), as Node's os.hostname() reads it.
+    pub fn hostname() -> Option<String> {
+        let mut buf = [0u8; 256];
+        // SAFETY: gethostname writes at most len bytes into buf.
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+            return None;
+        }
+        let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+        let name = String::from_utf8_lossy(&buf[..end]).trim().to_owned();
+        (!name.is_empty()).then_some(name)
+    }
 
     pub fn load_one() -> Option<f64> {
         let mut loads = [0f64; 3];
@@ -257,6 +274,13 @@ mod sys {
 #[cfg(not(unix))]
 mod sys {
     use std::path::Path;
+    /// Windows sets COMPUTERNAME for every process (Node's os.hostname() reads the same name).
+    pub fn hostname() -> Option<String> {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+    }
     pub fn load_one() -> Option<f64> {
         None
     }

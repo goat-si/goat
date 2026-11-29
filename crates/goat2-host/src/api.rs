@@ -113,6 +113,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         None
     }
+    /// The live fleet snapshot (lane C's fleet frame; stage A: this device alone, lane R-E).
+    /// None = not known yet (the feed waits); Err = the feed is off on this host, with the reason.
+    /// Wakes with [WsHost::watch_host_status].
+    fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        None
+    }
     /// The providers list as it is now, without subscribing (subscribing starts the initial
     /// probes).
     fn current_providers(&self) -> crate::providers::ProviderList {

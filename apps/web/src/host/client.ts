@@ -5,10 +5,15 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { CommandError, Project, VcsListRefsResult } from "@goat2/contracts-rs";
+import type { CommandError, FleetSnapshot, Project, VcsListRefsResult } from "@goat2/contracts-rs";
 
 /** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
 export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
+/**
+ * The fleet (subscribe_fleet, lane R-E): the host's last whole snapshot, kept while the connection is down (stale
+ * until the next snapshot replaces it, never cleared), or the host's refusal. Null snapshot only before the first one.
+ */
+export type FleetFeed = { readonly snapshot: FleetSnapshot | null; readonly unavailable: string | null };
 /** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
 export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsResult } | { readonly ok: false; readonly error: CommandError };
 
@@ -94,6 +99,9 @@ export class HostClient {
   private projectWatchers = new Set<(feed: ProjectsFeed) => void>();
   private projectsSubId: string | null = null;
   private lastProjects: ProjectsFeed | null = null;
+  private fleetWatchers = new Set<(feed: FleetFeed) => void>();
+  private fleetSubId: string | null = null;
+  private lastFleet: FleetFeed | null = null;
   /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
   private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
   private settingsSubId: string | null = null;
@@ -176,6 +184,7 @@ export class HostClient {
       }
       if (this.providerWatchers.size > 0) this.subscribeProviders();
       if (this.projectWatchers.size > 0) this.subscribeProjects();
+      if (this.fleetWatchers.size > 0) this.subscribeFleet();
       if (this.settingsWatchers.size > 0) this.subscribeSettings();
       for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
       for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
@@ -269,6 +278,16 @@ export class HostClient {
     if (frame.type === "projects") {
       if (frame.subId !== this.projectsSubId) return; // a stale subscription's list
       this.publishProjects({ projects: frame.projects, unavailable: null });
+      return;
+    }
+    // Fleet (lane R-E): one whole snapshot per change, batched by the host; a refusal keeps the last snapshot shown.
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.fleetSubId) {
+      this.publishFleet({ snapshot: this.lastFleet?.snapshot ?? null, unavailable: frame.message || frame.code });
+      return;
+    }
+    if (frame.type === "fleet") {
+      if (frame.subId !== this.fleetSubId) return; // a stale subscription's snapshot
+      this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
       return;
     }
     if (frame.type === "command_result") {
@@ -618,6 +637,30 @@ export class HostClient {
   private publishProjects(feed: ProjectsFeed) {
     this.lastProjects = feed;
     for (const cb of this.projectWatchers) cb(feed);
+  }
+
+  /**
+   * The fleet; the latest feed is replayed to a new watcher. One subscription however many views watch; it is renewed
+   * only on reconnect (never on focus or visibility), and the last snapshot stays shown meanwhile.
+   */
+  watchFleet(cb: (feed: FleetFeed) => void): () => void {
+    this.fleetWatchers.add(cb);
+    if (this.fleetWatchers.size === 1 && this.fleetSubId === null && this.snapshot.connection === "open") this.subscribeFleet();
+    if (this.lastFleet) cb(this.lastFleet);
+    return () => {
+      this.fleetWatchers.delete(cb);
+      if (this.fleetWatchers.size > 0) return;
+      if (this.fleetSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.fleetSubId });
+      this.fleetSubId = null;
+    };
+  }
+  private subscribeFleet() {
+    this.fleetSubId = `fleet-${++this.subCounter}`;
+    this.send({ type: "subscribe_fleet", subId: this.fleetSubId });
+  }
+  private publishFleet(feed: FleetFeed) {
+    this.lastFleet = feed;
+    for (const cb of this.fleetWatchers) cb(feed);
   }
 
   /** The host's settings (settings frame): the latest now, if any, then every change; null while unknown or when the host

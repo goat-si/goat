@@ -1010,7 +1010,9 @@ dependencies = [
 name = "goat2-fleet"
 version = "0.0.0"
 dependencies = [
+ "goat2-contracts",
  "libc",
+ "serde_json",
  "tempfile",
 ]
 

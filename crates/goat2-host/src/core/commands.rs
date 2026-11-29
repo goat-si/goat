@@ -1670,6 +1670,28 @@ impl WsHost for Host {
         Some(self.watch_admission())
     }
 
+    fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        let machine = match self.inner.machine.get()? {
+            Ok(machine) => machine.clone(),
+            Err(reason) => return Some(Err(reason.clone())),
+        };
+        let status = crate::api::WsHost::host_status(self)?;
+        let reading = self
+            .inner
+            .fleet_reading
+            .lock()
+            .expect("fleet reading")
+            .clone();
+        let sample = reading.and_then(|reading| {
+            goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
+        });
+        Some(Ok(goat2_fleet::this_device(
+            machine,
+            &crate::server::version(),
+            sample,
+        )))
+    }
+
     fn current_providers(&self) -> crate::providers::ProviderList {
         self.inner.providers.current()
     }

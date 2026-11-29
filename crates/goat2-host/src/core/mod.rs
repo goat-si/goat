@@ -264,6 +264,10 @@ pub(crate) struct Inner {
     pub sched: Arc<Scheduler>,
     pub pressure: Arc<crate::pressure::Monitor>,
     pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
+    /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
+    fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
+    /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
+    machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
@@ -420,6 +424,8 @@ impl Host {
                     std::time::SystemTime::now(),
                 ))
                 .0,
+                fleet_reading: Mutex::new(None),
+                machine: OnceLock::new(),
                 opts,
                 store,
                 stall,
@@ -1359,6 +1365,32 @@ impl Host {
     /// level to run admission. The first reading is taken at once; a level only rises after
     /// the sustain time, so a fresh host admits runs as before.
     fn spawn_pressure_monitor(&self) {
+        // This machine's id and name for the fleet feed, read once beside the first pressure
+        // reading: the persisted device id (v1 environment-id, made once into the data dir) and
+        // v1's environment label (the probe runs scutil or hostnamectl, up to 5 s). Fleet
+        // subscribers wake when it lands; without an id the fleet feed stays off.
+        let named = self.clone();
+        let data_dir = self.inner.opts.data_dir.clone();
+        let label = tokio::spawn(async move {
+            let read = tokio::task::spawn_blocking(move || {
+                let id = goat2_fleet::identity::device_id(&data_dir, || {
+                    uuid::Uuid::new_v4().to_string()
+                });
+                id.map(|id| goat2_fleet::machine_ref(&id, &goat2_fleet::label::machine_label()))
+            });
+            let machine = match read.await {
+                Ok(Ok(Some(machine))) => Ok(machine),
+                Ok(Ok(None)) => Err("this machine's device id (environment-id in the data folder) is not a valid machine id".to_owned()),
+                Ok(Err(error)) => Err(format!("this machine's device id cannot be read: {error}")),
+                Err(error) => Err(format!("this machine's device id was not read: {error}")),
+            };
+            if let Err(reason) = &machine {
+                tracing::warn!(%reason, "fleet feed off");
+            }
+            let _ = named.inner.machine.set(machine);
+            named.inner.sched.touch();
+        });
+        self.track(&label);
         let host = self.clone();
         let sampler: Arc<dyn crate::pressure::Sampler> = match &self.inner.opts.pressure_sampler {
             Some(sampler) => sampler.clone(),
@@ -1397,6 +1429,7 @@ impl Host {
 
     /// Feed one reading to the pressure monitor and admission.
     pub fn pressure_reading(&self, sample: &crate::pressure::Sample) {
+        *self.inner.fleet_reading.lock().expect("fleet reading") = Some(sample.reading());
         let snapshot = self.inner.pressure.feed(
             sample,
             self.inner.opts.pressure_interval,

@@ -421,14 +421,23 @@ async fn connection(socket: WebSocket, app: App) {
                             // refusal carries the subId so the client can match it.
                             ClientFrame::SubscribeInbox { sub_id }
                             | ClientFrame::SubscribeAttention { sub_id, .. }
-                            | ClientFrame::SubscribeProjects { sub_id }
-                            | ClientFrame::SubscribeFleet { sub_id } => {
+                            | ClientFrame::SubscribeProjects { sub_id } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
                             }
                             ClientFrame::SubscribeSettings { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 match app.host.watch_settings() {
                                     Some(rx) => { let tx=tx.clone(); let id=sub_id.clone(); let handle=tokio::spawn(async move { settings_feed(rx,tx,id).await }); subs.insert(sub_id,(handle,None)); }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
+                            }
+                            ClientFrame::SubscribeFleet { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_host_status() {
+                                    Some(rx) => {
+                                        let host=app.host.clone(); let tx=tx.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { fleet(host,rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                    }
                                     None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
                                 }
                             }
@@ -614,6 +623,42 @@ async fn host_status(
                 },
             );
             last = Some(value);
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The whole fleet at subscribe and after every change (lane C's fleet frame; never stored).
+/// Wakes with the host status (each machine reading and admission change); an unchanged
+/// snapshot is not resent, so an idle machine costs one frame per changed reading.
+async fn fleet(
+    host: Arc<dyn WsHost>,
+    mut rx: tokio::sync::watch::Receiver<u64>,
+    tx: Tx,
+    sub_id: String,
+) {
+    let mut last = None;
+    loop {
+        rx.borrow_and_update();
+        match host.fleet() {
+            Some(Ok(snapshot)) if last.as_ref() != Some(&snapshot) => {
+                send(
+                    &tx,
+                    HostFrame::Fleet {
+                        sub_id: sub_id.clone(),
+                        snapshot: snapshot.clone(),
+                    },
+                );
+                last = Some(snapshot);
+            }
+            // The feed is off on this host: refuse once with the reason, as an unserved feed does.
+            Some(Err(reason)) => {
+                error(&tx, Some(sub_id), None, "not_available", &reason);
+                return;
+            }
+            _ => {}
         }
         if rx.changed().await.is_err() {
             return;
