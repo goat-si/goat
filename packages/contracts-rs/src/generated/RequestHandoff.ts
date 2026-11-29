@@ -9,5 +9,10 @@ import type { HandoffTarget } from "./HandoffTarget.ts";
  * computer this environment runs on ...") and never from page content; a tab title, if used, is
  * the agent's own label. The contract refuses any text containing "://", so no URL is ever
  * stored; page text in general cannot be detected reliably and is the host's rule.
+ *
+ * Bounds: `title` 200, `location` 300 and target ids 256, counted by serde in UTF-16 units after
+ * ECMAScript trimming (authoritative); the JSON Schema's `maxLength` counts code points before
+ * trimming, the closest bound it can state, so padded or astral text at a bound may differ (the
+ * residual accepted in C5-1, C5-2b and host_status).
  */
 export type RequestHandoff = { target: HandoffTarget, title: string, location: string, };

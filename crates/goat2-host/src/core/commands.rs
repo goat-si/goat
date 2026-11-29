@@ -277,14 +277,21 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     {
         let reply = handoff_take_over(host, thread_id, request_id);
         let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
-        if dedupe.len() >= DEDUPE_KEEP {
-            dedupe.clear();
+        // Only a new reservation may evict: an identical repeat never clears the cache, so an
+        // unrelated command's retry still gets its cached reply.
+        if !dedupe.contains_key(&key) {
+            if dedupe.len() >= DEDUPE_KEEP {
+                dedupe.clear();
+            }
+            dedupe.insert(
+                key,
+                DedupeEntry {
+                    args: Some(args),
+                    reply: reply.clone(),
+                    rerun: true,
+                },
+            );
         }
-        dedupe.entry(key).or_insert(DedupeEntry {
-            args: Some(args),
-            reply: reply.clone(),
-            rerun: true,
-        });
         drop(dedupe);
         drop(guard);
         return reply;

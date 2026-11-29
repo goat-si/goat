@@ -6777,3 +6777,40 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
         "idempotency_conflict"
     );
 }
+
+/// Lane C round 3: repeating a take over at the dedupe cache's capacity (4,096) never evicts it,
+/// so an unrelated command's retry still gets its cached reply.
+#[tokio::test]
+async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff-cap", None).await;
+    let pin: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "pin_thread", "reqId": "r", "clientRequestId": "keep", "threadId": id, "orderKey": "a0"
+    }))
+    .unwrap();
+    assert!(t.host.command(pin.clone()).await.unwrap().deduped.is_none());
+    let take = ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: "take".into(),
+        thread_id: id.clone(),
+        request_id: "handoff:none".into(),
+    };
+    let _ = t.host.command(take.clone()).await;
+    // The start, the pin and the take over hold three entries; fill to exactly 4,096.
+    for n in 0..4093 {
+        let _ = t
+            .host
+            .command(ClientFrame::UnsettleThread {
+                req_id: "r".into(),
+                client_request_id: format!("fill-{n}"),
+                thread_id: id.clone(),
+            })
+            .await;
+    }
+    let _ = t.host.command(take).await;
+    assert_eq!(
+        t.host.command(pin).await.unwrap().deduped,
+        Some(true),
+        "the pin's cached reply survived the repeat"
+    );
+}

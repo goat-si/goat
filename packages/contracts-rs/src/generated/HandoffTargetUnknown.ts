@@ -2,8 +2,9 @@
 import type { JsonValue } from "./serde_json/JsonValue.ts";
 
 /**
- * A target kind from a newer build: read-only. It round-trips when read, but this build never
- * writes one (the store refuses it, 3h-1 rule), so no unknown content is ever stored by it. Its TypeScript `kind` is branded (as the
- * C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.
+ * A target kind from a newer build. Never originated by this build (the store refuses an append
+ * carrying one); preserved verbatim through checkpoints and caches like every `Unknown(raw)`
+ * (3h-1 rule: the newer build that wrote it validated it). Its TypeScript `kind` is branded (as
+ * the C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.
  */
 export type HandoffTargetUnknown = { kind: string & { readonly __unknownHandoffTarget: unique symbol }, } & ({ [key in string]: number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null });

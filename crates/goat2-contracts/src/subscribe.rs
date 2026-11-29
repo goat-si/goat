@@ -510,8 +510,10 @@ pub enum ClientFrame {
         thread_id: ThreadId,
     },
     /// A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,
-    /// v1 `PreviewHandoffs.ts` `taken`, :381-384). Repeatable and state-free: it writes no log
-    /// line, keeps no dedupe entry (each call is checked afresh) and changes nothing in GOAT 2. The
+    /// v1 `PreviewHandoffs.ts` opening transition, :341-355). Repeatable and state-free: it writes
+    /// no log line, never replays a cached reply (each call is checked afresh) and changes nothing
+    /// in GOAT 2; its `clientRequestId` is reserved with its arguments, so another command reusing
+    /// it is `idempotency_conflict`. The
     /// host routes it to the lane that owns the target; handing the screen back is
     /// `resolve_request {outcome: accept}`. Answered by `command_result`: ok, or the existing
     /// command reasons: `thread_not_found` (no such thread), `request_not_found` (no such request,

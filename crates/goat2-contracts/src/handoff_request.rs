@@ -15,10 +15,10 @@
 //!   (v1 `cancelled`, :250-254, :386-422).
 //! - `expired`: its `expiresAt` passed (v1 `expired`, `Handoffs.sweep`).
 //! - `withdrawn`: the asking turn ended or its thread was put away (v1 cancels these as the
-//!   agent's own end so no wake follows, :456-465).
+//!   agent's own end so no wake follows, :433-440).
 //!
 //! Value-free: no URL and no page text. Taking the screen over is `handoff_take_over` (no log
-//! line; v1 `opened`, :357-384, which records nothing GOAT 2 needs to keep).
+//! line; v1 `opened`, :341-355, which records nothing GOAT 2 needs to keep).
 
 use std::borrow::Cow;
 
@@ -158,9 +158,10 @@ pub enum HandoffTargetKnown {
 
 const KNOWN_TARGET_KINDS: [&str; 2] = ["browser", "desktop"];
 
-/// A target kind from a newer build: read-only. It round-trips when read, but this build never
-/// writes one (the store refuses it, 3h-1 rule), so no unknown content is ever stored by it. Its TypeScript `kind` is branded (as the
-/// C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.
+/// A target kind from a newer build. Never originated by this build (the store refuses an append
+/// carrying one); preserved verbatim through checkpoints and caches like every `Unknown(raw)`
+/// (3h-1 rule: the newer build that wrote it validated it). Its TypeScript `kind` is branded (as
+/// the C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[schemars(transform = unknown_target_schema)]
 pub struct HandoffTargetUnknown {
@@ -226,6 +227,11 @@ impl<'de> Deserialize<'de> for HandoffTarget {
 /// computer this environment runs on ...") and never from page content; a tab title, if used, is
 /// the agent's own label. The contract refuses any text containing "://", so no URL is ever
 /// stored; page text in general cannot be detected reliably and is the host's rule.
+///
+/// Bounds: `title` 200, `location` 300 and target ids 256, counted by serde in UTF-16 units after
+/// ECMAScript trimming (authoritative); the JSON Schema's `maxLength` counts code points before
+/// trimming, the closest bound it can state, so padded or astral text at a bound may differ (the
+/// residual accepted in C5-1, C5-2b and host_status).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestHandoff {
