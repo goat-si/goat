@@ -120,6 +120,15 @@ pub trait ThreadStore: Send + Sync + 'static {
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
+    /// The thread's native agent history and the head it is as of, under one thread lock
+    /// (lane A); `None` for a missing thread, and for stores that keep no history (tests).
+    fn native_agents(
+        &self,
+        id: &ThreadId,
+    ) -> StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
+        let _ = id;
+        Ok(None)
+    }
     /// Run id of the latest `run.started` line (`None` when the thread never ran).
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>>;
     /// Write batched in-run card updates (called on a timer).
@@ -351,6 +360,13 @@ impl ThreadStore for LaneAStore {
 
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
         self.store.read_blob(id, blob)
+    }
+
+    fn native_agents(
+        &self,
+        id: &ThreadId,
+    ) -> StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
+        self.store.native_agents(id)
     }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {

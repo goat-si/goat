@@ -867,48 +867,10 @@ struct Replay {
     native: NativeAgents,
 }
 
-/// A thread's native agent history (lane A's fold, lane C C5-8) as of a replay's last line:
-/// what `thread_caught_up` carries.
-#[derive(Default)]
-struct NativeAgents {
-    agents: Vec<goat2_contracts::NativeAgentSummary>,
-    truncated: u32,
-    from: Option<u64>,
-}
+/// A thread's native agent history (lane C C5-8) as of a replay's cursor: what
+/// `thread_caught_up` carries, from the store (lane A), never from a checkpoint line.
+type NativeAgents = goat2_thread_store::NativeAgents;
 
-/// The native agents of the fold the snapshot stands for: the fold of the thread's latest
-/// checkpoint (or of its first line) with every later line up to `upto` applied, so the
-/// history matches the replay's cursor, never a newer state. `from_checkpoint` starts at that
-/// checkpoint line (or at seq 1). A tail that starts with neither gives no history (from is
-/// absent: the UI reads it as partial); only a log cut outside the store can start that way.
-fn native_agents_at(
-    id: &ThreadId,
-    epoch: &Epoch,
-    from_checkpoint: &[LogLine],
-    upto: u64,
-) -> NativeAgents {
-    let mut lines = from_checkpoint.iter().filter(|line| line.seq <= upto);
-    let Some(first) = lines.next() else {
-        return NativeAgents::default();
-    };
-    let (mut card, mut fold) = match &first.event {
-        goat2_contracts::LogEvent::Checkpoint(checkpoint) => {
-            (checkpoint.card.clone(), checkpoint.fold.clone())
-        }
-        goat2_contracts::LogEvent::ThreadCreated(created) => {
-            goat2_thread_store::fold::initial(id, created, epoch, first.seq, &first.at)
-        }
-        _ => return NativeAgents::default(),
-    };
-    for line in lines {
-        goat2_thread_store::fold::apply(&mut card, &mut fold, line);
-    }
-    NativeAgents {
-        agents: fold.native_agents,
-        truncated: fold.native_agents_truncated,
-        from: fold.native_agents_from,
-    }
-}
 fn replay(
     store: &dyn ThreadStore,
     id: &ThreadId,
@@ -931,17 +893,30 @@ fn replay_once(
     after: Option<ThreadCursor>,
     forced: Option<ResetReason>,
 ) -> Result<Replay, StoreError> {
-    // Read first: every seq read after it (last, the replayed lines) is at or past this
-    // checkpoint, so the native history below always folds from a checkpoint inside the replay's
-    // range (a run finishing between two later reads would otherwise put the latest checkpoint
-    // past the replay's end; review P2).
+    // Order matters. The checkpoint first: the native history read next is as of a head at or
+    // past it, so the fresh replay below always starts inside the history's range (a run
+    // finishing in between would otherwise put the checkpoint past it; review P2). Then the
+    // history with its head, from the store under the thread's lock (lane A): the replay sends
+    // lines only up to that head, so the history matches the cursor sent; later lines reach
+    // the client as live frames.
     let checkpoint = store.latest_checkpoint_seq(id)?;
+    let (head, native) = match store.native_agents(id)? {
+        Some((head, native)) => (Some(head), native),
+        None => (None, NativeAgents::default()),
+    };
     let epoch = store
         .thread_epoch(id)
         .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
     let last = store
         .last_seq(id)
         .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+    let last = head.map_or(last, |head| head.min(last));
+    let upto = |mut lines: Vec<LogLine>| {
+        if let Some(head) = head {
+            lines.retain(|line| line.seq <= head);
+        }
+        lines
+    };
     let mut reset = forced;
     let mut start = match after {
         Some(cursor) if reset.is_none() && cursor.epoch != epoch => {
@@ -956,7 +931,7 @@ fn replay_once(
         _ => None,
     };
     if let Some(seq) = start {
-        let lines = store.read_after(id, seq)?;
+        let lines = upto(store.read_after(id, seq)?);
         let bytes: usize = lines
             .iter()
             .map(|line| {
@@ -971,11 +946,6 @@ fn replay_once(
             reset = Some(ResetReason::TooFarBehind);
             start = None;
         } else {
-            // The client keeps its own copy of everything up to its cursor; the history is
-            // folded from the latest checkpoint to the replay's end.
-            let upto = lines.last().map_or(last, |line| line.seq.max(last));
-            let from = checkpoint.unwrap_or(1).saturating_sub(1);
-            let native = native_agents_at(id, &epoch, &store.read_after(id, from)?, upto);
             return Ok(Replay {
                 epoch,
                 lines,
@@ -989,9 +959,7 @@ fn replay_once(
         Some(v) => v,
         None => checkpoint.unwrap_or(1).saturating_sub(1),
     };
-    let lines = store.read_after(id, from)?;
-    let upto = lines.last().map_or(last, |line| line.seq.max(last));
-    let native = native_agents_at(id, &epoch, &lines, upto);
+    let lines = upto(store.read_after(id, from)?);
     Ok(Replay {
         epoch,
         lines,
@@ -2219,6 +2187,12 @@ mod tests {
         }
         fn latest_checkpoint_seq(&self, id: &ThreadId) -> crate::store::StoreResult<Option<u64>> {
             self.inner.latest_checkpoint_seq(id)
+        }
+        fn native_agents(
+            &self,
+            id: &ThreadId,
+        ) -> crate::store::StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
+            self.inner.native_agents(id)
         }
         fn latest_run_started(
             &self,
