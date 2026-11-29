@@ -72,3 +72,7 @@ No `command_result` before a drop → "Not confirmed" with Resend / Delete; neve
 ## Files and diff frames (P3-F, P3-D, 2026-11-29)
 
 `workspace_list_entries` (command -> `workspaceListing`), `subscribe_workspace` (replace-set per subId), `workspace_watching`, `workspace_changed` (P3-F). Read-only client frames `vcs_diff` / `vcs_patch` answered by `vcs_diff` / `vcs_patch` or an error frame with `reqId`, like `read_page` (P3-D).
+
+## Coding MCP catalog (P5-M, 2026-11-30)
+
+One registry, still reached through `goat_describe` / `goat_call`. The Part 5 coding tools are grouped in the catalog as `projects`, `worktrees`, `thread`, `workspace`, `queue` and `operation` with one adapter per group; aliases keep v1 names (`worktree.status`, `thread.status`, `thread.interrupt`, `thread.configuration_read`), `thread.launch` folds into `thread.start`, agent deletes of a project or another thread answer `needs_human`, every write is keyed and paired with a reconcile read (P5-M).
