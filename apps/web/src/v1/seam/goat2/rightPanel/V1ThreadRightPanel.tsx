@@ -14,6 +14,8 @@
 //   with v1's own reasons (rightPanelSurfaceAvailability.ts).
 // - P3-T: a terminal tab draws the thread's terminals (PersistentThreadTerminalPanel, v1 ChatRightPanel terminal
 //   surface); "+" -> Terminal opens a host terminal into a new tab (v1 usePanelTerminalActions addTerminalSurface).
+//   Closing terminal tabs closes their host terminals, a single terminal tab after v1's confirmation
+//   (terminal/terminalSurfaceClose.ts, v1 useRightPanelSurfaceClose.ts).
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
@@ -44,6 +46,7 @@ import { PersistentThreadTerminalPanel } from "../../components/PersistentThread
 import { useThreadTerminals } from "../../state/threadTerminals";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
+import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -203,11 +206,12 @@ function PresentRightPanel(
   ) : activeSurface ? (props.renderSurface?.(activeSurface) ?? <PlannedSurface surface={activeSurface} />) : null;
   const addTerminal = () => {
     if (!terminals || !props.cwd) return;
-    void terminals.launch(props.cwd, ({ terminalId }) => {
+    void terminals.launch(props.cwd, "panel", ({ terminalId }) => {
       store().openTerminal(ref, terminalId);
       focusTerminal(ref, terminalId);
     });
   };
+  const closes = terminalSurfaceCloses(ref, terminals);
   const tabs = (mode: "inline" | "sheet") => (
     <RightPanelTabs
       mode={mode}
@@ -226,10 +230,10 @@ function PresentRightPanel(
       terminalLabelsById={NO_TERMINAL_LABELS}
       onActivate={(surface) => store().activateSurface(ref, surface.id)}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
-      onCloseSurface={(surface) => store().closeSurface(ref, surface.id)}
-      onCloseOtherSurfaces={(surface) => store().closeOtherSurfaces(ref, surface.id)}
-      onCloseSurfacesToRight={(surface) => store().closeSurfacesToRight(ref, surface.id)}
-      onCloseAllSurfaces={() => store().closeAllSurfaces(ref)}
+      onCloseSurface={(surface) => closes.closeSurface(surface)}
+      onCloseOtherSurfaces={(surface) => closes.closeOtherSurfaces(surface)}
+      onCloseSurfacesToRight={(surface) => closes.closeSurfacesToRight(surface)}
+      onCloseAllSurfaces={() => closes.closeAllSurfaces()}
       onMoveSurface={(surfaceId, toIndex) => store().moveSurface(ref, surfaceId, toIndex)}
       onCopyFilePath={(relativePath) => void navigator.clipboard?.writeText(relativePath)}
       onAddBrowser={() => store().openBrowser(ref, null)}
