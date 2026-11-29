@@ -50,15 +50,54 @@ pen_gate() {
   command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
   ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
 }
+# Affected scope (owner 2026-11-30 "too slow"): test only the crates the squash touches plus every workspace crate
+# that depends on them. Root Cargo.toml/Cargo.lock/rust-toolchain.toml -> whole workspace. TS-only / docs-only -> no
+# cargo. The full workspace still runs in lane G's Dev build gate after every merge. GOAT2_MERGE_FULL=1 forces full.
+rust_scope() {
+  local changed; changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
+  if [ -n "${GOAT2_MERGE_FULL:-}" ] || printf '%s\n' "$changed" | grep -Eq '^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/)'; then echo FULL; return; fi
+  cargo metadata --format-version 1 --no-deps | CHANGED="$changed" python3 -c '
+import json, os, sys
+meta = json.load(sys.stdin); root = meta["workspace_root"]
+pk = {p["name"]: os.path.relpath(os.path.dirname(p["manifest_path"]), root) for p in meta["packages"]}
+deps = {p["name"]: {d["name"] for d in p["dependencies"] if d["name"] in pk} for p in meta["packages"]}
+changed = [c for c in os.environ["CHANGED"].split("\n") if c]
+hit = set()
+for c in changed:
+    for n, d in pk.items():
+        if c == d or c.startswith(d + "/"): hit.add(n)
+    if c.startswith("apps/engine-helper/") and "goat2-engine-sdk" in pk: hit.add("goat2-engine-sdk")
+    if c.startswith("packages/contracts-rs/") and "goat2-contracts" in pk: hit.add("goat2-contracts")
+grew = True
+while grew:
+    grew = False
+    for n, d in deps.items():
+        if n not in hit and d & hit: hit.add(n); grew = True
+print(" ".join(sorted(hit)))
+'
+}
 gates() {
   [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
-  pnpm install --frozen-lockfile >/dev/null &&
-  cargo fmt --check &&
-  cargo clippy --workspace --all-targets -- -D warnings &&
-  cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} &&
-  pnpm -r typecheck &&
-  pen_gate &&
-  markers
+  local scope pkgs=() changed
+  changed=$(git diff --name-only "${BASE:-HEAD~1}" HEAD)
+  scope=$(rust_scope) || return 1
+  pnpm install --frozen-lockfile >/dev/null || return 1
+  if [ "$scope" = FULL ]; then
+    echo "gate scope: whole workspace"
+    cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings &&
+      cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
+  elif [ -n "$scope" ]; then
+    for c in $scope; do pkgs+=(-p "$c"); done
+    echo "gate scope: $scope"
+    cargo fmt --check && cargo clippy "${pkgs[@]}" --all-targets -- -D warnings &&
+      cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1
+  else
+    echo "gate scope: no Rust crate touched (cargo skipped)"
+  fi
+  if printf '%s\n' "$changed" | grep -Eq '^(apps/|packages/|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig)' || [ "$scope" = FULL ]; then
+    pnpm -r typecheck || return 1
+  fi
+  pen_gate && markers
 }
 lock() {
   until mkdir "$L" 2>/dev/null; do sleep 3; done; echo "$ME" > "$L/owner"

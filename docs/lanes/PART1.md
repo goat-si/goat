@@ -95,6 +95,19 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   other parts while waiting.
 
 ## Delivery (owner rule 2026-11-28: merge locally now, remote CI later)
+- **Speed rules (owner 2026-11-30 "squash, it is too slow"):**
+  1. **Squash only.** Every merge goes through `bash <(git show origin/goat2:scripts/lane-merge.sh) goat2_<lane> "<what>"`
+     (always the current script from goat2). No `git merge --no-ff` into goat2 any more; the manual block below is
+     for a broken script only, and then you squash by hand (`git merge --squash`).
+  2. **Gate = affected scope.** The script now tests only the crates your squash touches plus every workspace
+     crate that depends on them (`cargo clippy/test -p ...`); root `Cargo.toml`/`Cargo.lock`/toolchain changes
+     run the whole workspace; TS-only changes skip cargo and run `pnpm -r typecheck`; docs-only runs nothing but the
+     marker check. The full workspace still runs in lane G's Dev build gate after merges, so a miss shows within the
+     hour; `GOAT2_MERGE_FULL=1` forces the full gate.
+  3. **Small slices, merge often.** One reviewable change per slice (aim: under ~400 changed lines); merge it the
+     moment its review passes instead of stacking slices on one branch.
+  4. **At most two full review rounds per slice.** After round 2, P2/P3 findings are fixed forward in the next slice;
+     only a P0/P1 blocks, and then you split off and merge the part that passed.
 - **Fast merge = `scripts/lane-merge.sh` (owner rule 2026-11-29 ~21:00 KST, use it from now on).** From your clean lane
   worktree, after the fresh review PASS and with `goat2_<lane>` pushed:
   `scripts/lane-merge.sh goat2_<lane> "<what; review PASS sha>"`. It
