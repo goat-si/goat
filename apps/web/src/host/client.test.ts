@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./fakeHost.ts";
-import { CLOSED_THREADS_KEPT, HostClient, type CacheStorage } from "./client.ts";
+import { CLOSED_THREADS_KEPT, HostClient, TOOL_OUTPUT_BATCH_MS, type CacheStorage } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
@@ -398,6 +398,44 @@ describe("cold start from the cache against the real host", () => {
     expect(cards[gone.id]).toBeUndefined();
   });
 });
+
+describe("tool output batching (P3-R)", () => {
+  it("wakes listeners once per 100ms for tool output, never replacing the thread view; other changes flush it at once", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const stop = client.watchThread("t-reviewer");
+    await tick(5);
+    const subId = [...(fake as unknown as { threadSubs: Map<string, string> }).threadSubs].find(([, id]) => id === "t-reviewer")![0];
+    const emit = (f: Record<string, unknown>) => (fake as unknown as { emit: (f: unknown) => void }).emit({ subId, threadId: "t-reviewer", ...f });
+    const view = client.getSnapshot().state.threads["t-reviewer"]!;
+    let wakes = 0;
+    const off = client.subscribe(() => { wakes++; });
+    let text = "";
+    for (let i = 0; i < 30; i++) {
+      emit({ type: "text_append", itemId: "cmd", offset: text.length, text: "line " + i + "\n", streamKind: "command_output" });
+      text += "line " + i + "\n";
+    }
+    await tick(10);
+    // The snapshot already holds every delta; listeners have not been woken yet.
+    expect(client.getSnapshot().state.toolOutput["t-reviewer"]!.cmd!.text).toBe(text);
+    expect(wakes).toBe(0);
+    await tick(TOOL_OUTPUT_BATCH_MS + 20);
+    expect(wakes).toBe(1);
+    expect(client.getSnapshot().state.threads["t-reviewer"]).toBe(view);
+    // Answer text is not batched, and it delivers a pending tool-output batch with it.
+    emit({ type: "text_append", itemId: "cmd", offset: text.length, text: "more", streamKind: "command_output" });
+    emit({ type: "text_append", itemId: "answer", offset: 0, text: "Hi" });
+    await tick(5);
+    expect(wakes).toBe(2);
+    await tick(TOOL_OUTPUT_BATCH_MS + 20);
+    expect(wakes).toBe(2);
+    off();
+    stop();
+    // A closed thread keeps its lines but not its live tool output.
+    expect(client.getSnapshot().state.toolOutput["t-reviewer"]).toBeUndefined();
+  });
+});
+
 describe("projects feed (subscribe_projects)", () => {
   const at = "2026-11-29T00:00:00Z";
   const project = (id: string) => ({ id, title: id, workspaceRoot: "/p/" + id, defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null });

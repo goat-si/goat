@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apply, deriveThread, emptyState, emptyThread, mergeLines, type HostState } from "./store.ts";
+import { apply, deriveThread, emptyState, emptyThread, isToolOutputFrame, mergeLines, type HostState } from "./store.ts";
 import { line, item } from "./fakeHost.ts";
 import type { HostFrame, LogLine, ThreadCard } from "./wire.ts";
 import { blankCard } from "./fakeHost.ts";
@@ -142,6 +142,39 @@ describe("text_append", () => {
   });
   it("answers ping with pong", () => {
     expect(apply(withSub(), { type: "ping", at: "now" }).outgoing).toEqual([{ type: "pong", at: "now" }]);
+  });
+});
+
+describe("tool output (P3-R: batched 100ms, never in the thread view)", () => {
+  const out = (itemId: string, offset: number, text: string, streamKind?: "command_output" | "file_change_output"): HostFrame =>
+    ({ type: "text_append", subId: "s1", threadId: "t", itemId, offset, text, ...(streamKind ? { streamKind } : {}) });
+  it("keeps tool output beside the thread view: the view object is not replaced", () => {
+    const base = withSub();
+    const s = run(base, out("c", 0, "build", "command_output"), out("c", 5, "ing\n"));
+    expect(s.toolOutput).toEqual({ t: { c: { kind: "command_output", text: "building\n" } } });
+    expect(s.threads.t).toBe(base.threads.t);
+    expect(s.threads.t!.streaming).toEqual({});
+  });
+  it("asks for a resync on an offset mismatch and replaces on offset 0", () => {
+    const s = run(withSub(), out("c", 0, "abc", "file_change_output"));
+    const bad = apply(s, out("c", 7, "x", "file_change_output"));
+    expect(bad.outgoing).toEqual([{ type: "resync_item", subId: "s1", itemId: "c" }]);
+    expect(bad.state).toBe(s);
+    expect(run(s, out("c", 0, "whole", "file_change_output")).toolOutput.t!.c).toEqual({ kind: "file_change_output", text: "whole" });
+  });
+  it("drops an item's output when it completes and a thread's output when it resets; ignores stale subscriptions", () => {
+    let s = run(withSub(), out("c", 0, "one", "command_output"), out("d", 0, "two", "command_output"));
+    s = run(s, ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: item("t", "r1", "c", "t", { type: "command_execution", input: "ls", exitCode: 0 }) })));
+    expect(s.toolOutput).toEqual({ t: { d: { kind: "command_output", text: "two" } } });
+    expect(apply(s, { ...out("d", 3, "!", "command_output"), subId: "stale" } as HostFrame).state).toBe(s);
+    s = run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
+    expect(s.toolOutput).toEqual({});
+  });
+  it("tells tool-output frames apart from answer text", () => {
+    const s = run(withSub(), out("c", 0, "x", "command_output"));
+    expect(isToolOutputFrame(s, out("c", 1, "y"))).toBe(true);
+    expect(isToolOutputFrame(s, out("n", 0, "y", "command_output"))).toBe(true);
+    expect(isToolOutputFrame(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "hi" })).toBe(false);
   });
 });
 
