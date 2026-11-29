@@ -460,26 +460,53 @@ export function createEnvironmentThreadShellAtoms(input: {
     return next;
   }).pipe(Atom.withLabel("environment-quiet-thread-shell-list"));
 
-  const goatBotWorkSignalAtom = Atom.family((environmentId: EnvironmentId) =>
-    Atom.make((get) => {
-      const parts: string[] = [];
-      for (const thread of get(quietThreadShellsAtom)) {
-        // Work the bot launched on another machine changes this environment's rows too.
-        if (
-          thread.environmentId !== environmentId &&
-          thread.source.launchedBy?.environmentId !== environmentId
-        )
-          continue;
-        if (isGoatBotConversationThreadId(thread.id))
-          parts.push(thread.id + "@" + thread.updatedAt);
-        else if (
-          thread.source.launchedBy?.workKind !== undefined ||
-          thread.id.startsWith("channel-worker:")
-        )
-          parts.push(thread.id + ":" + (thread.runtime?.status ?? "idle"));
+  let previousGoatBotWorkSignals: ReadonlyMap<EnvironmentId, string> = new Map();
+  const goatBotWorkSignalsByEnvironmentAtom = Atom.make((get) => {
+    const partsByEnv = new Map<EnvironmentId, string[]>();
+    const pushPart = (envId: EnvironmentId, part: string) => {
+      let list = partsByEnv.get(envId);
+      if (list === undefined) {
+        list = [];
+        partsByEnv.set(envId, list);
       }
-      return parts.sort().join("|");
-    }).pipe(Atom.withLabel(`environment-goat-bot-work-signal:${environmentId}`)),
+      list.push(part);
+    };
+    for (const thread of get(quietThreadShellsAtom)) {
+      let part: string | null = null;
+      if (isGoatBotConversationThreadId(thread.id)) {
+        part = thread.id + "@" + thread.updatedAt;
+      } else if (
+        thread.source.launchedBy?.workKind !== undefined ||
+        thread.id.startsWith("channel-worker:")
+      ) {
+        part = thread.id + ":" + (thread.runtime?.status ?? "idle");
+      }
+      if (part === null) continue;
+      // Work the bot launched on another machine changes this environment's rows too.
+      pushPart(thread.environmentId, part);
+      const launcherEnvId = thread.source.launchedBy?.environmentId;
+      if (launcherEnvId != null && launcherEnvId !== thread.environmentId) {
+        pushPart(launcherEnvId, part);
+      }
+    }
+    const next = new Map<EnvironmentId, string>();
+    for (const [envId, parts] of partsByEnv) {
+      next.set(envId, parts.sort().join("|"));
+    }
+    if (
+      next.size === previousGoatBotWorkSignals.size &&
+      [...next].every(([envId, value]) => previousGoatBotWorkSignals.get(envId) === value)
+    ) {
+      return previousGoatBotWorkSignals;
+    }
+    previousGoatBotWorkSignals = next;
+    return next;
+  }).pipe(Atom.withLabel("environment-goat-bot-work-signals"));
+
+  const goatBotWorkSignalAtom = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => get(goatBotWorkSignalsByEnvironmentAtom).get(environmentId) ?? "").pipe(
+      Atom.withLabel(`environment-goat-bot-work-signal:${environmentId}`),
+    ),
   );
   const goatBotEnvironmentIdsAtom = Atom.make((get) => [
     ...enabledEnvironmentIds(get(input.catalogValueAtom)),

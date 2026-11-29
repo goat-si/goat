@@ -378,6 +378,7 @@ const controllerFor = (h: Effect.Success<ReturnType<typeof makeFamilyHarness>>) 
     readyGenerationAtom,
     familyAtom: h.families.familyAtom,
     mount: h.families.mount,
+    batch: h.families.batch,
   });
   return { catalog, shells, controller };
 };
