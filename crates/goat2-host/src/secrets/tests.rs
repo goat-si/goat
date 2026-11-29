@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -43,6 +43,8 @@ struct MemoryStore {
     sets: AtomicUsize,
     directory: Option<PathBuf>,
     lock: Arc<Mutex<()>>,
+    /// While set, every `get` fails (a read error at a chosen moment).
+    gets_fail: AtomicBool,
 }
 
 impl MemoryStore {
@@ -75,6 +77,9 @@ impl SecretStore for MemoryStore {
         self.directory.as_deref()
     }
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        if self.gets_fail.load(Ordering::SeqCst) {
+            return Err(StoreError::Read(std::io::Error::other("read failed")));
+        }
         Ok(self.values.lock().unwrap().get(name).cloned())
     }
     fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
@@ -223,6 +228,7 @@ impl Harness {
             sets: AtomicUsize::new(0),
             directory: options.directory.clone(),
             lock: Arc::default(),
+            gets_fail: AtomicBool::new(false),
         });
         let ledger = Arc::new(FakeLedger {
             request: Mutex::new(SecretRequest {
@@ -2167,4 +2173,72 @@ async fn two_services_together_start_at_most_eight_provider_reads() {
         let _ = task.await.unwrap();
     }
     assert_eq!(started.load(Ordering::SeqCst), 10);
+}
+
+// Final review 4 regressions (c14e81e).
+
+#[tokio::test]
+async fn a_read_failure_at_settlement_removes_the_used_value_and_reports_it() {
+    let h = Harness::new(login_options());
+    h.answer(login("test-user", "test-password", None))
+        .await
+        .unwrap();
+    let secret_ref = h.saved_ref().unwrap();
+    let me = thread();
+    let store = h.store.clone();
+    let failed = h
+        .service
+        .use_login(target(&secret_ref, &me, ORIGIN), |_| async move {
+            // The store becomes unreadable after the fill used the value.
+            store.gets_fail.store(true, Ordering::SeqCst);
+            Ok::<_, ()>(LoginDelivery::Complete)
+        })
+        .await;
+    h.store.gets_fail.store(false, Ordering::SeqCst);
+    assert_eq!(use_reason(failed), Reason::ReadFailed);
+    assert!(h.saved_ref().is_none());
+    assert!(!h.store.values().iter().any(|v| v.contains("test-password")));
+}
+
+#[tokio::test]
+async fn consuming_a_value_also_removes_a_temporary_link_a_crash_left() {
+    let directory = temp_dir();
+    let root = directory.path().join("secrets");
+    let store = Arc::new(FileSecretStore::open(&root).unwrap());
+    let service = SecretRequests::new(
+        store,
+        Arc::new(FakeLedgerHandle::new()),
+        None,
+        Arc::new(|| START),
+    )
+    .unwrap();
+    service
+        .answer(SecretRequestAnswerInput {
+            thread_id: thread(),
+            request_id: request_id(),
+            answer: save("CANARY-temp-link-value"),
+        })
+        .await
+        .unwrap();
+    let secret_ref = service.saved_ref(&thread(), &request_id()).unwrap();
+    let hex = secret_ref.as_str().strip_prefix("secret-ref:").unwrap();
+    let published = root.join(format!("secret-request-{hex}.bin"));
+    // What create leaves when it crashes (or fails to unlink) after linking: a second name for
+    // the same value, fresh enough to survive the startup sweep.
+    let leftover = root.join(format!(
+        "secret-request-{hex}.bin.{}.tmp",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::hard_link(&published, &leftover).unwrap();
+    assert_eq!(
+        service.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "CANARY-temp-link-value"
+    );
+    assert!(!leftover.exists() && !published.exists());
+    for entry in std::fs::read_dir(&root).unwrap().flatten() {
+        if entry.path().is_file() {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("CANARY-temp-link-value"));
+        }
+    }
 }

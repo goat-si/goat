@@ -1020,6 +1020,8 @@ Final review 2 fixes (on `cd17202`): the consume lock is the store's own (`Secre
 
 Final review 3 fixes (on `1379c77`): a fill settles only if its reservation is still in the store and still in flight, so a sweep that expired it during the fill can never be undone by writing the pre-fill envelope back; the provider read gate (8 active, 128 waiting) is one per process, shared by every service, as v1's module-level limits (`secretResolver.ts:11-14`).
 
+Final review 4 fixes (on `c14e81e`): only a confirmed-missing (or no longer in-flight) reservation skips settlement; a read or decode failure there removes the item and reports `read_failed`; a value's removal or consumption also deletes its leftover `<name>.bin.<uuid>.tmp` copies (a hard link `create` left after a crash or a failed unlink), under the consume lock that the store's in-place writes hold.
+
 Perf audit (lift): v1 `answer` loads the thread's turn items and runs twice per answer, and `consumeForOrigin`/`useReserved` load thread records only to learn the project (`SecretRequests.ts:163-168, :311-318, :418-420, :451-455`); the GOAT 2 ledger contract is a keyed lookup of one request plus a scope lookup, with no thread-wide read. Store calls touch single small files (<1 KB); `create` fsyncs as v1 does, on a human-paced command. The hourly sweep reads only live refs (24 h of answers).
 
 

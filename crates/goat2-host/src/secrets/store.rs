@@ -174,7 +174,9 @@ impl SecretStore for FileSecretStore {
     }
 
     fn remove(&self, name: &str) -> Result<(), StoreError> {
-        match fs::remove_file(self.path(name)?) {
+        let path = self.path(name)?;
+        self.remove_temporaries_of(&path);
+        match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(StoreError::Remove(e)),
@@ -182,7 +184,11 @@ impl SecretStore for FileSecretStore {
     }
 
     fn remove_present(&self, name: &str) -> Result<bool, StoreError> {
-        match fs::remove_file(self.path(name)?) {
+        let path = self.path(name)?;
+        // A temporary name a crash or a failed unlink left behind (a hard link to the same
+        // value, from `create`) goes with it (final review 4).
+        self.remove_temporaries_of(&path);
+        match fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(StoreError::Remove(e)),
@@ -256,6 +262,31 @@ pub(crate) fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 #[cfg(not(unix))]
 pub(crate) fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
+}
+
+impl FileSecretStore {
+    /// Removes `<name>.bin.<uuid>.tmp` copies of `path` (see [Self::temp_path]). Called with a
+    /// value's removal, which runs under the consume lock that every in-place write of this store
+    /// also holds; `create` of a name that already exists only ever loses its own temp copy.
+    fn remove_temporaries_of(&self, path: &Path) {
+        let Some(prefix) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| format!("{n}."))
+        else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name.starts_with(&prefix) && name.ends_with(".tmp") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
 }
 
 /// A temporary copy older than this is from a write that ended (no write takes a minute): the

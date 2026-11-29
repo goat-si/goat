@@ -978,15 +978,35 @@ impl SecretRequests {
         // The reservation must still be there: a sweep may have expired it while the fill ran, and
         // writing the envelope read before the fill back would restore a used value (final
         // review 3). Gone or no longer in flight: nothing is written.
-        let current = self
-            .store
-            .get(&name)
-            .ok()
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice::<StoredSecret>(&bytes).ok());
-        if current.is_none_or(|c| c.login_in_flight != Some(true)) {
-            reservation.armed = false;
-            return Ok(delivery);
+        // Confirmed gone or no longer in flight: nothing to write. A read or decode failure is not
+        // proof it is gone, so the item is removed (it held a value the fill used) and the caller
+        // hears of it (final review 4).
+        match self.store.get(&name) {
+            Ok(None) => {
+                reservation.armed = false;
+                return Ok(delivery);
+            }
+            Ok(Some(bytes)) => match serde_json::from_slice::<StoredSecret>(&bytes) {
+                Ok(current) if current.login_in_flight == Some(true) => {}
+                Ok(_) => {
+                    reservation.armed = false;
+                    return Ok(delivery);
+                }
+                Err(_) => {
+                    self.remove_logged(&name);
+                    reservation.armed = false;
+                    return Err(SecretRequestError::new(Reason::ReadFailed).into());
+                }
+            },
+            Err(error) => {
+                tracing::warn!(
+                    error_tag = error.kind(),
+                    "Could not read a secret ref after its fill"
+                );
+                self.remove_logged(&name);
+                reservation.armed = false;
+                return Err(SecretRequestError::new(Reason::ReadFailed).into());
+            }
         }
         let settled = self.settle_fill(&name, kind, &stored, delivery);
         // The fill used the value; a failed update must not leave it on disk in flight, so the
