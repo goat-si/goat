@@ -158,6 +158,61 @@ pub fn completed_item(item: &ThreadItem, ctx: &ItemContext<'_>) -> Option<TurnIt
     project(item, ctx, true)
 }
 
+/// Project the engine's full record only for an explicit detail read. The regular event
+/// projection deliberately omits these fields so they do not enter the thread log.
+pub fn read_item(
+    item: &ThreadItem,
+    raw: &Value,
+    ctx: &ItemContext<'_>,
+    root: Option<&str>,
+) -> Option<TurnItem> {
+    let mut projected = completed_item(item, ctx)?;
+    match &mut projected.body {
+        TurnItemBody::CommandExecution {
+            input,
+            output,
+            output_omitted,
+            ..
+        } => {
+            if let ThreadItem::CommandExecution { command, .. } = item {
+                *input = command.clone();
+            }
+            *output = raw
+                .get("aggregatedOutput")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            *output_omitted = output.is_none().then_some(true);
+        }
+        TurnItemBody::FileChange {
+            patch,
+            patch_omitted,
+            ..
+        } => {
+            // v1 codexFileChangePatch: a git-style patch the client's diff parser reads.
+            *patch = raw
+                .get("changes")
+                .and_then(Value::as_array)
+                .and_then(|changes| crate::detail::file_change_patch(changes, root));
+            *patch_omitted = patch.is_none().then_some(true);
+        }
+        TurnItemBody::DynamicTool {
+            input,
+            output,
+            output_omitted,
+            ..
+        } => {
+            if let Some(arguments) = raw.get("arguments") {
+                *input = arguments.clone();
+            }
+            // v1 codexToolOutput: MCP result / error and dynamic content in v1's stored shape.
+            *output = crate::detail::tool_output(raw);
+            *output_omitted = output.is_none().then_some(true);
+        }
+        _ => {}
+    }
+    Some(projected)
+}
+
 // v1: apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:4301-4467
 pub fn started_item(item: &ThreadItem, ctx: &ItemContext<'_>) -> Option<TurnItem> {
     project(item, ctx, false)

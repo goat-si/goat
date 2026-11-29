@@ -7,7 +7,7 @@ use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{
     BotFace, BotId, BotProfile, BotRole, ChildStarted, EngineConfig, FollowUpMode, InputSource,
     ItemId, LogEvent, ModelSelection, ParentRef, ProviderInstanceId, RuntimeMode, ThreadCard,
-    ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus,
+    ThreadChanged, ThreadCreated, ThreadId, ThreadKind, ThreadStatus, TurnItemBody,
 };
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
@@ -134,10 +134,14 @@ fn remember(
     args: Value,
     executed: Executed,
     pathless_cache: bool,
+    read_only: bool,
 ) -> CommandReply {
-    let rerun = passing_refusal(&executed);
+    // A read-only command (get_turn_item) keeps no reply: the key and arguments only, rerun.
+    let rerun = read_only || passing_refusal(&executed);
     let reply = executed.map_err(|refused| refused.error);
-    let cached = if pathless_cache {
+    let cached = if read_only {
+        Ok(CommandValue::default())
+    } else if pathless_cache {
         without_saved_path(&reply)
     } else {
         reply.clone()
@@ -420,6 +424,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::TerminalOpenTui { .. }
             | Command::WorkspaceWriteFile { .. }
+            | Command::GetTurnItem { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -444,12 +449,16 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
     // (lane C review on be147f7).
     let pathless_cache = matches!(frame, Command::WorkspaceWriteFile { .. });
+    // A detail read (get_turn_item) keeps only its key and arguments: its reply can be 256 KiB or
+    // more and a later repeat must read again (a session may have started), as handoff_take_over
+    // (lane E review on 92d40ef).
+    let read_only = matches!(frame, Command::GetTurnItem { .. });
     let executed = execute(host, frame, arrived).await;
     let _guard = match guard {
         Some(guard) => guard,
         None => host.inner.command_lock.lock().await,
     };
-    let reply = remember(host, key.clone(), args, executed, pathless_cache);
+    let reply = remember(host, key.clone(), args, executed, pathless_cache, read_only);
     finish.answer(reply.clone());
     reply
 }
@@ -565,7 +574,7 @@ async fn refresh_command(
         answered: Some(answered),
     };
     let executed = execute(host, frame, arrived).await;
-    let reply = remember(host, key.clone(), args, executed, false);
+    let reply = remember(host, key.clone(), args, executed, false, false);
     finish.answer(reply.clone());
     reply
 }
@@ -1300,10 +1309,14 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
+        Command::GetTurnItem {
+            thread_id, item_id, ..
+        } => get_turn_item(host, &thread_id, &item_id)
+            .await
+            .map_err(Into::into),
         Command::UpdateBot { .. }
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
-        | Command::GetTurnItem { .. }
         | Command::MarkRead { .. }
         | Command::RetryThread { .. }
         | Command::DeleteThread { .. }
@@ -1334,6 +1347,205 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame").into()),
     }
+}
+
+// v1 WireProjection.ts:38-60,315-346: detail output is limited to 256 KiB.
+const DETAIL_MAX: usize = 256 * 1024;
+const DETAIL_MARKER: &str = "\n… output truncated for transport";
+
+fn bound_detail(text: &mut String) {
+    if text.len() > DETAIL_MAX {
+        let mut end = DETAIL_MAX - DETAIL_MARKER.len();
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str(DETAIL_MARKER);
+    }
+}
+
+async fn get_turn_item(host: &Host, thread: &ThreadId, id: &ItemId) -> CommandReply {
+    let store = &host.inner.store;
+    let head = store
+        .last_seq(thread)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    let mut before = head.saturating_add(1);
+    // The store seeks backwards in <= 1 MiB pages; worst case scans this thread's entire log,
+    // including sealed segments, but never reads any other thread or retains the whole log.
+    let completed = loop {
+        let (lines, more, first) = store
+            .read_page_cursor(thread, before, 200)
+            .map_err(store_error)?;
+        if let Some(item) = lines.into_iter().rev().find_map(|line| match line.event {
+            LogEvent::ItemCompleted(item) if item.item.id == *id => Some(*item),
+            _ => None,
+        }) {
+            break item;
+        }
+        if !more {
+            return Err(command_error(Reason::RequestNotFound, "item not found"));
+        }
+        before = first.filter(|seq| *seq < before).ok_or_else(|| {
+            command_error(Reason::Internal, "thread history page did not advance")
+        })?;
+    };
+    let mut item = completed.item;
+    if let Some(blob) = &completed.blob {
+        let mut text = String::from_utf8(store.read_blob(thread, blob).map_err(store_error)?)
+            .map_err(|_| command_error(Reason::Internal, "item blob is not UTF-8"))?;
+        // Restored text obeys the same detail limit as output (lane E review P2).
+        bound_detail(&mut text);
+        match &mut item.body {
+            TurnItemBody::UserMessage { text: field, .. }
+            | TurnItemBody::AssistantMessage { text: field, .. }
+            | TurnItemBody::Reasoning { text: field, .. } => *field = text,
+            TurnItemBody::ProposedPlan { markdown, .. } => *markdown = text,
+            TurnItemBody::FileChange { diff_str, .. } => *diff_str = Some(text),
+            TurnItemBody::Subagent { result, .. } => *result = Some(text),
+            TurnItemBody::SystemNotice { message, .. } => *message = text,
+            TurnItemBody::Compaction { summary, .. } => *summary = Some(text),
+            _ => {
+                return Err(command_error(
+                    Reason::Internal,
+                    "item has an unexpected blob",
+                ));
+            }
+        }
+    }
+    let omitted = match &item.body {
+        TurnItemBody::CommandExecution { output_omitted, .. }
+        | TurnItemBody::DynamicTool { output_omitted, .. } => *output_omitted == Some(true),
+        TurnItemBody::FileChange { patch_omitted, .. } => *patch_omitted == Some(true),
+        _ => false,
+    };
+    if omitted {
+        let session = host
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions")
+            .get(thread)
+            .map(|(_, session)| Arc::clone(session))
+            .ok_or_else(|| command_error(Reason::NotAvailable, "no session is running"))?;
+        let locator = completed.engine_locator.as_ref().ok_or_else(|| {
+            command_error(Reason::NotAvailable, "this item has no engine locator")
+        })?;
+        let read = session
+            .read_item(locator)
+            .await
+            .map_err(|error| match error {
+                goat2_engine_api::EngineError::Unsupported(_) => command_error(
+                    Reason::NotAvailable,
+                    "this engine cannot re-read tool output",
+                ),
+                // The engine no longer has that turn or item (another engine thread, a reset).
+                goat2_engine_api::EngineError::Unavailable(_) => {
+                    command_error(Reason::NotAvailable, "the engine no longer has this item")
+                }
+                _ => command_error(Reason::Internal, "the engine could not read this item"),
+            })?;
+        // Retain all identity, status and summary fields from the log, trusting only the body
+        // field requested from the engine's locator.
+        match (&mut item.body, read.body) {
+            (
+                TurnItemBody::CommandExecution {
+                    output,
+                    output_omitted,
+                    ..
+                },
+                TurnItemBody::CommandExecution { output: full, .. },
+            ) => {
+                *output = full;
+                *output_omitted = None;
+            }
+            (
+                TurnItemBody::DynamicTool {
+                    input,
+                    output,
+                    output_omitted,
+                    ..
+                },
+                TurnItemBody::DynamicTool {
+                    input: full_input,
+                    output: full,
+                    ..
+                },
+            ) => {
+                // The log keeps no arguments (v1's detail view returned them, bounded below).
+                if input.is_null() {
+                    *input = full_input;
+                }
+                *output = full;
+                *output_omitted = None;
+            }
+            (
+                TurnItemBody::FileChange {
+                    patch,
+                    patch_omitted,
+                    ..
+                },
+                TurnItemBody::FileChange { patch: full, .. },
+            ) => {
+                *patch = full;
+                *patch_omitted = None;
+            }
+            _ => {
+                return Err(command_error(
+                    Reason::Internal,
+                    "the engine returned a different item type",
+                ));
+            }
+        }
+        let missing = match &item.body {
+            TurnItemBody::CommandExecution { output, .. } => output.is_none(),
+            TurnItemBody::DynamicTool { output, .. } => output.is_none(),
+            TurnItemBody::FileChange { patch, .. } => patch.is_none(),
+            _ => false,
+        };
+        if missing {
+            return Err(command_error(
+                Reason::NotAvailable,
+                "the engine did not return the omitted tool output",
+            ));
+        }
+    }
+    match &mut item.body {
+        TurnItemBody::CommandExecution {
+            output: Some(output),
+            ..
+        } => bound_detail(output),
+        TurnItemBody::DynamicTool {
+            input,
+            output: Some(output),
+            ..
+        } => {
+            if serde_json::to_string(input).is_ok_and(|text| text.len() > DETAIL_MAX) {
+                let mut text = serde_json::to_string(input).unwrap_or_default();
+                bound_detail(&mut text);
+                *input = Value::String(text);
+            }
+            if let Some(text) = output.as_str() {
+                let mut text = text.to_owned();
+                bound_detail(&mut text);
+                *output = Value::String(text);
+            } else if let Ok(mut text) = serde_json::to_string(output)
+                && text.len() > DETAIL_MAX
+            {
+                bound_detail(&mut text);
+                *output = Value::String(text);
+            }
+        }
+        TurnItemBody::FileChange { patch, .. }
+            if patch.as_ref().is_some_and(|p| p.len() > DETAIL_MAX) =>
+        {
+            *patch = None
+        }
+        _ => {}
+    }
+    Ok(CommandValue {
+        turn_item: Some(item),
+        ..Default::default()
+    })
 }
 
 fn provider_refusal(refusal: crate::providers::ProviderRefusal) -> crate::api::CommandError {

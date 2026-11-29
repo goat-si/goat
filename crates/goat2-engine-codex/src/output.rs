@@ -63,6 +63,32 @@ impl OutputRedaction {
         out
     }
 
+    /// Every string (and object key) of a whole value with the secrets replaced: a tool output
+    /// re-read in full (item.readOutput, the host's get_turn_item) obeys the live stream's rule.
+    pub fn value_in_place(&self, value: &mut serde_json::Value) {
+        if self.needles.is_empty() {
+            return;
+        }
+        match value {
+            serde_json::Value::String(s)
+                if self.needles.iter().any(|(n, _)| s.contains(n.as_str())) =>
+            {
+                *s = self.replace_all(s);
+            }
+            serde_json::Value::Array(items) => {
+                items.iter_mut().for_each(|v| self.value_in_place(v))
+            }
+            serde_json::Value::Object(map) => {
+                let entries = std::mem::take(map);
+                for (key, mut v) in entries {
+                    self.value_in_place(&mut v);
+                    map.insert(self.replace_all(&key), v);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Byte index where the text that may still become a secret starts: past every complete
     /// occurrence, the earliest suffix that is a proper prefix of a secret (len when none).
     fn held_from(&self, text: &str) -> usize {

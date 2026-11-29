@@ -121,6 +121,8 @@ struct Shared {
     hold_interrupts: bool,
     /// When set, every process start waits until [FakeEngine::hold_starts] clears it.
     hold_starts: bool,
+    /// What read_item answers per (turn id, item id); unset = Unsupported, as most engines.
+    read_items: HashMap<(String, String), TurnItem>,
     held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
@@ -197,6 +199,15 @@ impl FakeEngine {
     /// Make every later answer_request fail with an error that names the key.
     pub fn fail_answers(&self, fail: bool) {
         self.shared.lock().expect("fake").fail_answers = fail;
+    }
+
+    /// Let read_item answer this item for that engine locator (a detail re-read, get_turn_item).
+    pub fn set_read_item(&self, turn_id: &str, item_id: &str, item: TurnItem) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .read_items
+            .insert((turn_id.to_string(), item_id.to_string()), item);
     }
 
     pub fn set_script(&self, script: FakeScript) {
@@ -983,6 +994,23 @@ impl EngineSession for FakeSession {
             texts: inputs.into_iter().map(|input| input.text).collect(),
         });
         result
+    }
+
+    async fn read_item(
+        &self,
+        locator: &goat2_contracts::EngineItemLocator,
+    ) -> Result<TurnItem, EngineError> {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .read_items
+            .get(&(
+                locator.turn_id.clone(),
+                locator.item_id.as_str().to_string(),
+            ))
+            .cloned()
+            .ok_or_else(|| EngineError::Unsupported("read_item".into()))
     }
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {

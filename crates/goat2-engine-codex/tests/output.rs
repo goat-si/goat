@@ -140,3 +140,19 @@ fn a_complete_short_secret_held_at_completion_is_still_replaced() {
     assert_eq!(out.push(&r, "q abc").as_deref(), Some("q "));
     assert_eq!(out.finish(&r).as_deref(), Some("<instance home>"));
 }
+
+/// A tool output re-read whole (get_turn_item) obeys the same rule in every string and key.
+#[test]
+fn a_reread_value_hides_the_token_and_home_everywhere() {
+    let mut value = serde_json::json!({
+        "output": format!("token={TOKEN} at {HOME}/x"),
+        "nested": [format!("{HOME}"), 3, null],
+        format!("{HOME}/key"): TOKEN,
+    });
+    redaction().value_in_place(&mut value);
+    let text = value.to_string();
+    assert!(!text.contains(TOKEN), "{text}");
+    assert!(!text.contains(HOME), "{text}");
+    assert!(text.contains(REDACTED_CREDENTIAL), "{text}");
+    assert_eq!(value["nested"][1], 3);
+}

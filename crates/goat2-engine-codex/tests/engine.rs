@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use goat2_contracts::{
-    ContentStreamKind, EngineConfig, EngineDriver, EngineRef, InputId, ModelSelection,
-    ProviderInstanceId, RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItemBody,
-    TurnItemStatus,
+    ContentStreamKind, EngineConfig, EngineDriver, EngineItemLocator, EngineRef, InputId,
+    ModelSelection, ProviderInstanceId, RequestKind, RequestOutcome, RuntimeMode, ThreadId,
+    TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
     EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, RequestAnswer, SessionSpec,
@@ -221,6 +221,89 @@ fn turn_completed(thread: &str, turn: &str, status: &str) -> Entry {
 }
 
 // ---- recorded sessions ----
+
+#[tokio::test]
+async fn read_item_fetches_full_details_from_the_requested_turn() {
+    let recorded = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&recorded);
+    let mut entries = entries_until(&recorded, |e| method_of(e) == Some("thread/started"));
+    let wanted = [
+        json!({"type": "commandExecution", "id": "cmd", "command": "first\nsecond", "status": "completed", "aggregatedOutput": "line one\nline two\n", "exitCode": 0}),
+        json!({"type": "fileChange", "id": "file", "status": "completed", "changes": [
+            {"path": "one.rs", "kind": {"type": "update"}, "diff": "--- a/one.rs\n+++ b/one.rs\n@@ -1 +1 @@\n-o\n+one"},
+            {"path": "two.rs", "kind": {"type": "add"}, "diff": "two\n"}]}),
+        json!({"type": "dynamicToolCall", "id": "tool", "tool": "example", "status": "completed", "arguments": {"query": "full"}, "contentItems": [{"type": "inputText", "text": "full output\nsecond line"}]}),
+        json!({"type": "mcpToolCall", "id": "mcp", "server": "server", "tool": "call", "status": "completed", "arguments": {}, "result": {"content": [{"type": "text", "text": "result"}]}}),
+    ];
+    // One thread/items/read per item (never the whole history), answered from the asked turn only.
+    let mut id = 3;
+    for item in &wanted {
+        entries.push(expect(json!({"id": id, "method": "thread/items/read", "params": {"threadId": thread, "turnId": "wanted-turn", "itemIds": [item["id"]]}})));
+        entries.push(emit(json!({"id": id, "result": {"data": [{"turnId": "wanted-turn", "item": item, "startedAtMs": 1, "completedAtMs": 2}]}})));
+        id += 1;
+    }
+    for (turn, item) in [("missing", "cmd"), ("wanted-turn", "missing")] {
+        entries.push(expect(json!({"id": id, "method": "thread/items/read", "params": {"threadId": thread, "turnId": turn, "itemIds": [item]}})));
+        entries.push(emit(json!({"id": id, "result": {"data": []}})));
+        id += 1;
+    }
+    let h = start(
+        &synthetic("read-item", entries),
+        RuntimeMode::ApprovalRequired,
+        None,
+        |_| {},
+    )
+    .await;
+    let locator = |turn: &str, item: &str| EngineItemLocator {
+        turn_id: turn.into(),
+        item_id: item.into(),
+    };
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "cmd"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(item.body, TurnItemBody::CommandExecution { input, output: Some(output), output_omitted: None, .. } if input == "first\nsecond" && output == "line one\nline two\n")
+    );
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "file"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(item.body, TurnItemBody::FileChange { patch: Some(patch), patch_omitted: None, .. } if patch == "diff --git a/one.rs b/one.rs\n--- a/one.rs\n+++ b/one.rs\n@@ -1 +1 @@\n-o\n+one\ndiff --git a/two.rs b/two.rs\nnew file mode 100644\n--- /dev/null\n+++ b/two.rs\n@@ -0,0 +1,1 @@\n+two\n")
+    );
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "tool"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(item.body, TurnItemBody::DynamicTool { input, output: Some(output), output_omitted: None, .. } if input == json!({"query": "full"}) && output == json!([{"type": "inputText", "text": "full output\nsecond line"}]))
+    );
+    let item = h
+        .session
+        .read_item(&locator("wanted-turn", "mcp"))
+        .await
+        .unwrap();
+    assert!(
+        matches!(item.body, TurnItemBody::DynamicTool { output: Some(output), output_omitted: None, .. } if output == json!([{"type": "text", "text": "result"}]))
+    );
+    assert!(
+        h.session
+            .read_item(&locator("missing", "cmd"))
+            .await
+            .is_err()
+    );
+    assert!(
+        h.session
+            .read_item(&locator("wanted-turn", "missing"))
+            .await
+            .is_err()
+    );
+    finish(h).await;
+}
 
 #[tokio::test]
 async fn basic_turn_streams_text_and_completes() {

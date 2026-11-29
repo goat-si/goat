@@ -163,6 +163,15 @@ impl ThreadStore for SearchingStore {
         self.inner.read_page(id, before, limit)
     }
 
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        self.inner.read_page_cursor(id, before, limit)
+    }
+
     fn read_blob(&self, id: &ThreadId, blob: &goat2_contracts::BlobRef) -> StoreResult<Vec<u8>> {
         self.inner.read_blob(id, blob)
     }

@@ -106,6 +106,17 @@ pub trait ThreadStore: Send + Sync + 'static {
         before: u64,
         limit: usize,
     ) -> StoreResult<(Vec<LogLine>, bool)>;
+    /// Like `read_page`, retaining the scanned cursor even for unknown event types.
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        let (lines, more) = self.read_page(id, before, limit)?;
+        let first = lines.first().map(|line| line.seq);
+        Ok((lines, more, first))
+    }
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
@@ -321,6 +332,21 @@ impl ThreadStore for LaneAStore {
             .store
             .read_page(id, before, limit.clamp(1, PAGE as usize) as u32)?;
         Ok((page.lines, page.has_more))
+    }
+
+    fn read_page_cursor(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool, Option<u64>)> {
+        let head = self.last_seq(id).unwrap_or(0);
+        let page = self.store.read_page(
+            id,
+            before.min(head + 1),
+            limit.clamp(1, PAGE as usize) as u32,
+        )?;
+        Ok((page.lines, page.has_more, page.first_seq))
     }
 
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {

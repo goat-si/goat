@@ -90,6 +90,7 @@ pub fn deadline_for(method: &str) -> Option<Duration> {
         "thread/start" | "thread/resume" | "thread/fork" => Some(Duration::from_secs(90)),
         "config/read"
         | "thread/read"
+        | "thread/items/read"
         | "turn/steer"
         | "turn/interrupt"
         | "thread/unsubscribe"

@@ -9,6 +9,7 @@ pub mod attachments;
 pub mod auth;
 pub mod capabilities;
 pub mod contract;
+pub mod detail;
 pub mod engine;
 pub mod home_layout;
 pub mod items;
