@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod pressure;
 pub mod providers;
 pub mod search;
+pub mod secrets;
 pub mod server;
 pub mod settings;
 pub mod stall;
