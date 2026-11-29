@@ -1214,3 +1214,72 @@ fn changes_before_a_subscriber_reads_arrive_in_the_newest_list() {
     );
     assert_eq!(list, projects.list(false));
 }
+
+// Review round 4: a keyed retry of a change whose folder sync failed reports success only once the
+// folder is synced.
+#[test]
+fn a_keyed_retry_reports_success_only_after_the_folder_is_synced() {
+    let env = env();
+    let root = env.repo("a");
+    let projects = env.open();
+    projects
+        .fail_dir_sync
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let first = projects.create(keyed_create("p1", &root, "k1"));
+    assert!(
+        matches!(first, Err(ProjectsError::NotDurable { .. })),
+        "{first:?}"
+    );
+    // Still failing: the retry does not claim success.
+    let retry = projects.create(keyed_create("p1", &root, "k1"));
+    assert!(
+        matches!(retry, Err(ProjectsError::NotDurable { .. })),
+        "{retry:?}"
+    );
+    projects
+        .fail_dir_sync
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let replayed = projects.create(keyed_create("p1", &root, "k1")).unwrap();
+    assert_eq!(replayed, projects.get(&pid("p1"), false).unwrap());
+    assert_eq!(projects.list(true).len(), 1);
+}
+
+// Review round 4: a receipt older than 24 hours no longer counts, even before a write prunes it.
+#[test]
+fn an_expired_receipt_no_longer_replays_or_refuses() {
+    let env = env();
+    let projects = env.open();
+    projects
+        .create(keyed_create("p1", &env.repo("a"), "k"))
+        .unwrap();
+    drop(projects);
+    let path = env.data.join(PROJECTS_FILE_NAME);
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["receipts"][0]["at"] = json!((Utc::now() - Duration::hours(25)).to_rfc3339());
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let projects = env.open();
+    assert_eq!(
+        projects.receipts().len(),
+        1,
+        "still on disk until the next write"
+    );
+    // The same key with other arguments for another project runs instead of being refused.
+    let created = projects
+        .create(ProjectCreate {
+            key: Some(key("k", "other arguments")),
+            ..create("p2", &env.repo("b"))
+        })
+        .unwrap();
+    assert_eq!(created.id, pid("p2"));
+    let left: Vec<_> = projects
+        .receipts()
+        .into_iter()
+        .map(|r| r.project_id)
+        .collect();
+    assert_eq!(
+        left,
+        vec![pid("p2")],
+        "the expired receipt was pruned by that write"
+    );
+}

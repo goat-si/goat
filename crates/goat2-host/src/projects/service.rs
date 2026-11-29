@@ -134,7 +134,11 @@ pub struct Projects {
     /// (the same rule as the `providers` feed); no change is lost, intermediate lists may be skipped.
     live: tokio::sync::watch::Sender<Vec<Project>>,
     /// Exclusive lock on `projects.json.lock`, released when this instance drops.
-    _owner: fs::File,
+    _owner: OwnerLock,
+    /// Set when a change reached the file but its folder sync failed; cleared by the next fully synced
+    /// write. While set, a replayed outcome syncs the folder first, so a retry never reports success
+    /// for a change a crash could still lose.
+    undurable: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     pub(crate) fail_dir_sync: std::sync::atomic::AtomicBool,
 }
@@ -302,31 +306,101 @@ fn atomic_write(
     Ok(())
 }
 
+/// Lock files an instance in this process owns. POSIX record locks do not conflict within one process,
+/// so a second instance here is refused by this set.
+static OWNED: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+/// Exclusive ownership of `projects.json.lock`, released on drop. On Unix it is a POSIX record lock
+/// (`fcntl F_SETLK`), which a forked child does not inherit: a `flock` stays held by every child forked
+/// before its exec, so a reopen right after a drop could be refused while another thread spawns a
+/// process. Elsewhere `File::try_lock` (handles are not inherited by default).
+struct OwnerLock {
+    file: Option<fs::File>,
+    key: PathBuf,
+}
+
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        // Close (and so unlock) before another instance in this process may take the path.
+        drop(self.file.take());
+        OWNED
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.key);
+    }
+}
+
+/// Try the exclusive lock: `Ok(false)` when another process holds it.
+#[cfg(unix)]
+fn lock_exclusive(file: &fs::File) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: a zeroed `flock` is a valid value; the fields set below describe a write lock on the
+    // whole file, and `fcntl` only reads it.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    // SAFETY: the descriptor is open for the call and `lock` outlives it.
+    let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) };
+    if rc == 0 {
+        return Ok(true);
+    }
+    let e = io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(code) if code == libc::EAGAIN || code == libc::EACCES => Ok(false),
+        _ => Err(e),
+    }
+}
+
+#[cfg(not(unix))]
+fn lock_exclusive(file: &fs::File) -> io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(fs::TryLockError::WouldBlock) => Ok(false),
+        Err(fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
 /// Take the exclusive owner lock beside `path`.
-fn take_owner_lock(path: &Path) -> Result<fs::File, ProjectsError> {
+fn take_owner_lock(path: &Path) -> Result<OwnerLock, ProjectsError> {
     let unreadable = |e: io::Error| ProjectsError::Unreadable {
         path: path.to_path_buf(),
         detail: e.to_string(),
     };
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(unreadable)?;
+    let busy = || ProjectsError::Busy {
+        path: path.to_path_buf(),
+    };
+    let dir = path
+        .parent()
+        .ok_or_else(|| unreadable(io::Error::other("path without a parent directory")))?;
+    fs::create_dir_all(dir).map_err(unreadable)?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| unreadable(io::Error::other("path without a file name")))?;
+    let mut lock_name = name.to_owned();
+    lock_name.push(".lock");
+    let key = fs::canonicalize(dir).map_err(unreadable)?.join(&lock_name);
+    if !OWNED
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key.clone())
+    {
+        return Err(busy());
     }
-    let mut lock_path = path.as_os_str().to_owned();
-    lock_path.push(".lock");
+    // From here the key is ours: dropping the guard gives it back on every early return.
+    let mut guard = OwnerLock { file: None, key };
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(PathBuf::from(lock_path))
+        .open(dir.join(&lock_name))
         .map_err(unreadable)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(fs::TryLockError::WouldBlock) => Err(ProjectsError::Busy {
-            path: path.to_path_buf(),
-        }),
-        Err(fs::TryLockError::Error(e)) => Err(unreadable(e)),
+    if !lock_exclusive(&file).map_err(unreadable)? {
+        return Err(busy());
     }
+    guard.file = Some(file);
+    Ok(guard)
 }
 
 impl Projects {
@@ -363,6 +437,7 @@ impl Projects {
             ops: Mutex::new(()),
             live: tokio::sync::watch::channel(Vec::new()).0,
             _owner: owner,
+            undurable: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             fail_dir_sync: std::sync::atomic::AtomicBool::new(false),
         };
@@ -394,6 +469,24 @@ impl Projects {
         self.ops.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Sync the folder of `projects.json`, as the write does after its rename.
+    fn sync_folder(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if self.fail_dir_sync.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("injected folder sync failure".to_owned());
+        }
+        if !self.options.fsync {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        if let Some(dir) = self.options.path.parent() {
+            fs::File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     /// Write the rows. A failure before the rename leaves the old file and returns an error. Once the
     /// rename is done the file holds the new rows: the caller takes them into memory, keeping memory
     /// equal to disk, and a failing folder sync after it comes back as `Ok(Some(reason))` so the caller
@@ -421,7 +514,12 @@ impl Projects {
             self.options.fsync,
             fail_dir_sync,
         ) {
-            Ok(()) => Ok(None),
+            Ok(()) => {
+                // The folder entry is synced now, which also persists any earlier undurable rename.
+                self.undurable
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                Ok(None)
+            }
             Err(WriteFailure::NotWritten(e)) => Err(fail(e.to_string())),
             Err(WriteFailure::NotDurable(e)) => {
                 tracing::warn!(
@@ -485,12 +583,13 @@ impl Projects {
         tool: ProjectReceiptToolKnown,
         project_id: &ProjectId,
     ) -> Option<Result<Project, ProjectsError>> {
+        let now = Utc::now();
+        let retention = chrono::Duration::hours(PROJECT_RECEIPT_RETENTION_HOURS);
         let file = self.lock();
-        let receipt = file
-            .receipts
-            .iter()
-            .rev()
-            .find(|r| r.client_request_id == key.client_request_id)?;
+        // An expired receipt no longer counts, even before a write prunes it.
+        let receipt = file.receipts.iter().rev().find(|r| {
+            r.client_request_id == key.client_request_id && !older_than(&r.at, now, retention)
+        })?;
         let refused = |detail: String| ProjectsError::Operation {
             operation: "dispatch-project-command",
             project_id: Some(project_id.clone()),
@@ -509,6 +608,18 @@ impl Projects {
                 "Command {} was already used with other arguments.",
                 key.client_request_id.as_str()
             ))));
+        }
+        // A stored outcome whose write was not synced yet: sync now, or keep saying it is not durable.
+        if self.undurable.load(std::sync::atomic::Ordering::SeqCst) {
+            if let Err(detail) = self.sync_folder() {
+                return Some(Err(ProjectsError::NotDurable {
+                    operation: "dispatch-project-command",
+                    project_id: Some(project_id.clone()),
+                    detail,
+                }));
+            }
+            self.undurable
+                .store(false, std::sync::atomic::Ordering::SeqCst);
         }
         if receipt.status == ProjectReceiptStatus::from(ProjectReceiptStatusKnown::Accepted) {
             return Some(match &receipt.result {
@@ -639,6 +750,8 @@ impl Projects {
         }
         *file = staged;
         if let Some(detail) = not_durable {
+            self.undurable
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             return Err(ProjectsError::NotDurable {
                 operation: "dispatch-project-command",
                 project_id: Some(project_id),
