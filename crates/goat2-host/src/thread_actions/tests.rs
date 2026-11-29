@@ -664,3 +664,57 @@ fn a_second_open_question_keeps_the_thread_visible() {
     c.open_asks = 2;
     assert!(!rules::is_snoozed(&c, &oldest_before, NOW));
 }
+
+#[test]
+fn a_settle_naming_its_run_is_stale_while_anything_is_queued() {
+    // v1 queues each message as a run (ThreadSettlementAdmission.ts:9-12, 27): a queued child
+    // result (say on a held queue) or a person's queued message is newer than the named run.
+    let (c, f) = thread(ThreadKind::User);
+    let run = goat2_contracts::RunId::from("run_1");
+    let named = OrganizeOp::Settle {
+        settled_at: None,
+        expected_latest_run_id: Some(run.clone()),
+    };
+    let child = ActorFacts {
+        running: false,
+        pending: vec![queued(
+            "c",
+            InputSource::Child {
+                thread_id: ThreadId::from("child"),
+            },
+        )],
+        automatic: Vec::new(),
+        latest_run_id: Some(run.clone()),
+        engine_requests: Vec::new(),
+    };
+    let stale = decide(&named, &c, &f, &child, NOW).unwrap_err();
+    assert_eq!(stale.code.as_str(), "stale_run");
+    assert_eq!(
+        stale.message,
+        "The thread received another run before settlement."
+    );
+    let person = ActorFacts {
+        pending: vec![queued("u", InputSource::User)],
+        ..child.clone()
+    };
+    assert_eq!(
+        decide(&named, &c, &f, &person, NOW)
+            .unwrap_err()
+            .code
+            .as_str(),
+        "stale_run"
+    );
+    // Nothing queued: the named run is the latest and the settle goes through.
+    let idle = ActorFacts {
+        pending: Vec::new(),
+        ..child.clone()
+    };
+    assert!(decide(&named, &c, &f, &idle, NOW).is_ok());
+    // Without a named run, v1 drops the automatic input and settles.
+    let unnamed = OrganizeOp::Settle {
+        settled_at: None,
+        expected_latest_run_id: None,
+    };
+    let plan = decide(&unnamed, &c, &f, &child, NOW).unwrap();
+    assert_eq!(plan.cancel_inputs, vec![InputId::from("c")]);
+}

@@ -101,10 +101,12 @@ pub fn decide(
             settled_at,
             expected_latest_run_id,
         } => {
-            // v1 settlementAdmission `stale` (goat/ThreadSettlementAdmission.ts:27) and its
-            // refusal (Orchestrator.ts:2801-2806).
+            // v1 settlementAdmission `stale` (goat/ThreadSettlementAdmission.ts:9-12, 27) and its
+            // refusal (Orchestrator.ts:2801-2806). v1 queues every message as a run of its own, so
+            // any queued message (a child's result or a continuation too) is a run newer than the
+            // one the client saw: with an expected run, a queued input is stale, never dropped.
             if let Some(expected) = expected_latest_run_id
-                && facts.latest_run_id.as_ref() != Some(expected)
+                && (facts.latest_run_id.as_ref() != Some(expected) || !facts.pending.is_empty())
             {
                 return Err(Refusal::new(
                     Reason::StaleRun,
