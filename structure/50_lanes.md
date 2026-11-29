@@ -104,7 +104,7 @@ Dev Claude turn left).
 | R-A Pen 2 direct paths | `goat2_pen2` (GOAT-managed worktree) | lidge (moved from macbookpro2: at its 4-lane cap, 2026-11-30 01:30) | R-D `pen/` import (50c231b) | `mcp:197e65c5-2e19-4ee3-b26e-257fd5659fd9` (lidge, launched 2026-11-30 01:35 KST) |
 | R-B relay | `goat2_relay` (GOAT-managed worktree) | lidge (moved from mac-studio: over its 5-lane cap, 2026-11-30 01:30) | R-D `pen/` import (50c231b) + R-0 (4d66879, numbers in PRD part4/relay-measure) | `mcp:59cd6da8-3bda-4e8d-b31f-889ffaec9461` (lidge, launched 2026-11-30 01:35 KST) |
 | R-I Home + control record | `goat2_control` (GOAT-managed worktree) | lidge (moved from mac-studio: over its 5-lane cap, 2026-11-30 01:30) | R-D (`pen/` import 50c231b) | `mcp:2da2e0f4-1c73-4e06-9ed5-f37876155e57` (lidge, launched 2026-11-30 01:35 KST) |
-| R-H resilience + placement | `goat2_fleet_place` · `~/Developer/goat2_fleet_place` | macbookpro2 | R-I | not launched |
+| R-H resilience + placement | `goat2_fleet_place` (GOAT-managed worktree) | macbookpro2 | R-I (first merge 92ba030) | `mcp:e97454c1-434b-4315-9410-7c72067a3660` (macbookpro2, launched 2026-11-30 03:05 KST) |
 | P3-M mobile browser (not a standalone gate) | `goat2_mobile_browser` · `~/Developer/goat2_mobile_browser` | mac-studio | P3-B + P3-U | not launched |
 | P3-D2 / R-G / P5-D parity = lane D | `goat2_parity` | juns-macbook-pro | throughout | lane D thread |
 
