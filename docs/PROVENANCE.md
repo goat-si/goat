@@ -1389,3 +1389,10 @@ needed; and a relative `cwd` is refused with `invalid_request` (v1 resolves it a
 | apps/web/src/host/client.ts `HostClient.listRefs`, `ListRefsAnswer` | packages/client-runtime/src/state/vcs.ts:310-316 (`listRefs` / `readRefs` over `vcs.listRefs`) | new: sends `list_refs`, answers `{ ok, value: VcsListRefsResult }` or the host's error; lane F's seam (`apps/web/src/v1/seam/state/vcs.ts`) wires v1's `vcsEnvironment.listRefs` / `readRefs` to it |
 | apps/web/src/host/fakeRefs.ts, fakeHost.ts `list_refs`, `FakeWorld.refs` | GitVcsDriverCore.ts:3587-3617; gitBranchListQuery.ts:5-37; packages/shared/src/git.ts:100-106,330-347 | adapted: the host's listing rules over a fixed per-folder ref list (demo scenes and tests) |
 | apps/web/src/host/listRefs.test.ts | (new) | new: vitest unit for HostClient.listRefs over the fake host (frame shape, order, dedupe, kind, query, pages, not a repo, relative folder, no dedupe replay, contract fixtures) |
+
+## Pin exception: v1 PR #4028 files (owner 2026-11-29)
+
+Lifted from v1 `502ef3875c5` or later, not `916b5ccc1b2` (multi-machine window-return freeze fix; PRD perf.md #14):
+`apps/web/src/.../wakeups.ts`, `desktopWakeups.ts`, `platform.ts`, `shell.ts`, `threadFamilies.ts`,
+`remoteLauncherFamilies.ts`, `RemoteLauncherReads.tsx`, `threadShell.ts`. None is lifted yet (checked at goat2 b2822c3).
+

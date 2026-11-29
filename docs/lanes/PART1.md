@@ -18,6 +18,12 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - Paper boards follow the same rule: screens are drawn from v1 component code (structure, sizes, colors,
   copy), not re-imagined.
 
+- **Pin exception (owner 2026-11-29 ~22:20 KST, PRD perf.md #14):** these v1 files are lifted from `502ef3875c5`
+  (v1 PR #4028, the multi-machine focus-freeze fix) or later, never from `916b5ccc1b2`: `wakeups.ts`,
+  `desktopWakeups.ts`, `platform.ts`, `shell.ts`, `threadFamilies.ts`, `remoteLauncherFamilies.ts`,
+  `RemoteLauncherReads.tsx`, `threadShell.ts`. PROVENANCE rows for them name the commit. The gap audit flags any
+  copy that matches the 916b5cc version.
+
 ## structure/ (code-structure SSOT)
 - `structure/` on `goat2` is the single source of truth for where code lives and how parts talk
   (map, processes, data, wire, deps, lanes, gaps). Read it before adding a crate, module, frame or dependency.
