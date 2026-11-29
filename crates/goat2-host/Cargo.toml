@@ -32,6 +32,7 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rand = "0.9"
 sha2 = "0.10"
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 axum = { version = "0.8", features = ["ws"] }

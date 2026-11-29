@@ -274,36 +274,25 @@ impl BoundedHistory {
             .min(self.end_position);
         let index = |p: u64| (p - retained) as usize;
         let len = self.data.len();
-        // Never start inside a character.
-        while index(next) < len && is_continuation(self.data[index(next)]) {
-            next += 1;
+        // Never start inside a character (a stray continuation byte is a character of its own).
+        let mut start = index(next);
+        if let Some(lead) = self.character_covering(start) {
+            start = (lead + utf8_len(self.data[lead])).min(len);
+            next = retained + start as u64;
             gap = true;
         }
-        let start = index(next);
-        let mut end = (start + max_bytes).min(len);
+        let mut end = start.saturating_add(max_bytes).min(len);
         if end < len {
-            let floor = end.saturating_sub(3).max(start);
-            let mut e = end;
-            while e > floor && is_continuation(self.data[e]) {
-                e -= 1;
-            }
-            if !is_continuation(self.data[e]) {
-                end = e;
+            if let Some(lead) = self.character_covering(end) {
+                end = lead.max(start);
             }
         } else if !finished {
             // Hold back a trailing character whose remaining bytes have not arrived yet.
-            let floor = end.saturating_sub(4).max(start);
-            let mut lead = end;
-            while lead > floor {
-                lead -= 1;
-                if !is_continuation(self.data[lead]) {
-                    if lead + utf8_len(self.data[lead]) > end {
-                        end = lead;
-                    }
-                    break;
-                }
+            if let Some(lead) = self.character_covering(end) {
+                end = lead.max(start);
             }
         }
+        debug_assert!(next == retained + start as u64);
         let data: Vec<u8> = self.data.range(start..end).copied().collect();
         let position = retained + end as u64;
         HistoryRead {
@@ -313,6 +302,24 @@ impl BoundedHistory {
             gap,
             eof: position == self.end_position,
         }
+    }
+
+    /// The start of the character that `index` falls inside of (not at its first byte), if any.
+    /// `index == len` asks about an unfinished character at the end.
+    fn character_covering(&self, index: usize) -> Option<usize> {
+        let at_end = index >= self.data.len();
+        if !at_end && !is_continuation(self.data[index]) {
+            return None;
+        }
+        let mut lead = index;
+        while lead > 0 && index - lead < 4 {
+            lead -= 1;
+            let byte = self.data[lead];
+            if !is_continuation(byte) {
+                return (lead + utf8_len(byte) > index).then_some(lead);
+            }
+        }
+        None
     }
 }
 
@@ -498,5 +505,17 @@ mod tests {
             (inside.data.as_slice(), inside.gap),
             ("名".as_bytes(), true)
         );
+        // An unlimited read never overflows, and stray continuation bytes are output of their own.
+        let mut plain = BoundedHistory::new(10, 1_000);
+        plain.append(b"abc");
+        assert_eq!(plain.read(Some(1), usize::MAX, true).data, b"bc");
+        let mut stray = BoundedHistory::new(10, 1_000);
+        stray.append(&[0x80, b'A', 0x80, 0x80]);
+        let all = stray.read(None, usize::MAX, false);
+        assert_eq!(
+            (all.data.as_slice(), all.gap),
+            (&[0x80, b'A', 0x80, 0x80][..], false)
+        );
+        assert_eq!(stray.read(Some(2), 1, false).data, [0x80]);
     }
 }

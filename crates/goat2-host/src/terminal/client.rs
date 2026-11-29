@@ -1,6 +1,7 @@
 //! One connection to herdr-core in framed mode (herdr-core `schema/README.md` @c0a21b9): JSON-RPC calls on
-//! channel 0 run side by side, each attach stream gets its own channel. One reader task per connection;
-//! writes go through one writer task so frames never interleave.
+//! channel 0 run side by side, each attach or event stream gets its own channel. One reader task per
+//! connection; writes go through one writer task (bounded queue) so frames never interleave. The socket
+//! closes when the last [`HcClient`] clone is dropped.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,11 +11,14 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
 
 use super::frame;
 
 /// The protocol generation this client speaks.
 pub const PROTOCOL_GENERATION: u64 = 1;
+/// Frames waiting for the socket; a sender waits when the core stops reading.
+const WRITE_QUEUE: usize = 256;
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum HcError {
@@ -56,15 +60,29 @@ struct State {
 }
 
 struct Inner {
-    out: mpsc::UnboundedSender<Vec<u8>>,
+    out: mpsc::Sender<Vec<u8>>,
     state: Mutex<State>,
     next_id: AtomicU64,
     closed: AtomicBool,
 }
 
+/// Ends the connection's tasks (and so the socket) when the last client clone goes.
+struct Tasks {
+    reader: AbortHandle,
+    writer: AbortHandle,
+}
+
+impl Drop for Tasks {
+    fn drop(&mut self) {
+        self.reader.abort();
+        self.writer.abort();
+    }
+}
+
 #[derive(Clone)]
 pub struct HcClient {
     inner: Arc<Inner>,
+    _tasks: Arc<Tasks>,
 }
 
 impl std::fmt::Debug for HcClient {
@@ -108,14 +126,14 @@ impl HcClient {
             )));
         }
 
-        let (out, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (out, mut out_rx) = mpsc::channel::<Vec<u8>>(WRITE_QUEUE);
         let inner = Arc::new(Inner {
             out,
             state: Mutex::new(State::default()),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
         });
-        tokio::spawn(async move {
+        let writer = tokio::spawn(async move {
             while let Some(bytes) = out_rx.recv().await {
                 if write.write_all(&bytes).await.is_err() {
                     break;
@@ -123,13 +141,23 @@ impl HcClient {
             }
         });
         let reader_inner = inner.clone();
-        tokio::spawn(async move {
+        let reader = tokio::spawn(async move {
             while let Ok(Some(f)) = frame::read_frame(&mut reader).await {
                 dispatch(&reader_inner, f);
             }
             shut(&reader_inner);
         });
-        Ok((Self { inner }, result))
+        let tasks = Arc::new(Tasks {
+            reader: reader.abort_handle(),
+            writer: writer.abort_handle(),
+        });
+        Ok((
+            Self {
+                inner,
+                _tasks: tasks,
+            },
+            result,
+        ))
     }
 
     #[cfg(not(unix))]
@@ -155,7 +183,18 @@ impl HcClient {
             state.pending.insert(id, tx);
         }
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        self.send_frame(0, frame::DATA, &serde_json::to_vec(&message).expect("json"))?;
+        if let Err(e) = self
+            .send_frame(0, frame::DATA, &serde_json::to_vec(&message).expect("json"))
+            .await
+        {
+            self.inner
+                .state
+                .lock()
+                .expect("hc state")
+                .pending
+                .remove(&id);
+            return Err(e);
+        }
         rx.await.map_err(|_| HcError::Closed)?
     }
 
@@ -176,20 +215,21 @@ impl HcClient {
         rx
     }
 
-    pub fn send_frame(&self, channel: u32, kind: u8, payload: &[u8]) -> Result<(), HcError> {
+    pub async fn send_frame(&self, channel: u32, kind: u8, payload: &[u8]) -> Result<(), HcError> {
         if self.is_closed() {
             return Err(HcError::Closed);
         }
         self.inner
             .out
             .send(frame::encode(channel, kind, payload))
+            .await
             .map_err(|_| HcError::Closed)
     }
 
     /// Keys or pasted text for a stream, split to stay under the frame limit.
-    pub fn send_input(&self, channel: u32, bytes: &[u8]) -> Result<(), HcError> {
+    pub async fn send_input(&self, channel: u32, bytes: &[u8]) -> Result<(), HcError> {
         for chunk in bytes.chunks(1 << 20) {
-            self.send_frame(channel, frame::DATA, chunk)?;
+            self.send_frame(channel, frame::DATA, chunk).await?;
         }
         Ok(())
     }

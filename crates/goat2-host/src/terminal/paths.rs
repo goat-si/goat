@@ -57,33 +57,11 @@ pub fn core_socket(env: &dyn Env, home: &Path, uid: u32) -> PathBuf {
         .join(format!("{session}.sock"))
 }
 
-/// The top-level `socket = "..."` key of a herdr-core config.toml (a basic or literal string).
+/// The top-level `socket` key of a herdr-core config.toml. A config that does not parse is ignored, as
+/// herdr-core ignores it for the endpoint (`config::load(..).ok()`).
 fn config_socket(text: &str) -> Option<String> {
-    for line in text.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            return None;
-        }
-        let Some(rest) = line.strip_prefix("socket") else {
-            continue;
-        };
-        let Some(value) = rest.trim_start().strip_prefix('=') else {
-            continue;
-        };
-        let value = value.trim();
-        let (quote, body) = (value.chars().next()?, &value[1..]);
-        if quote != '"' && quote != '\'' {
-            return None;
-        }
-        let end = body.find(quote)?;
-        let raw = &body[..end];
-        return Some(if quote == '"' {
-            raw.replace("\\\\", "\\")
-        } else {
-            raw.to_string()
-        });
-    }
-    None
+    let table: toml::Table = toml::from_str(text).ok()?;
+    table.get("socket")?.as_str().map(str::to_string)
 }
 
 /// The `hc` program: `GOAT2_HC_BIN`, else the one bundled with GOAT 2 (beside `goat2-host`, or in
@@ -172,5 +150,14 @@ mod tests {
         );
         assert_eq!(config_socket("[machines]\nsocket = \"/no\""), None);
         assert_eq!(config_socket("sockets = 1\nnotes_quiet = 3"), None);
+        assert_eq!(
+            config_socket("\"socket\" = \"/tmp/q.sock\""),
+            Some("/tmp/q.sock".into())
+        );
+        assert_eq!(
+            config_socket("socket = \"C:\\\\x\\\\y\""),
+            Some("C:\\x\\y".into())
+        );
+        assert_eq!(config_socket("socket = \"/a\" # note\nshell = ["), None);
     }
 }
