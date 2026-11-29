@@ -303,3 +303,69 @@ async fn a_slow_engine_start_is_not_host_pressure() {
     );
     assert_eq!(state.level, Level::Ok);
 }
+
+/// Admission3 review: stopping a thread held by pressure wakes the admission feed
+/// at once. Only the monitor's first reading is automatic (interval 1 h); later readings are fed
+/// by hand, so the only thing that can wake the feed after the subscription is the stop.
+#[tokio::test]
+async fn a_stop_while_held_wakes_the_admission_feed_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let machine = Arc::new(Scripted::default());
+    machine.set(memory_critical());
+    let opts = HostOptions {
+        idle_stop: Duration::from_secs(30),
+        memory_sample: Duration::from_secs(3600),
+        max_runs: None,
+        pressure_sampler: Some(machine.clone()),
+        pressure_settings: Settings {
+            sustain: Duration::from_millis(1),
+            recover: Duration::from_millis(1),
+            ..Settings::default()
+        },
+        pressure_interval: Duration::from_secs(3600),
+        ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+    };
+    let (store, _) = LaneAStore::open(&path).unwrap();
+    let stall = StallRecorder::open(&path).unwrap();
+    let host = Host::open(opts, Arc::new(store), Arc::new(fake.clone()), stall).unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&[]).await.unwrap();
+    let t = T {
+        host,
+        fake,
+        machine,
+        _dir: dir,
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    for _ in 0..3 {
+        t.host.pressure_reading(&memory_critical());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    eventually("critical", || t.host.pressure().level == Level::Critical).await;
+    let held = start_thread(&t, "held").await;
+    eventually("held by pressure", || {
+        t.host.admission().held_by_pressure == vec![held.clone()]
+    })
+    .await;
+    let mut feed = t.host.watch_admission();
+    feed.borrow_and_update();
+    t.host
+        .command(ClientFrame::StopThread {
+            req_id: "r".into(),
+            client_request_id: "stop-held".into(),
+            thread_id: held.clone(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), feed.changed())
+        .await
+        .expect("the stop wakes the admission feed")
+        .unwrap();
+    assert!(t.host.admission().held_by_pressure.is_empty());
+    assert_eq!(t.host.admission().waiting, 0);
+}
