@@ -347,6 +347,7 @@ async fn approval_required_after_full_access_runs_ask() {
         let log = read_log(&run.log);
         let last_mode = log
             .iter()
+            .rev()
             .filter_map(|m| match m["method"].as_str()? {
                 "session/set_mode" => m["params"]["modeId"].as_str(),
                 "session/set_config_option" if m["params"]["configId"] == "mode" => {
@@ -354,7 +355,7 @@ async fn approval_required_after_full_access_runs_ask() {
                 }
                 _ => None,
             })
-            .last();
+            .next();
         assert_eq!(last_mode, Some("ask"), "{env:?}");
         run.handle.session.shutdown().await;
     }
