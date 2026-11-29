@@ -670,12 +670,14 @@ impl Store {
             .collect();
         for slot in recount {
             let mut slot = lock(&slot);
+            let slot = &mut *slot;
+            slot.recount |= fold::refresh_counts(&mut slot.card, &slot.fold);
             if !std::mem::take(&mut slot.recount) {
                 continue;
             }
             lock(&store.shared).publish(&mut slot.card);
             if matches!(slot.health, Health::Ready | Health::Unverified)
-                && let Err(e) = store.write_cache(&mut slot)
+                && let Err(e) = store.write_cache(slot)
             {
                 slot.cache_error = Some(e.to_string());
             }
@@ -757,8 +759,8 @@ impl Store {
         let mut card = slot.card.clone();
         {
             let mut shared = lock(&self.shared);
-            if card.card_seq == 0 || card.card_seq >= shared.next_card_seq {
-                // Cards keep their stored cardSeq; new or out-of-range ones get the next one.
+            if card.card_seq == 0 {
+                // Cards keep their stored cardSeq; new ones get the next one.
                 shared.publish(&mut card);
             } else {
                 shared.cards.insert(id.clone(), card.clone());
@@ -1200,6 +1202,7 @@ impl Store {
                 Some(file) => {
                     let mut slot =
                         self.new_slot(id.clone(), file.card, file.fold, Health::Unverified);
+                    slot.recount |= fold::refresh_counts(&mut slot.card, &slot.fold);
                     match self.apply_tail(&mut slot, &tail) {
                         Ok(()) => slot,
                         Err(StoreError::CorruptLog { detail, .. }) => {
@@ -1288,10 +1291,16 @@ impl Store {
             && file.card.epoch == slot.card.epoch
             && file.card.applied_seq > slot.card.applied_seq
         {
+            let slot = &mut *slot;
+            {
+                let mut shared = lock(&self.shared);
+                shared.next_card_seq = shared.next_card_seq.max(file.card.card_seq + 1);
+            }
             let card_seq = slot.card.card_seq;
             slot.card = file.card;
             slot.card.card_seq = card_seq;
             slot.fold = file.fold;
+            slot.recount |= fold::refresh_counts(&mut slot.card, &slot.fold);
         }
         let before = slot.card.applied_seq;
         match self.verify_and_refold(&mut slot, report) {
@@ -1432,6 +1441,7 @@ impl Store {
                 slot.card = cp.card.clone();
                 slot.card.card_seq = card_seq;
                 slot.fold = cp.fold.clone();
+                slot.recount |= fold::refresh_counts(&mut slot.card, &slot.fold);
                 after = line.seq;
                 lines.remove(0);
             }

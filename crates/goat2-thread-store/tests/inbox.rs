@@ -278,3 +278,72 @@ fn a_card_cached_before_open_resends_is_corrected_at_start() {
     assert_eq!(card.open_resends, Some(1));
     assert_eq!(card.card_seq, seq);
 }
+
+#[test]
+fn old_counts_are_corrected_during_recovery_and_index_rebuild() {
+    for scenario in ["dirty", "active", "newer_file", "rebuild"] {
+        let dir = tempfile::tempdir().unwrap();
+        let t = tid("t");
+        let old_seq = {
+            let (store, _) = open(dir.path());
+            resend_and_question(&store, &t);
+            store.card(&t).unwrap().unwrap().card_seq
+        };
+        let card_path = log_path(dir.path(), "t").with_file_name("card.json");
+        let mut file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
+        file["card"].as_object_mut().unwrap().remove("openResends");
+        std::fs::write(&card_path, file.to_string()).unwrap();
+        let db_path = dir.path().join("cards.sqlite");
+        {
+            let db = rusqlite::Connection::open(&db_path).unwrap();
+            let mut row = file.clone();
+            if scenario == "newer_file" {
+                let seq = row["card"]["appliedSeq"].as_u64().unwrap();
+                row["card"]["appliedSeq"] = (seq - 1).into();
+                // The index card itself is current; only the newer file is stale.
+                row["card"]["openResends"] = 1.into();
+            }
+            db.execute(
+                "UPDATE cards SET doc = ?1 WHERE id = 't'",
+                [row.to_string()],
+            )
+            .unwrap();
+            if scenario == "dirty" || scenario == "newer_file" {
+                db.execute("UPDATE cards SET dirty = 1 WHERE id = 't'", [])
+                    .unwrap();
+            }
+            if scenario == "active" {
+                db.execute("UPDATE cards SET active_run = 1 WHERE id = 't'", [])
+                    .unwrap();
+            }
+        }
+        if scenario == "rebuild" {
+            std::fs::remove_file(&db_path).unwrap();
+        }
+        let seq = {
+            let (store, _) = open(dir.path());
+            let card = store.card(&t).unwrap().unwrap();
+            assert_eq!(card.open_resends, Some(1), "{scenario}");
+            assert_eq!(card.open_asks, 1, "{scenario}");
+            assert!(
+                card.card_seq > old_seq,
+                "{scenario}: {} > {old_seq}",
+                card.card_seq
+            );
+            card.card_seq
+        };
+        let file: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&card_path).unwrap()).unwrap();
+        assert_eq!(file["card"]["openResends"], 1, "{scenario}");
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        let doc: String = db
+            .query_row("SELECT doc FROM cards WHERE id = 't'", [], |row| row.get(0))
+            .unwrap();
+        let row: serde_json::Value = serde_json::from_str(&doc).unwrap();
+        assert_eq!(row["card"]["openResends"], 1, "{scenario}");
+        drop(db);
+        let (store, _) = open(dir.path());
+        assert_eq!(store.card(&t).unwrap().unwrap().card_seq, seq, "{scenario}");
+    }
+}
