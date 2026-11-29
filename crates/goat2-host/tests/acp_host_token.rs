@@ -124,14 +124,24 @@ async fn registry_agent_never_sees_them(dir: &Path) {
     );
     let toolchain = dir.join("fake-node/bin");
     std::fs::create_dir_all(&toolchain).unwrap();
-    std::fs::write(toolchain.join("npm"), npm).unwrap();
-    {
+    // npm records whether either variable reached it (its lifecycle scripts would see them),
+    // then runs v1's fake npm.
+    let npm_identity = dir.join("npm-identity.log");
+    std::fs::write(toolchain.join("npm-fixture"), npm).unwrap();
+    std::fs::write(
+        toolchain.join("npm"),
+        format!(
+            "#!/bin/sh\nif [ -z \"$GOAT2_HOST_TOKEN$GOAT_THREAD_ID\" ]; then echo absent; \
+             else echo present; fi >> '{}'\nexec '{}' \"$@\"\n",
+            npm_identity.display(),
+            toolchain.join("npm-fixture").display()
+        ),
+    )
+    .unwrap();
+    for name in ["npm", "npm-fixture"] {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            toolchain.join("npm"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
+        std::fs::set_permissions(toolchain.join(name), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
     }
     let mut host = HostContext::current();
     assert_eq!(host.environment["GOAT2_HOST_TOKEN"], "ui-secret");
@@ -161,6 +171,13 @@ async fn registry_agent_never_sees_them(dir: &Path) {
         host,
     );
     registry.prepare("example-agent".into()).await.unwrap();
+    let npm_runs = std::fs::read_to_string(&npm_identity).unwrap();
+    let npm_runs: Vec<&str> = npm_runs.lines().collect();
+    assert!(!npm_runs.is_empty(), "the install ran npm");
+    assert!(
+        npm_runs.iter().all(|l| *l == "absent"),
+        "npm (and its lifecycle scripts) got the host identity: {npm_runs:?}"
+    );
     let factory = registry.factory("example-agent");
     assert!(
         factory.start(spec(dir)).await.is_err(),
