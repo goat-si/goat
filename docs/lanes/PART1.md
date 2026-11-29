@@ -64,6 +64,12 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   `RUSTC_WRAPPER`, never re-enable `CARGO_INCREMENTAL`. Other hosts: `cargo install kache --locked && kache init &&
   kache doctor --probe` before building. Report `kache stats` hit rate in PRs.
 - Toolchain 1.95 (`rust-toolchain.toml`). `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test -p <crate>`.
+- **Disk (owner rule 2026-11-29): follow `AGENTS.md` "Worktrees, disk and caches"** at the repo root. Short form:
+  no `.dSYM` (line tables only); builds only in the fixed folders (merge `~/Developer/goat2`, your lane worktree,
+  one reused review worktree `~/Developer/goat2_review` per machine, `~/Developer/goat2_devbuild`, scratch under
+  `~/.cache/goat2/scratch/<lane>/`), never a `/tmp` clone or a fresh `CARGO_TARGET_DIR`; run
+  `scripts/disk-preflight.sh` before heavy commands (refuses below 40 GB free: stop and ask the owner); when the
+  lane ends, `scripts/sweep-lane.sh ~/Developer/goat2_<lane> --yes` removes its worktree and target.
 
 ## How to work
 - Run under the **cxc-loop** skill (`$cxc-loop`), required: `cxc loop init --objective ... --session <threadId>
@@ -85,6 +91,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 ## Delivery (owner rule 2026-11-28: merge locally now, remote CI later)
 - Commit on `goat2_<lane>` and push it. When green locally, merge into `goat2` **locally**, one merger at a time:
   ```sh
+  scripts/disk-preflight.sh || exit 1    # AGENTS.md: refuse below 40 GB free (before the lock, never under it)
   L=/tmp/goat2-merge.lock; ME="goat2_<lane> $$"
   until mkdir "$L" 2>/dev/null; do sleep 5; done; echo "$ME" > "$L/owner"
   release() { [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ] && rm -rf "$L"; }   # only ever remove YOUR lock

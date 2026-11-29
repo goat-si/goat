@@ -1,0 +1,106 @@
+# Agent rules for the `goat2` branch
+
+Every lane, reviewer and subagent working on GOAT 2 reads this file first, then `docs/lanes/PART1.md`
+(and the PART file of its own lane). Lane briefs win on lane scope; this file wins on disk use.
+
+## Worktrees, disk and caches
+
+On 2026-11-29 all three build Macs reached 97-99% full: per-worktree `target/` folders of 5-80 GB,
+about 30 throw-away review/test build folders in `/tmp` (2-11 GB each), hundreds of `.dSYM` bundles
+(~18 GB in the merge checkout alone) and a kache store at 2.5x its own limit. These rules exist so
+that never happens again. They are not optional.
+
+### 1. No `.dSYM`, line tables only
+
+- The workspace dev profile builds with `debug = "line-tables-only"`, `split-debuginfo = "unpacked"`
+  and `[profile.dev.package."*"] debug = false` (landed by lane A in the root `Cargo.toml`). Backtraces
+  keep file:line; debuggers lose local variables. Do not change these, and do not pass
+  `-C split-debuginfo=packed`, `CARGO_PROFILE_DEV_DEBUG`, `CARGO_PROFILE_DEV_SPLIT_DEBUGINFO` or
+  `RUSTFLAGS` that bring full debug info back. Need a debugger for one crate? Use
+  `CARGO_PROFILE_DEV_PACKAGE_<crate>_DEBUG=true` in that one shell, and `cargo clean -p <crate>` after.
+- Incremental compilation stays off (kache cannot cache incremental crates). Never set
+  `CARGO_INCREMENTAL=1` and never override `RUSTC_WRAPPER`.
+- Check after a fresh `cargo test`: `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` must print 0.
+
+### 2. Where builds may live (fixed folders, never `mktemp`)
+
+Each machine has a small, fixed set of build folders. Nothing else may hold a `target/`.
+
+| Role | Folder | Who builds there |
+|---|---|---|
+| merge | `~/Developer/goat2` (its own `target/`) | the merge script only |
+| lane | `~/Developer/goat2_<lane>` (its own `target/`) | that lane, while the lane is open |
+| review | `~/Developer/goat2_review` (one detached worktree per machine) | every independent review on this machine |
+| dev app | `~/Developer/goat2_devbuild` | lane G's `scripts/build-dev-app.sh` |
+| scratch | `~/.cache/goat2/scratch/<lane>/` | e2e app copies, fixture repos, probes |
+
+- **Per-worktree `target/`, no shared `CARGO_TARGET_DIR`.** Cargo locks a whole target/build dir per
+  build, so lanes sharing one would queue behind each other and thrash each other's features. kache
+  already shares compiled dependencies between worktrees as copy-on-write clones, so a second
+  worktree costs only its own crates. (`du` and Finder count those clones again in every folder;
+  `df` and `kache stats` show the real cost.)
+- **Reviews reuse the one review worktree**: create it once with
+  `git -C ~/Developer/goat worktree add --detach ~/Developer/goat2_review origin/goat2`, then per review
+  `git -C ~/Developer/goat2_review fetch -q origin <branch> && git -C ~/Developer/goat2_review checkout -q --detach <sha>`
+  and build there. Its `target/` is reused, so a review rebuilds only what changed. Reviews never clone
+  into `/tmp/goat2-review-*` or set a fresh `CARGO_TARGET_DIR`. If two reviews must run at once on
+  one machine, the second waits (`mkdir /tmp/goat2-review.lock`, same owner-file rule as the merge
+  lock) or runs on another machine.
+- **Scratch is overwritten, not accumulated**: an e2e run or probe deletes its own scratch folder
+  at the start of the next run (`rm -rf ~/.cache/goat2/scratch/<lane>/<name>` then recreate it), and
+  `trap` removes a temp dir it made with `mktemp`. Logs may still go to `/tmp/*.log`.
+- Spotlight must not index build output: `scripts/disk-preflight.sh` drops a `.metadata_never_index`
+  file into each `target/`, the review worktree and `~/.cache/goat2` (it creates markers, it never
+  deletes anything).
+
+### 3. Node packages
+
+- One pnpm store per machine (`pnpm store path`, default `~/Library/pnpm/store/v11`). Never pass
+  `--store-dir` or `--package-import-method copy`, never `npm install` in this repo.
+- On macOS pnpm's default `packageImportMethod: auto` imports from the store as APFS clones, so a
+  worktree's `node_modules` (190-760 MB by `du`) shares blocks with the store. Keep that default.
+- The pnpm global virtual store (`enableGlobalVirtualStore: true` in `pnpm-workspace.yaml`, which makes
+  each worktree's `node_modules` a thin layer of symlinks) is a proposal, not on yet: lane G turns it on
+  only after `pnpm -r typecheck`, `cargo test -p goat2-engine-sdk`, the Electron dev build and the
+  Playwright e2e pass with it in one worktree.
+
+### 4. Free-space preflight (refuse, do not guess)
+
+- Run `scripts/disk-preflight.sh` before every heavy command: `cargo test --workspace`,
+  `cargo build --release`, `pnpm install`, the dev-app build, Playwright/e2e. The merge script runs it
+  before taking the lock.
+- It exits 1 below **40 GB free** (`GOAT2_MIN_FREE_GB`) and warns below 80 GB. On exit 1 the lane stops,
+  says so in its report (`disk: <N> GB free on <host>, preflight refused`) and asks the owner with
+  `aside session queue`. Never free space by deleting other lanes' folders, the kache store or the pnpm
+  store yourself.
+
+### 5. Lane end = worktree and target removed
+
+- When a lane's last merge is pushed (or the owner closes the lane), the lane runs
+  `scripts/sweep-lane.sh ~/Developer/goat2_<lane>` (dry run: shows what it would remove and why it
+  would refuse), then the same with `--yes`. It refuses unless the worktree is clean, has no unpushed
+  commits and is not `~/Developer/goat2`, `goat2_owner`, `goat2_review` or `goat2_devbuild`. It removes the
+  worktree with `git worktree remove` (that takes the `target/` and `node_modules/` inside it along),
+  deletes the lane's scratch folder, and tells kache the target is gone.
+- The owner runs `scripts/sweep-lane.sh --list` once a day on each machine: it lists every
+  `goat2_*` worktree with its target size, last commit age and whether its branch is merged.
+
+### 6. Budget per machine
+
+| Item | Budget |
+|---|---|
+| merge `target/` | <= 30 GB |
+| review `target/` | <= 20 GB |
+| each open lane `target/` | <= 15 GB |
+| kache store (`kache stats` "On disk") | <= its limit (30-60 GB by machine) |
+| pnpm store | <= 25 GB (`pnpm store prune` by the owner when over) |
+| free space | >= 80 GB normal, < 40 GB = builds refused |
+
+A target over budget is trimmed by kache (see the owner list in the private PRD page
+https://goat2.lidgeai.com/prd/worktree-disk), not by a lane deleting files.
+
+### 7. What the machines need (owner, once per machine)
+
+Global user config is the owner's, not a lane's. Lanes never edit `~/.cargo/config.toml`, `~/.npmrc`
+or the kache config. The owner's checklist (kache upgrade, cleanup and free-space settings) is on the
+private PRD page above.
