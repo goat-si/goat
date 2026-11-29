@@ -7,14 +7,18 @@
 //   is a symlink or a hard link shared with another file is unlinked at startup and before each
 //   rotation. Only the name in the logs folder goes; the file a link points to is never opened,
 //   truncated or written. Nothing is trimmed and no temp file is ever made;
-// - a name that cannot be unlinked stops the rotation, and lines are dropped at the cap until a
-//   later rotation works;
-// - appends open the live file with O_NOFOLLOW (never through a symlink), owner-only when created;
+// - when the writer cannot establish that its names are safe (a name that cannot be unlinked, a
+//   folder at a managed name) it is blocked: nothing is written, and it checks again every 5 s
+//   (review logcap6-1/2);
+// - each append opens the live file with O_NOFOLLOW (never through a symlink), owner-only when
+//   created, and writes only if fstat shows a regular file with exactly one link; a link made after
+//   startup therefore never receives a line (review logcap6-1);
 // - a write larger than maxBytes keeps only its newest bytes.
 // Nothing here throws into the app: a failed write, rotation or prune is skipped.
 import {
   closeSync,
   constants,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -46,21 +50,27 @@ const exists = (path: string): boolean => {
   }
 };
 
-/** Appends to a regular file, never through a symlink; creates it owner-only. */
-function appendNoFollow(path: string, data: Uint8Array): void {
+/**
+ * Appends to the live file only when it is a regular file with exactly one link (checked on the open
+ * fd, never through a symlink); creates it owner-only. False when it refused or failed.
+ */
+function appendIfSafe(path: string, data: Uint8Array): boolean {
   const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
   try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) return false;
     let written = 0;
     while (written < data.byteLength) written += writeSync(fd, data, written, data.byteLength - written);
+    return true;
   } finally {
     closeSync(fd);
   }
 }
 
 /**
- * A managed log name over the cap, or a symlink or shared hard link, is unlinked (only the name; a
- * link's target is untouched). A folder is left alone. False when the name is still over the cap or
- * still a link.
+ * Brings one managed name within the rules: over the cap, a symlink or a shared hard link -> the name
+ * is unlinked (a link's target is untouched). False when the name is a folder or could not be
+ * unlinked: the writer is then blocked.
  */
 export function enforceCap(path: string, maxBytes: number): boolean {
   let stat;
@@ -69,7 +79,7 @@ export function enforceCap(path: string, maxBytes: number): boolean {
   } catch {
     return true;
   }
-  if (stat.isDirectory()) return true;
+  if (stat.isDirectory()) return false;
   if (!stat.isSymbolicLink() && stat.nlink <= 1 && stat.size <= maxBytes) return true;
   try {
     rmSync(path, { force: true });
@@ -79,13 +89,23 @@ export function enforceCap(path: string, maxBytes: number): boolean {
   return !exists(path);
 }
 
+/** How often a blocked writer checks again whether it may write. */
+const BLOCKED_RECHECK_MS = 5_000;
+
 export class RotatingLogFile extends Writable {
   readonly #path: string;
   readonly #maxBytes: number;
   readonly #maxFiles: number;
-  #size: number;
+  readonly #now: () => number;
+  #size = 0;
+  /** True while the managed names cannot be made safe: nothing is written. */
+  #blocked = false;
+  #checkedAt = 0;
 
-  constructor(path: string, options: { readonly maxBytes?: number; readonly maxFiles: number }) {
+  constructor(
+    path: string,
+    options: { readonly maxBytes?: number; readonly maxFiles: number; readonly now?: () => number },
+  ) {
     super();
     const maxBytes = options.maxBytes ?? LOG_FILE_MAX_BYTES;
     if (!(maxBytes >= 1)) throw new RangeError(`maxBytes must be at least 1, got ${maxBytes}`);
@@ -93,26 +113,45 @@ export class RotatingLogFile extends Writable {
     this.#path = path;
     this.#maxBytes = maxBytes;
     this.#maxFiles = options.maxFiles;
+    this.#now = options.now ?? Date.now;
     try {
       mkdirSync(dirname(path), { recursive: true });
     } catch {
       // Writes fail quietly below if the folder cannot exist.
     }
     this.#pruneOverflowBackups();
-    enforceCap(path, maxBytes);
-    for (let index = 1; index <= this.#maxFiles; index += 1) enforceCap(this.#suffixed(index), maxBytes);
-    this.#size = fileSize(path);
+    this.#check();
+  }
+
+  /** Every managed name (live and backups 1..maxFiles) within the rules; blocks the writer otherwise. */
+  #check(): boolean {
+    this.#checkedAt = this.#now();
+    let safe = enforceCap(this.#path, this.#maxBytes);
+    for (let index = 1; index <= this.#maxFiles; index += 1) {
+      safe = enforceCap(this.#suffixed(index), this.#maxBytes) && safe;
+    }
+    this.#blocked = !safe;
+    this.#size = fileSize(this.#path);
+    return safe;
   }
 
   /** Appends bytes, rotating before a write that would pass the cap and after one that did (v1). */
   writeBytes(chunk: Uint8Array): void {
     if (chunk.byteLength === 0) return;
+    if (this.#blocked) {
+      if (this.#now() - this.#checkedAt < BLOCKED_RECHECK_MS || !this.#check()) return;
+    }
     const bytes = chunk.byteLength > this.#maxBytes ? chunk.subarray(chunk.byteLength - this.#maxBytes) : chunk;
     try {
       if (this.#size > 0 && this.#size + bytes.byteLength > this.#maxBytes) this.#rotate();
-      // Rotation failed: the live file is full, so the line is dropped rather than passing the cap.
-      if (this.#size + bytes.byteLength > this.#maxBytes) return;
-      appendNoFollow(this.#path, bytes);
+      // Rotation failed or the writer is blocked: the line is dropped rather than passing the cap.
+      if (this.#blocked || this.#size + bytes.byteLength > this.#maxBytes) return;
+      if (!appendIfSafe(this.#path, bytes)) {
+        // The live name became a link (or something else) after startup: stop until a check fixes it.
+        this.#blocked = true;
+        this.#checkedAt = this.#now();
+        return;
+      }
       this.#size += bytes.byteLength;
       if (this.#size > this.#maxBytes) this.#rotate();
     } catch {
@@ -131,16 +170,9 @@ export class RotatingLogFile extends Writable {
 
   #rotate(): void {
     try {
-      // A managed name that is over the cap or a link is unlinked before it is kept; one that cannot
-      // be stops this rotation, and writes stop at the cap (writeBytes) until a later rotation works.
-      let withinCap = enforceCap(this.#path, this.#maxBytes);
-      for (let index = 1; index < this.#maxFiles; index += 1) {
-        withinCap = enforceCap(this.#suffixed(index), this.#maxBytes) && withinCap;
-      }
-      if (!withinCap) {
-        this.#size = fileSize(this.#path);
-        return;
-      }
+      // Names that are over the cap or links are unlinked before anything is kept; a folder or a name
+      // that cannot be unlinked blocks the writer, so nothing is moved and nothing more is written.
+      if (!this.#check()) return;
       rmSync(this.#suffixed(this.#maxFiles), { force: true });
       for (let index = this.#maxFiles - 1; index >= 1; index -= 1) {
         try {

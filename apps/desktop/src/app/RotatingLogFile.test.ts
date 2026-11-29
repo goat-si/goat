@@ -77,15 +77,20 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     assert.match(readFileSync(filePath, "utf8"), /TAIL$/);
   });
 
-  it("when rotation fails, the live file stops growing at the cap instead of growing without bound", () => {
+  it("when rotation fails, the live file stops growing at the cap instead of growing without bound", { skip: process.platform !== "darwin" }, () => {
     const directory = tempDir();
     const filePath = join(directory, "desktop.log");
-    // A non-empty directory where the rotated copy goes: removing and renaming onto it both fail.
-    mkdirSync(`${filePath}.1`);
-    writeFileSync(join(`${filePath}.1`, "keep"), "x");
-    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
-    for (let i = 0; i < 200; i++) log.writeBytes(Buffer.from(`line ${i} ${"y".repeat(40)}\n`));
-    assert.ok(statSync(filePath).size <= 1000, `live log is ${statSync(filePath).size} bytes`);
+    // An immutable backup: within the rules, but rotation can neither remove nor replace it.
+    writeFileSync(`${filePath}.1`, "old");
+    execFileSync("chflags", ["uchg", `${filePath}.1`]);
+    try {
+      const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+      for (let i = 0; i < 200; i++) log.writeBytes(Buffer.from(`line ${i} ${"y".repeat(40)}\n`));
+      assert.ok(statSync(filePath).size <= 1000, `live log is ${statSync(filePath).size} bytes`);
+      assert.match(readFileSync(filePath, "utf8"), /^line 0 /, "lines were not written up to the cap");
+    } finally {
+      execFileSync("chflags", ["nouchg", `${filePath}.1`]);
+    }
   });
 
   it("a backup that cannot be pruned at startup does not stop the app, and logging still works", () => {
@@ -152,6 +157,52 @@ describe("RotatingLogFile (v1 makeRotatingLogFileWriter)", () => {
     assert.equal(readFileSync(target, "utf8"), "keep");
     assert.equal(lstatSync(filePath).isSymbolicLink(), false);
     assert.equal(readFileSync(filePath, "utf8"), "hello\n");
+  });
+
+
+  it("a hard link made to the live log after startup never receives a line", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    let now = 0;
+    const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1, now: () => now });
+    log.writeBytes(Buffer.from("first\n"));
+    const outside = join(directory, "outside.txt");
+    linkSync(filePath, outside);
+    log.writeBytes(Buffer.from("second\n"));
+    assert.equal(readFileSync(outside, "utf8"), "first\n", "a line reached the shared file");
+    now += 10_000; // the next check unlinks the shared name and starts a fresh live file
+    log.writeBytes(Buffer.from("third\n"));
+    assert.equal(readFileSync(outside, "utf8"), "first\n");
+    assert.equal(readFileSync(filePath, "utf8"), "third\n");
+  });
+
+  it("when the live log is a shared hard link that cannot be unlinked, nothing is written", { skip: process.platform !== "darwin" }, () => {
+    const base = tempDir();
+    const directory = join(base, "logs");
+    mkdirSync(directory);
+    const filePath = join(directory, "host.log");
+    writeFileSync(filePath, "start\n");
+    const outside = join(base, "outside.txt");
+    linkSync(filePath, outside);
+    execFileSync("chflags", ["uchg", directory]); // the folder refuses unlink; the file stays writable
+    try {
+      const log = new RotatingLogFile(filePath, { maxBytes: 1000, maxFiles: 1 });
+      log.writeBytes(Buffer.from("must not appear\n"));
+      assert.equal(readFileSync(outside, "utf8"), "start\n");
+    } finally {
+      execFileSync("chflags", ["nouchg", directory]);
+    }
+  });
+
+  it("a folder at a backup name stays where it is and rotation stops", () => {
+    const directory = tempDir();
+    const filePath = join(directory, "host.log");
+    mkdirSync(`${filePath}.1`);
+    const log = new RotatingLogFile(filePath, { maxBytes: 100, maxFiles: 2 });
+    for (let i = 0; i < 20; i++) log.writeBytes(Buffer.from(`line ${i} ${"y".repeat(20)}\n`));
+    assert.equal(lstatSync(`${filePath}.1`).isDirectory(), true);
+    assert.equal(existsSync(`${filePath}.2`), false, "the folder was moved by rotation");
+    assert.ok(!existsSync(filePath) || statSync(filePath).size <= 100);
   });
 
 
