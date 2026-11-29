@@ -981,6 +981,29 @@ export const client_frame__update_settings = {
   "type": "update_settings"
 } satisfies ClientFrame;
 
+export const client_frame__vcs_diff = {
+  "ignoreWhitespace": true,
+  "reqId": "example",
+  "runId": "example",
+  "scope": "turn",
+  "threadId": "example",
+  "type": "vcs_diff"
+} satisfies ClientFrame;
+
+export const client_frame__vcs_patch = {
+  "from": "1111111111111111111111111111111111111111",
+  "ignoreWhitespace": false,
+  "paths": [
+    "src/a.rs",
+    "src/old.rs",
+    "src/new.rs"
+  ],
+  "reqId": "example",
+  "threadId": "example",
+  "to": "2222222222222222222222222222222222222222",
+  "type": "vcs_patch"
+} satisfies ClientFrame;
+
 export const client_frame__workspace_list_entries = {
   "clientRequestId": "k1",
   "cwd": "/Users/jun/Developer/goat2",
@@ -2069,6 +2092,88 @@ export const host_frame__thread_usage = {
     "totalProcessedTokens": 24,
     "usedTokens": 12
   }
+} satisfies HostFrame;
+
+export const host_frame__vcs_diff = {
+  "diff": {
+    "files": [
+      {
+        "additions": 3,
+        "changeType": "change",
+        "deletions": 1,
+        "path": "src/a.rs",
+        "previousPath": null
+      },
+      {
+        "additions": 0,
+        "changeType": "rename-pure",
+        "deletions": 0,
+        "path": "src/new.rs",
+        "previousPath": "src/old.rs"
+      }
+    ],
+    "from": "1111111111111111111111111111111111111111",
+    "runId": "example",
+    "scope": "turn",
+    "state": "ready",
+    "to": "2222222222222222222222222222222222222222",
+    "totals": {
+      "additions": 3,
+      "count": 2,
+      "deletions": 1
+    },
+    "turn": 1,
+    "turns": [
+      {
+        "capturedAt": "2026-11-29T00:00:00Z",
+        "runId": null,
+        "status": "ready",
+        "turn": 0
+      },
+      {
+        "capturedAt": "2026-11-29T00:01:00Z",
+        "files": {
+          "additions": 3,
+          "count": 2,
+          "deletions": 1
+        },
+        "runId": "example",
+        "status": "ready",
+        "turn": 1
+      }
+    ]
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_diff"
+} satisfies HostFrame;
+
+export const host_frame__vcs_diff_waiting = {
+  "diff": {
+    "files": [],
+    "message": "The latest turn is still running.",
+    "scope": "turn",
+    "state": "waiting_for_checkpoint",
+    "totals": {
+      "additions": 0,
+      "count": 0,
+      "deletions": 0
+    },
+    "turns": []
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_diff"
+} satisfies HostFrame;
+
+export const host_frame__vcs_patch = {
+  "patch": {
+    "patch": "diff --git a/src/a.rs b/src/a.rs\n",
+    "truncated": false
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_patch"
 } satisfies HostFrame;
 
 export const host_frame__workspace_changed = {

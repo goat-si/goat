@@ -8,6 +8,8 @@ import type { CommandError } from "./CommandError.ts";
 import type { CommandValue } from "./CommandValue.ts";
 import type { ContentStreamKind } from "./ContentStreamKind.ts";
 import type { DecisionItem } from "./DecisionItem.ts";
+import type { DiffList } from "./DiffList.ts";
+import type { DiffPatch } from "./DiffPatch.ts";
 import type { Epoch } from "./Epoch.ts";
 import type { HostAdmission } from "./HostAdmission.ts";
 import type { HostDiskPressure } from "./HostDiskPressure.ts";
@@ -33,4 +35,4 @@ export type HostFrame = { "type": "host_status", subId: string, pressure: HostPr
 /**
  * Omitted for assistant_text, which is the default.
  */
-streamKind?: ContentStreamKind, text: string, } | { "type": "page", reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, };
+streamKind?: ContentStreamKind, text: string, } | { "type": "page", reqId: string, threadId: ThreadId, lines: Array<LogLine>, hasMore: boolean, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, diff: DiffList, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, patch: DiffPatch, } | { "type": "error", subId?: string, reqId?: string, code: string, message: string, } | { "type": "ping", at: string, } | { "type": "command_result", reqId: string, ok: boolean, value?: CommandValue, error?: CommandError, } | { "type": "bot_changed", subId: string, bot: BotProfile, } | { "type": "bot_removed", subId: string, botId: BotId, } | { "type": "terminal_output", subId: string, terminalId: string, cursor: TerminalCursor, data: string, gap?: boolean, reset?: boolean, } | { "type": "terminal_exited", subId: string, terminalId: string, reason: TerminalExitReason, exitCode?: number, signal?: number, } | { "type": "workspace_watching", subId: string, directories: Array<string>, failed?: Array<string>, } | { "type": "workspace_changed", subId: string, directories: Array<string>, overflow?: boolean, };

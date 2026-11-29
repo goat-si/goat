@@ -249,6 +249,8 @@ pub(crate) struct Inner {
     /// frame of each thread's subscribers.
     pub cursor: Arc<crate::cursor::CursorHub>,
     pub cursor_phases: crate::cursor::ScreenCursorPhases,
+    /// Turn checkpoints and the Changes tab's diffs (lane P3-D).
+    pub checkpoints: Arc<crate::checkpoint::CheckpointService>,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
@@ -348,6 +350,7 @@ impl Host {
         ));
         let cursor = crate::cursor::CursorHub::new();
         let cursor_phases = cursor.phases();
+        let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
         let host = Self {
             inner: Arc::new(Inner {
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
@@ -385,6 +388,7 @@ impl Host {
                 terminals,
                 cursor,
                 cursor_phases,
+                checkpoints,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 acp_registry: OnceLock::new(),

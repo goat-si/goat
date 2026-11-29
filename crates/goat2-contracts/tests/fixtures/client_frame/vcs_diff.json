@@ -1,0 +1,8 @@
+{
+  "ignoreWhitespace": true,
+  "reqId": "example",
+  "runId": "example",
+  "scope": "turn",
+  "threadId": "example",
+  "type": "vcs_diff"
+}

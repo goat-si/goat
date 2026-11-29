@@ -218,6 +218,10 @@ impl Tx {
         }
     }
 }
+/// Changes tab reads (vcs_diff / vcs_patch) one connection may have in flight (v1 review.ts:48 reads 4
+/// patches at once); more are refused with busy.
+const VCS_READS_IN_FLIGHT: usize = 4;
+
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     let Ok(text) = serde_json::to_string(&frame) else {
         // Never the frame content (it can hold sign-in links): only that it was dropped.
@@ -311,6 +315,9 @@ async fn connection(socket: WebSocket, app: App) {
     let (terminal_tx, mut terminal_rx) =
         mpsc::channel::<Value>(crate::terminal::ws::TERMINAL_FRAMES);
     let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
+    // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
+    // each answer waits for the client to read the queue down before it is queued.
+    let vcs_slots = Arc::new(tokio::sync::Semaphore::new(VCS_READS_IN_FLIGHT));
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
     let mut files_conn = crate::files::ws::Conn::default();
     // Terminal command results and errors: small control frames, never dropped.
@@ -370,6 +377,27 @@ async fn connection(socket: WebSocket, app: App) {
                                 });
                             }
                             ClientFrame::Pong { .. } => {}
+                            // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
+                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace } => {
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true)).await;
+                                    tx.wait_drained().await;
+                                    match answer { Some(diff) => send(&tx,HostFrame::VcsDiff {req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
+                                    drop(slot);
+                                });
+                            }
+                            ClientFrame::VcsPatch { req_id, thread_id, from, to, paths, ignore_whitespace } => {
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = crate::checkpoint::serve_patch(store.as_ref(),&svc,&thread_id,&from,&to,&paths,ignore_whitespace.unwrap_or(true)).await;
+                                    tx.wait_drained().await;
+                                    match answer { Ok(patch) => send(&tx,HostFrame::VcsPatch {req_id,thread_id,patch}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                                    drop(slot);
+                                });
+                            }
                             ClientFrame::SubscribeProviders { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
                                 let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let id=sub_id.clone();

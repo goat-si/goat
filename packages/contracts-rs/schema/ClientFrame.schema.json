@@ -117,6 +117,26 @@
       ],
       "type": "string"
     },
+    "DiffScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "turn",
+            "thread",
+            "uncommitted",
+            "staged",
+            "unstaged",
+            "branch",
+            "tool-call",
+            "pr"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
@@ -1672,6 +1692,90 @@
         "type",
         "subId",
         "itemId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A thread's changed files for one Changes tab scope, without patches (lane P3-D). Answer:\n`vcs_diff` with the same `reqId`, or `error` naming it. `runId` picks a turn for the `turn`\nscope (the latest when absent). `ignoreWhitespace` defaults to true (v1 `getTurnDiff`).",
+      "properties": {
+        "ignoreWhitespace": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/DiffScope"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_diff",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "scope"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The patch of some files between two commits a `vcs_diff` answer named (`from`, `to`);\n`paths` are repository-relative, a renamed file lists its old and new path. Answer:\n`vcs_patch` with the same `reqId`, or `error` naming it.",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "ignoreWhitespace": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2000,
+          "type": "array"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "to": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_patch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "from",
+        "to",
+        "paths"
       ],
       "type": "object"
     },

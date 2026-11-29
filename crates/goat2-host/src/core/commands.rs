@@ -1554,6 +1554,10 @@ impl WsHost for Host {
         Some(self.inner.terminals.clone())
     }
 
+    fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
+        Some(self.inner.checkpoints.clone())
+    }
+
     fn cards_caught_up(&self) {
         // The search backfill of an incomplete index waits for the first cards frame (owner
         // 2026-11-29); started once.

@@ -158,7 +158,7 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
   together with model selection. The no-switch-after-start behavior follows v1
   `apps/web/src/components/ChatView.logic.ts:910-935` at `916b5ccc1b2`:
   `deriveLockedProvider` leaves the provider unlocked until the thread has started.
-
+- `vcs.rs` `DiffFileStat`, `DiffListState`, `TurnCheckpoint`, `DiffList`, `DiffPatch` and `subscribe.rs` `vcs_diff` / `vcs_patch` (client and host frames), lane P3-D 2026-11-29: v1 `packages/contracts/src/review.ts:38-62` (`ReviewDiffFileStat`, change types `change` / `rename-pure` / `rename-changed` / `new` / `deleted`), `orchestrationV2.ts:1213-1227` (file totals), `checkpointDiff.ts:8` (truncation marker), `apps/web/src/components/DiffPanel.logic.ts:6-34` (`waiting_for_checkpoint`). GOAT 2 additions: the list state enum, the per-turn checkpoint summary and the two read-only frames (PRD part3/diff.md lane hand-off `vcs.diff` / `vcs.patch`); frames only, nothing persisted, so the format freeze is untouched.
 
 ## Latest run outcome (v1 916b5ccc1b2)
 

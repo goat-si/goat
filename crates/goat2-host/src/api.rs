@@ -128,6 +128,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         None
     }
+    /// Turn checkpoints and Changes tab diffs (lane P3-D); `None` = this host serves no `vcs_*`
+    /// frames.
+    fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
+        None
+    }
+
     /// The host's files service (lane P3-F): folder listings and open-folder watches. Every host
     /// shares the process's one service; it watches nothing until a Files tab asks.
     fn files(&self) -> Arc<crate::files::FilesService> {

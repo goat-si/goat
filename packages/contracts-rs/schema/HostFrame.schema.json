@@ -1770,6 +1770,171 @@
         }
       ]
     },
+    "DiffFileStat": {
+      "description": "One changed file in a Changes tab list (v1 `ReviewDiffFileStat`,\n`packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,\n`rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "previousPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "DiffList": {
+      "description": "Answer to `vcs_diff`: the file list of one scope, without patches. Patches come one request per\nopened file (`vcs_patch`) between `from` and `to`.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/DiffFileStat"
+          },
+          "type": "array"
+        },
+        "from": {
+          "description": "Commit ids to pass to `vcs_patch`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run whose turn is shown (`turn` scope)."
+        },
+        "scope": {
+          "$ref": "#/$defs/DiffScope"
+        },
+        "state": {
+          "$ref": "#/$defs/DiffListState"
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "totals": {
+          "$ref": "#/$defs/CheckpointFileTotals"
+        },
+        "turn": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "turns": {
+          "description": "The thread's turn checkpoints, oldest first.",
+          "items": {
+            "$ref": "#/$defs/TurnCheckpoint"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "scope",
+        "state",
+        "files",
+        "totals",
+        "turns"
+      ],
+      "type": "object"
+    },
+    "DiffListState": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "not_repository",
+            "no_checkpoint",
+            "waiting_for_checkpoint",
+            "unavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "DiffPatch": {
+      "description": "Answer to `vcs_patch`: the unified patch of the asked paths, cut at 10,000,000 bytes with v1's\n`\\n\\n[truncated]` marker (`checkpointDiff.ts:8`, `CheckpointDiffQuery.ts:236-267`).",
+      "properties": {
+        "patch": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "patch",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "DiffScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "turn",
+            "thread",
+            "uncommitted",
+            "staged",
+            "unstaged",
+            "branch",
+            "tool-call",
+            "pr"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
@@ -6634,6 +6799,51 @@
       ],
       "type": "object"
     },
+    "TurnCheckpoint": {
+      "description": "One turn checkpoint of a thread: turn `0` is the folder before the first run, turn `n` the folder\nwhen run `n` ended (v1 `checkpoint` turn items, `OrchestrationV2Checkpoint`).",
+      "properties": {
+        "capturedAt": {
+          "type": "string"
+        },
+        "files": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointFileTotals"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn's files against the checkpoint before it (none for turn 0 or a failed capture)."
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "description": "v1 checkpoint status: `ready`, `missing` (the folder cannot be checkpointed), `error`; GOAT 2 adds `running` (reserved when the run started; read as unavailable once the run ended without a capture), `pending` (the run ended and its capture is reserved; read as unavailable once no capture runs for it) and `cancelled` (the capture was still running when the next run started).",
+          "type": "string"
+        },
+        "turn": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turn",
+        "status",
+        "capturedAt"
+      ],
+      "type": "object"
+    },
     "TurnItem": {
       "anyOf": [
         {
@@ -8580,6 +8790,56 @@
         "threadId",
         "lines",
         "hasMore"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsDiff] (lane P3-D).",
+      "properties": {
+        "diff": {
+          "$ref": "#/$defs/DiffList"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_diff",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "diff"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsPatch] (lane P3-D).",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/DiffPatch"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_patch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "patch"
       ],
       "type": "object"
     },

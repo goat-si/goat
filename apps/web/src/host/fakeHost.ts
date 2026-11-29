@@ -205,6 +205,15 @@ export class FakeHost implements Transport {
         this.emit({ type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: page, hasMore: older.length > page.length });
         return;
       }
+      // The demo host has no git folders: the Changes tab shows its "not a git repository" state.
+      case "vcs_diff":
+        this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: {
+          scope: frame.scope, state: "not_repository", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [],
+          message: "The demo host has no git folders." } });
+        return;
+      case "vcs_patch":
+        this.emit({ type: "error", reqId: frame.reqId, code: "not_repository", message: "The demo host has no git folders." });
+        return;
       case "subscribe_providers": {
         // Provider scenes serve fakeProviders.ts; a world without one has no provider instances (empty state).
         const subId = frame.subId;

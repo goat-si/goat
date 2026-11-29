@@ -1606,6 +1606,16 @@ impl Actor {
         };
         let run_id = RunId::new(new_id("run"));
         let input_ids: Vec<InputId> = batch.iter().map(|q| q.input_id.clone()).collect();
+        // The run before this one by the durable log, read before this run's run.started: only its
+        // own checkpoint may be this run's start (lane P3-D, final review r5).
+        let previous_run = match self.host.inner.store.latest_run_started(&self.id) {
+            Ok(Some(previous)) => crate::checkpoint::PreviousRun::Run(previous),
+            Ok(None) => crate::checkpoint::PreviousRun::None,
+            Err(err) => {
+                tracing::warn!(thread = %self.id, %err, "could not read the previous run for its checkpoint");
+                crate::checkpoint::PreviousRun::Unreadable
+            }
+        };
         // Send boundary: on disk before anything reaches the engine.
         // A failed write fences the thread (inside the fence like every actor write).
         if self
@@ -1628,6 +1638,13 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         };
+        // The folder before the run, when its checkpoint is missing (lane P3-D, v1
+        // RunExecutionBaseline.ts): bounded by v1's 5 s budget, never fails the run.
+        self.host
+            .inner
+            .checkpoints
+            .before_run_with(&self.id, &card.engine.cwd, &run_id, previous_run)
+            .await;
         let settings = TurnSettings {
             run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
@@ -2501,6 +2518,15 @@ impl Actor {
                 secret: None,
                 handoff: None,
             }));
+        }
+        // The folder as this turn's checkpoint (lane P3-D, v1 CheckpointCaptureService.ts), queued before
+        // run.finished is written so a list read never sees the run ended with no capture pending. The
+        // capture is queued on its own task; the next run's baseline waits for it within its budget.
+        if let Some(card) = self.host.inner.store.card(&self.id) {
+            self.host
+                .inner
+                .checkpoints
+                .after_run(&self.id, &card.engine.cwd, &run.run_id);
         }
         self.append(events);
         self.host.runtime_update(&self.id, |rt| {
