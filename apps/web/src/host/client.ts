@@ -192,7 +192,9 @@ export class HostClient {
         const cards = Object.fromEntries(Object.entries(s.cards).filter(([id]) => full.cards.has(id)));
         const bots = Object.fromEntries(Object.entries(s.bots).filter(([id]) => full.bots.has(id)));
         this.fullSync = null;
-        this.setState({ ...s, cards, bots });
+        // The host's answer is complete: the cached view is replaced (the real host sends no cards_reset here, which
+        // is what cleared fromCache before, so the "Updating" line would never go away).
+        this.set({ state: { ...s, cards, bots }, fromCache: false });
         return false;
       }
       default:

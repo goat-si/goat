@@ -50,6 +50,16 @@ describe("client + fake host", () => {
     expect(client.getSnapshot().state.threads["t-auth"]).toBeDefined();
     stop();
   });
+  it("a cold start from the cache leaves cache mode once the host's cards are caught up (no cards_reset from a cursorless subscribe)", async () => {
+    const world = demoWorld();
+    const cards = Object.fromEntries(Object.values(world.threads).map((t) => [t.card.id, t.card]));
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: { load: () => ({ cards, bots: {}, lines: {} }), save: () => {} }, demo: "test" });
+    expect(client.getSnapshot().fromCache).toBe(true);
+    await tick(5);
+    expect(client.getSnapshot().state.cardsCaughtUp).toBe(true);
+    expect(client.getSnapshot().fromCache).toBe(false);
+  });
   it("prunes transcripts restored from the cache to the 5 newest closed threads", () => {
     const world = demoWorld();
     const ids = Object.keys(world.threads).slice(0, 7);
