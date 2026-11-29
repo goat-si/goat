@@ -192,7 +192,13 @@ export declare const V1ThreadRightPanel: ComponentType<{
   readonly container: HTMLElement | null;
   /** The side chat tab's page (P3-T's V1SideChatSurface); null when the thread offers no side chat. */
   readonly sideChat?: ReactNode;
+  /** P3-B: Ask in a Browser tab hands its page here (the thread's composer). Absent: no composer, Ask is hidden. */
+  readonly onAsk?: ((page: { readonly url: string; readonly title: string }) => void) | undefined;
 }>;
+/** P3-B: the app-root host of built-in browser tabs (v1 ElectronBrowserHost's role; seam goat2/browser/
+ * Goat2BrowserHost.tsx). Mount once inside a V1Boundary; renders nothing outside the desktop app. A tab's <webview>
+ * starts only once its Browser tab has been shown in this app session. */
+export declare const Goat2BrowserHost: ComponentType;
 /** The thread's right panel state from v1's rightPanelStore and its toggles (v1 useRightPanelActions.ts). */
 export declare function useThreadRightPanel(threadId: string | null): {
   readonly open: boolean;

@@ -37,6 +37,17 @@ Only the app's own origin (`goat2-dev://app`, or `GOAT2_WEB_URL` in dev) may loa
 `{wsUrl, token}`; other navigations are refused (http(s) opens in the browser). The window reloads when
 the host announces a different `wsUrl`.
 
+## Built-in browser (lane P3-B)
+
+Main also runs the browser manager (`src/preview/`, lifted from GOAT v1's desktop preview manager without
+Effect). Each browser tab is a sandboxed `<webview>` guest in the one partition `persist:goat2-browser`; main
+refuses any other partition and forces `dist/preview/guestPreload.cjs` into every guest. The app page drives the
+manager through `window.goat2Desktop.preview` (v1 `DesktopPreviewBridge` names and channels), which the preload
+gives only to a page main trusts, and main answers only the main window's top frame on the app's origin. Guest
+sign-in popups are native windows, so main keeps its own windows in a set and never loads the app into them.
+Differences from v1: `docs/parity/goat2-browser-differences.md`. The tests inject an Electron port and never
+import electron.
+
 ## Commands
 
 ```sh

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "enum": [
+        "workspace_root_not_found",
+        "workspace_root_create_failed",
+        "workspace_root_stat_failed",
+        "workspace_root_not_directory",
+        "search_index_create_failed",
+        "search_index_scan_timed_out",
+        "search_index_search_failed",
+        "directory_list_failed"
+      ],
+      "type": "string"
+    },
+    {
+      "type": "string"
+    }
+  ],
+  "title": "ProjectEntriesFailure"
+}
