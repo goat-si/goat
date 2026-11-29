@@ -21,7 +21,7 @@ export interface FakeWorld {
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
   providers?: FakeProviders;
-  /** subscribe_projects (P3-T project scripts scenes): the projects served; none when absent. */
+  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served; none when absent. */
   projects?: Project[];
   /** subscribe_projects refused like goat2-host before lane P5-P's projects module (ws/mod.rs not_available). */
   projectsRefused?: string;
