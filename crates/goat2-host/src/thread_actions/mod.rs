@@ -139,9 +139,10 @@ pub fn decide(
             change.snoozed_at = Some(Some(now.clone()));
         }
         OrganizeOp::Unsnooze => {
-            // v1 :3108-3117. v1 also stamps lastSnoozeWakeAt, which the card does not carry yet.
+            // v1 :3108-3117: an awake thread changes nothing; a snoozed one wakes now.
             if card.snoozed_until.is_some() {
                 change.snoozed_until = Some(None);
+                change.last_snooze_wake_at = Some(Some(now.clone()));
             }
             if card.snoozed_at.is_some() {
                 change.snoozed_at = Some(None);
@@ -300,7 +301,7 @@ pub(crate) fn on_input_accepted(
 /// v1 `thread.pin` (Orchestrator.ts:3126-3140, goat/PinSettlement.ts): pinning keeps an existing
 /// pin's time and key, brings a settled thread back (`settledOverride` active, `settledAt` null,
 /// `unsettledAt` now) and ends a snooze. `None` when nothing changes (already pinned, not
-/// settled, not snoozed). v1's `lastSnoozeWakeAt` stamp waits for its card field (C5-2c).
+/// settled, not snoozed). A snoozed thread also gets `lastSnoozeWakeAt` now (v1 :3138).
 pub(crate) fn pin_change(
     card: &ThreadCard,
     order_key: Option<String>,
@@ -322,6 +323,8 @@ pub(crate) fn pin_change(
     }
     if card.snoozed_until.is_some() {
         change.snoozed_until = Some(None);
+        // v1 :3138: pinning a snoozed thread wakes it now.
+        change.last_snooze_wake_at = Some(Some(format_ms(now_ms)));
     }
     if card.snoozed_at.is_some() {
         change.snoozed_at = Some(None);

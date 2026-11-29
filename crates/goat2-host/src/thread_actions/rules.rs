@@ -33,9 +33,9 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-/// Times v1 reads from thread fields a GOAT 2 card does not carry yet (asked of lane C on
-/// 2026-11-29: `needsYouAt`, `lastRunFinishedAt`, `lastSnoozeWakeAt`, `lastActivityAt`). `None` is
-/// "unknown", and each rule below says what an unknown value does.
+/// Times v1 reads from thread fields, from the card's C5-2c fields (`needsYouAt`,
+/// `latestRunCompletedAt`, `lastSnoozeWakeAt`, `lastActivityAt`). `None` is "unknown" (a card
+/// cached before those fields), and each rule below says what an unknown value does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CardTimes {
     /// v1 `pendingRuntimeRequest.createdAt`.
@@ -50,9 +50,16 @@ pub struct CardTimes {
 }
 
 impl CardTimes {
-    /// What the card carries today: nothing beyond `updatedAt`.
-    pub fn of(_card: &ThreadCard) -> Self {
-        Self::default()
+    /// The card's own times (C5-2c fields). A card cached before those fields existed has them
+    /// absent until its next input, run or request: each rule says what an unknown value does.
+    pub fn of(card: &ThreadCard) -> Self {
+        let ms = |value: &Option<String>| value.as_deref().and_then(parse_ms);
+        Self {
+            needs_you_at: ms(&card.needs_you_at),
+            last_run_finished_at: ms(&card.latest_run_completed_at),
+            last_snooze_wake_at: ms(&card.last_snooze_wake_at),
+            last_activity_at: ms(&card.last_activity_at),
+        }
     }
 }
 
@@ -129,9 +136,9 @@ pub fn is_auto_settlement_candidate(card: &ThreadCard, times: &CardTimes, now_ms
 /// Pull request settlement (`autoSettleOnMerge`, `autoSettleKeepPullRequests`) waits for the
 /// Part 3 forge link: no card carries a pull request yet.
 ///
-/// Activity: v1 takes the latest user message or run time, else `createdAt`. Until the card
-/// carries `lastActivityAt` the host uses `updatedAt`, which is never earlier, so a thread
-/// settles no sooner than in v1 (a rename or pin postpones it).
+/// Activity: v1 takes the latest user message or run time, else `createdAt`: the card's
+/// `lastActivityAt`. When it is unknown (a card cached before C5-2c) the host uses `updatedAt`,
+/// which is never earlier, so such a thread settles no sooner than in v1.
 pub fn resolve_auto_settlement_at(
     card: &ThreadCard,
     times: &CardTimes,

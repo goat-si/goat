@@ -933,3 +933,63 @@ async fn a_person_s_message_ends_the_snooze_whatever_its_request_id() {
     send_text(&t, &id, "continuation:not-really").await;
     assert_eq!(card(&t, &id).snoozed_until, None);
 }
+#[tokio::test]
+async fn the_host_s_snooze_wake_follows_the_card_s_own_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let snooze = |id: ThreadId| {
+        let host = t.host.clone();
+        async move {
+            host.organize(
+                &id,
+                OrganizeOp::Snooze {
+                    snoozed_until: format_ms(now_ms() + 3_600_000),
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let ask = |id: &ThreadId, key: &str| {
+        t.fake.emit(
+            id,
+            EngineEvent::RequestOpened {
+                turn_id: t.fake.active_turn(id).unwrap(),
+                key: key.into(),
+                item_id: None,
+                kind: RequestKind::Question,
+                summary: "Which one?".into(),
+                item: None,
+            },
+        );
+    };
+    // A question asked before the snooze: "ask me later", the thread stays snoozed.
+    let id = start_thread(&t, "times-question-before", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    ask(&id, "before");
+    eventually("question on the card", || {
+        card(&t, &id).needs_you_at.is_some()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let snoozed = snooze(id.clone()).await;
+    assert!(effective_snoozed(&snoozed, now_ms()));
+    // A failure after the snooze wakes it.
+    t.fake.crash(&id, "boom");
+    eventually("failed", || card(&t, &id).status == ThreadStatus::Failed).await;
+    let failed = card(&t, &id);
+    assert!(failed.latest_run_completed_at.is_some());
+    assert!(!effective_snoozed(&failed, now_ms()), "{failed:?}");
+
+    // A question asked after the snooze wakes it.
+    let id = start_thread(&t, "times-question-after", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    snooze(id.clone()).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    ask(&id, "after");
+    eventually("question on the card", || {
+        card(&t, &id).needs_you_at.is_some()
+    })
+    .await;
+    assert!(!effective_snoozed(&card(&t, &id), now_ms()));
+}

@@ -60,6 +60,10 @@ fn request(kind: RequestKind) -> RequestOpened {
         options: None,
         recommended: None,
         item: None,
+        opened_at: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
     }
 }
 
