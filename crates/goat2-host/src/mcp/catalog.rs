@@ -7,10 +7,16 @@ pub(super) struct Source {
     pub json: &'static str,
 }
 
-pub(super) const SOURCES: &[Source] = &[Source {
-    name: "registry.json",
-    json: include_str!("registry.json"),
-}];
+pub(super) const SOURCES: &[Source] = &[
+    Source {
+        name: "registry.json",
+        json: include_str!("registry.json"),
+    },
+    Source {
+        name: "catalog/operation.json",
+        json: include_str!("catalog/operation.json"),
+    },
+];
 
 /// Parse each source as an array and reject ambiguous paths, names, or source names.
 pub(super) fn load(sources: &[Source]) -> Result<Vec<Value>, serde_json::Error> {
