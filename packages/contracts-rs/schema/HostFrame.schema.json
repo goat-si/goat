@@ -173,6 +173,129 @@
         }
       ]
     },
+    "AgentCursorOwner": {
+      "description": "v1 `AgentCursorOwner`: who owns the cursor and which update this is.",
+      "properties": {
+        "environmentId": {
+          "description": "The machine (v1 `EnvironmentId`).",
+          "type": "string"
+        },
+        "generation": {
+          "description": "Bumped when the owner changes; a lower generation is stale.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "runId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "sequence": {
+          "description": "Bumped on every update within a generation; a lower sequence is stale.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "targetId": {
+          "description": "The tab or app window the cursor is drawn over.",
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "environmentId",
+        "runId",
+        "turnId",
+        "targetId",
+        "generation",
+        "sequence"
+      ],
+      "type": "object"
+    },
+    "AgentCursorPhase": {
+      "anyOf": [
+        {
+          "enum": [
+            "moving",
+            "acting",
+            "thinking",
+            "resting",
+            "yielded",
+            "hidden"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "AgentCursorPoint": {
+      "description": "v1 `ComputerUseOverlayPoint`: the cursor's place as a fraction (0 to 1) of the target's\nwidth and height. Each surface (browser panel, phone letterbox, recording, native overlay) maps\nit onto its own size, so all of them draw the same point.",
+      "properties": {
+        "fx": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "fy": {
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "fx",
+        "fy"
+      ],
+      "type": "object"
+    },
+    "AgentCursorSnapshot": {
+      "description": "v1 `AgentCursorSnapshot` plus the GOAT 2 point, label and needs-you flag.",
+      "properties": {
+        "identity": {
+          "$ref": "#/$defs/AgentCursorOwner"
+        },
+        "label": {
+          "description": "Short text beside the cursor (the bot or agent name).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "needsYou": {
+          "description": "The agent is waiting on a person; drawn in the needs-you colour.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "phase": {
+          "$ref": "#/$defs/AgentCursorPhase"
+        },
+        "point": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentCursorPoint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent while hidden or yielded, or before the first action."
+        }
+      },
+      "required": [
+        "identity",
+        "phase"
+      ],
+      "type": "object"
+    },
     "AgentSurfaceErrorCode": {
       "description": "Failure class, v1 `AgentSurfaceErrorCode` (`agentSurface/envelope.ts`). The domain cause goes in\n[CommandError::reason].",
       "enum": [
@@ -7438,6 +7561,31 @@
         "subId",
         "threadId",
         "cursor"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Ephemeral cursor state, never written to goat.jsonl or the card: latest only per\n(threadId, snapshot.identity.targetId). Delivered to connections subscribed with\n`subscribe_thread`; after `thread_caught_up` the host sends each live target's current\nsnapshot so reconnects redraw, without a new subscription command. The host coalesces\neach target to at most one frame per animation tick (about 30/s). When a run or target\nends it sends a final `hidden` snapshot so stale cursors do not linger on reconnect.\nSurfaces own ordering by identity generation and sequence.",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/AgentCursorSnapshot"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "agent_cursor",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "snapshot"
       ],
       "type": "object"
     },
