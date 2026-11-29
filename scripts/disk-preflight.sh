@@ -52,6 +52,10 @@ fi
 if [ "$avail_gb" -lt "$warn_gb" ]; then
   report >&2
   echo "disk-preflight: WARNING: ${avail_gb} GB free on $host (below ${warn_gb} GB)" >&2
-  exit 0
+else
+  echo "disk-preflight: ok, ${avail_gb} GB free on $host"
 fi
-echo "disk-preflight: ok, ${avail_gb} GB free on $host"
+
+# Lane machines also need kache 2.4.0+ with its daemon and cache settings (AGENTS.md section 7);
+# a heavy build stops here when they are missing (CI is exempt inside the check).
+"$(dirname "$0")/dev-machine-check.sh" || exit 1

@@ -111,6 +111,11 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   if git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design'; then cleanup; exit 1; fi   # no conflict markers (diff3 too); `! cmd` never fires ERR
   git push origin goat2                  # plain push, NEVER force: a rejection means another lane (maybe on
                                          # another machine) merged first -> cleanup, then redo merge + gates
+
+  # Push rejected? If the only new origin commits are docs-only (every changed path under docs/, structure/,
+  # or a *.md / AGENTS.md file: `git diff --name-only HEAD~1..origin/goat2` after fetch shows nothing else), redo the
+  # merge on the new origin and push WITHOUT rerunning the code gates (the conflict-marker check still runs).
+  # Any code change on origin -> cleanup and rerun everything. (owner 2026-11-29)
   trap - ERR; release
   ```
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
