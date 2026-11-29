@@ -11,6 +11,9 @@
 // GOAT 2 change in dottedPattern (review FAIL on 9696e78, P1-4): each value is also matched URL-encoded and
 // form-encoded (the encodings v1 secretForms.ts encodedForms already applies to filled secrets), so "zebra 42!" is
 // masked as "zebra%2042!" and "zebra+42%21" too.
+// GOAT 2 change (review FAIL on 34e16bd, P1-4): percent escapes match in either hex case ("%2f" and "%2F"), each
+// encoding is built on its own (one that throws no longer drops the others), and a value with an unpaired surrogate is
+// also matched in its well-formed form (U+FFFD), which is how an encoder or a page writes it back.
 import { redactCookieValues, type Span } from "./cookieValues.ts";
 import { playwrightQuoted } from "./secretForms.ts";
 
@@ -89,21 +92,34 @@ export const dottedPattern = (values: ReadonlyArray<string>) => {
     .flatMap((value) => {
       const json = JSON.stringify(value).slice(1, -1);
       const quoted = playwrightQuoted(value);
-      const encoded = (() => {
-        try {
-          return [encodeURIComponent(value), encodeURI(value), new URLSearchParams({ v: value }).toString().slice(2)];
-        } catch {
-          // An unpaired surrogate has no URL form for a page to echo.
-          return [];
-        }
-      })();
-      const forms = [value, json, quoted, ...encoded].flatMap((form) => [form, form.replaceAll("'", "''")]);
+      const wellFormed = value.toWellFormed();
+      const encoders: ReadonlyArray<(text: string) => string> = [
+        encodeURIComponent,
+        encodeURI,
+        (text) => new URLSearchParams({ v: text }).toString().slice(2),
+      ];
+      const encoded = [value, wellFormed].flatMap((text) =>
+        encoders.flatMap((encode) => {
+          try {
+            return [encode(text)];
+          } catch {
+            // An unpaired surrogate has no URL form; its well-formed variant above has one.
+            return [];
+          }
+        }),
+      );
+      const forms = [value, wellFormed, json, quoted, ...encoded].flatMap((form) => [form, form.replaceAll("'", "''")]);
       return [...new Set(forms)].map((form) => ({ form, word: false }));
     })
     // Longest first, so a form inside another never leaves the rest showing.
     .toSorted((a, b) => b.form.length - a.form.length)
     .map(({ form, word }) => {
-      const literal = form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      // Percent escapes in either hex case: "%2F" also matches "%2f" and "%2F" written by another encoder.
+      const literal = form
+        .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/%([0-9A-Fa-f])([0-9A-Fa-f])/g, (_, high: string, low: string) =>
+          `%[${high.toLowerCase()}${high.toUpperCase()}][${low.toLowerCase()}${low.toUpperCase()}]`,
+        );
       return word ? `(?<![\\p{L}\\p{N}_])${literal}(?![\\p{L}\\p{N}_])` : literal;
     });
   if (sources.length === 0) return undefined;

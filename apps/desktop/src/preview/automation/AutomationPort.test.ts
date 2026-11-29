@@ -35,6 +35,7 @@ const PAGE_COOKIES = [{ name: "sid", value: "s3ssionCookieValue42" }];
 const rules = (axSensitive: ReadonlySet<number> = new Set(), known: ReadonlyArray<string> = PAGE_FIELD_VALUES) => ({
   maskDynamic: maskSecrets(dottedPattern(known), PAGE_COOKIES),
   protectedNumbers: protectedNumbers(known),
+  secretMemoryFull: false,
   redactText,
   replacement: REDACTION_REPLACEMENT,
   isSensitiveNode: (node: FieldLikeNode) =>
@@ -110,7 +111,7 @@ test("a sensitive DOM field's value attribute is replaced, a plain field is kept
 });
 
 test("an AX node the implementation marks sensitive has its value replaced", () => {
-  const ax = { nodes: [{ backendDOMNodeId: 7, role: { value: "textbox" }, value: { type: "string", value: "opensesame" } }] };
+  const ax = { nodes: [{ nodeId: "7", backendDOMNodeId: 7, role: { value: "textbox" }, value: { type: "string", value: "opensesame" } }] };
   const out = guardCdpPayload(ax, rules(new Set([7])));
   assert.ok(out.ok && !JSON.stringify(out.payload).includes("opensesame"));
   const kept = guardCdpPayload(ax, rules());
@@ -285,15 +286,6 @@ test("ledger round 2 P1-6: an evicted id never dispatches again, even after a lo
   assert.ok(stillFlying.kind === "replay" && stillFlying.receipt.kind === "unknown");
 });
 
-test("an openAgentTab request replays its tab while the tab lives, and not after it closed", () => {
-  const ledger = createReceiptLedger(1);
-  ledger.rememberOpen("c:1", ref);
-  for (const seq of [2, 3, 4]) { ledger.reserve(`c:${seq}`, "x"); ledger.settle(`c:${seq}`, dispatched(`c:${seq}`)); }
-  assert.deepEqual(ledger.openFor("c:1"), ref);
-  ledger.forgetTab(ref.tabId);
-  assert.equal(ledger.openFor("c:1"), null);
-});
-
 test("round 2 P1-1: secret memory never evicts; when full it says so (the port then refuses lease output)", () => {
   const memory = createTabSecretMemory(3);
   assert.equal(memory.add("first-secret"), true);
@@ -316,7 +308,8 @@ test("round 2 P1-2: a sensitive node keeps only allowlisted attributes by origin
   assert.ok(out.ok);
   const text = JSON.stringify(out.ok && out.payload);
   assert.ok(!text.includes("zebra-old") && !text.includes("zebra-older"), text);
-  assert.ok(text.includes('"password"') && text.includes('"pw"'), text);
+  // Round 3 P1-3: name is page-controlled, so it is masked too; type=password is a validated token.
+  assert.ok(text.includes('"password"') && !text.includes('"pw"'), text);
   // A known secret equal to an attribute name cannot rename "value" into something that escapes the check.
   const renamed = guardCdpPayload(node, rules(new Set(), ["value"]));
   assert.ok(renamed.ok && !JSON.stringify(renamed.payload).includes("zebra-old"));
@@ -353,4 +346,88 @@ test("round 2 P1-4: URL- and form-encoded secrets and complete numeric tokens ar
 test("round 2 P1-5: a lease call needs controller agent", () => {
   assert.equal(checkLeaseCall({ ref, current: { ...live, controller: "none" }, leaseLive: true, method: "DOM.getDocument" })?.reason, "not_in_control");
   assert.equal(checkLeaseCall({ ref, current: { ...live, controller: "none" }, leaseLive: true, method: "Input.dispatchMouseEvent", requestId: "c:1" })?.reason, "not_in_control");
+});
+
+test("round 3 P1-6: openAgentTab is bound to thread and URL, answers unknown while opening, replays its tab, survives eviction", () => {
+  const ledger = createReceiptLedger(1);
+  assert.equal(ledger.reserveOpen("c:1", "t1|https://a").kind, "new");
+  const concurrent = ledger.reserveOpen("c:1", "t1|https://a");
+  assert.ok(concurrent.kind === "unknown", JSON.stringify(concurrent));
+  const changed = ledger.reserveOpen("c:1", "t1|https://evil");
+  assert.ok(changed.kind === "refused" && changed.receipt.reason === "request_id_reused");
+  ledger.settleOpen("c:1", ref);
+  for (const seq of [2, 3, 4]) { ledger.reserve(`c:${seq}`, "x"); ledger.settle(`c:${seq}`, dispatched(`c:${seq}`)); }
+  const replay = ledger.reserveOpen("c:1", "t1|https://a");
+  assert.ok(replay.kind === "tab" && replay.ref.tabId === ref.tabId, JSON.stringify(replay));
+  const reuseAfterEviction = ledger.reserveOpen("c:1", "t2|https://b");
+  assert.ok(reuseAfterEviction.kind === "refused");
+  ledger.forgetTab(ref.tabId);
+  assert.equal(ledger.openFor("c:1"), null);
+  // A spent id never opens a second tab after its tab closed.
+  assert.notEqual(ledger.reserveOpen("c:1", "t1|https://a").kind, "new");
+});
+
+test("round 3 P1-1: a full secret memory refuses every payload, including the value it could not remember", () => {
+  const memory = createTabSecretMemory(1);
+  memory.add("kept-secret");
+  assert.equal(memory.add("unremembered-zebra"), false);
+  const out = guardCdpPayload({ log: "unremembered-zebra" }, { ...rules(new Set(), memory.values()), secretMemoryFull: memory.full });
+  assert.ok(!out.ok && out.refusal.reason === "redaction_refused");
+});
+
+test("round 3 P1-2: AX list members are classified by membership; leaves with only parentId and unresolved ancestry fail closed", () => {
+  const ax = {
+    nodes: [
+      { nodeId: "1", role: { type: "role", value: "RootWebArea" }, name: { type: "computedString", value: "Page" } },
+      { nodeId: "2", parentId: "1", backendDOMNodeId: 9 },
+      { nodeId: "3", parentId: "2", name: { type: "computedString", value: "leaf-zebra" } },
+      { nodeId: "4", parentId: "88", backendDOMNodeId: 12, name: { type: "computedString", value: "orphan-with-backend" } },
+    ],
+  };
+  const out = guardCdpPayload(ax, rules(new Set([9])));
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  assert.ok(!text.includes("leaf-zebra") && !text.includes("orphan-with-backend"), text);
+  assert.ok(text.includes("Page"), text);
+  const twoRoots = guardCdpPayload({ nodes: [{ nodeId: "a", name: { type: "s", value: "root-a" } }, { nodeId: "b", name: { type: "s", value: "root-b" } }] }, rules());
+  assert.ok(twoRoots.ok && !/root-a|root-b/.test(JSON.stringify(twoRoots.payload)));
+});
+
+test("round 3 P1-3: a sensitive node's name and id are masked; only validated protocol tokens stay", () => {
+  const node = { nodeId: 3, nodeName: "INPUT", attributes: ["type", "password", "name", "old-zebra", "id", "old-zebra-2", "autocomplete", "current-password", "role", "zebra-role", "type", "zebra-type"] };
+  const out = guardCdpPayload(node, rules(new Set(), []));
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  assert.ok(!/old-zebra|zebra-role|zebra-type/.test(text), text);
+  assert.ok(text.includes('"password"') && text.includes('"current-password"'), text);
+});
+
+test("round 3 P1-4: percent escapes in either case and the well-formed form of an unpaired surrogate are masked", () => {
+  const known = ["zebra/42!", "ab\ud800cd"];
+  const out = guardCdpPayload({ a: "q=zebra%2f42!", b: "q=zebra%2F42%21", c: "x ab\ufffdcd y", d: "q=ab%EF%BF%BDcd" }, rules(new Set(), known));
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  assert.ok(!/zebra%2[fF]42/.test(text) && !text.includes("ab\ufffdcd") && !text.includes("ab%EF%BF%BDcd"), text);
+});
+
+test("round 3 P1-5: every numeric spelling of a protected number is masked", () => {
+  const out = guardCdpPayload({ a: ".1e22 1.e+21 1e21 10e20 1000000000000000000000.0" }, rules(new Set(), ["1000000000000000000000"]));
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  assert.ok(!/\.1e22|1\.e\+21|1e21|10e20|1000000000000000000000/.test(text), text);
+});
+
+test("P3-S prerequisite: a secret split across nodes or console args refuses the payload", () => {
+  const split = [
+    { a: "hun", b: "ter2" },
+    { args: [{ type: "string", value: "4815" }, { type: "string", value: "16" }] },
+    { root: { nodeName: "P", children: [{ nodeId: 1, nodeName: "#text", nodeValue: "s3ssionCook" }, { nodeId: 2, nodeName: "#text", nodeValue: "ieValue42" }] } },
+    { parts: ["Authorization: Bearer abcdefgh", "ijklmnop0123"] },
+  ];
+  for (const payload of split) {
+    const out = guardCdpPayload(payload, rules());
+    assert.ok(!out.ok && out.refusal.reason === "redaction_refused", JSON.stringify(payload));
+  }
+  const fine = guardCdpPayload({ a: "Sign", b: "in" }, rules());
+  assert.ok(fine.ok);
 });

@@ -138,11 +138,24 @@ export interface CaptureResult {
 
 export interface AutomationPort {
   readonly version: typeof AUTOMATION_PORT_VERSION;
-  /** Idempotent per requestId: a repeat (after a lost response) answers the same tab while it lives. */
-  openAgentTab(input: { readonly requestId: string; readonly threadId: string; readonly url: string }): Promise<AgentTabRef | AutomationRefusal>;
+  /**
+   * Idempotent per requestId and bound to its thread and URL: a repeat answers the same tab while it lives, a repeat
+   * while the first is still opening answers unknown (no second tab), and the same id with another thread or URL is
+   * refused request_id_reused (round 3 P1-6).
+   */
+  openAgentTab(input: {
+    readonly requestId: string;
+    readonly threadId: string;
+    readonly url: string;
+  }): Promise<AgentTabRef | AutomationRefusal | Extract<AutomationReceipt, { kind: "unknown" }>>;
   closeAgentTab(requestId: string, ref: AgentTabRef): Promise<AutomationReceipt>;
   navigate(requestId: string, ref: AgentTabRef, url: string): Promise<AutomationReceipt>;
   cdp(ref: AgentTabRef): Promise<CdpLease | AutomationRefusal>;
+  /**
+   * Redacted pixels: refused redaction_refused while the tab's secret memory is full (round 3 P1-1); masks, verifies
+   * coverage (unverified frames, secure focus, canvas / image / CSS / split text count as unverifiable), captures to
+   * memory, verifies again and only then writes the artifact; a refusal writes nothing (P3-S prerequisite 1).
+   */
   capture(requestId: string, ref: AgentTabRef): Promise<CaptureResult>;
   /** The value stays only in the tab's in-memory secret memory (masking) until the tab closes; never persisted, logged, emitted or returned. */
   fillSecret(
@@ -261,10 +274,35 @@ const SENSITIVE_NODE_SAFE_KEYS: ReadonlySet<string> = new Set([
   "role",
 ]);
 /**
- * Attributes of a sensitive node whose values leave the port (walked); every other attribute value is replaced.
- * Names are compared as the page wrote them, before any masking (round 2 P1-2: value, title, data-* kept old values).
+ * Attribute values of a sensitive node that may leave the port: only protocol tokens validated against a closed
+ * vocabulary (round 3 P1-3: name and id are page-controlled strings that can hold an old secret, so they are masked
+ * like every other value). A value outside the vocabulary is masked too. Names are compared as the page wrote them.
  */
-const SENSITIVE_NODE_SAFE_ATTRIBUTES: ReadonlySet<string> = new Set(["autocomplete", "id", "inputmode", "name", "role", "type"]);
+const INPUT_TYPES: ReadonlySet<string> = new Set([
+  "button", "checkbox", "color", "date", "datetime-local", "email", "file", "hidden", "image", "month", "number",
+  "password", "radio", "range", "reset", "search", "submit", "tel", "text", "time", "url", "week",
+]);
+const INPUT_MODES: ReadonlySet<string> = new Set(["none", "text", "decimal", "numeric", "tel", "search", "email", "url"]);
+const AUTOCOMPLETE_TOKENS: ReadonlySet<string> = new Set([
+  "on", "off", "name", "honorific-prefix", "given-name", "additional-name", "family-name", "honorific-suffix",
+  "nickname", "email", "username", "new-password", "current-password", "one-time-code", "organization-title",
+  "organization", "street-address", "address-line1", "address-line2", "address-line3", "address-level1",
+  "address-level2", "address-level3", "address-level4", "country", "country-name", "postal-code", "cc-name",
+  "cc-given-name", "cc-additional-name", "cc-family-name", "cc-number", "cc-exp", "cc-exp-month", "cc-exp-year",
+  "cc-csc", "cc-type", "transaction-currency", "transaction-amount", "language", "bday", "bday-day", "bday-month",
+  "bday-year", "sex", "tel", "tel-country-code", "tel-national", "tel-area-code", "tel-local", "tel-extension",
+  "impp", "url", "photo", "webauthn", "shipping", "billing", "home", "work", "mobile", "fax", "pager",
+]);
+const ARIA_ROLES: ReadonlySet<string> = new Set([
+  "textbox", "searchbox", "combobox", "spinbutton", "listbox", "option", "button", "checkbox", "radio", "switch",
+  "slider", "link", "img", "group", "form", "presentation", "none",
+]);
+const SAFE_ATTRIBUTE_TOKEN: Readonly<Record<string, (value: string) => boolean>> = {
+  type: (value) => INPUT_TYPES.has(value.toLowerCase()),
+  inputmode: (value) => INPUT_MODES.has(value.toLowerCase()),
+  autocomplete: (value) => value.trim() !== "" && value.trim().split(/\s+/).every((token) => AUTOCOMPLETE_TOKENS.has(token.toLowerCase()) || /^section-[a-z0-9-]{1,32}$/i.test(token)),
+  role: (value) => ARIA_ROLES.has(value.toLowerCase()),
+};
 
 /** A DOM node (DOM.getDocument / describeNode shape) or an AX node (nodeId + backendDOMNodeId / childIds). */
 export type FieldLikeNode = Readonly<Record<string, unknown>>;
@@ -273,54 +311,64 @@ export type FieldLikeNode = Readonly<Record<string, unknown>>;
 const isNodeLike = (value: Readonly<Record<string, unknown>>): boolean =>
   typeof value["backendDOMNodeId"] === "number" ||
   typeof value["backendNodeId"] === "number" ||
-  typeof value["nodeName"] === "string" ||
-  (typeof value["nodeId"] === "string" && Array.isArray(value["childIds"]));
+  typeof value["nodeName"] === "string";
 
 /**
- * Flat AX lists (getFullAXTree / getPartialAXTree / queryAXTree: `nodes` with nodeId, parentId, childIds): the ids
- * of nodes below a sensitive node, and of nodes whose parent is not in the list and that the implementation cannot
- * place (no backendDOMNodeId): both are treated as sensitive (round 2 P1-3, fail closed).
+ * A flat AX list (`nodes`: getFullAXTree / getPartialAXTree / queryAXTree): every element is an AX node by membership
+ * (round 3 P1-2), and the ids returned are those whose content must not leave: a node the implementation marks
+ * sensitive, every node below one (childIds or parentId), and every node whose ancestry the list does not resolve to
+ * its single root (a parentId missing from the list, or a second parentless node), whatever backend id it carries.
  */
 function sensitiveAxIds(nodes: ReadonlyArray<unknown>, isSensitive: (node: FieldLikeNode) => boolean): ReadonlySet<string> {
   const byId = new Map<string, Record<string, unknown>>();
   for (const node of nodes)
     if (node !== null && typeof node === "object" && typeof (node as Record<string, unknown>)["nodeId"] === "string")
       byId.set((node as Record<string, unknown>)["nodeId"] as string, node as Record<string, unknown>);
+  const parentOf = new Map<string, string>();
+  const children = new Map<string, string[]>();
+  const link = (parent: string, child: string) => {
+    if (!parentOf.has(child)) parentOf.set(child, parent);
+    children.set(parent, [...(children.get(parent) ?? []), child]);
+  };
+  for (const [id, node] of byId) {
+    if (typeof node["parentId"] === "string") link(node["parentId"], id);
+    if (Array.isArray(node["childIds"])) for (const kid of node["childIds"] as unknown[]) if (typeof kid === "string") link(id, kid);
+  }
+  const roots = [...byId.keys()].filter((id) => !parentOf.has(id));
   const out = new Set<string>();
   const queue: string[] = [];
+  const mark = (id: string) => {
+    if (out.has(id)) return;
+    out.add(id);
+    queue.push(id);
+  };
   for (const [id, node] of byId) {
-    const parentId = node["parentId"];
-    const unplaced = typeof parentId === "string" && !byId.has(parentId) && typeof node["backendDOMNodeId"] !== "number";
-    if (unplaced || isSensitive(node)) {
-      out.add(id);
-      queue.push(id);
-    }
+    const parent = parentOf.get(id);
+    const unresolved = (parent !== undefined && !byId.has(parent)) || (parent === undefined && roots.length !== 1);
+    if (unresolved || isSensitive(node)) mark(id);
   }
-  const children = new Map<string, string[]>();
-  for (const [id, node] of byId) {
-    const kids = Array.isArray(node["childIds"]) ? (node["childIds"] as unknown[]).filter((kid): kid is string => typeof kid === "string") : [];
-    children.set(id, [...(children.get(id) ?? []), ...kids]);
-    const parentId = node["parentId"];
-    if (typeof parentId === "string") children.set(parentId, [...(children.get(parentId) ?? []), id]);
-  }
-  while (queue.length > 0) {
-    const id = queue.shift() as string;
-    for (const kid of children.get(id) ?? []) if (!out.has(kid)) { out.add(kid); queue.push(kid); }
-  }
+  while (queue.length > 0) for (const kid of children.get(queue.shift() as string) ?? []) mark(kid);
   return out;
 }
 
+/** A complete JavaScript numeric literal spelling: "481516", "1e+21", ".1e22", "1.e+21", "4.8e5" (round 3 P1-5). */
+const NUMERIC_TOKEN = /(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi;
+/** Protocol vocabulary between content strings: left out of the cross-fragment join so it cannot split a secret apart. */
+const PROTOCOL_STRING_KEYS: ReadonlySet<string> = new Set(["type", "subtype", "nodeName", "localName", "className", "objectId", "frameId", "loaderId"]);
+
 /**
  * What a CDP result or event may carry out of the port (fail closed):
- * - every string: the page's known secrets masked wherever they stand (maskDynamic: current and earlier sensitive
- *   field values, filled secrets, cookie values incl. rotated ones, short values included), digit runs equal to a
- *   protected number masked, then P3-V redactText;
- * - a number or bigint inside a typed value object (a remote object or AX value, `{ type, value }`) equal to a
- *   protected number (the Number() of a masked field's digits: an OTP, a card number; leading zeros included) is
- *   masked (P1-1);
- * - a node the implementation marks sensitive keeps only SENSITIVE_NODE_SAFE_KEYS; its "value" attribute pair is
- *   masked and every other key replaced (P1-4: textarea text children, AX descendants, old values);
- * - an image or video data URL anywhere refuses the whole payload as pixel readback (P1-2).
+ * - nothing at all while the tab's secret memory is full (round 3 P1-1: a value it could not remember cannot be
+ *   masked): the payload is refused redaction_refused;
+ * - every string: the tab's known secrets masked wherever they stand (maskDynamic), numeric tokens equal to a protected
+ *   number masked, then P3-V redactText;
+ * - a number or bigint inside a typed value object (`{ type, value }`) equal to a protected number is masked;
+ * - a node the implementation marks sensitive, and every AX node whose ancestry is sensitive or unresolved, keeps only
+ *   SENSITIVE_NODE_SAFE_KEYS and validated attribute tokens; everything else is replaced;
+ * - an image or video data URL anywhere refuses the payload as pixel readback;
+ * - after per-string masking, the ordered masked strings are joined (with nothing and with a space between them) and
+ *   checked again: if a known secret, protected number or P3-V pattern shows only across fragments, the payload is
+ *   refused redaction_refused (P3-S prerequisite: split secrets).
  */
 export function guardCdpPayload(
   payload: unknown,
@@ -336,55 +384,75 @@ export function guardCdpPayload(
     readonly isSensitiveNode: (node: FieldLikeNode) => boolean;
     /** pageSecrets.protectedNumbers(knownFieldValues). */
     readonly protectedNumbers: ReadonlySet<number>;
+    /** createTabSecretMemory(...).full for the tab: mandatory. */
+    readonly secretMemoryFull: boolean;
     readonly replacement: string;
   },
 ): { readonly ok: true; readonly payload: unknown } | { readonly ok: false; readonly refusal: AutomationRefusal } {
+  if (rules.secretMemoryFull)
+    return { ok: false, refusal: refusal("redaction_refused", "This tab holds more secrets than the port can track; close and reopen it.") };
   let readback = false;
-  // Complete numeric tokens, decimals and exponents included (round 2 P1-4: "1e+21" kept a protected number).
   const maskNumbersInText = (text: string) =>
     rules.protectedNumbers.size === 0
       ? text
-      : text.replace(/\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi, (token) => (rules.protectedNumbers.has(Number(token)) ? rules.replacement : token));
-  const text = (value: string) => {
+      : text.replace(NUMERIC_TOKEN, (token) => (rules.protectedNumbers.has(Number(token)) ? rules.replacement : token));
+  const maskAll = (value: string) => rules.redactText(maskNumbersInText(rules.maskDynamic(value)));
+  const fragments: string[] = [];
+  const rawFragments: string[] = [];
+  const text = (value: string, key?: string) => {
     if (PIXEL_DATA_URL.test(value)) readback = true;
-    return rules.redactText(maskNumbersInText(rules.maskDynamic(value)));
+    const masked = maskAll(value);
+    if (key === undefined || !PROTOCOL_STRING_KEYS.has(key)) {
+      fragments.push(masked);
+      rawFragments.push(value);
+    }
+    return masked;
   };
   let axSensitive: ReadonlySet<string> = new Set();
-  const walk = (value: unknown, typedParent = false, inherited = false): unknown => {
-    if (typeof value === "string") return text(value);
+  const walk = (value: unknown, typedParent = false, inherited = false, axMember = false, key?: string): unknown => {
+    if (typeof value === "string") return text(value, key);
     if ((typeof value === "number" || typeof value === "bigint") && typedParent && rules.protectedNumbers.has(Number(value)))
       return rules.replacement;
-    if (Array.isArray(value)) return value.map((each) => walk(each, false, inherited));
+    if (Array.isArray(value)) return value.map((each) => walk(each, false, inherited, axMember));
     if (value === null || typeof value !== "object") return value;
     const node = value as Record<string, unknown>;
     if (Array.isArray(node["nodes"])) axSensitive = new Set([...axSensitive, ...sensitiveAxIds(node["nodes"] as unknown[], rules.isSensitiveNode)]);
     const typed = typeof node["type"] === "string";
-    const nodeLike = isNodeLike(node);
+    const nodeLike = axMember || isNodeLike(node);
     const sensitive =
       nodeLike &&
-      (inherited || rules.isSensitiveNode(node) || (typeof node["nodeId"] === "string" && axSensitive.has(node["nodeId"])));
+      (inherited ||
+        rules.isSensitiveNode(node) ||
+        (axMember && (typeof node["nodeId"] !== "string" || axSensitive.has(node["nodeId"]))));
     return Object.fromEntries(
       Object.entries(node).map(([key, entry]) => {
-        if (!sensitive) return [key, walk(entry, typed, inherited)];
+        if (!sensitive) return [key, walk(entry, typed, inherited, key === "nodes" && Array.isArray(entry), key)];
         if (key === "attributes" && Array.isArray(entry)) {
-          // Names as the page wrote them decide; only allowlisted attribute values leave, walked.
           const attrs: unknown[] = [];
           for (let i = 0; i + 1 < entry.length; i += 2) {
             const name = entry[i];
-            const safe = typeof name === "string" && SENSITIVE_NODE_SAFE_ATTRIBUTES.has(name.toLowerCase());
-            attrs.push(walk(name), safe ? walk(entry[i + 1]) : rules.replacement);
+            const raw = entry[i + 1];
+            const check = typeof name === "string" ? SAFE_ATTRIBUTE_TOKEN[name.toLowerCase()] : undefined;
+            const safe = check !== undefined && typeof raw === "string" && check(raw);
+            attrs.push(walk(name), safe ? walk(raw) : rules.replacement);
           }
           return [key, attrs];
         }
-        if (SENSITIVE_NODE_SAFE_KEYS.has(key)) return [key, walk(entry, typed, true)];
+        if (SENSITIVE_NODE_SAFE_KEYS.has(key)) return [key, walk(entry, typed, true, false, key)];
         return [key, Array.isArray(entry) ? [] : rules.replacement];
       }),
     );
   };
   const guarded = walk(payload);
-  return readback
-    ? { ok: false, refusal: refusal("pixel_readback", "Pixels leave the browser only through capture().") }
-    : { ok: true, payload: guarded };
+  if (readback) return { ok: false, refusal: refusal("pixel_readback", "Pixels leave the browser only through capture().") };
+  // Masking each part and masking the joined parts must agree, and the joined masked parts must hold nothing left to
+  // mask: otherwise a secret spans parts (or a part ends inside one and its tail would show) and the payload is refused.
+  for (const separator of ["", " "]) {
+    const joined = fragments.join(separator);
+    if (maskAll(joined) !== joined || maskAll(rawFragments.join(separator)) !== joined)
+      return { ok: false, refusal: refusal("redaction_refused", "A secret is split across parts of this result.") };
+  }
+  return { ok: true, payload: guarded };
 }
 
 /**
@@ -481,7 +549,7 @@ export function createReceiptLedger(limit = 1024) {
   const receipts = new Map<string, { readonly fingerprint: string; readonly receipt: AutomationReceipt }>();
   const inFlight = new Map<string, string>();
   const evictedHighWater = new Map<string, number>();
-  const opens = new Map<string, AgentTabRef>();
+  const opens = new Map<string, { readonly fingerprint: string; readonly ref?: AgentTabRef }>();
   const parse = (requestId: string) => {
     const match = REQUEST_ID_PATTERN.exec(requestId);
     return match ? { client: match[1] as string, seq: Number(match[2]) } : null;
@@ -528,16 +596,52 @@ export function createReceiptLedger(limit = 1024) {
       if (inFlight.has(requestId)) return { kind: "unknown", requestId, reason: "lost_channel" };
       return unknown(requestId);
     },
+    /**
+     * openAgentTab's reservation (round 3 P1-6): the open is bound to its fingerprint (thread and URL) for the life of
+     * its tab, never evicted. new: open it; tab: the same request already opened this tab; unknown: it is still
+     * opening (or was evicted before this ledger knew the tab), so open nothing; refused: another open used this id.
+     */
+    reserveOpen(requestId: string, fingerprint: string):
+      | { readonly kind: "new" }
+      | { readonly kind: "tab"; readonly ref: AgentTabRef }
+      | { readonly kind: "unknown"; readonly receipt: Extract<AutomationReceipt, { kind: "unknown" }> }
+      | { readonly kind: "refused"; readonly receipt: AutomationRefusal } {
+      const open = opens.get(requestId);
+      if (open !== undefined) {
+        if (open.fingerprint !== fingerprint)
+          return { kind: "refused", receipt: refusal("request_id_reused", `${requestId} was used for another open.`) };
+        return open.ref
+          ? { kind: "tab", ref: open.ref }
+          : { kind: "unknown", receipt: { kind: "unknown", requestId, reason: "lost_channel" } };
+      }
+      const reservation = this.reserve(requestId, `open:${fingerprint}`);
+      if (reservation.kind === "refused") return reservation;
+      if (reservation.kind === "replay")
+        return reservation.receipt.kind === "refused"
+          ? { kind: "refused", receipt: reservation.receipt }
+          : { kind: "unknown", receipt: { kind: "unknown", requestId, reason: "not_in_ledger" } };
+      opens.set(requestId, { fingerprint });
+      return { kind: "new" };
+    },
+    /** The open finished: a tab (kept, bound, until forgetTab) or a refusal (final). */
+    settleOpen(requestId: string, outcome: AgentTabRef | AutomationRefusal): void {
+      const open = opens.get(requestId);
+      if (open === undefined || open.ref !== undefined) return;
+      if ("kind" in outcome) {
+        opens.delete(requestId);
+        this.settle(requestId, outcome);
+        return;
+      }
+      opens.set(requestId, { fingerprint: open.fingerprint, ref: outcome });
+      this.settle(requestId, { kind: "dispatched", requestId, ref: outcome, at: Date.now() });
+    },
     /** The tab an earlier openAgentTab with this requestId opened, while that tab lives. */
     openFor(requestId: string): AgentTabRef | null {
-      return opens.get(requestId) ?? null;
+      return opens.get(requestId)?.ref ?? null;
     },
-    rememberOpen(requestId: string, ref: AgentTabRef): void {
-      opens.set(requestId, ref);
-    },
-    /** The tab closed: its open request no longer replays (a new request opens a new tab). */
+    /** The tab closed: its open request no longer replays; the id stays spent (high-water / receipts). */
     forgetTab(tabId: string): void {
-      for (const [requestId, ref] of opens) if (ref.tabId === tabId) opens.delete(requestId);
+      for (const [requestId, open] of opens) if (open.ref?.tabId === tabId) opens.delete(requestId);
     },
   };
 }
