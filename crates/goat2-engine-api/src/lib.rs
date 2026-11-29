@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use goat2_contracts::{
-    ChatAttachment, EngineConfig, EngineItemLocator, EngineRef, InputId, ItemId,
+    ChatAttachment, EngineConfig, EngineItemLocator, EngineRef, EngineTurnRef, InputId, ItemId,
     ProviderAuthMethod, ProviderAuthState, ProviderCapabilities, ProviderInstallState,
-    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, ThreadId, TurnItem,
+    ProviderInstanceId, ProviderProbeResult, ProviderSetup, RequestKind, RunId, ThreadId, TurnItem,
     TurnItemStatus,
 };
 use tokio::sync::mpsc;
@@ -105,6 +105,11 @@ pub struct TurnSettings {
     /// v1 `ModelSelection` (instance, model, options).
     pub model_selection: goat2_contracts::ModelSelection,
     pub runtime_mode: goat2_contracts::RuntimeMode,
+    /// The run this turn starts: the host fills it on every `start_turn`. None where no run
+    /// exists (settings applied at session start, `set_config`). A driver that reports turn
+    /// starts ([EngineSession::reports_turn_started]) echoes it in [EngineEvent::TurnStarted], so
+    /// the host never has to guess which start a running turn belongs to. Other drivers ignore it.
+    pub run_id: Option<RunId>,
 }
 
 /// Answer to a turn start.
@@ -293,6 +298,13 @@ pub enum EngineEvent {
         input_ids: Vec<InputId>,
         status: SteerStatus,
     },
+    /// The turn GOAT started for `run_id` is running in the engine. Sent once per such turn by a
+    /// driver whose [EngineSession::reports_turn_started] is true, before any item, request or
+    /// delta of that turn and before any tool call the engine makes in it; it can arrive before
+    /// `start_turn` returns. Never sent for a turn the driver did not start for GOAT (a turn it
+    /// waited on before starting, a native or foreign turn, or a turn GOAT stopped that starts
+    /// late). The host binds the agent's GOAT calls to the run it names (lane E).
+    TurnStarted { run_id: RunId, turn: EngineTurnRef },
     TurnFinished {
         turn_id: String,
         outcome: TurnOutcome,
@@ -525,6 +537,13 @@ pub trait EngineSession: Send + Sync {
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
         let _ = locator;
         Err(EngineError::Unsupported("read_item".into()))
+    }
+    /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn before any tool call it
+    /// makes, so the host can wait for it before it binds the agent's GOAT calls to the run.
+    /// false (default): no such event; the host binds them when it starts the turn. This is an
+    /// engine-api promise, separate from the v1 `emitsTurnStarted` capability flag.
+    fn reports_turn_started(&self) -> bool {
+        false
     }
     /// Resident memory of the engine's whole process group, when the driver can measure it
     /// (lane B `ChildProcess::group_rss_bytes()`). Sampled by the host's memory policy.

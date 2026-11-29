@@ -26,8 +26,8 @@ use tokio::time::Instant;
 use crate::approvals::{self, SessionAllowance, WaitingCtx};
 use crate::attachments::{self, AttachmentResolver};
 use crate::contract::{
-    EngineDriver, EngineItemLocator, EngineRef, ItemId, ProviderRequestKind, RequestId,
-    RequestKind, RequestOutcome, RuntimeMode, ThreadId,
+    EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId, ProviderRequestKind,
+    RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId,
 };
 use crate::home_layout::{self, HomeLayout, Redactor};
 use crate::items::{self, ItemContext};
@@ -356,6 +356,30 @@ fn launch_for(
     Ok((launch, redact))
 }
 
+/// The turn an item, request or delta belongs to: such an event of the turn GOAT started is
+/// preceded by its TurnStarted. Exhaustive, so a new event kind needs a decision here.
+fn turn_scoped(event: &EngineEvent) -> Option<&str> {
+    match event {
+        EngineEvent::TextDelta { turn_id, .. }
+        | EngineEvent::ContentDelta { turn_id, .. }
+        | EngineEvent::ItemCompleted { turn_id, .. }
+        | EngineEvent::RequestOpened { turn_id, .. } => Some(turn_id),
+        EngineEvent::SubagentUpdate { turn_id, .. } => turn_id.as_deref(),
+        // Not proof the turn ran (a turn that failed before it started also finishes), or not
+        // turn content.
+        EngineEvent::TurnStarted { .. }
+        | EngineEvent::TurnFinished { .. }
+        | EngineEvent::TokenUsage { .. }
+        | EngineEvent::AuthRequired { .. }
+        | EngineEvent::SessionRequestOpened { .. }
+        | EngineEvent::RequestClosed { .. }
+        | EngineEvent::ContinuationWithdrawn { .. }
+        | EngineEvent::ContinuationRequested { .. }
+        | EngineEvent::SteerUpdated { .. }
+        | EngineEvent::Exited { .. } => None,
+    }
+}
+
 /// [EngineEvent] with an instance's private home replaced in every text and item. Exhaustive,
 /// so a new event kind needs a decision here.
 fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
@@ -456,6 +480,8 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
             input_ids,
             status,
         },
+        // Ids only: the run and the native turn id, nothing to redact.
+        EngineEvent::TurnStarted { run_id, turn } => EngineEvent::TurnStarted { run_id, turn },
         EngineEvent::TurnFinished { turn_id, outcome } => EngineEvent::TurnFinished {
             turn_id,
             outcome: match outcome {
@@ -889,6 +915,12 @@ impl EngineSession for CodexSession {
         Ok(())
     }
 
+    /// Codex reports its turn's start (turn/start answer or turn/started) before the agent's
+    /// first tool call in it: the driver sends TurnStarted then (Actor::announce).
+    fn reports_turn_started(&self) -> bool {
+        true
+    }
+
     fn group_rss_bytes(&self) -> Option<u64> {
         group_rss_bytes_of(self.pgid).ok()
     }
@@ -939,6 +971,10 @@ struct Owned {
     ordinal: u32,
     /// Credentials ticket taken just before turn/start was written (auth::Rejections).
     ticket: u64,
+    /// The run the host started this turn for (TurnSettings.run_id).
+    run_id: Option<goat2_contracts::RunId>,
+    /// TurnStarted was sent (once per turn).
+    announced: std::cell::Cell<bool>,
 }
 
 enum DispatchPhase {
@@ -1144,7 +1180,33 @@ impl Actor {
     /// logged): reasons and Codex's text, request summaries and the waiting and completed
     /// items with their commands, file paths and prompts.
     fn emit(&self, event: EngineEvent) {
+        // TurnStarted comes before anything of the turn GOAT started (engine API promise).
+        if let Some(turn) = turn_scoped(&event)
+            && self.owned.as_ref().is_some_and(|o| o.turn_id == turn)
+        {
+            self.announce();
+        }
         let _ = self.events.send(redact_event(&self.redact, event));
+    }
+
+    /// TurnStarted for the turn GOAT started, once: when Codex reports it running (its
+    /// turn/start answer says inProgress, or turn/started arrives for it), or before its first
+    /// item, request or delta. Never for a turn GOAT did not start (v1 CodexAdapterV2.ts:4012-4030
+    /// resolves only its own turn context's start on turn/started).
+    fn announce(&self) {
+        if let Some(owned) = &self.owned
+            && !owned.announced.get()
+            && let Some(run_id) = &owned.run_id
+        {
+            owned.announced.set(true);
+            let _ = self.events.send(EngineEvent::TurnStarted {
+                run_id: run_id.clone(),
+                turn: EngineTurnRef {
+                    driver: EngineDriver::Codex,
+                    id: owned.turn_id.clone(),
+                },
+            });
+        }
     }
 
     fn arm_idle(&mut self) {
@@ -1686,6 +1748,7 @@ impl Actor {
                 match self.owned.as_mut() {
                     Some(owned) if owned.turn_id == turn => {
                         owned.started = true;
+                        self.announce();
                         let ready: Vec<u64> = self
                             .steers
                             .iter()
@@ -2229,13 +2292,22 @@ impl Actor {
                     if self.native_running.as_deref() == Some(turn) {
                         self.native_running = None;
                     }
+                    let run_id = self
+                        .dispatch
+                        .as_ref()
+                        .and_then(|d| d.settings.run_id.clone());
                     self.owned = Some(Owned {
                         turn_id: turn.to_string(),
                         started,
                         interrupting: false,
                         ordinal: 0,
                         ticket,
+                        run_id,
+                        announced: std::cell::Cell::new(false),
                     });
+                    if started {
+                        self.announce();
+                    }
                     let interrupt = std::mem::take(&mut self.interrupt_pending);
                     self.finish_dispatch(TurnStartResult::Accepted {
                         turn_id: turn.to_string(),

@@ -63,6 +63,7 @@ fn setup(thread: &str) -> (HelperFactory, SessionSpec, TurnSettings) {
         instance: None,
     };
     let settings = TurnSettings {
+        run_id: None,
         model_selection: model,
         runtime_mode: RuntimeMode::FullAccess,
     };

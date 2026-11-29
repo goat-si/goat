@@ -125,6 +125,7 @@ fn spec(cwd: &std::path::Path, mode: RuntimeMode) -> SessionSpec {
 
 fn settings(mode: RuntimeMode) -> TurnSettings {
     TurnSettings {
+        run_id: None,
         model_selection: selection("mock-default"),
         runtime_mode: mode,
     }

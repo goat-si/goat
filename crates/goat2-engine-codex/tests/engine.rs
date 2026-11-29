@@ -51,7 +51,12 @@ fn spec(mode: RuntimeMode, resume: Option<&str>) -> SessionSpec {
 }
 
 fn settings(mode: RuntimeMode) -> TurnSettings {
+    settings_for(mode, "run-1")
+}
+
+fn settings_for(mode: RuntimeMode, run: &str) -> TurnSettings {
     TurnSettings {
+        run_id: Some(goat2_contracts::RunId::new(run)),
         model_selection: selection(),
         runtime_mode: mode,
     }
@@ -1923,5 +1928,184 @@ async fn a_declined_steer_reason_never_carries_a_key() {
         }
     );
     until(&mut h, is_finished).await;
+    finish(h).await;
+}
+
+// ---- TurnStarted (engine API: once per GOAT-started turn, before its content) ----
+
+fn turn_started_events(events: &[EngineEvent]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::TurnStarted { run_id, turn } => {
+                assert_eq!(turn.driver, goat2_contracts::EngineDriver::Codex);
+                Some((run_id.to_string(), turn.id.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn first_content(events: &[EngineEvent]) -> usize {
+    events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                EngineEvent::TextDelta { .. }
+                    | EngineEvent::ContentDelta { .. }
+                    | EngineEvent::ItemCompleted { .. }
+                    | EngineEvent::RequestOpened { .. }
+            )
+        })
+        .expect("the turn has content")
+}
+
+fn turn_started_index(events: &[EngineEvent]) -> usize {
+    events
+        .iter()
+        .position(|e| matches!(e, EngineEvent::TurnStarted { .. }))
+        .expect("a TurnStarted")
+}
+
+/// The recorded turn: Codex answers turn/start inProgress, then sends turn/started; the driver
+/// sends one TurnStarted with the host's run id, before the turn's first content.
+#[tokio::test]
+async fn turn_started_comes_once_with_the_run_before_any_content() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    assert!(h.session.reports_turn_started());
+    let turn = accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings_for(RuntimeMode::ApprovalRequired, "run-7"),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    assert_eq!(turn_started_events(&events), [("run-7".to_string(), turn)]);
+    assert!(
+        turn_started_index(&events) < first_content(&events),
+        "{events:#?}"
+    );
+    finish(h).await;
+}
+
+/// turn/started (and the turn's content) arriving before Codex answers turn/start, with an
+/// answer that does not say inProgress: the driver cannot know the turn is GOAT's until the
+/// answer, so TurnStarted comes when the answer arrives, still once and before the content.
+#[tokio::test]
+async fn turn_started_before_the_start_answer_waits_for_the_answer() {
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries: Vec<Entry> = t.entries.clone();
+    // 9: the turn/start answer; 10: thread active; 11: turn/started. Answer after them, not
+    // inProgress.
+    let Entry::EmitInbound {
+        frame: mut answer, ..
+    } = entries.remove(9)
+    else {
+        panic!("entry 9 is the turn/start answer")
+    };
+    answer["result"]["turn"]["status"] = json!("queued");
+    entries.insert(12, emit(answer));
+    let t = synthetic("started-before-answer", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let turn = accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    assert_eq!(turn_started_events(&events), [("run-1".to_string(), turn)]);
+    assert!(
+        turn_started_index(&events) < first_content(&events),
+        "{events:#?}"
+    );
+    finish(h).await;
+}
+
+/// Stop then start, through the start guard (lane E's race): run-1's turn/start times out
+/// (Unknown) and its late turn is interrupted, but it keeps running and sends content. Run-2's
+/// start then waits in the guard for that stopped turn (interrupting it again) and is sent only
+/// once it has ended. The stopped turn never gets a TurnStarted (run-1's answer was Unknown);
+/// run-2's names its own turn and comes after the old turn ended, so nothing the old turn did
+/// can count for run-2. v1 resolves only the started turn's own context (CodexAdapterV2.ts:4012-4030).
+#[tokio::test]
+async fn stop_then_start_names_each_run_only_for_its_own_turn() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let template = match &t.entries[8] {
+        Entry::ExpectOutbound { frame, .. } => frame.clone(),
+        _ => panic!("entry 8 is turn/start"),
+    };
+    let late =
+        |status: &str| json!({"id": "late-turn", "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    entries.push(expect(
+        json!({"id": 5, "method": "config/read", "params": {"cwd": null, "includeLayers": false}}),
+    ));
+    entries.push(emit(
+        json!({"id": 5, "result": {"config": {}, "origins": {}}}),
+    ));
+    entries.push(Entry::EmitInbound {
+        label: None,
+        frame: json!({"id": 4, "result": {"turn": late("inProgress")}}),
+        after_ms: Some(600),
+    });
+    entries.push(expect(json!({"id": 6, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
+    entries.push(emit(json!({"id": 6, "result": {}})));
+    // The stopped turn keeps running and sends content.
+    entries.push(emit(json!({"method": "thread/status/changed", "params": {"threadId": thread, "status": {"type": "active", "activeFlags": []}}})));
+    entries.push(emit(json!({"method": "turn/started", "params": {"threadId": thread, "turn": late("inProgress")}})));
+    entries.push(emit(json!({"method": "item/agentMessage/delta", "params": {"threadId": thread, "turnId": "late-turn", "itemId": "old-msg", "delta": "still here"}})));
+    // Run-2's guard stops it again, then waits for it to end.
+    entries.push(expect(json!({"id": 7, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": "late-turn"}})));
+    entries.push(emit(json!({"id": 7, "result": {}})));
+    entries.push(thread_idle(&thread));
+    entries.push(emit(json!({"method": "turn/completed", "params": {"threadId": thread, "turn": late("interrupted")}})));
+    entries.extend(later_turn(&template, 8, &thread, "turn-b"));
+    let t = synthetic("stop-then-start", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        realtime(o);
+        o.transport = TransportConfig {
+            deadline_for: Arc::new(|method| match method {
+                "turn/start" => Some(Duration::from_millis(250)),
+                _ => goat2_engine_codex::transport::deadline_for(method),
+            }),
+            liveness_window: Duration::from_secs(5),
+        };
+    })
+    .await;
+    let first = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings_for(RuntimeMode::ApprovalRequired, "run-1"),
+        )
+        .await;
+    assert!(
+        matches!(first, TurnStartResult::Unknown { .. }),
+        "{first:?}"
+    );
+    // Let the late turn start running before the next start.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let second = h
+        .session
+        .start_turn(
+            input("goat-input-2", "second"),
+            &settings_for(RuntimeMode::ApprovalRequired, "run-2"),
+        )
+        .await;
+    assert_eq!(accepted(second), "turn-b");
+    let events = until(&mut h, |e| matches!(e, EngineEvent::TurnStarted { .. })).await;
+    assert_eq!(
+        turn_started_events(&events),
+        [("run-2".to_string(), "turn-b".to_string())],
+        "{events:#?}"
+    );
     finish(h).await;
 }

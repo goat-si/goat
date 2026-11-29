@@ -201,6 +201,7 @@ pub fn selection(model: &str) -> ModelSelection {
 
 pub fn settings(model: &str, mode: RuntimeMode) -> TurnSettings {
     TurnSettings {
+        run_id: None,
         model_selection: selection(model),
         runtime_mode: mode,
     }
