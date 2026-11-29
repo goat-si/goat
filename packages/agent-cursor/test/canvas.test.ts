@@ -88,8 +88,13 @@ it("parses cubic-bezier() as CSS does and refuses what a browser would refuse", 
   expect(parseCubicBezier("cubic-bezier(0, 0, 0.58, 1)")).toEqual([0, 0, 0.58, 1]);
   expect(parseCubicBezier("cubic-bezier(0,0,.58,1)")).toEqual([0, 0, 0.58, 1]);
   expect(parseCubicBezier(" CUBIC-BEZIER( 0.1 , -2 , 5e-1 , 3 ) ")).toEqual([0.1, -2, 0.5, 3]);
+  expect(parseCubicBezier("cubic-bezier(+.5,0,1,1)")).toEqual([0.5, 0, 1, 1]);
   for (const bad of [
     "ease-out",
+    "cubic-bezier(1., 0, 0.58, 1)",
+    "cubic-bezier(0,\u00a00, 0.58, 1)",
+    "cubic-bezier(1e3, 0, 0.58, 1)",
+    "cubic-bezier(/* c */ 0, 0, 0.58, 1)",
     "cubic-bezier(0, 0, 0.58)",
     "cubic-bezier(0, 0, 0.58, 1, 2)",
     "cubic-bezier(1.2, 0, 0.58, 1)",
