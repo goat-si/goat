@@ -44,7 +44,7 @@ pub const CHILD_SUMMARY_MAX_BYTES: usize = 8 * 1024;
 /// Item bodies above this many UTF-8 bytes go to `blobs/<itemId>.txt`.
 pub const BLOB_THRESHOLD_BYTES: usize = 64 * 1024;
 
-/// Concurrent runs across the host.
+/// Upper bound for the GOAT2_MAX_RUNS override; the host default has no fixed run cap.
 pub const MAX_CONCURRENT_RUNS: usize = 4;
 /// Concurrent agent process starts.
 pub const MAX_CONCURRENT_STARTS: usize = 2;

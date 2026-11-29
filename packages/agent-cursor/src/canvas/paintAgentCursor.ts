@@ -10,19 +10,23 @@ import { cursorSpec } from "../spec.ts";
 const arrow = cursorSpec.arrow;
 const ripple = cursorSpec.phases.acting.ripple;
 const label = cursorSpec.label;
-const NUMBER = String.raw`([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)`;
+// A literal CSS <number>: digits with an optional fraction, or a leading-dot fraction, optional
+// exponent ("1." is not a CSS number). Separators are CSS whitespace (space, tab, newline).
+const NUMBER = String.raw`([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)`;
+const WS = "[ \\t\\n\\r\\f]*";
 const CUBIC_BEZIER = new RegExp(
-  `^cubic-bezier\\(\\s*${NUMBER}\\s*,\\s*${NUMBER}\\s*,\\s*${NUMBER}\\s*,\\s*${NUMBER}\\s*\\)$`,
+  `^${WS}cubic-bezier\\(${WS}${NUMBER}${WS},${WS}${NUMBER}${WS},${WS}${NUMBER}${WS},${WS}${NUMBER}${WS}\\)${WS}$`,
   "i",
 );
 
 /**
- * Parses a CSS cubic-bezier(x1, y1, x2, y2) the way a browser accepts it: the whole string, CSS
- * numbers (".58", "1e0"), and x1, x2 within [0, 1] (CSS Easing 1, cubic-bezier easing functions).
- * Anything else throws, so the canvas never eases differently from the DOM's Web Animation.
+ * Parses cubic-bezier(x1, y1, x2, y2) written with literal CSS numbers (".58", "+.5", "5e-1"),
+ * x1 and x2 within [0, 1] (CSS Easing 1). Every string it accepts is one a browser accepts; it
+ * deliberately refuses the rest of CSS (comments, escapes, calc()), which the spec file never
+ * needs. Anything refused throws at load, so the canvas never eases differently from the DOM.
  */
 export function parseCubicBezier(text: string): [number, number, number, number] {
-  const m = CUBIC_BEZIER.exec(text.trim());
+  const m = CUBIC_BEZIER.exec(text);
   const n = m ? [m[1], m[2], m[3], m[4]].map(Number) : [];
   const [x1, y1, x2, y2] = n;
   if (

@@ -671,6 +671,24 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.\nThis feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows\n\"This Mac is busy\" and the pressure reasons.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_host_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Change host settings; absent fields stay as they are. Answered by `command_result`.",
       "properties": {
         "clientRequestId": {

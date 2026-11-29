@@ -75,6 +75,10 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
     for (frame, sub) in [
         (json!({"type":"subscribe_inbox","subId":"inbox"}), "inbox"),
         (
+            json!({"type":"subscribe_host_status","subId":"host"}),
+            "host",
+        ),
+        (
             json!({"type":"subscribe_attention","subId":"att","afterSequence":3}),
             "att",
         ),

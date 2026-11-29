@@ -142,3 +142,11 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 - `ClientFrame::HandoffTakeOver` ("handoff_take_over" {threadId, requestId}, closed): v1 `taken` / `opened` (:357-384), repeatable, no log line. The host checks thread, open request and kind, then answers `not_available` until the tab (P3-B) or desktop (P3-U) owner is wired.
 - Schema and serde agree on blank, multi-line and "://"-carrying text: both use one explicit ECMAScript whitespace class (Rust `\s` differs on U+0085 and U+FEFF); padded or astral text at a length bound may differ as elsewhere in this crate. The TypeScript unknown target kind is branded like the C5-2b unknown status unions (`test/handoff-shapes.ts` checks that a known kind without its id fails), so the unknown-kind round trip is a Rust test (`tests/handoff_unknown_target.rs`), not a canonical fixture.
 - `handoff_take_over` skips the dedupe cache (state-free, checked on every call) in the host and the demo host; error reasons are the existing command reasons (`thread_not_found`, `request_not_found` also for a request no longer open, `invalid_request` for another kind, `not_available`).
+
+## Host status
+
+- `HostPressureLevel` and `HostPressureSignal`: `packages/contracts/src/hostPressure.ts:13-17` @ `916b5ccc1b2`. Open enums are a GOAT 2 forward-compatibility adaptation.
+- `HostPressureReason.signal`, `.level`, `.message`: same file lines 19-25. GOAT 2 bounds and trims the message and preserves unknown enum values.
+- `HostPressure.level`, `.since`, `.reasons`, `.loadPerCore`, `.eventLoopDelayMs`: same file lines 27-37; GOAT 2 caps reasons at 16 and validates the numeric and timestamp fields.
+- `HostDiskPressure.level`, `.since`, `.availableBytes`, `.totalBytes`: same file lines 39-53; GOAT 2 omits `path` to keep data-directory paths off frames.
+- `HostAdmission` and the `subscribe_host_status` / `host_status` frames are new GOAT 2 contracts for the dynamic admission decision; no host classification or admission behavior is added here.

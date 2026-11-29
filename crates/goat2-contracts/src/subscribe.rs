@@ -114,6 +114,14 @@ pub enum ClientFrame {
     SubscribeProjects {
         sub_id: String,
     },
+    /// Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.
+    /// This feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows
+    /// "This Mac is busy" and the pressure reasons.
+    #[serde(deserialize_with = "closed_subscribe_host_status")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeHostStatus {
+        sub_id: String,
+    },
     /// Change host settings; absent fields stay as they are. Answered by `command_result`.
     UpdateSettings {
         req_id: String,
@@ -916,6 +924,13 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    /// Whole, live, non-persisted host status snapshot.
+    HostStatus {
+        sub_id: String,
+        pressure: crate::HostPressure,
+        disk: crate::HostDiskPressure,
+        admission: crate::HostAdmission,
+    },
     /// Whole list of live projects in the host's stored order; no host field.
     Projects {
         sub_id: String,
@@ -1097,6 +1112,7 @@ macro_rules! closed_frame {
     };
 }
 
+closed_frame!(closed_subscribe_host_status, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<RunId>), {
     req_id: String, client_request_id: String, thread_id: ThreadId,
