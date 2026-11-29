@@ -753,3 +753,107 @@ fn stale_relay_directories_are_swept() {
     assert!(!stale.exists());
     assert!(foreign.exists() && file.exists());
 }
+
+/// Real herdr-core, the real goat2-host launcher and a fake CLI:
+/// GOAT2_HC_SMOKE_BIN=/path/to/hc cargo test -p goat2-host --lib terminal::tui_tests::real_hc -- --ignored
+/// (after cargo build -p goat2-host). Runs its own isolated core, never the machine's default one.
+#[tokio::test]
+#[ignore = "needs a herdr-core binary in GOAT2_HC_SMOKE_BIN"]
+async fn real_hc_launches_the_resumed_cli_with_the_relayed_environment_and_reports_its_exit() {
+    let hc =
+        std::path::PathBuf::from(std::env::var("GOAT2_HC_SMOKE_BIN").expect("GOAT2_HC_SMOKE_BIN"));
+    // target/debug/deps/<test> -> target/debug/goat2-host
+    let launcher = std::env::current_exe()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("goat2-host");
+    assert!(
+        launcher.is_file(),
+        "build goat2-host first: {}",
+        launcher.display()
+    );
+    let root = tempfile::Builder::new()
+        .prefix("hct")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = root.path().join("c.sock");
+    let hc_run = |args: &[&str]| {
+        let out = std::process::Command::new(&hc)
+            .args(args)
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env("HC_SOCKET", &socket)
+            .env("HC_SESSION", "s")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    hc_run(&["server", "start"]);
+    let data = root.path().join("data");
+    std::fs::create_dir_all(data.join("threads/thr_tui")).unwrap();
+    let mut terminals = TerminalService::new(TerminalConfig {
+        data_dir: data.clone(),
+        socket: socket.clone(),
+        hc_program: None,
+        history_lines: 5_000,
+        history_bytes: 1 << 20,
+    });
+    terminals.set_launcher(launcher);
+    let script = "printf 'relayed=%s socket=[%s]\\n' \"$G2_TUI_PROBE\" \"$GOAT2_TERMINAL_LAUNCH_SOCKET\"; printf 'args=%s\\n' \"$0 $1\"; read line; exit 0";
+    let launch = TerminalLaunch {
+        program: "/bin/sh".into(),
+        args: vec![
+            "-c".into(),
+            script.into(),
+            "resume".into(),
+            "native-1".into(),
+        ],
+        env: [
+            ("G2_TUI_PROBE".into(), "probe-ok".into()),
+            ("PATH".into(), "/usr/bin:/bin".into()),
+        ]
+        .into(),
+    };
+    let info = terminals
+        .open_tui("thr_tui", "/tmp", (80, 24), launch)
+        .await
+        .unwrap();
+    assert_eq!(info.argv[0], "/bin/sh");
+    assert!(terminals.tui_holds("thr_tui").await.unwrap());
+    // hc keeps only the spent socket path in the terminal's persisted environment.
+    let record = hc_run(&["get", &info.address]);
+    assert!(!record.contains("probe-ok"), "{record}");
+
+    let mut finished = terminals.watch_finished();
+    let mut sub = terminals
+        .subscribe(&info.address, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    let mut shown = String::from_utf8_lossy(&sub.read.read.data).into_owned();
+    while !shown.contains("args=resume native-1") {
+        if let super::TerminalEvent::Output { data, .. } =
+            tokio::time::timeout(Duration::from_secs(10), sub.events.recv())
+                .await
+                .expect("output")
+                .unwrap()
+        {
+            shown.push_str(&String::from_utf8_lossy(&data));
+        }
+    }
+    assert!(shown.contains("relayed=probe-ok socket=[]"), "{shown}");
+    terminals.write(&info.address, b"\r").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), finished.changed())
+        .await
+        .expect("hc finished event")
+        .unwrap();
+    assert!(!terminals.tui_holds("thr_tui").await.unwrap());
+    hc_run(&["server", "stop"]);
+}

@@ -409,6 +409,8 @@ pub struct TerminalService {
     /// Bumped when one of this host's terminals may have finished (a `finished` event, a
     /// `missed` snapshot or a lost core connection). Threads held by a terminal UI re-check then.
     finished: Arc<tokio::sync::watch::Sender<u64>>,
+    /// The `--terminal-tui` launcher; None = this goat2-host executable.
+    launcher: Option<PathBuf>,
 }
 
 /// One `open_once` request: clientRequestId, its arguments, the answer once it is in.
@@ -443,7 +445,15 @@ impl TerminalService {
             next_epoch: Arc::new(AtomicU64::new(base)),
             opens: Mutex::default(),
             finished: Arc::new(tokio::sync::watch::channel(0).0),
+            launcher: None,
         }
+    }
+
+    /// Tests run the real goat2-host binary as the launcher (their own executable is the test
+    /// harness).
+    #[cfg(test)]
+    pub(crate) fn set_launcher(&mut self, launcher: PathBuf) {
+        self.launcher = Some(launcher);
     }
 
     /// Changes after this call whenever one of this host's terminals may have finished.
@@ -622,7 +632,10 @@ impl TerminalService {
         #[cfg(unix)]
         {
             use super::tui::{LAUNCH_FLAG, LAUNCH_SOCKET, Relay};
-            let host = std::env::current_exe().map_err(|_| TerminalError::Tui("start"))?;
+            let host = match &self.launcher {
+                Some(launcher) => launcher.clone(),
+                None => std::env::current_exe().map_err(|_| TerminalError::Tui("start"))?,
+            };
             let argv = [
                 host.into_os_string(),
                 LAUNCH_FLAG.into(),
