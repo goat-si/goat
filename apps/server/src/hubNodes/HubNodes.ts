@@ -21,6 +21,7 @@ import {
   hasCloudMachineAliasPrefix,
 } from "@goat/contracts";
 import { GOAT_ENVIRONMENT_PATH } from "@goat/contracts/legacyT3Names";
+import { SshPreparationPriority } from "@goat/ssh/preparationAdmission";
 import * as DateTime from "effect/DateTime";
 import * as Clock from "effect/Clock";
 import * as Layer from "effect/Layer";
@@ -546,7 +547,11 @@ export const make = Effect.gen(function* () {
                   ...target,
                   hostname: target.hostname ?? target.alias,
                 });
-              }).pipe(Effect.timeout("15 seconds"), Effect.result);
+              }).pipe(
+                Effect.provideService(SshPreparationPriority, "background"),
+                Effect.timeout("15 seconds"),
+                Effect.result,
+              );
               const at = yield* now;
               const previous = states.get(route.routeId);
               const target = route.target;

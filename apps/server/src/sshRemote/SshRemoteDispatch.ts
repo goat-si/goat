@@ -30,6 +30,8 @@ import {
 import * as NetService from "@goat/shared/Net";
 import { isWindowsShellOs, toWindowsHostPath } from "@goat/shared/path";
 import * as SshAuth from "@goat/ssh/auth";
+import { targetConnectionKey } from "@goat/ssh/command";
+import { SshPreparationAdmission } from "@goat/ssh/preparationAdmission";
 import { discoverSshHostAliases } from "./sshHostAliases.ts";
 import { SshPasswordPromptError } from "@goat/ssh/errors";
 import * as SshTunnel from "@goat/ssh/tunnel";
@@ -118,7 +120,6 @@ export interface SshDispatchHost {
   readonly reachable?: boolean;
   readonly probeError?: string;
 }
-
 export interface SshBrowseResult {
   readonly host: string;
   readonly os: string | null;
@@ -131,17 +132,14 @@ export interface SshBrowseResult {
   readonly entries: ReadonlyArray<RemoteDirectoryEntry>;
   readonly truncated: boolean;
 }
-
 /**
  * How long a launch waits to learn which goat_thread_launch arguments the remote declares.
  * The probe is optional: a remote that does not answer in time gets the launch without
  * lineage, and with the report binding the coordinator retries without if refused.
  */
 export const LAUNCH_LINEAGE_PROBE_TIMEOUT = "5 seconds";
-
 /** How a remote that predates goat_thread_status refuses it; callers fall back to goat_thread_read. */
 export const REMOTE_THREAD_STATUS_UNSUPPORTED = "does not have goat_thread_status";
-
 /** Whether a JSON-RPC refusal says the remote has no such tool, as an older GOAT answers. */
 type SshDispatchDestination =
   | { readonly host: string; readonly target?: undefined }
@@ -630,7 +628,6 @@ const make = Effect.gen(function* () {
     }
     return result;
   });
-
   const beginSetupOperation: SshRemoteDispatch["Service"]["beginSetupOperation"] = (
     host,
     options,
@@ -700,7 +697,6 @@ const make = Effect.gen(function* () {
         manager.publishProviderDiagnosis(target, options, options.providers),
       ).pipe(sshFailed(host));
     });
-
   const browseTarget = Effect.fn("SshRemoteDispatch.browseTarget")(function* (
     target: DesktopSshEnvironmentTarget,
     input: {
@@ -1162,16 +1158,22 @@ const make = Effect.gen(function* () {
       if (native !== undefined) return native;
     }
     const attached = yield* manager.attachedServerKind?.(target) ?? Effect.succeed(null);
-    const result = yield* withRuntime(
-      manager.runRemoteScript(target, {
-        script: SshTunnel.hostEnvironmentIdScript(attached),
-        timeoutMs: 15_000,
-      }),
-    ).pipe(
-      Effect.mapError(() =>
-        failure("host_unavailable", `Could not read GOAT identity on ${target.alias}.`),
-      ),
-    );
+    const admission = yield* SshPreparationAdmission;
+    const result = yield* admission
+      .admit(
+        targetConnectionKey(target),
+        withRuntime(
+          manager.runRemoteScript(target, {
+            script: SshTunnel.hostEnvironmentIdScript(attached),
+            timeoutMs: 15_000,
+          }),
+        ),
+      )
+      .pipe(
+        Effect.mapError(() =>
+          failure("host_unavailable", `Could not read GOAT identity on ${target.alias}.`),
+        ),
+      );
     const value = result.stdout.trim();
     if (value === "") return null;
     return yield* decodeIdentityFile(value).pipe(

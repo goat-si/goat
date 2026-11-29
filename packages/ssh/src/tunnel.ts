@@ -165,6 +165,12 @@ import {
   withForcedReplacement,
 } from "./forcedReplacementScripts.ts";
 import { preparationIntent } from "./preparationIntent.ts";
+import {
+  SshPreparationAdmission,
+  SshPreparationPriority,
+  SshPreparationWaitObserver,
+  type SshPreparationStats,
+} from "./preparationAdmission.ts";
 import { REMOTE_LAUNCH_LISTENER_SCRIPT } from "./launchListenerScripts.ts";
 import { REMOTE_LAUNCH_READY_REPORT_SCRIPT } from "./launchReadyReportScripts.ts";
 import {
@@ -1908,6 +1914,8 @@ const withSshCost = <A, E, R>(
   Effect.gen(function* () {
     const current = yield* SshReconnectCost;
     if (current?.active) return yield* effect;
+    const parentWaitObserver = yield* SshPreparationWaitObserver;
+    let admissionWait: { waitMs: number; stats: SshPreparationStats } | undefined;
     const cost = {
       active: true,
       spawns: 0,
@@ -1919,6 +1927,10 @@ const withSshCost = <A, E, R>(
     const startedAt = yield* Clock.currentTimeMillis;
     return yield* effect.pipe(
       Effect.provideService(SshReconnectCost, cost),
+      Effect.provideService(SshPreparationWaitObserver, (waitMs, stats) => {
+        if (cost.active && waitMs > 0) admissionWait = { waitMs, stats };
+        parentWaitObserver?.(waitMs, stats);
+      }),
       Effect.ensuring(
         Effect.gen(function* () {
           const wallMs = (yield* Clock.currentTimeMillis) - startedAt;
@@ -1932,6 +1944,7 @@ const withSshCost = <A, E, R>(
               controlCommands: cost.controlCommands,
               wallMs,
               steps: cost.steps,
+              ...(admissionWait === undefined ? {} : { admissionWait }),
             }),
           );
         }),
@@ -2248,6 +2261,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     disconnectSuperseded,
     ensureSuperseded,
     withTargetLock,
+    withAdmittedTargetLock,
     notReady,
     withIdleTargetLock,
   } = makeTargetAdmission(targetLocks, retries.refusal);
@@ -3163,7 +3177,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
               intent: preparationIntent(retryRunner, { keyOnly: true, refreshRuntime: true }, true),
               terminal: preparationTerminal,
               prepare: (report) =>
-                withTargetLock(
+                withAdmittedTargetLock(
                   key,
                   Effect.gen(function* () {
                     if (
@@ -3235,6 +3249,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
                     };
                   }),
                 ).pipe(
+                  Effect.provideService(SshPreparationPriority, "background"),
                   withReconnectCost,
                   Effect.provideService(SshReconnectCost, null),
                   Effect.provideService(SshHostAnswered, report.onHostAnswered),
@@ -3459,7 +3474,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     const ticket = yield* takeRequestTicket(target, "ensure");
     const requestKey = targetConnectionKey(target);
     const knownKey = targetConnectionKey(resolvedTargets.get(requestKey) ?? target);
-    const requestGeneration = generations.get(knownKey) ?? 0;
+    const requestGeneration = generations.get(knownKey);
     const knownEntry = tunnels.get(knownKey);
     const retainedSelection = takeReconnectSelection(knownKey);
     const pendingSelection = existingOnly(requestOptions)
@@ -3472,20 +3487,28 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       invalidateReconnectSelection(knownKey);
     const runner =
       options.resolveCliRunner === undefined ? undefined : yield* options.resolveCliRunner;
-    if (
-      closed ||
-      ensureSuperseded(ticket) ||
-      (generations.get(knownKey) ?? 0) !== requestGeneration
-    )
+    if (closed || ensureSuperseded(ticket) || generations.get(knownKey) !== requestGeneration)
       return yield* supersededPreparation();
     if (requestOptions?.installation !== "existing-only") yield* startRetry;
-    const baseResolved = yield* resolveSshTarget(target.alias || target.hostname, target).pipe(
+    const baseResolved = yield* Effect.flatMap(SshPreparationAdmission, (admission) =>
+      admission.admit(knownKey, resolveSshTarget(target.alias || target.hostname, target)),
+    ).pipe(
       Effect.tapError((error) =>
         Effect.suspend(() =>
-          !closed &&
-          !ensureSuperseded(ticket) &&
-          (generations.get(knownKey) ?? 0) === requestGeneration
-            ? publishFailure(knownKey, target, runner, error)
+          !closed && !ensureSuperseded(ticket) && generations.get(knownKey) === requestGeneration
+            ? publishFailure(knownKey, target, runner, error).pipe(
+                Effect.andThen(
+                  existingOnly(requestOptions)
+                    ? Effect.void
+                    : retries.failed(
+                        knownKey,
+                        requestGeneration,
+                        error,
+                        target,
+                        () => !closed && !ensureSuperseded(ticket),
+                      ),
+                ),
+              )
             : Effect.void,
         ),
       ),
@@ -3495,11 +3518,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       ...(target.username !== null ? { username: target.username } : {}),
       ...(target.port !== null ? { port: target.port } : {}),
     };
-    if (
-      closed ||
-      ensureSuperseded(ticket) ||
-      (generations.get(knownKey) ?? 0) !== requestGeneration
-    )
+    if (closed || ensureSuperseded(ticket) || generations.get(knownKey) !== requestGeneration)
       return yield* supersededPreparation();
     const key = targetConnectionKey(resolvedTarget);
     if (key !== knownKey) invalidateReconnectSelection(knownKey);
@@ -3589,7 +3608,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
           );
         }).pipe(Effect.provide(context)),
       prepare: (report) =>
-        withTargetLock(
+        withAdmittedTargetLock(
           key,
           Effect.gen(function* () {
             if (closed || (generations.get(key) ?? 0) !== admittedGeneration)
@@ -3717,7 +3736,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       { concurrency: "unbounded", discard: true },
     );
   });
-
   const disconnectEnvironment = Effect.fn("ssh/tunnel.disconnectEnvironment")(function* (
     target: DesktopSshEnvironmentTarget,
   ): Effect.fn.Return<void, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
@@ -3725,6 +3743,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     yield* Effect.logInfo("ssh.environment.disconnect.start", sshTargetLogFields(target));
     // Stored resolution also covers a launch in flight and aliases removed from ssh config.
     const requestKey = targetConnectionKey(target);
+    yield* retries.cancel(requestKey, () => !disconnectSuperseded(ticket));
     const stored =
       resolvedTargets.get(requestKey) ??
       [...resolvedTargets.values()].find((value) => targetConnectionKey(value) === requestKey);
@@ -3799,7 +3818,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       }),
     );
   });
-
   const resolveManagedTarget = Effect.fn("ssh/tunnel.resolveManagedTarget")(function* (
     target: DesktopSshEnvironmentTarget,
   ) {
@@ -4403,7 +4421,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     validateManagedPin,
     runWithSshAuth,
   });
-
   const beginSetupOperation: SshEnvironmentManagerShape["beginSetupOperation"] = Effect.fn(
     "ssh/tunnel.beginSetupOperation",
   )(function* (target, operationId) {
@@ -4542,8 +4559,11 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   )(function* (target, forgetOptions) {
     const ticket = yield* takeRequestTicket(target, "disconnect");
     const requestKey = targetConnectionKey(target);
+    yield* retries.cancel(requestKey, () => !disconnectSuperseded(ticket));
+    if (disconnectSuperseded(ticket)) return yield* supersededPreparation();
     const resolvedTarget =
       resolvedTargets.get(requestKey) ?? (yield* resolveManagedTarget(target)).resolvedTarget;
+    if (disconnectSuperseded(ticket)) return yield* supersededPreparation();
     const key = targetConnectionKey(resolvedTarget);
     const generation = (generations.get(key) ?? 0) + 1;
     generations.set(key, generation);
@@ -4605,7 +4625,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     );
     return result;
   });
-
   const withSharing =
     <Args extends unknown[], A, E, R>(operation: (...args: Args) => Effect.Effect<A, E, R>) =>
     (...args: Args) =>
