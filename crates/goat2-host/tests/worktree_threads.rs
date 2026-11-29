@@ -111,6 +111,7 @@ async fn start(t: &T, key: &str, cwd: &Path, ws: WorkspaceStrategy) -> ThreadId 
             text: Some(format!("work for {key}")),
             mode: None,
             workspace_strategy: Some(ws),
+            machine: None,
         })
         .await
         .unwrap()
