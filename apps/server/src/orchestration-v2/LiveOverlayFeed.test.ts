@@ -1,5 +1,11 @@
 import { assert, it } from "@effect/vitest";
-import { NodeId, RunId, ThreadId, type OrchestrationV2ExecutionNode } from "@goat/contracts";
+import {
+  NodeId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2ExecutionNode,
+} from "@goat/contracts";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { makeLiveOverlayFeed } from "./LiveOverlayFeed.ts";
@@ -91,5 +97,56 @@ it.effect("resets a slow subscriber after more than 64 distinct entities", () =>
       });
     }
     assert.deepStrictEqual(yield* subscriber.take, { kind: "live-overlay-reset" });
+  }).pipe(Effect.scoped, Effect.provide(SecureRandom.layerWebCrypto)),
+);
+
+it.effect(
+  "durable replacement invalidates a reservation before it can publish another overlay",
+  () =>
+    Effect.gen(function* () {
+      const feed = yield* makeLiveOverlayFeed();
+      const threadId = ThreadId.make("thread:overlay-reservation");
+      const itemId = TurnItemId.make("item:overlay-reservation");
+      const runId = RunId.make("run:overlay-reservation");
+      const token = yield* feed.publicationLane.withPermit(
+        feed.reserveItem(threadId, runId, itemId),
+      );
+      assert.isDefined(token);
+      yield* feed.publicationLane.withPermit(feed.invalidateItem(threadId, itemId));
+      assert.isFalse(yield* feed.publicationLane.withPermit(feed.isItemReservationCurrent(token!)));
+      const fresh = yield* feed.publicationLane.withPermit(
+        feed.reserveItem(threadId, runId, itemId),
+      );
+      assert.isTrue(yield* feed.publicationLane.withPermit(feed.isItemReservationCurrent(fresh!)));
+      yield* feed.publicationLane.withPermit(feed.releaseItemReservation(fresh!));
+      assert.isFalse(yield* feed.publicationLane.withPermit(feed.isItemReservationCurrent(fresh!)));
+    }).pipe(Effect.scoped, Effect.provide(SecureRandom.layerWebCrypto)),
+);
+
+it.effect("limits reservations and reuses capacity after release or invalidation", () =>
+  Effect.gen(function* () {
+    const feed = yield* makeLiveOverlayFeed();
+    const threadId = ThreadId.make("thread:reservation-capacity");
+    const runId = RunId.make("run:reservation-capacity");
+    const itemId = TurnItemId.make("item:reservation-capacity");
+    const tokens = yield* Effect.forEach(Array.from({ length: 1024 }), () =>
+      feed.publicationLane.withPermit(feed.reserveItem(threadId, runId, itemId)),
+    );
+    assert.isTrue(tokens.every((token) => token !== undefined));
+    assert.isUndefined(
+      yield* feed.publicationLane.withPermit(feed.reserveItem(threadId, runId, itemId)),
+    );
+    yield* feed.publicationLane.withPermit(feed.releaseItemReservation(tokens[0]!));
+    assert.isDefined(
+      yield* feed.publicationLane.withPermit(feed.reserveItem(threadId, runId, itemId)),
+    );
+    yield* feed.publicationLane.withPermit(feed.invalidateItem(threadId, itemId));
+    assert.isDefined(
+      yield* feed.publicationLane.withPermit(feed.reserveItem(threadId, runId, itemId)),
+    );
+    const huge = TurnItemId.make("x".repeat(16 * 1024 * 1024));
+    assert.isUndefined(
+      yield* feed.publicationLane.withPermit(feed.reserveItem(threadId, runId, huge)),
+    );
   }).pipe(Effect.scoped, Effect.provide(SecureRandom.layerWebCrypto)),
 );

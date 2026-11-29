@@ -1,7 +1,9 @@
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2LiveOverlay,
+  RunId,
   ThreadId,
+  TurnItemId,
 } from "@goat/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -13,6 +15,15 @@ import * as Semaphore from "effect/Semaphore";
 import { LiveOverlayBuffer } from "./LiveOverlayBuffer.ts";
 
 type OverlayInput = Omit<OrchestrationV2LiveOverlay, "kind" | "epoch" | "revision">;
+export type LiveOverlayItemReservation = {
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly itemId: TurnItemId;
+  valid: boolean;
+};
+const reservationKey = (threadId: ThreadId, itemId: TurnItemId) =>
+  `${threadId.length}:${threadId}:${itemId}`;
+
 type Subscriber = {
   readonly pending: LiveOverlayBuffer<OrchestrationV2LiveOverlay>;
   readonly wake: Queue.Queue<void>;
@@ -30,6 +41,11 @@ export class LiveOverlayCapacityError extends Schema.TaggedError<LiveOverlayCapa
   {},
 ) {}
 
+export class LiveOverlayInvalidatedError extends Schema.TaggedError<LiveOverlayInvalidatedError>()(
+  "LiveOverlayInvalidatedError",
+  {},
+) {}
+
 export const makeLiveOverlayFeed = Effect.fn("LiveOverlayFeed.make")(function* () {
   const epoch = yield* (yield* SecureRandom.SecureRandom).uuidV4().pipe(Effect.orDie);
   const publicationLane = yield* Semaphore.make(1);
@@ -41,6 +57,58 @@ export const makeLiveOverlayFeed = Effect.fn("LiveOverlayFeed.make")(function* (
   >();
   let activeCount = 0;
   const subscribers = new Map<ThreadId, Set<Subscriber>>();
+  const reservations = new Map<string, Set<LiveOverlayItemReservation>>();
+  let reservationCount = 0;
+  let reservationBytes = 0;
+  const reserveItem = (threadId: ThreadId, runId: RunId, itemId: TurnItemId) =>
+    Effect.sync(() => {
+      const key = reservationKey(threadId, itemId);
+      const bytes = Buffer.byteLength(key, "utf8") + Buffer.byteLength(runId, "utf8");
+      if (reservationCount >= 1024 || reservationBytes + bytes > 16 * 1024 * 1024) return undefined;
+      const token: LiveOverlayItemReservation = { threadId, runId, itemId, valid: true };
+      const group = reservations.get(key) ?? new Set<LiveOverlayItemReservation>();
+      group.add(token);
+      reservations.set(key, group);
+      reservationCount++;
+      reservationBytes += bytes;
+      return token;
+    });
+  const releaseItemReservation = (token: LiveOverlayItemReservation) =>
+    Effect.sync(() => {
+      const key = reservationKey(token.threadId, token.itemId);
+      const group = reservations.get(key);
+      token.valid = false;
+      if (group?.delete(token)) {
+        reservationCount--;
+        reservationBytes -= Buffer.byteLength(key, "utf8") + Buffer.byteLength(token.runId, "utf8");
+        if (group.size === 0) reservations.delete(key);
+      }
+    });
+  const isItemReservationCurrent = (token: LiveOverlayItemReservation) =>
+    Effect.sync(
+      () =>
+        token.valid &&
+        (reservations.get(reservationKey(token.threadId, token.itemId))?.has(token) ?? false),
+    );
+  const invalidateItem = Effect.fn("LiveOverlayFeed.invalidateItem")(function* (
+    threadId: ThreadId,
+    itemId: TurnItemId,
+  ) {
+    const group = reservations.get(reservationKey(threadId, itemId));
+    if (group === undefined) return;
+    for (const token of group) yield* releaseItemReservation(token);
+  });
+  const invalidateLifecycle = Effect.fn("LiveOverlayFeed.invalidateLifecycle")(function* (
+    threadId: ThreadId,
+    runId?: RunId,
+  ) {
+    for (const group of reservations.values()) {
+      for (const token of group) {
+        if (token.threadId === threadId && (runId === undefined || token.runId === runId))
+          yield* releaseItemReservation(token);
+      }
+    }
+  });
   const publish = Effect.fn("LiveOverlayFeed.publish")(function* (input: OverlayInput) {
     const key = entityKey(input);
     const threadActive = active.get(input.threadId) ?? new Map();
@@ -72,20 +140,34 @@ export const makeLiveOverlayFeed = Effect.fn("LiveOverlayFeed.make")(function* (
     });
     return overlay;
   });
-  const release = Effect.fn("LiveOverlayFeed.release")(function* (
+  const publishReserved = Effect.fn("LiveOverlayFeed.publishReserved")(function* (
     input: OverlayInput,
-    throughRevision: number,
+    token: LiveOverlayItemReservation,
   ) {
-    const threadActive = active.get(input.threadId);
-    const key = entityKey(input);
-    const previous = threadActive?.get(key);
-    if (previous !== undefined && previous.overlay.revision <= throughRevision) {
-      threadActive?.delete(key);
-      activeBytes -= previous.bytes;
-      activeCount--;
-      if (threadActive?.size === 0) active.delete(input.threadId);
-    }
+    if (
+      input.payload.kind !== "turn-item" ||
+      input.threadId !== token.threadId ||
+      input.runId !== token.runId ||
+      input.payload.item.id !== token.itemId ||
+      !(yield* isItemReservationCurrent(token))
+    )
+      return yield* new LiveOverlayInvalidatedError();
+    return yield* publish(input);
   });
+  const release = Effect.fn("LiveOverlayFeed.release")(
+    (input: OverlayInput, throughRevision: number) =>
+      Effect.sync(() => {
+        const threadActive = active.get(input.threadId);
+        const key = entityKey(input);
+        const previous = threadActive?.get(key);
+        if (previous !== undefined && previous.overlay.revision <= throughRevision) {
+          threadActive?.delete(key);
+          activeBytes -= previous.bytes;
+          activeCount--;
+          if (threadActive?.size === 0) active.delete(input.threadId);
+        }
+      }),
+  );
   const checkpointCommitted = Effect.fn("LiveOverlayFeed.checkpointCommitted")(function* (
     input: OverlayInput,
     throughRevision: number,
@@ -124,11 +206,13 @@ export const makeLiveOverlayFeed = Effect.fn("LiveOverlayFeed.make")(function* (
           event.payload.status === "cancelled" ||
           event.payload.status === "rolled_back"))
     ) {
+      const terminalRun = event.type === "run.updated" ? event.payload.id : undefined;
+      yield* invalidateLifecycle(event.threadId, terminalRun);
       const entries = Array.from(active.get(event.threadId)?.values() ?? []);
       const matches =
-        event.type === "thread.deleted"
+        terminalRun === undefined
           ? entries
-          : entries.filter(({ overlay }) => overlay.runId === event.payload.id);
+          : entries.filter(({ overlay }) => overlay.runId === terminalRun);
       for (const { overlay } of matches) yield* release(overlay, overlay.revision);
       if (
         matches.length > 0 ||
@@ -216,6 +300,11 @@ export const makeLiveOverlayFeed = Effect.fn("LiveOverlayFeed.make")(function* (
     epoch,
     publicationLane,
     publish,
+    publishReserved,
+    reserveItem,
+    releaseItemReservation,
+    isItemReservationCurrent,
+    invalidateItem,
     release,
     checkpointCommitted,
     replacementCommitted,

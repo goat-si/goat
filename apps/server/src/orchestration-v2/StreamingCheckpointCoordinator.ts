@@ -92,14 +92,18 @@ export const makeStreamingCheckpointCoordinator = Effect.fn("StreamingCheckpoint
           if (nextCount > MAX_PENDING_ENTITIES || nextBytes > MAX_PENDING_BYTES)
             yield* flushLocked(undefined, entry.failed);
           const current = pending.get(entry.key);
-          const value = yield* prepare(current?.value);
-          if (value === undefined) return false;
-          if (current !== undefined) bytes -= current.bytes;
-          pending.delete(entry.key);
-          pending.set(entry.key, { ...entry, value });
-          bytes += entry.bytes;
-          yield* Queue.offer(wake, undefined);
-          return true;
+          return yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              const value = yield* prepare(current?.value);
+              if (value === undefined) return false;
+              if (current !== undefined) bytes -= current.bytes;
+              pending.delete(entry.key);
+              pending.set(entry.key, { ...entry, value });
+              bytes += entry.bytes;
+              yield* Queue.offer(wake, undefined);
+              return true;
+            }),
+          );
         }),
       );
     });

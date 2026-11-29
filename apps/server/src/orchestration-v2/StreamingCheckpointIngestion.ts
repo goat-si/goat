@@ -37,6 +37,7 @@ export const make = Effect.fn("StreamingCheckpointIngestion.make")(function* () 
     readonly event: Extract<OrchestrationV2DomainEvent, { type: "turn-item.updated" }>;
     readonly providerSessionId: ProviderSessionId;
     readonly expected: OrchestrationV2TurnItem;
+    readonly reservation: LiveOverlayFeed.LiveOverlayItemReservation;
     readonly epoch: string;
     readonly revision: number;
   };
@@ -86,6 +87,13 @@ export const make = Effect.fn("StreamingCheckpointIngestion.make")(function* () 
                 }),
               );
             }),
+          ),
+          Effect.ensuring(
+            Option.isSome(overlayFeed)
+              ? overlayFeed.value.publicationLane.withPermit(
+                  overlayFeed.value.releaseItemReservation(checkpoint.reservation),
+                )
+              : Effect.void,
           ),
           Effect.asVoid,
         ),
@@ -138,76 +146,115 @@ export const make = Effect.fn("StreamingCheckpointIngestion.make")(function* () 
         "utf8",
       );
       const bytes = eventBytes * 2;
-      const admitted = yield* checkpoints.admit(
-        { key, bytes, failed: checkpointOwner },
-        (pending) =>
+      const admitted = yield* checkpoints
+        .admit({ key, bytes, failed: checkpointOwner }, (pending) =>
           Effect.gen(function* () {
-            const previous =
-              pending?.event.payload ??
-              (yield* projections
-                .getTurnItem({
-                  threadId: event.threadId,
-                  itemId: item.id,
-                })
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ProviderEventNormalizeError({
-                        providerSessionId: input.providerSessionId,
-                        threadId: input.threadId,
-                        providerEvent: input.event,
-                        cause,
-                      }),
-                  ),
-                ));
-            if (
-              previous != null &&
-              StreamingCheckpointCoordinator.isCoalescibleItemUpdate(previous, item) &&
-              item.runId !== null
-            ) {
-              const expected = pending?.expected ?? previous;
-              const expectedBytes = Buffer.byteLength(
-                yield* encodeDomainEvent({ ...event, payload: expected }).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ProviderEventPublishError({
-                        providerSessionId: input.providerSessionId,
-                        eventCount: 1,
-                        cause,
-                      }),
-                  ),
-                ),
-                "utf8",
-              );
-              if (expectedBytes > eventBytes) return undefined;
-              if (Option.isNone(overlayFeed))
-                return yield* new ProviderEventPublishError({
-                  providerSessionId: input.providerSessionId,
-                  eventCount: 1,
-                });
-              const feed = overlayFeed.value;
-              const overlay = yield* feed.publicationLane
-                .withPermit(
-                  feed.publish({
+            if (Option.isNone(overlayFeed) || item.runId === null)
+              return yield* new ProviderEventPublishError({
+                providerSessionId: input.providerSessionId,
+                eventCount: 1,
+              });
+            const feed = overlayFeed.value;
+            const reservation =
+              pending?.reservation ??
+              (yield* feed.publicationLane.withPermit(
+                feed.reserveItem(event.threadId, item.runId, item.id),
+              ));
+            if (reservation === undefined) return undefined;
+            let retained = pending !== undefined;
+            return yield* Effect.gen(function* () {
+              const previous =
+                pending?.event.payload ??
+                (yield* projections
+                  .getTurnItem({
                     threadId: event.threadId,
-                    runId: item.runId,
-                    payload: { kind: "turn-item", item },
-                  }),
-                )
-                .pipe(Effect.option);
-              if (Option.isSome(overlay)) {
-                return {
-                  event,
-                  expected,
-                  providerSessionId: input.providerSessionId,
-                  epoch: overlay.value.epoch,
-                  revision: overlay.value.revision,
-                };
+                    itemId: item.id,
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProviderEventNormalizeError({
+                          providerSessionId: input.providerSessionId,
+                          threadId: input.threadId,
+                          providerEvent: input.event,
+                          cause,
+                        }),
+                    ),
+                  ));
+              if (
+                previous != null &&
+                StreamingCheckpointCoordinator.isCoalescibleItemUpdate(previous, item) &&
+                item.runId !== null
+              ) {
+                const expected = pending?.expected ?? previous;
+                const expectedBytes = Buffer.byteLength(
+                  yield* encodeDomainEvent({ ...event, payload: expected }).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProviderEventPublishError({
+                          providerSessionId: input.providerSessionId,
+                          eventCount: 1,
+                          cause,
+                        }),
+                    ),
+                  ),
+                  "utf8",
+                );
+                if (expectedBytes > eventBytes) return undefined;
+                const overlay = yield* feed.publicationLane
+                  .withPermit(
+                    feed.publishReserved(
+                      {
+                        threadId: event.threadId,
+                        runId: item.runId,
+                        payload: { kind: "turn-item", item },
+                      },
+                      reservation,
+                    ),
+                  )
+                  .pipe(
+                    Effect.asSome,
+                    Effect.catchTags({
+                      LiveOverlayCapacityError: () => Effect.succeedNone,
+                      LiveOverlayInvalidatedError: (cause) =>
+                        Effect.fail(
+                          new ProviderEventPublishError({
+                            providerSessionId: input.providerSessionId,
+                            eventCount: 1,
+                            cause,
+                          }),
+                        ),
+                    }),
+                  );
+                if (Option.isSome(overlay)) {
+                  retained = true;
+                  return {
+                    event,
+                    expected,
+                    reservation,
+                    providerSessionId: input.providerSessionId,
+                    epoch: overlay.value.epoch,
+                    revision: overlay.value.revision,
+                  };
+                }
               }
-            }
-            return undefined;
+              return undefined;
+            }).pipe(
+              Effect.ensuring(
+                Effect.suspend(() =>
+                  retained
+                    ? Effect.void
+                    : feed.publicationLane.withPermit(feed.releaseItemReservation(reservation)),
+                ),
+              ),
+            );
           }),
-      );
+        )
+        .pipe(
+          Effect.catch((cause) =>
+            checkpoints.flushOwner(checkpointOwner).pipe(Effect.andThen(Effect.fail(cause))),
+          ),
+        );
       if (admitted) return true;
       yield* checkpoints.flushOwner(checkpointOwner);
     } else if (checkpointOwner !== undefined && input.event.type === "node.updated") {

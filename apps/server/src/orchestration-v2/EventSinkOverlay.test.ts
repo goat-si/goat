@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { EventId, NodeId } from "@goat/contracts";
+import { EventId, NodeId, RunId, TurnItemId } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
@@ -356,5 +356,156 @@ it.effect("terminal run resets subscribers and clears its active overlays", () =
     assert.deepStrictEqual(yield* subscriber.takeAvailable, { kind: "live-overlay-reset" });
     const later = yield* feed.subscribe(threadId);
     assert.isUndefined(yield* later.takeAvailable);
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("terminal run invalidates reservations even before an overlay exists", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const feed = yield* LiveOverlayFeed.LiveOverlayFeed;
+    const threadId = yield* addRolledBackRecoveryCandidate("reservation-terminal");
+    const run = (yield* store.getThreadProjection(threadId)).runs[0]!;
+    const token = yield* feed.publicationLane.withPermit(
+      feed.reserveItem(threadId, run.id, TurnItemId.make("item:reservation-terminal")),
+    );
+    assert.isDefined(token);
+    const other = yield* feed.publicationLane.withPermit(
+      feed.reserveItem(threadId, RunId.make("run:unrelated"), TurnItemId.make("item:other-run")),
+    );
+    assert.isDefined(other);
+    const at = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:reservation-terminal"),
+          type: "run.updated",
+          threadId,
+          occurredAt: at,
+          payload: { ...run, status: "completed", completedAt: at },
+        },
+      ],
+    });
+    assert.isFalse(yield* feed.publicationLane.withPermit(feed.isItemReservationCurrent(token!)));
+    assert.isTrue(yield* feed.publicationLane.withPermit(feed.isItemReservationCurrent(other!)));
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect(
+  "a durable item replacement invalidates a reservation taken before the projection read",
+  () =>
+    Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const feed = yield* LiveOverlayFeed.LiveOverlayFeed;
+      const threadId = yield* addRolledBackRecoveryCandidate("reservation-item");
+      const runId = (yield* store.getThreadProjection(threadId)).runs[0]!.id;
+      const itemId = TurnItemId.make("item:reservation-item");
+      const at = yield* DateTime.now;
+      const item = {
+        id: itemId,
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running" as const,
+        title: null,
+        startedAt: at,
+        completedAt: null,
+        updatedAt: at,
+        type: "reasoning" as const,
+        text: "initial",
+        streaming: true,
+      };
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:reservation-initial"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: at,
+            payload: item,
+          },
+        ],
+      });
+      const token = yield* feed.publicationLane.withPermit(
+        feed.reserveItem(threadId, runId, itemId),
+      );
+      assert.isDefined(token);
+      const old = yield* store.getTurnItem({ threadId, itemId });
+      assert.isNotNull(old);
+      const rolledBack = yield* sink
+        .withProviderBatch(
+          sink
+            .write({
+              events: [
+                {
+                  id: EventId.make("event:reservation-rollback"),
+                  type: "turn-item.updated",
+                  threadId,
+                  occurredAt: at,
+                  payload: { ...item, text: "rolled back" },
+                },
+              ],
+            })
+            .pipe(Effect.andThen(Effect.fail("rollback"))),
+        )
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(rolledBack));
+      assert.isTrue(yield* feed.publicationLane.withPermit(feed.isItemReservationCurrent(token!)));
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:reservation-replacement"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: at,
+            payload: { ...item, text: "external" },
+          },
+        ],
+      });
+      const attempt = yield* feed.publicationLane
+        .withPermit(
+          feed.publishReserved(
+            { threadId, runId, payload: { kind: "turn-item", item: { ...item, text: "stale" } } },
+            token!,
+          ),
+        )
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(attempt));
+      const subscriber = yield* feed.subscribe(threadId);
+      assert.isUndefined(yield* subscriber.takeAvailable);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("thread deletion invalidates reservations for every run before overlay publication", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const feed = yield* LiveOverlayFeed.LiveOverlayFeed;
+    const threadId = yield* addRolledBackRecoveryCandidate("reservation-thread-delete");
+    const projection = yield* store.getThreadProjection(threadId);
+    const runId = projection.runs[0]!.id;
+    const token = yield* feed.publicationLane.withPermit(
+      feed.reserveItem(threadId, runId, TurnItemId.make("item:reservation-thread-delete")),
+    );
+    assert.isDefined(token);
+    const at = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("event:reservation-thread-delete"),
+          type: "thread.deleted",
+          threadId,
+          occurredAt: at,
+          payload: projection.thread,
+        },
+      ],
+    });
+    assert.isFalse(yield* feed.publicationLane.withPermit(feed.isItemReservationCurrent(token!)));
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );

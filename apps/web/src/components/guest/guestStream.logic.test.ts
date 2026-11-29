@@ -105,6 +105,32 @@ const itemIds = (state: GuestStreamState) =>
   state.projection?.visibleTurnItems.map((row) => row.item.id) ?? [];
 
 describe("applyGuestStreamEvent", () => {
+  it("ignores live overlays without advancing the durable cursor", () => {
+    const before = apply([snapshot(1)]);
+    const after = apply(
+      [
+        { type: "thread", item: { kind: "live-overlay-sync", epoch: "epoch-1" } },
+        { type: "thread", item: { kind: "live-overlay-reset" } },
+        {
+          type: "thread",
+          item: {
+            kind: "live-overlay",
+            threadId: projection.thread.id,
+            runId: RunId.make("run-1"),
+            epoch: "epoch-1",
+            revision: 1,
+            payload: { kind: "turn-item", item: reply("overlay", "Partial") },
+          },
+        },
+      ],
+      before,
+    );
+    expect(after).toBe(before);
+    const next = apply([itemEvent(2, reply("a1", "Hi"))], after);
+    expect(next.sequence).toBe(2);
+    expect(itemIds(next)).toEqual(["a1"]);
+  });
+
   it("builds the thread from the snapshot and applies each later event once", () => {
     const once = apply([{ type: "view", view }, snapshot(1), itemEvent(2, reply("a1", "Hi"))]);
     expect(itemIds(once)).toEqual(["a1"]);

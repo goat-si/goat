@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { PlanId, type OrchestrationV2TurnItem } from "@goat/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 import {
@@ -257,5 +258,35 @@ it.effect("capacity pressure still fails the admitting stream when its own write
       yield* Effect.flip(coordinator.offer({ key: "new", value: "new", bytes: 1, failed })),
     ).toBe("disk full");
     expect(yield* Effect.flip(Deferred.await(failed))).toBe("disk full");
+  }),
+);
+
+it.effect("an interrupted admission retains a published checkpoint", () =>
+  Effect.gen(function* () {
+    const published = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const failed = yield* Deferred.make<void, never>();
+    const written: string[] = [];
+    const coordinator = yield* makeStreamingCheckpointCoordinator((value: string) =>
+      Effect.sync(() => {
+        written.push(value);
+      }),
+    );
+    const admission = yield* coordinator
+      .admit({ key: "one", bytes: 1, failed }, () =>
+        Deferred.succeed(published, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.as("published"),
+        ),
+      )
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(published);
+    const interrupted = yield* Fiber.interrupt(admission).pipe(
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(interrupted);
+    yield* coordinator.flush;
+    expect(written).toEqual(["published"]);
   }),
 );

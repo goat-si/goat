@@ -40,6 +40,7 @@ const git = GitVcsDriver.layer.pipe(
   Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "stream-checkpoint-git-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
+
 const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
   // @effect-diagnostics-next-line effectSucceedWithVoid:off -- No provider instance is registered in this fixture.
   getInstance: () => Effect.succeed(undefined),
@@ -214,7 +215,10 @@ it.effect("checkpoints an active provider item after two seconds and before term
         },
       ],
     });
-    yield* TestClock.adjust("2 seconds");
+    assert.instanceOf(
+      yield* Effect.flip(ingest({ ...other, text: "stale after replacement" })),
+      ProviderEventIngestor.ProviderEventPublishError,
+    );
     assert.instanceOf(
       yield* Effect.flip(Deferred.await(failed)),
       ProviderEventIngestor.ProviderEventPublishError,

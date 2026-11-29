@@ -20,6 +20,8 @@ export function makeOverlayCheckpointRegistrar(
       return yield* Effect.die("Checkpoint overlay epoch mismatch");
     for (const stored of events) {
       const event = stored.event;
+      if (event.type === "turn-item.updated")
+        yield* feed.invalidateItem(event.threadId, event.payload.id);
       if (revision?.eventId !== event.id) {
         yield* feed.replacementCommitted(event, stored.sequence);
       } else if (event.type === "turn-item.updated" && event.payload.runId !== null) {
