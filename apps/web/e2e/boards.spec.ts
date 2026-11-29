@@ -904,6 +904,8 @@ test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrde
   const order = await page.locator('[data-testid=sidebar-pinned-header], [data-sidebar-row][data-testid=sidebar-row-card]').evaluateAll((els) => els.map((e) => e.getAttribute("data-sidebar-row") ?? e.getAttribute("data-testid")));
   const at = order.indexOf("sidebar-pinned-header");
   expect(order.slice(at + 1, at + 3)).toEqual(["goat2-local:t-cron", "goat2-local:t-copy"]);
+});
+
 test("thread composer is v1's footer: one model control, one effort control, attachments Planned, runtime mode changes the thread", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");
