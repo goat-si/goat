@@ -135,12 +135,31 @@ pub struct NeedsYou {
     pub summary: String,
 }
 
-/// Child counts for a parent card.
+/// GOAT 2 policy derived from v1: the store derives these wire-only counts from local child
+/// cards, rebuilds them from the index at open, and recomputes on child publication. It
+/// republishes the parent only when counts change; they are stripped from persisted cards,
+/// checkpoints and index. Remote children are excluded; archived children remain in total
+/// and in done/failed for recorded terminal outcomes, but not running or needs_you.
+/// Running means an active run; needs_you means open asks plus resends > 0 (not usage limits),
+/// and can overlap running. Done requires no active run or queued inputs and a completed
+/// latest outcome; failed requires no active run and a failed latest outcome. Interrupted,
+/// stopped by person, unknown and absent outcomes contribute only to total.
+/// Parent-log child.started/reported remain the bot's record, used by the host for unreported
+/// children, including restart reporting; they do not define running.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildCounts {
     pub running: u32,
     pub total: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(optional, as = "Option<u32>")]
+    pub needs_you: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(optional, as = "Option<u32>")]
+    pub failed: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(optional, as = "Option<u32>")]
+    pub done: u32,
 }
 
 crate::open_enum! {

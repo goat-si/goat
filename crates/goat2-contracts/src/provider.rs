@@ -472,7 +472,7 @@ fn set_names_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 
 /// One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result
 /// and any running sign-in or install flow.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerProviderEntry {
     pub instance_id: ProviderInstanceId,
@@ -495,6 +495,16 @@ pub struct ServerProviderEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub install: Option<ProviderInstallState>,
+    /// Wire-only latest engine-reported usage, absent until reported and never persisted. The
+    /// host publishes the entire providers frame on changes; account identifiers stay off wire.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "crate::usage::ProviderWireUsage")]
+    pub usage: Option<crate::usage::ProviderWireUsage>,
     /// Names of the config keys set on this instance (see `ProviderConfigPatch`), never values.
     #[serde(
         default,
