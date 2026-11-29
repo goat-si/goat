@@ -415,6 +415,9 @@ impl SearchIndex {
             Some(lines) => Some(prepare(store, id, lines, delivered)?),
             None => None,
         };
+        // Set when `prepared` is this function's own read of every line after that seq: it is
+        // whole even where its seqs skip (lines of event types this build does not know).
+        let mut read_from: Option<u64> = None;
         for _ in 0..APPLY_ATTEMPTS {
             let mut conn = lock(&self.write);
             let tx = conn.transaction()?;
@@ -439,15 +442,16 @@ impl SearchIndex {
             }
             let first = prepared.as_ref().and_then(|p| p.first()).map(|p| p.seq);
             let from = row.as_ref().map_or(0, |r| r.indexed_seq);
+            let whole = read_from == Some(from);
             let missing_to = match (&row, &prepared) {
-                (Some(r), Some(_)) if first.is_none_or(|f| f <= r.indexed_seq + 1) => {
+                (Some(r), Some(_)) if whole || first.is_none_or(|f| f <= r.indexed_seq + 1) => {
                     Some(r.missing_to)
                 }
                 (Some(r), _) if card.applied_seq <= r.indexed_seq => {
                     prepared = Some(Vec::new());
                     Some(r.missing_to)
                 }
-                (None, Some(_)) if first.is_none_or(|f| f <= 1) => Some(0),
+                (None, Some(_)) if whole || first.is_none_or(|f| f <= 1) => Some(0),
                 // A thread the backfill has not reached: index what was written now, and leave
                 // the lines before it to the backfill (no body read on the append path).
                 (None, Some(_)) if !self.is_complete() => {
@@ -460,6 +464,7 @@ impl SearchIndex {
                 drop(conn);
                 let lines = store.read_after(id, from).map_err(store_err)?;
                 prepared = Some(prepare(store, id, &lines, delivered)?);
+                read_from = Some(from);
                 continue;
             };
             let mut indexed_seq = from;
@@ -471,6 +476,10 @@ impl SearchIndex {
                 apply_ops(&tx, id.as_str(), &item.at, &item.ops)?;
                 indexed_seq = item.seq;
                 count += 1;
+            }
+            // A whole read covered the card's lines, skipped ones included.
+            if whole {
+                indexed_seq = indexed_seq.max(card.applied_seq);
             }
             write_row(&tx, card, indexed_seq, missing_to, row.map(|r| r.meta_seq))?;
             tx.commit()?;

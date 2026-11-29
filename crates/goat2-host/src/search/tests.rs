@@ -1067,13 +1067,14 @@ fn review_1_a_prompt_delivered_while_the_backfill_reads_its_thread_is_kept() {
     let index = w.open();
     index.catch_up(&**w.store().inner()).unwrap();
     // The backfill reads the thread, then the input runs before it commits.
+    let head = w.store().last_seq(&q).unwrap();
     let snapshot = w.store().inner().read_after(&q, 0).unwrap();
     w.store()
         .append(&q, vec![run_started("r9", &["late"]), run_finished("r9")])
         .unwrap();
     let card = w.store().card(&q).unwrap();
     index
-        .backfill_commit(&**w.store().inner(), &card, snapshot)
+        .backfill_commit(&**w.store().inner(), &card, snapshot, head)
         .unwrap();
     assert_eq!(w.find("shearwater"), vec!["q".to_owned()]);
     let step = index
@@ -1706,4 +1707,109 @@ fn review3_5_far_past_and_far_future_times_keep_order_without_overflow() {
     }
     let in_order = index.times_in_rowid_order();
     assert_eq!(in_order, times.to_vec());
+}
+
+// ---- review round 4 on 618a013bbb ----
+
+/// Append a line of an event type this build does not know to a closed thread's log.
+fn append_unknown_line(w: &World, thread: &str, seq: u64) {
+    let log = w.dir.path().join("threads").join(thread).join("goat.jsonl");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    text.push_str(&format!(
+        "{{\"v\":1,\"seq\":{seq},\"at\":\"2026-11-29T00:00:00Z\",\"type\":\"future.thing\"}}\n"
+    ));
+    std::fs::write(&log, text).unwrap();
+}
+
+#[test]
+fn review4_1_an_unknown_event_after_the_indexed_head_does_not_stop_indexing() {
+    let mut w = World::new();
+    let t = w.thread("t", "t", None);
+    w.say(&t, "before the gap", None);
+    let head = w.store().last_seq(&t).unwrap();
+    w.store = None;
+    append_unknown_line(&w, "t", head + 1);
+    let index = w.open();
+    index.catch_up(&**w.store().inner()).unwrap();
+    w.say(&t, "a first whimbrel", None);
+    w.say(&t, "a second whimbrel", None);
+    assert_eq!(w.find("first whimbrel"), vec!["t".to_owned()]);
+    assert_eq!(w.find("second whimbrel"), vec!["t".to_owned()]);
+    // Up to date: the next start reads nothing.
+    let index = w.open();
+    let counting = Counting::new(w.store().inner().clone());
+    let report = index.catch_up(&counting).unwrap();
+    assert_eq!(report.read, 0);
+    assert_eq!(counting.total.load(Ordering::SeqCst), 0);
+    drop(counting);
+}
+
+#[test]
+fn review4_1_a_backfilled_thread_ending_in_unknown_events_is_up_to_date() {
+    let mut w = World::new();
+    let t = w.thread("t", "t", None);
+    w.say(&t, "a backfilled knot", None);
+    let head = w.store().last_seq(&t).unwrap();
+    w.store = None;
+    append_unknown_line(&w, "t", head + 1);
+    append_unknown_line(&w, "t", head + 2);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
+    }
+    let index = w.open();
+    index.catch_up(&**w.store().inner()).unwrap();
+    let step = index
+        .backfill_step(&**w.store().inner(), &super::backfill::NoPressure, 8)
+        .unwrap();
+    assert_eq!(step, super::Step::Done);
+    assert_eq!(w.find("knot"), vec!["t".to_owned()]);
+    w.say(&t, "and a later sanderling", None);
+    assert_eq!(w.find("sanderling"), vec!["t".to_owned()]);
+    let index = w.open();
+    let counting = Counting::new(w.store().inner().clone());
+    assert_eq!(index.catch_up(&counting).unwrap().read, 0);
+    drop(counting);
+}
+
+#[test]
+fn review4_2_shutdown_does_not_wait_for_an_on_demand_rebuild() {
+    let w = world_with_lost_index();
+    w.index().catch_up(&**w.store().inner()).unwrap();
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let blocking: Arc<dyn ThreadStore> = Arc::new(Blocking {
+        inner: w.store().inner().clone(),
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+        blobs: false,
+    });
+    let index = w.index().clone();
+    // A rebuild holds the pass, waiting inside a read.
+    let rebuilder = {
+        let index = index.clone();
+        let blocking = blocking.clone();
+        std::thread::spawn(move || index.rebuild(&*blocking).map(|_| ()))
+    };
+    entered.recv().unwrap();
+    let store: Arc<dyn ThreadStore> = w.store().inner().clone();
+    index.start_backfill(
+        Arc::downgrade(&store),
+        Arc::new(super::backfill::NoPressure),
+    );
+    let (stopped_tx, stopped) = std::sync::mpsc::channel();
+    let stopper = {
+        let index = index.clone();
+        std::thread::spawn(move || {
+            index.stop_backfill();
+            stopped_tx.send(()).unwrap();
+        })
+    };
+    let prompt = stopped.recv_timeout(std::time::Duration::from_secs(5));
+    for _ in 0..16 {
+        let _ = release.send(());
+    }
+    stopper.join().unwrap();
+    rebuilder.join().unwrap().unwrap();
+    assert!(prompt.is_ok(), "shutdown waited for the rebuild");
+    drop(blocking);
 }

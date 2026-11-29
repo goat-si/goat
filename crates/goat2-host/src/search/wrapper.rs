@@ -40,10 +40,13 @@ impl SearchingStore {
                 .iter()
                 .any(|e| matches!(e, LogEvent::RunStarted(_) | LogEvent::InputDelivered(_)))
         });
-        match self.inner.fold(id) {
-            Some(fold) if delivers => delivered_texts(&fold),
-            _ => Delivered::new(),
+        if !delivers {
+            return Delivered::new();
         }
+        self.inner
+            .fold(id)
+            .map(|fold| delivered_texts(&fold))
+            .unwrap_or_default()
     }
 
     fn indexed(

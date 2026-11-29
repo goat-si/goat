@@ -20,8 +20,7 @@ impl SearchIndex {
     /// order): one best match per thread, threads newest first, at most 1,000 threads.
     pub fn search(&self, req: &SearchRequest) -> SearchResult<SearchResults> {
         let conn = lock(&self.read);
-        let index_complete = self.is_complete();
-        let progress = self.progress();
+        let (index_complete, progress) = self.status();
         let empty = SearchResults {
             matches: Vec::new(),
             total: 0,

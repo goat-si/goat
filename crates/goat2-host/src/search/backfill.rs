@@ -209,7 +209,14 @@ const COMMIT_ATTEMPTS: usize = 4;
 impl SearchIndex {
     /// Backfill progress while the index is incomplete.
     pub fn progress(&self) -> Option<Progress> {
-        (!self.is_complete()).then(|| lock(&self.backfill).progress)
+        self.status().1
+    }
+
+    /// Completeness and progress read together (progress is set exactly when incomplete).
+    pub fn status(&self) -> (bool, Option<Progress>) {
+        let state = lock(&self.backfill);
+        let complete = self.is_complete();
+        (complete, (!complete).then_some(state.progress))
     }
 
     pub(crate) fn set_progress(&self, progress: Progress) {
@@ -232,6 +239,22 @@ impl SearchIndex {
         batch: usize,
     ) -> SearchResult<Step> {
         let _pass = lock(&self.pass);
+        self.backfill_step_locked(store, pressure, batch)
+    }
+
+    /// [SearchIndex::backfill_step] for the background worker: a pass held by an on-demand
+    /// rebuild makes it pause (and see the stop flag), never wait for the whole rebuild.
+    fn backfill_step_try(
+        &self,
+        store: &dyn ThreadStore,
+        pressure: &dyn Pressure,
+        batch: usize,
+    ) -> SearchResult<Step> {
+        let _pass = match self.pass.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(Step::Paused),
+        };
         self.backfill_step_locked(store, pressure, batch)
     }
 
@@ -357,8 +380,10 @@ impl SearchIndex {
         store: &dyn ThreadStore,
         card: &ThreadCard,
     ) -> SearchResult<()> {
+        // The head before the read: the read covers at least that far, skipped lines included.
+        let head = store.last_seq(&card.id).unwrap_or(0);
         let lines = store.read_after(&card.id, 0).map_err(store_err)?;
-        self.backfill_commit(store, card, lines)
+        self.backfill_commit(store, card, lines, head)
     }
 
     /// The second half of [SearchIndex::backfill_thread], given the lines read before the lock.
@@ -371,12 +396,16 @@ impl SearchIndex {
         store: &dyn ThreadStore,
         card: &ThreadCard,
         lines: Vec<LogLine>,
+        head_before_read: u64,
     ) -> SearchResult<()> {
         let id = &card.id;
         let mut items = prepare(store, id, &lines, &Delivered::new())?;
         let mut messages = simulate(&items);
+        // The read covered every line up to here, skipped ones (event types this build does not
+        // know) included: at least the head the store had before the read.
+        let mut covered = items.last().map_or(0, |i| i.seq).max(head_before_read);
         for _ in 0..COMMIT_ATTEMPTS {
-            let read_to = items.last().map_or(0, |i| i.seq);
+            let read_to = covered;
             let mut conn = lock(&self.write);
             let tx = conn.transaction()?;
             match store.card_checked(id).map_err(store_err)? {
@@ -395,9 +424,16 @@ impl SearchIndex {
             {
                 drop(tx);
                 drop(conn);
+                let head = store.last_seq(id).unwrap_or(0);
                 let tail = store.read_after(id, read_to).map_err(store_err)?;
                 items.extend(prepare(store, id, &tail, &Delivered::new())?);
                 messages = simulate(&items);
+                // That read covered at least the head the store had before it.
+                covered = items
+                    .last()
+                    .map_or(covered, |i| i.seq)
+                    .max(covered)
+                    .max(head);
                 continue;
             }
             tx.execute(
@@ -470,7 +506,7 @@ impl SearchIndex {
                 let Some(strong) = store.upgrade() else {
                     return;
                 };
-                let result = self.backfill_step(&*strong, &*pressure, 1);
+                let result = self.backfill_step_try(&*strong, &*pressure, 1);
                 drop(strong);
                 step = match result {
                     Ok(step) => step,
