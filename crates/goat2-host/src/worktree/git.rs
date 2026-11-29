@@ -489,11 +489,18 @@ pub(crate) struct LineSplitter {
     /// The end of the dropped part of an overlong line, to find a PEM opening that the cut hid.
     dropped_tail: Vec<u8>,
     dropped_key_opening: bool,
+    /// The end of the dropped part, lowercased, to find a credential header name in it.
+    dropped_words: Vec<u8>,
+    dropped_credential: bool,
     after_cr: bool,
 }
 
 /// What a dropped part must not hide: the start of a PEM block.
 const KEY_OPENING: &[u8] = b"-----BEGIN";
+/// Nor a credential header or authorization assignment (redact.rs `CREDENTIAL_HEADER`,
+/// `DANGLING_AUTHORIZATION`): its folded or pending value is on a later line.
+const CREDENTIAL_WORDS: [&[u8]; 2] = [b"authorization", b"cookie"];
+const LONGEST_WORD: usize = 13;
 /// Appended to a cut line whose dropped part opened a PEM block. No END marker carries this
 /// label, so the log hides everything after it (fail closed).
 pub(crate) const DROPPED_KEY_MARKER: &str = " -----BEGIN DROPPED PRIVATE KEY-----";
@@ -506,6 +513,8 @@ impl LineSplitter {
             cap,
             dropped_tail: Vec::new(),
             dropped_key_opening: false,
+            dropped_words: Vec::new(),
+            dropped_credential: false,
             after_cr: false,
         }
     }
@@ -524,6 +533,24 @@ impl LineSplitter {
                 self.partial.push(b);
             } else {
                 self.overflow = true;
+                if !self.dropped_credential {
+                    if self.dropped_words.is_empty() {
+                        // The kept part's end may hold the start of the word.
+                        let keep = self.partial.len().saturating_sub(LONGEST_WORD - 1);
+                        self.dropped_words
+                            .extend(self.partial[keep..].iter().map(u8::to_ascii_lowercase));
+                    }
+                    self.dropped_words.push(b.to_ascii_lowercase());
+                    if CREDENTIAL_WORDS
+                        .iter()
+                        .any(|w| self.dropped_words.ends_with(w))
+                    {
+                        self.dropped_credential = true;
+                    } else if self.dropped_words.len() > 2 * LONGEST_WORD {
+                        let cut = self.dropped_words.len() - (LONGEST_WORD - 1);
+                        self.dropped_words.drain(..cut);
+                    }
+                }
                 if !self.dropped_key_opening {
                     if self.dropped_tail.is_empty() {
                         // The kept part's end may hold the start of the marker.
@@ -560,7 +587,14 @@ impl LineSplitter {
                 } else {
                     ""
                 };
-            sink(&format!("{}…{marker}", mask_unfinished(&text)));
+            // Fail closed, too, when the dropped part named a credential header: the redactor
+            // then hides the lines that may continue it.
+            let credential = if self.dropped_credential {
+                super::redact::CUT_LINE_SUFFIX
+            } else {
+                ""
+            };
+            sink(&format!("{}…{credential}{marker}", mask_unfinished(&text)));
         } else {
             sink(&text);
         }
@@ -568,6 +602,8 @@ impl LineSplitter {
         self.overflow = false;
         self.dropped_tail.clear();
         self.dropped_key_opening = false;
+        self.dropped_words.clear();
+        self.dropped_credential = false;
     }
 }
 

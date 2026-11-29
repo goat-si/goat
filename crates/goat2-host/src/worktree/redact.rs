@@ -614,15 +614,49 @@ pub struct LineState {
     folded_header: bool,
     /// An authorization assignment ended without its value; the next non-blank line holds it.
     value_next: bool,
+    /// With [Self::value_next]: no scheme was seen yet, so a lone word on the next line may be
+    /// the scheme (v1 LONE_SCHEME_WORD) and the value the line after it.
+    scheme_pending: bool,
 }
 
 static CREDENTIAL_HEADER: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?i)\b(?:(?:set-)?cookie|authorization)\s*:"));
 static DANGLING_AUTHORIZATION: LazyLock<Regex> =
-    LazyLock::new(|| re(r"(?i)\bauthorization\s*[=:]\s*(?:[A-Za-z][\w+.~-]*)?[ \t]*$"));
+    LazyLock::new(|| re(r"(?i)\bauthorization\s*[=:]\s*(?P<scheme>[A-Za-z][\w+.~-]*)?[ \t]*$"));
+/// A line holding only an authorization scheme (`Bearer`): the value is still to come.
+static LONE_SCHEME: LazyLock<Regex> = LazyLock::new(|| re(r"^[ \t]*[A-Za-z][\w+.~-]*[ \t]*$"));
+
+/// Marks a line whose dropped part (it was too long, git.rs `LineSplitter`) named a credential
+/// header or an authorization: its value may be on the next lines, so the redactor hides the
+/// next line and any indented continuation (fail closed).
+pub const CUT_LINE_SUFFIX: &str = " [credential cut]";
 
 /// [`redact_log_text`] for one line of a log, carrying [`LineState`] across lines.
 pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
+    let redacted = redact_line_inner(text, state);
+    if text.contains(CUT_LINE_SUFFIX) {
+        state.folded_header = true;
+        state.value_next = true;
+        state.scheme_pending = true;
+    }
+    redacted
+}
+
+/// Sets [LineState::value_next] and [LineState::scheme_pending] from this line.
+fn note_dangling(text: &str, state: &mut LineState, lone_scheme: bool) {
+    match DANGLING_AUTHORIZATION.captures(text) {
+        Some(c) => {
+            state.value_next = true;
+            state.scheme_pending = c.name("scheme").is_none();
+        }
+        None => {
+            state.value_next = lone_scheme;
+            state.scheme_pending = false;
+        }
+    }
+}
+
+fn redact_line_inner(text: &str, state: &mut LineState) -> String {
     if text.trim().is_empty() {
         // A blank line ends a folded header; a dangling value may still follow it (v1 skips
         // whitespace before the value).
@@ -632,14 +666,16 @@ pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
     let continues_header = state.folded_header && text.starts_with([' ', '\t']);
     if continues_header || state.value_next {
         // The line is hidden whole, but it may itself open a header or leave a value pending
-        // (`Authorization: Bearer` then `Cookie: a=1` then ` b=secret`).
+        // (`Authorization: Bearer` then `Cookie: a=1` then ` b=secret`; `Cookie: a=1` then
+        // ` Authorization: Bearer` then `secret`; `Authorization:` then `Bearer` then `secret`).
+        let lone_scheme = state.value_next && state.scheme_pending && LONE_SCHEME.is_match(text);
         state.folded_header = continues_header || CREDENTIAL_HEADER.is_match(text);
-        state.value_next = !continues_header && DANGLING_AUTHORIZATION.is_match(text);
+        note_dangling(text, state, lone_scheme);
         let _ = mask_private_keys(text, &mut state.open_keys);
         return MASK.to_string();
     }
     state.folded_header = CREDENTIAL_HEADER.is_match(text);
-    state.value_next = DANGLING_AUTHORIZATION.is_match(text);
+    note_dangling(text, state, false);
     let open_keys = &mut state.open_keys;
     let cut = text.len() > MAX_SCANNED;
     let scanned = if cut {

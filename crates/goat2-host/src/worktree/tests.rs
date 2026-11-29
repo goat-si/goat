@@ -941,9 +941,11 @@ mod review_round_1 {
         );
         let got = lines.lock().unwrap().clone();
         assert!(
-            // v1 PARTIAL_LINE_MAX_LENGTH: cut at 4,096 (plus the cut mark); the preparation log
+            // v1 PARTIAL_LINE_MAX_LENGTH: cut at 4,096 (plus the cut marks); the preparation log
             // redacts the whole line and then cuts it to 300 for display.
-            got.iter().all(|l| l.chars().count() <= 4_097),
+            got.iter().all(
+                |l| l.chars().count() <= 4_097 + crate::worktree::redact::CUT_LINE_SUFFIX.len()
+            ),
             "lines are bounded"
         );
         assert!(got.contains(&"bye".to_string()), "{got:?}");
@@ -1579,16 +1581,16 @@ mod review_round_7 {
     #[tokio::test]
     async fn finding_1_interleaved_streams_keep_their_own_folds() {
         let dir = tempfile::tempdir().unwrap();
-        // stderr opens a folded header, stdout prints in between, stderr continues it
-        let git = Git::new(fake(
-            dir.path(),
-            "echo 'Authorization: Bearer' >&2; sleep 0.2; echo 'stdout progress'; sleep 0.2; printf '\\tfoldsecretvalue\\n' >&2; exit 1",
-        ));
+        // stderr opens a folded header, stdout prints in between, stderr continues it. Each
+        // write waits until the sink has seen the line before it, so the order is fixed.
+        let body = format!(
+            "echo 'Authorization: Bearer' >&2; {}; echo 'stdout progress'; {}; printf '\\tfoldsecretvalue\\n' >&2",
+            wait_for(&dir.path().join("seen-1")),
+            wait_for(&dir.path().join("seen-2")),
+        );
+        let git = Git::new(fake(dir.path(), &format!("{body}; exit 1")));
         let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            move |l: &str| log.lock().unwrap().append(l)
-        };
+        let sink = handshake_sink(log.clone(), dir.path());
         let err = git
             .run(
                 "t",
@@ -1606,23 +1608,47 @@ mod review_round_7 {
         assert!(text.contains("stdout progress"), "{text}");
         assert!(!err.detail.contains("foldsecretvalue"), "{}", err.detail);
         // the setup script's two streams too
+        let script_dir = tempfile::tempdir().unwrap();
         let script = ProjectScriptSpec {
             id: "s".into(),
             name: "Setup".into(),
-            command: "echo 'Authorization: Bearer' >&2; sleep 0.2; echo 'stdout line'; sleep 0.2; printf '\\tfoldsecretvalue\\n' >&2".into(),
+            command: format!(
+                "echo 'Authorization: Bearer' >&2; {}; echo 'stdout line'; {}; printf '\\tfoldsecretvalue\\n' >&2",
+                wait_for(&script_dir.path().join("seen-1")),
+                wait_for(&script_dir.path().join("seen-2")),
+            ),
             run_on_worktree_create: true,
             run_async: Some(false),
         };
         let log = Arc::new(Mutex::new(PreparationLog::new()));
-        let sink = {
-            let log = log.clone();
-            Arc::new(move |l: &str| log.lock().unwrap().append(l))
-        };
+        let sink = Arc::new(handshake_sink(log.clone(), script_dir.path()));
         run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
             .await
             .unwrap();
         let text = log.lock().unwrap().render().unwrap();
         assert!(!text.contains("foldsecretvalue"), "{text}");
+    }
+
+    /// Shell that waits (up to 10 s) for `flag` to exist.
+    pub(super) fn wait_for(flag: &Path) -> String {
+        format!(
+            "i=0; while [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done",
+            flag.display()
+        )
+    }
+
+    /// A log sink that creates `seen-<n>` in `dir` after its n-th line.
+    pub(super) fn handshake_sink(
+        log: Arc<Mutex<PreparationLog>>,
+        dir: &Path,
+    ) -> impl Fn(&str) + Send + Sync + 'static {
+        let dir = dir.to_path_buf();
+        let seen = std::sync::atomic::AtomicUsize::new(0);
+        move |l: &str| {
+            log.lock().unwrap().append(l);
+            let n = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            std::fs::write(dir.join(format!("seen-{n}")), "").unwrap();
+        }
     }
 
     #[tokio::test]
@@ -1691,6 +1717,123 @@ mod review_round_7 {
             out.stderr
         );
         assert!(!out.stderr.contains("abcdefghijklmnop"), "{}", out.stderr);
+    }
+}
+
+mod review_round_8 {
+    //! The findings of review round 8 on d7f4418e2d.
+    use super::*;
+    use crate::worktree::git::{GitOptions, stderr_summary};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn through_log(lines: &[&str]) -> String {
+        let mut log = PreparationLog::new();
+        for l in lines {
+            log.append(l);
+        }
+        log.render().unwrap()
+    }
+
+    #[test]
+    fn finding_1_a_masked_continuation_can_leave_a_value_pending() {
+        for (lines, secret) in [
+            (
+                &[
+                    "Cookie: a=1",
+                    " Authorization: Bearer",
+                    "secretvalueone",
+                    "after",
+                ][..],
+                "secretvalueone",
+            ),
+            (
+                &["Authorization:", "Bearer", "secretvaluetwo", "after"][..],
+                "secretvaluetwo",
+            ),
+        ] {
+            let text = through_log(lines);
+            assert!(!text.contains(secret), "{text}");
+            assert!(text.ends_with("after"), "{text}");
+            assert!(!stderr_summary(&lines.join("\n")).unwrap().contains(secret));
+        }
+    }
+
+    fn fake(dir: &Path, body: &str) -> PathBuf {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// Runs a fake git; answers its stderr and the preparation log of both streams.
+    async fn git_stream(dir: &Path, body: &str) -> (String, String) {
+        let git = Git::new(fake(dir, body));
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = git
+            .run(
+                "t",
+                dir,
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap();
+        (out.stderr, text)
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_header_in_the_dropped_part_of_a_long_line_stays_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        // git cuts lines at 64 KB; the header or the dangling value sits past the cut
+        for (tail, secret) in [
+            (r"Cookie: a=1\n folded-secret-one\n", "folded-secret-one"),
+            (
+                r"Authorization: Bearer\nsecret-value-two\n",
+                "secret-value-two",
+            ),
+        ] {
+            for stream in ["", " >&2"] {
+                let body = format!(
+                    "{{ head -c 70000 /dev/zero | tr '\\0' x; printf '{tail}'; echo more; echo after; }}{stream}; exit 1"
+                );
+                let (stderr, log) = git_stream(dir.path(), &body).await;
+                assert!(!log.contains(secret), "{stream}: {log}");
+                assert!(log.ends_with("after"), "{stream}: {log}");
+                assert!(!stderr.contains(secret), "{stderr}");
+            }
+        }
+        // the setup script cuts lines at 4,096 characters
+        for stream in ["", " >&2"] {
+            let script = ProjectScriptSpec {
+                id: "s".into(),
+                name: "Setup".into(),
+                command: format!(
+                    r"{{ head -c 5000 /dev/zero | tr '\0' x; printf 'Cookie: a=1\n folded-secret-three\nmore\nafter\n'; }}{stream}"
+                ),
+                run_on_worktree_create: true,
+                run_async: Some(false),
+            };
+            let log = Arc::new(Mutex::new(PreparationLog::new()));
+            let sink = {
+                let log = log.clone();
+                Arc::new(move |l: &str| log.lock().unwrap().append(l))
+            };
+            run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+                .await
+                .unwrap();
+            let text = log.lock().unwrap().render().unwrap();
+            assert!(!text.contains("folded-secret-three"), "{stream}: {text}");
+            assert!(text.ends_with("after"), "{stream}: {text}");
+        }
     }
 }
 
