@@ -5,6 +5,7 @@
 
 pub mod agents;
 pub mod archive;
+pub mod auth_state;
 pub mod catalog;
 pub mod command_path;
 pub mod contracts;

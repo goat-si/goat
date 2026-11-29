@@ -133,6 +133,9 @@ pub struct AcpEngineFactory {
     pub(crate) advertisement_graces: (Duration, Duration),
     /// A probe's URL sign-in goes here (see [UrlAuthHandler]); without it a probe declines.
     url_auth: Option<UrlAuthHandler>,
+    /// A provider sign-in, sign-out or sign-in method discovery on this process (see
+    /// [crate::sign_in]). Used with [Self::for_probe]: no other sign-in runs.
+    sign_in: Option<Arc<crate::sign_in::SignInRun>>,
 }
 
 impl AcpEngineFactory {
@@ -151,7 +154,14 @@ impl AcpEngineFactory {
                 crate::probe::COMMAND_ADVERTISEMENT_GRACE,
             ),
             url_auth: None,
+            sign_in: None,
         }
+    }
+
+    /// Run `run` right after `initialize` (v1 provider-acp-registry auth.ts: the sign-in runtime).
+    pub fn with_sign_in(mut self, run: Arc<crate::sign_in::SignInRun>) -> Self {
+        self.sign_in = Some(run);
+        self
     }
 
     /// Probes hand an agent's URL sign-in to `handler` and answer the agent with its consent
@@ -3182,12 +3192,23 @@ impl AcpEngineFactory {
             .await
         {
             Ok(value) => value,
-            Err(error) => return Err(handshake_error("initialize", error, &stderr().await)),
+            Err(error) => {
+                if let Some(run) = &self.sign_in {
+                    return Err(run.fail(crate::sign_in::failure_detail(
+                        run.initialize_failure(),
+                        Some(&error.message),
+                    )));
+                }
+                return Err(handshake_error("initialize", error, &stderr().await));
+            }
         };
         let init = InitializeInfo::from_value(&init_value);
         let _ = shared.init.set(init.clone());
         if let Some(message) = flavor.initialize_refusal(&init) {
             return Err(EngineError::StartFailed(message));
+        }
+        if let Some(run) = &self.sign_in {
+            self.sign_in_step(shared, &init, run).await?;
         }
 
         // A probe never signs in, eagerly or on demand (v1 probe.ts:418-432; review 1 finding 3).
@@ -3336,6 +3357,14 @@ impl AcpEngineFactory {
         };
         let setup = match setup_once().await {
             Ok(setup) => setup,
+            // v1 auth.ts:320-326: the session check after sign-in.
+            Err(error) if self.sign_in.is_some() => {
+                let run = self.sign_in.as_ref().expect("checked");
+                return Err(run.fail(crate::sign_in::failure_detail(
+                    "The provider could not create a session after sign-in.",
+                    Some(&error.message),
+                )));
+            }
             Err(error) if is_auth_required(&error) && self.probe => {
                 return Err(EngineError::StartFailed(format!(
                     "{AUTH_REQUIRED_PREFIX}: {error}"
@@ -3457,5 +3486,79 @@ impl AcpEngineFactory {
             driver: flavor.engine_driver(),
             id: session_id,
         })
+    }
+
+    /// v1 provider-acp-registry auth.ts on this process, right after `initialize`: method
+    /// discovery (:135-180), sign-in (:277-327) or sign-out (:336-353). A sign-in goes on to the
+    /// session check (v1 `runtime.start()`); discovery and sign-out stop here.
+    async fn sign_in_step(
+        &self,
+        shared: &Arc<Shared>,
+        init: &InitializeInfo,
+        run: &crate::sign_in::SignInRun,
+    ) -> Result<(), EngineError> {
+        use crate::sign_in::{SignInAction, SignInOutcome, failure_detail};
+        match run.action() {
+            SignInAction::Discover => Err(run.finish(SignInOutcome::Discovered(init.raw.clone()))),
+            SignInAction::Logout => {
+                // v1 AcpSessionRuntime.ts:1970-1979: only an agent that advertises logout.
+                let advertised = init
+                    .raw
+                    .pointer("/agentCapabilities/auth/logout")
+                    .is_some_and(|v| !v.is_null());
+                let failed = if advertised {
+                    shared
+                        .request("logout", json!({}), self.timeouts.request)
+                        .await
+                        .err()
+                        .map(|e| e.message)
+                } else {
+                    Some("ACP agent does not advertise logout support".to_owned())
+                };
+                Err(match failed {
+                    None => run.finish(SignInOutcome::SignedOut),
+                    Some(message) => run.fail(failure_detail(
+                        "This ACP agent could not sign out. It may not advertise logout support.",
+                        Some(&message),
+                    )),
+                })
+            }
+            SignInAction::Authenticate { method_id } => {
+                let Some(method) = init.auth_methods.iter().find(|m| &m.id == method_id) else {
+                    return Err(
+                        run.fail("The agent no longer advertises this sign-in method.".into())
+                    );
+                };
+                match method.kind.as_deref() {
+                    None | Some("agent") => {
+                        let request = AuthenticateRequest::new(method_id.clone());
+                        if let Err(error) = shared
+                            .request(
+                                "authenticate",
+                                json_or_null(&request),
+                                self.timeouts.request,
+                            )
+                            .await
+                        {
+                            return Err(run.fail(failure_detail(
+                                "The ACP agent could not complete sign-in.",
+                                Some(&error.message),
+                            )));
+                        }
+                    }
+                    // v1 auth.ts:210-214 without a PTY (GOAT 2 has no login terminal).
+                    Some("terminal") => {
+                        return Err(run.fail(
+                            "Interactive provider login is unavailable on this environment.".into(),
+                        ));
+                    }
+                    // v1 auth.ts:317-318: env_var methods use the instance environment; their
+                    // ID never goes to authenticate.
+                    Some(_) => {}
+                }
+                run.verifying();
+                Ok(())
+            }
+        }
     }
 }

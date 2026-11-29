@@ -306,6 +306,17 @@ impl Host {
         self.inner
             .providers
             .set_registry(Arc::new(registry.clone()));
+        // An env_var sign-in keeps its values as the instance's environment variables.
+        let keeping = Arc::downgrade(&self.inner);
+        registry.set_environment_store(Arc::new(move |instance_id, values| {
+            let inner = keeping
+                .upgrade()
+                .ok_or_else(|| "GOAT 2 is stopping.".to_owned())?;
+            let host = Host { inner };
+            host.inner
+                .providers
+                .store_sign_in_environment(&host, instance_id, values)
+        }));
         let host = Arc::downgrade(&self.inner);
         let task = tokio::spawn(async move {
             use futures_util::StreamExt;

@@ -211,9 +211,52 @@ impl Providers {
         self.list.subscribe()
     }
 
-    /// Serve `acpRegistry` instances from `registry` (set once, before the first probe).
+    /// Serve `acpRegistry` instances from `registry`. Set once, and before the first probe, as
+    /// `server.rs` does through `Host::set_acp_registry`: an instance probed before it is set
+    /// has no factory and is left out of the list.
     pub fn set_registry(&self, registry: Arc<dyn RegistryAgents>) {
         let _ = self.registry.set(registry);
+    }
+
+    /// Keep a sign-in's values as the instance's environment variables (v1 keeps an env_var
+    /// method's key there): merged into the secrets file, names on the instance, both saved
+    /// atomically, values first. Never logged; the list shows the names only.
+    pub fn store_sign_in_environment(
+        &self,
+        host: &Host,
+        instance_id: &str,
+        values: BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        {
+            let mut state = self.state.lock().expect("providers");
+            let mut instances = state.instances.clone();
+            let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id) else {
+                return Err(format!("No provider instance {instance_id}."));
+            };
+            let patch: Vec<goat2_contracts::ProviderEnvironmentPatch> = values
+                .into_iter()
+                .map(|(name, value)| goat2_contracts::ProviderEnvironmentPatch {
+                    name,
+                    value: Some(value),
+                    sensitive: Some(true),
+                })
+                .collect();
+            let merged = settings::apply_environment(
+                &state.secrets.get(instance_id).cloned().unwrap_or_default(),
+                &patch,
+            )?;
+            instance.environment = merged.keys().cloned().collect();
+            let mut secrets = state.secrets.clone();
+            secrets.insert(instance_id.to_owned(), merged);
+            settings::save_private(&self.secrets_path, &secrets)
+                .map_err(|_| "Could not save the sign-in values.".to_owned())?;
+            save(&self.path, &instances)
+                .map_err(|_| "Could not save the provider instance.".to_owned())?;
+            state.secrets = secrets;
+            state.instances = instances;
+        }
+        self.publish(host);
+        Ok(())
     }
 
     /// The factory an instance runs on: its driver's, or for `acpRegistry` its agent's.

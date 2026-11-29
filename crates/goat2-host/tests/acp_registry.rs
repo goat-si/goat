@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    ClientFrame, LogEvent, ModelSelection, RunOutcome, ServerProviderEntry, ServerProviderState,
-    ThreadId, ThreadKind,
+    ClientFrame, LogEvent, ModelSelection, ProviderAuthPhase, RunOutcome, ServerProviderEntry,
+    ServerProviderState, ThreadId, ThreadKind,
 };
 use goat2_engine_acp::registry::index::cache::RegistryFetch;
 use goat2_engine_acp::registry::install::ByteStream;
@@ -416,6 +416,10 @@ async fn unknown_and_unprepared_agents_show_v1_messages() {
         unknown.probe.message.as_deref(),
         Some("ACP Registry does not contain agent 'nope'.")
     );
+    // Never ready, and nothing to sign in to.
+    assert!(!unknown.setup.as_ref().unwrap().can_authenticate);
+    assert!(unknown.auth_flow.is_none());
+    assert!(!unprepared.setup.as_ref().unwrap().can_authenticate);
     // An acpRegistry instance must name its agent.
     let mut nameless = add_agent("x");
     if let ClientFrame::SetProviderInstance { acp_agent_id, .. } = &mut nameless {
@@ -504,4 +508,372 @@ async fn accepting_a_session_sign_in_reaches_the_agent() {
         !log.contains("example.invalid"),
         "the sign-in link stays out of the log"
     );
+}
+
+// Provider sign-in for registry agents (v1 provider-acp-registry auth.ts + providerAuthFlow.ts).
+
+const API_KEY: &str = "sk-goat2-registry-secret-4711";
+
+/// An agent that needs a sign-in: an agent method (kept across processes in `state`), an env_var
+/// method (`MOCK_API_KEY`) and a terminal one GOAT 2 cannot run. Logs inbound ACP frames,
+/// its argv and whether it got the key.
+fn sign_in_scenario(dir: &Path) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "GOAT_ACP_AUTH_METHODS",
+            json!([
+                {"id": "agent-login", "name": "Sign in with Mock"},
+                {"id": "api-key", "name": "Use Mock API key", "type": "env_var",
+                 "vars": [{"name": "MOCK_API_KEY"}], "link": "https://example.invalid/keys"},
+                {"id": "tty", "name": "Terminal login", "type": "terminal", "args": ["login"]}
+            ])
+            .to_string(),
+        ),
+        ("GOAT_ACP_AUTH_REQUIRED", "1".into()),
+        ("GOAT_ACP_AUTH_ENV_VAR", "MOCK_API_KEY".into()),
+        (
+            "GOAT_ACP_AUTH_STATE_PATH",
+            dir.join("signed-in").display().to_string(),
+        ),
+        (
+            "GOAT_ACP_REQUEST_LOG_PATH",
+            dir.join("requests.log").display().to_string(),
+        ),
+        (
+            "GOAT_ACP_ARGV_LOG_PATH",
+            dir.join("argv.log").display().to_string(),
+        ),
+        (
+            "GOAT_ACP_ENV_LOG_PATH",
+            dir.join("env.log").display().to_string(),
+        ),
+        ("GOAT_ACP_ENV_LOG_NAMES", "MOCK_API_KEY".into()),
+    ]
+}
+
+fn auth_start(instance: &str, method: &str) -> ClientFrame {
+    ClientFrame::ProviderAuthStart {
+        req_id: "r".into(),
+        client_request_id: key(),
+        instance_id: instance.into(),
+        method_id: Some(method.into()),
+    }
+}
+
+fn auth_cancel(instance: &str, flow_id: &str) -> ClientFrame {
+    ClientFrame::ProviderAuthCancel {
+        req_id: "r".into(),
+        client_request_id: key(),
+        instance_id: instance.into(),
+        flow_id: flow_id.into(),
+    }
+}
+
+fn auth_respond(instance: &str, flow_id: &str, interaction_id: &str, value: &str) -> ClientFrame {
+    ClientFrame::ProviderAuthRespond {
+        req_id: "r".into(),
+        client_request_id: key(),
+        instance_id: instance.into(),
+        flow_id: flow_id.into(),
+        interaction_id: interaction_id.into(),
+        response: goat2_contracts::ProviderAuthResponse::Credentials {
+            values: [("MOCK_API_KEY".to_owned(), value.to_owned())].into(),
+        },
+    }
+}
+
+fn phase(e: &ServerProviderEntry) -> Option<ProviderAuthPhase> {
+    e.auth_flow.as_ref().map(|f| f.phase.clone())
+}
+
+fn ended(e: &ServerProviderEntry) -> bool {
+    matches!(
+        phase(e),
+        Some(
+            ProviderAuthPhase::Succeeded | ProviderAuthPhase::Failed | ProviderAuthPhase::Cancelled
+        )
+    )
+}
+
+/// The row after the re-probe that follows a sign-in: one checked after `before`.
+async fn reprobed(host: &Host, instance: &str, before: &str) -> ServerProviderEntry {
+    let before = before.to_owned();
+    row(host, instance, move |e| {
+        checked(e) && e.probe.checked_at != before
+    })
+    .await
+}
+
+/// A signed-out registry agent, prepared and listed: its first checked row.
+async fn signed_out_agent(s: &Setup) -> ServerProviderEntry {
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent("example-agent")).await;
+    row(&s.host, "acp-example-agent", checked).await
+}
+
+/// Every providers list the host publishes, serialized, until the returned guard stops it.
+fn record_lists(host: &Host) -> (Arc<std::sync::Mutex<String>>, tokio::task::JoinHandle<()>) {
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let mut list = host.watch_providers();
+    let into = seen.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            let frame = serde_json::to_string(&*list.borrow_and_update()).unwrap();
+            into.lock().unwrap().push_str(&frame);
+            if list.changed().await.is_err() {
+                return;
+            }
+        }
+    });
+    (seen, task)
+}
+
+/// A writer for the test's tracing output (current-thread runtime: the host's tasks run here).
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
+    type Writer = Logs;
+    fn make_writer(&'a self) -> Logs {
+        self.clone()
+    }
+}
+
+/// (1) Once `initialize` advertised sign-in methods, the row can sign in and lists them idle
+/// (v1 driverSnapshots.ts:69-79, auth.ts:166-176: env_var as credentials, no terminal method
+/// without a login terminal).
+#[tokio::test]
+async fn a_signed_out_agent_offers_its_sign_in_methods() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(&sign_in_scenario(dir.path())).await;
+    let entry = signed_out_agent(&s).await;
+    assert_eq!(
+        entry.probe.auth.status,
+        goat2_contracts::ServerProviderAuthStatus::Unauthenticated
+    );
+    assert!(entry.setup.as_ref().unwrap().can_authenticate, "{entry:?}");
+    let flow = entry.auth_flow.expect("an idle sign-in");
+    assert_eq!(flow.phase, ProviderAuthPhase::Idle);
+    assert_eq!(flow.flow_id, None);
+    assert_eq!(flow.authorization_url, None);
+    let methods: Vec<_> = flow
+        .methods
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.id, m.name, m.r#type))
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            (
+                "agent-login".to_owned(),
+                "Sign in with Mock".to_owned(),
+                goat2_contracts::ProviderAuthMethodType::Agent
+            ),
+            (
+                "api-key".to_owned(),
+                "Use Mock API key".to_owned(),
+                goat2_contracts::ProviderAuthMethodType::Credentials
+            ),
+        ]
+    );
+}
+
+/// (2) An agent method runs ACP `authenticate` on a fresh agent process, checks a session, and
+/// the re-probe shows the instance signed in (v1 authenticationState.ts).
+#[tokio::test]
+async fn an_agent_method_signs_in_and_the_reprobe_is_authenticated() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(&sign_in_scenario(dir.path())).await;
+    let before = signed_out_agent(&s).await;
+    let started = command(&s.host, auth_start("acp-example-agent", "agent-login"))
+        .await
+        .auth_state
+        .unwrap();
+    assert_eq!(started.phase, ProviderAuthPhase::Starting);
+    let first_flow = started.flow_id.clone().unwrap();
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    let flow = done.auth_flow.as_ref().unwrap();
+    assert_eq!(flow.phase, ProviderAuthPhase::Succeeded, "{flow:?}");
+    assert_eq!(flow.message.as_deref(), Some("Sign-in complete."));
+    assert_eq!(flow.flow_id.as_deref(), Some(first_flow.as_str()));
+    let requests = std::fs::read_to_string(dir.path().join("requests.log")).unwrap();
+    assert!(
+        requests.contains(r#""method":"authenticate""#)
+            && requests.contains(r#""methodId":"agent-login""#),
+        "{requests}"
+    );
+    let after = reprobed(&s.host, "acp-example-agent", &before.probe.checked_at).await;
+    assert_eq!(
+        after.probe.auth.status,
+        goat2_contracts::ServerProviderAuthStatus::Authenticated,
+        "{:?}",
+        after.probe
+    );
+    // Each start is a new flow.
+    let again = command(&s.host, auth_start("acp-example-agent", "agent-login"))
+        .await
+        .auth_state
+        .unwrap();
+    assert_ne!(again.flow_id.as_deref(), Some(first_flow.as_str()));
+}
+
+/// (3) An env_var method asks for its key in a credentials interaction; the key reaches the agent
+/// only through its environment, is kept as the instance's environment variable, and appears in
+/// no providers frame, command reply, log line, ACP frame, argv or instances file.
+#[tokio::test(flavor = "current_thread")]
+async fn an_api_key_reaches_the_agent_only_through_its_environment() {
+    let logs = Logs::default();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(&sign_in_scenario(dir.path())).await;
+    let before = signed_out_agent(&s).await;
+    let (frames, recording) = record_lists(&s.host);
+    let mut replies = String::new();
+    let started = command(&s.host, auth_start("acp-example-agent", "api-key")).await;
+    replies.push_str(&format!("{started:?}"));
+    let flow_id = started.auth_state.unwrap().flow_id.unwrap();
+    let waiting = row(&s.host, "acp-example-agent", |e| {
+        phase(e) == Some(ProviderAuthPhase::Waiting) || ended(e)
+    })
+    .await;
+    let state = waiting.auth_flow.unwrap();
+    let Some(Some(goat2_contracts::ProviderAuthInteraction::Credentials { id, fields })) =
+        state.interaction
+    else {
+        panic!("a credentials interaction: {state:?}");
+    };
+    assert_eq!(
+        fields,
+        [goat2_contracts::ProviderCredentialField {
+            name: "MOCK_API_KEY".into(),
+            label: "MOCK_API_KEY".into(),
+            secret: true
+        }]
+    );
+    // An answer for another interaction is refused and the flow keeps waiting.
+    let wrong = s
+        .host
+        .command(auth_respond(
+            "acp-example-agent",
+            &flow_id,
+            "other",
+            API_KEY,
+        ))
+        .await
+        .unwrap_err();
+    replies.push_str(&format!("{wrong:?}"));
+    let answered = command(
+        &s.host,
+        auth_respond("acp-example-agent", &flow_id, &id, API_KEY),
+    )
+    .await;
+    replies.push_str(&format!("{answered:?}"));
+    assert_eq!(
+        answered.auth_state.unwrap().phase,
+        ProviderAuthPhase::Verifying
+    );
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    assert_eq!(
+        phase(&done),
+        Some(ProviderAuthPhase::Succeeded),
+        "{:?}",
+        done.auth_flow
+    );
+    // Kept as the instance's environment variable: the name on the row, the value in the secrets file.
+    assert_eq!(done.environment, ["MOCK_API_KEY"]);
+    let after = reprobed(&s.host, "acp-example-agent", &before.probe.checked_at).await;
+    assert_eq!(
+        after.probe.auth.status,
+        goat2_contracts::ServerProviderAuthStatus::Authenticated,
+        "{:?}",
+        after.probe
+    );
+    // The agent got it in its environment (the re-probe's process too: it is stored).
+    let env = std::fs::read_to_string(dir.path().join("env.log")).unwrap();
+    assert_eq!(env, json!({"MOCK_API_KEY": API_KEY}).to_string());
+    let secrets = std::fs::read_to_string(s.data.join("provider-secrets.json")).unwrap();
+    assert!(secrets.contains(API_KEY));
+    recording.abort();
+    let frames = frames.lock().unwrap().clone();
+    assert!(
+        frames.contains("MOCK_API_KEY"),
+        "the recorder saw the lists"
+    );
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(!logs.is_empty(), "the host's tracing reached the capture");
+    for (what, text) in [
+        ("providers frames", frames),
+        ("command replies", replies),
+        ("tracing", logs),
+        (
+            "argv",
+            std::fs::read_to_string(dir.path().join("argv.log")).unwrap(),
+        ),
+        (
+            "ACP frames",
+            std::fs::read_to_string(dir.path().join("requests.log")).unwrap(),
+        ),
+        (
+            "instances file",
+            std::fs::read_to_string(s.data.join("provider-instances.json")).unwrap(),
+        ),
+    ] {
+        assert!(!text.contains(API_KEY), "the key leaked into {what}");
+    }
+}
+
+/// (4) Cancel ends the running flow (v1 providerAuthFlow.ts:467-487); its interaction is gone and
+/// a stale flow cannot be cancelled or answered.
+#[tokio::test]
+async fn cancelling_a_sign_in_ends_its_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(&sign_in_scenario(dir.path())).await;
+    signed_out_agent(&s).await;
+    let started = command(&s.host, auth_start("acp-example-agent", "api-key"))
+        .await
+        .auth_state
+        .unwrap();
+    let flow_id = started.flow_id.unwrap();
+    let waiting = row(&s.host, "acp-example-agent", |e| {
+        phase(e) == Some(ProviderAuthPhase::Waiting) || ended(e)
+    })
+    .await;
+    assert_eq!(phase(&waiting), Some(ProviderAuthPhase::Waiting));
+    let cancelled = command(&s.host, auth_cancel("acp-example-agent", &flow_id))
+        .await
+        .auth_state
+        .unwrap();
+    assert_eq!(cancelled.phase, ProviderAuthPhase::Cancelled);
+    assert_eq!(cancelled.message.as_deref(), Some("Sign-in cancelled."));
+    assert_eq!(cancelled.interaction, Some(None));
+    let entry = row(&s.host, "acp-example-agent", ended).await;
+    assert_eq!(phase(&entry), Some(ProviderAuthPhase::Cancelled));
+    let again = s
+        .host
+        .command(auth_cancel("acp-example-agent", &flow_id))
+        .await
+        .unwrap_err();
+    assert!(again.message.contains("no longer active"), "{again:?}");
+    let answer = s
+        .host
+        .command(auth_respond("acp-example-agent", &flow_id, "x", API_KEY))
+        .await
+        .unwrap_err();
+    assert!(!answer.message.contains(API_KEY));
+    assert!(!dir.path().join("signed-in").exists());
 }
