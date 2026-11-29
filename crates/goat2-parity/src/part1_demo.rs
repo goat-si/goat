@@ -503,15 +503,16 @@ fn start_thread(
         title: Some(format!("part1 demo {req}")),
         bot_id: bot.map(Into::into),
         parent: None,
-        model_selection: ModelSelection {
+        model_selection: Some(ModelSelection {
             instance_id: "codex".into(),
             model: model.into(),
             options: None,
-        },
+        }),
         runtime_mode: Some(RuntimeMode::FullAccess),
         cwd: Some(cwd.to_string_lossy().into_owned()),
         text: text.map(str::to_owned),
         mode: None,
+        side_chat_of: None,
     };
     let v = host.command(req, &frame)?;
     v["threadId"]
@@ -793,15 +794,16 @@ fn user_start(i: &str, title: String, model: &str, ws: &Path, text: Option<Strin
         title: Some(title),
         bot_id: None,
         parent: None,
-        model_selection: ModelSelection {
+        model_selection: Some(ModelSelection {
             instance_id: "codex".into(),
             model: model.into(),
             options: None,
-        },
+        }),
         runtime_mode: Some(RuntimeMode::FullAccess),
         cwd: Some(ws.to_string_lossy().into_owned()),
         text,
         mode: None,
+        side_chat_of: None,
     }
 }
 
