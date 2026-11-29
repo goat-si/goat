@@ -67,6 +67,11 @@ export function item(threadId: string, runId: string, id: string, at: string, bo
   } as TurnItem;
 }
 
+/** A parent archive's cascade stamp: nanosecond precision, as goat2-host (`SecondsFormat::Nanos`). */
+function cascadeStamp(at: string): string {
+  return at.replace(/\.(\d{3})Z$/, ".$1000000Z");
+}
+
 export class FakeHost implements Transport {
   state: ConnectionState = "connecting";
   /** Tests only: when set, mark_read is refused with this error code. */
@@ -379,16 +384,20 @@ export class FakeHost implements Transport {
         else {
           // As the host (commands.rs archive_thread): a side chat archives alone; a main thread's archive takes its live
           // side chats with the same stamp, and unarchiving releases only those.
+          // Like the host, a cascade stamps nanoseconds and a direct archive milliseconds, so a side chat archived on
+          // its own in the same millisecond as its main thread is never taken for part of the cascade.
           const setArchived = (x: FakeThread, archivedAt: string | null) => { this.append(x, { type: "thread.changed", archivedAt }); this.touch(x, { archivedAt }); };
           if (t.card.sideChatOf) setArchived(t, frame.archived ? now : null);
           else if ((t.card.archivedAt !== null) !== frame.archived) {
             const sides = Object.values(this.world.threads).filter((x) => x.card.sideChatOf === t.card.id);
             const was = t.card.archivedAt;
-            setArchived(t, frame.archived ? now : null);
+            const cascade = cascadeStamp(now);
+            // Side chats first, as the host does, so a failure leaves the main thread open for a retry.
             for (const side of sides) {
-              if (frame.archived && side.card.archivedAt === null) setArchived(side, now);
+              if (frame.archived && side.card.archivedAt === null) setArchived(side, cascade);
               if (!frame.archived && was !== null && side.card.archivedAt === was) setArchived(side, null);
             }
+            setArchived(t, frame.archived ? cascade : null);
           }
         }
         return this.ok({ threadId: t.card.id });
