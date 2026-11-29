@@ -24,6 +24,7 @@ it("plans nothing for a cursor that draws nothing", () => {
   expect(planSnapshotMove(snap("hidden", { fx: 0.5, fy: 0.5 }), size, { from: { x: 0, y: 0 } })).toBeNull();
   expect(planSnapshotMove(snap("yielded", { fx: 0.5, fy: 0.5 }), size, { from: { x: 0, y: 0 } })).toBeNull();
   expect(planSnapshotMove(snap("moving"), size, { from: { x: 0, y: 0 } })).toBeNull();
+  expect(planSnapshotMove(snap("dancing", { fx: 0.5, fy: 0.5 }), size, { from: { x: 0, y: 0 } })).toBeNull();
 });
 
 it("looks per PRD 3-4: resting dims, human input dims the browser and hides native, unknown phases draw nothing", () => {
