@@ -121,7 +121,7 @@ const layerBase: Layer.Layer<
       outcomes: CommitOutcomes,
     ) =>
       Effect.suspend(() =>
-        Option.isSome(liveOverlayFeed) && liveOverlayFeed.value.hasActivity()
+        Option.isNone(liveOverlayFeed) || liveOverlayFeed.value.hasActivity()
           ? registerCheckpoint(events)
           : Effect.void,
       ).pipe(
