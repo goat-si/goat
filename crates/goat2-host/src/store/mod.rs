@@ -179,7 +179,25 @@ impl LaneAStore {
     /// store dropped a moment ago is not refused while this process spawns children. A real second
     /// holder (another host) is still refused, `LOCK_WAIT` later.
     pub fn open(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
-        let (store, report) = Store::open(data_dir, StoreOptions::default())?;
+        Self::open_with(data_dir, StoreOptions::default())
+    }
+
+    /// [LaneAStore::open] without fsync, for tests that generate large fixtures (lane A's
+    /// `StoreOptions::fsync`: off only for generated fixtures). 10,000 creates with fsync take
+    /// minutes on macOS.
+    #[cfg(test)]
+    pub(crate) fn open_unsynced(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
+        Self::open_with(
+            data_dir,
+            StoreOptions {
+                fsync: false,
+                ..StoreOptions::default()
+            },
+        )
+    }
+
+    fn open_with(data_dir: &Path, options: StoreOptions) -> StoreResult<(Self, StartupReport)> {
+        let (store, report) = Store::open(data_dir, options)?;
         Ok((
             Self {
                 store,
