@@ -143,31 +143,52 @@ export declare const BotModelSettings: ComponentType<{
 export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null }>;
 
 /**
- * The side chat tab (P3-T wp5b, v1 components/sideChat/SideChatSurface.tsx): header with the main thread's title and
- * status, start over, open as a full thread; starts the side chat (start_thread sideChatOf) when there is none and asks a
- * pending `/side` question once it exists. renderThread draws the side thread (GOAT 2's thread column).
+ * One side chat tab (P3-T, PRD part3/side-chat.md; v1 components/sideChat/SideChatSurface.tsx without its header): the
+ * side chat threadId, the "/side" question asked once it exists, and before the first message one line ("Ask on the
+ * side. The main thread keeps going.") with the main thread's status. renderThread draws the side thread (GOAT 2's thread
+ * column) with empty in its timeline area until the first message.
  */
 export declare const V1SideChatSurface: ComponentType<{
   readonly parent: import("@goat2/contracts-rs").ThreadCard;
+  readonly threadId: string;
   readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
-  readonly renderThread: (threadId: string) => ReactNode;
-  readonly onOpenThread: (threadId: string) => void;
+  readonly renderThread: (threadId: string, empty: ReactNode) => ReactNode;
 }>;
+/** "Close side chat?" with "Don't ask again", shown when a closed side chat tab had a conversation. */
+export declare const V1SideChatCloseConfirm: ComponentType<Record<string, never>>;
 /** v1 ChatHeader's side chat toggle (MessagesSquare icon, "Toggle side chat"). */
 export declare const V1SideChatToggle: ComponentType<{ readonly pressed: boolean; readonly onToggle: () => void; readonly shortcutLabel?: string | null }>;
-/** Side chat entry points on the right-panel seam (seam/goat2/sideChat/sideChatPort.ts). */
+/** Side chat entry points (seam/goat2/sideChat/sideChatPort.ts) on P3-W's right panel tabs. */
 export declare const sideChat: {
-  /** Opens the thread's side chat tab; a non-empty prompt is asked there once the side chat exists (v1 queueSideChatQuestion). */
-  readonly openSideChat: (threadId: string, prompt: string) => void;
-  /** `/side` or `/side <question>` (v1 parseSideChatCommand), else null. */
+  /** "/side" or "/side <question>" (v1 parseSideChatCommand), else null. */
   readonly sideChatCommand: (text: string) => { readonly prompt: string } | null;
-  /** v1 composerSideChatIsLocal: `/side …` in a thread that offers a side chat keeps Send instead of Stop while a turn runs. */
+  /** v1 composerSideChatIsLocal: "/side ..." in a thread that offers a side chat keeps Send instead of Stop while a turn runs. */
   readonly composerTextIsLocal: (prompt: string, sideChatAvailable: boolean) => boolean;
-  readonly toggleSideChat: (threadId: string) => void;
+  /** Whether the thread's right panel shows one of its side chats. */
   readonly useSideChatOpen: (threadId: string | null) => boolean;
-  /** v1's sideChat.toggle binding (mod+/, not in a focused terminal). */
-  readonly isSideChatToggleShortcut: (event: KeyboardEvent) => boolean;
+  /** The main thread's side chats: keeps one tab per live side chat and binds the actions to the host client. */
+  readonly useSideChats: (parentId: string | null, cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>) => {
+    /** A refused start or close, until dismissed. */
+    readonly notice: string | null;
+    readonly dismissNotice: () => void;
+    /** Starts the next "Side N" in a new tab (prompt asked there, focus on its composer); false while one is starting. */
+    readonly newSideChat: (options?: { readonly prompt?: string; readonly focus?: boolean }) => boolean;
+    /** The last viewed side chat tab, or a new Side 1 when there is none. */
+    readonly showSideChat: () => void;
+    readonly toggleSideChat: () => void;
+    /** Archives the side chats and closes their tabs, asking first when one has a conversation. */
+    readonly closeSideChats: (threadIds: readonly string[]) => void;
+    /** The side chat in the active tab of the main thread's panel, else null. */
+    readonly activeSideChat: () => string | null;
+  };
+  /** mod+/ (toggle), mod+W (close, v1 rightPanel.close), mod+alt+S (new), shift+Esc (focus the main composer). */
+  readonly sideChatKey: (event: KeyboardEvent) => "toggle" | "close" | "new" | "focus-main" | null;
   readonly sideChatShortcutLabel: string | null;
+  readonly newSideChatShortcutLabel: string;
+  /** True once for a side chat whose composer should take focus (mod+alt+S). */
+  readonly takeComposerFocus: (threadId: string) => boolean;
+  /** A side chat's unsent text by side thread id (null for a main thread), kept while its tab is not shown; empty removes it. */
+  readonly useSideChatDraft: (threadId: string | null) => readonly [string, (update: string | ((current: string) => string)) => void];
 };
 /** P3-W: v1's right panel tab frame for a thread (seam goat2/rightPanel/V1ThreadRightPanel.tsx): Chrome-style tabs,
  * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
@@ -178,8 +199,12 @@ export declare const V1ThreadRightPanel: ComponentType<{
   readonly cwd: string | null;
   /** The row the panel shares with the chat column; caps the panel width (v1 workspaceLayoutElement). */
   readonly container: HTMLElement | null;
-  /** The side chat tab's page (P3-T's V1SideChatSurface); null when the thread offers no side chat. */
-  readonly sideChat?: ReactNode;
+  /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat. */
+  readonly sideChat?: ((threadId: string) => ReactNode) | null;
+  /** P3-T: closing side chat tabs archives their side chats (sideChat.useSideChats closeSideChats). */
+  readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
+  /** P3-T: opens a side chat as a full thread (the tab menu's "Open as a full thread", P3-W). */
+  readonly onOpenSideChatThread?: (threadId: string) => void;
   /** P3-B: Ask in a Browser tab hands its page here (the thread's composer). Absent: no composer, Ask is hidden. */
   readonly onAsk?: ((page: { readonly url: string; readonly title: string }) => void) | undefined;
 }>;
