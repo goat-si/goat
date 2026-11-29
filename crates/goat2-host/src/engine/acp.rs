@@ -29,7 +29,7 @@ use goat2_engine_acp::agents::antigravity_auth::{
 use goat2_engine_acp::agents::fx::Fx;
 use goat2_engine_acp::agents::grok::Grok;
 use goat2_engine_acp::probe::ProbeConfig;
-use goat2_engine_acp::probe::antigravity::resolve_antigravity_executable;
+use goat2_engine_acp::probe::antigravity::{managed_directory, resolve_antigravity_runtime};
 use goat2_engine_acp::probe::registry::{
     Inspection as ProbeInspection, ProbeAuthMethod, RegistryStatus, checked_registry_snapshot,
 };
@@ -115,15 +115,28 @@ pub fn antigravity_factory(data_dir: &Path, antigravity_bin: Option<&Path>) -> A
     let dirs = instance_directories(data_dir, ANTIGRAVITY);
     let auth = AntigravityAuthConfig::default();
     let env = host_environment();
-    let executable =
-        match resolve_antigravity_executable(antigravity_bin, Path::new(RUNTIME_PROGRAM), &env) {
-            Ok(executable) => executable,
-            Err(detail) => {
-                // The detail is one of the driver's fixed messages: no path.
-                tracing::info!(detail, "Antigravity runtime not resolved at host start");
-                antigravity_bin.map_or_else(|| PathBuf::from("agy"), Path::to_path_buf)
-            }
-        };
+    // v1 resolution order: the configured program, GOAT 2's own active managed release, then
+    // the runtime and `agy` on PATH (AntigravityInstallation.ts:272-308).
+    let managed = managed_directory(data_dir);
+    let installation = match resolve_antigravity_runtime(
+        antigravity_bin,
+        Path::new(RUNTIME_PROGRAM),
+        &env,
+        Some(&managed),
+    ) {
+        Ok(runtime) => AntigravityInstallation {
+            version: runtime.version,
+            managed: runtime.managed,
+            ..AntigravityInstallation::external(runtime.executable)
+        },
+        Err(detail) => {
+            // The detail is one of the driver's fixed messages: no path.
+            tracing::info!(detail, "Antigravity runtime not resolved at host start");
+            AntigravityInstallation::external(
+                antigravity_bin.map_or_else(|| PathBuf::from("agy"), Path::to_path_buf),
+            )
+        }
+    };
     let profile = AntigravityProfile::new(&dirs.profile, sign_in_browser_command(&env));
     private_dir(&dirs.profile);
     private_dir(&dirs.runtime_temp);
@@ -134,13 +147,18 @@ pub fn antigravity_factory(data_dir: &Path, antigravity_bin: Option<&Path>) -> A
     let flavor = Antigravity {
         auth,
         launch: Some(AntigravityLaunch {
-            installation: AntigravityInstallation::external(executable),
+            installation,
             profile,
             runtime_temp_directory: Some(dirs.runtime_temp),
             base_env: None,
         }),
         ..Antigravity::default()
     };
+    // A background model catalog check that ended changed the instance's row: the host probes
+    // it again (through [RegistrySource::probe_changes]).
+    flavor.accounts.on_change(Arc::new(|instance_id: &str| {
+        let _ = ANTIGRAVITY_CHANGES.send(instance_id.to_owned());
+    }));
     // The probe checks the configured program itself, so a wrong `GOAT2_ANTIGRAVITY_BIN` shows
     // v1's custom-executable message.
     let probe = ProbeConfig {
@@ -148,10 +166,15 @@ pub fn antigravity_factory(data_dir: &Path, antigravity_bin: Option<&Path>) -> A
             binary: Some(bin.to_path_buf()),
             ..LaunchSpec::default()
         }),
+        antigravity_managed: Some(managed),
         ..ProbeConfig::default()
     };
     host_factory(data_dir, Arc::new(flavor), probe)
 }
+
+/// Antigravity instances whose row changed outside a probe (the background catalog check).
+static ANTIGRAVITY_CHANGES: std::sync::LazyLock<tokio::sync::broadcast::Sender<String>> =
+    std::sync::LazyLock::new(|| tokio::sync::broadcast::channel(64).0);
 
 /// The ACP registry catalog (index cache, managed installs) under the data dir, v1's layout
 /// (`caches`, `tools`, `userdata/antigravity-tmp/acp-registry`), on HTTPS transports.
@@ -287,18 +310,25 @@ impl RegistrySource {
         }
     }
 
-    /// Instance ids whose probe went on waiting for consent and has now ended: refresh them to
-    /// show the result (the refresh takes it, nothing runs again).
+    /// Instance ids whose probe went on waiting for consent and has now ended, and Antigravity
+    /// instances whose background model catalog check ended: refresh them to show the result
+    /// (the refresh takes it, nothing runs again).
     pub fn probe_changes(&self) -> impl futures_util::Stream<Item = String> + Send + 'static {
-        futures_util::stream::unfold(self.inner.probe_done.subscribe(), |mut rx| async move {
-            loop {
-                match rx.recv().await {
-                    Ok(id) => return Some((id, rx)),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+        let ids = |rx: tokio::sync::broadcast::Receiver<String>| {
+            futures_util::stream::unfold(rx, |mut rx| async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(id) => return Some((id, rx)),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                    }
                 }
-            }
-        })
+            })
+        };
+        futures_util::stream::select(
+            ids(self.inner.probe_done.subscribe()),
+            ids(ANTIGRAVITY_CHANGES.subscribe()),
+        )
     }
 
     /// Where env_var sign-ins keep their values (the host's provider secrets). Set once.
@@ -1273,6 +1303,27 @@ mod tests {
             let result = factory.probe().await.unwrap();
             assert!(!result.installed, "{driver}: {result:?}");
         }
+    }
+
+    /// An Antigravity catalog check that ended reaches the host's probe changes, which refresh
+    /// that instance (the same stream as registry probes that waited for consent).
+    #[tokio::test]
+    async fn an_antigravity_row_change_reaches_the_probe_changes() {
+        use futures_util::StreamExt;
+        let dir = tempfile::tempdir().unwrap();
+        let source = RegistrySource::new(dir.path()).unwrap();
+        let mut changes = std::pin::pin!(source.probe_changes());
+        let factory = antigravity_factory(dir.path(), Some(Path::new("/goat2-no/agy")));
+        let accounts = factory.flavor().antigravity_accounts().unwrap();
+        accounts.notify("antigravity-work");
+        let id = tokio::time::timeout(std::time::Duration::from_secs(5), changes.next())
+            .await
+            .unwrap();
+        assert_eq!(id.as_deref(), Some("antigravity-work"));
+        assert_eq!(
+            factory.probe_config().antigravity_managed,
+            Some(managed_directory(dir.path()))
+        );
     }
 
     #[test]

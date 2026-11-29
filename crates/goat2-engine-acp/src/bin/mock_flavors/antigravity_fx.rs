@@ -31,12 +31,46 @@
 //! - `GOAT_ACP_FX=1` (GOAT 2): the fx profile; `GOAT_ACP_FX_MODES` lists the modes (default
 //!   `ask,code`), the session reports `ask`.
 //! - `GOAT_ACP_FX_SUBAGENT=1` (GOAT 2): a `subagent` call whose clipped reply says it failed.
+//! - `GOAT_ACP_ANTIGRAVITY_LOGIN_STATE=<file>` (GOAT 2): the profile's stored Google sign-in.
+//!   Without the file, `authenticate` prints the CLI's sign-in link on stdout and never answers
+//!   (as `agy acp` waits for the browser); with it, `authenticate` answers. `--login` (the
+//!   `agy acp --login` code flow) prints a Google code-flow link, reads one line, and when it is
+//!   `GOAT_ACP_ANTIGRAVITY_LOGIN_CODE` (default `4/mock-code`) writes the file and exits 0, else
+//!   exits 1.
 
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
 use super::{Agent, env, flag};
+
+/// The mock's Google code-flow link (`agy acp --login`).
+pub const LOGIN_URL: &str = "https://accounts.google.com/o/oauth2/auth?client_id=mock&response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=mock-state";
+
+/// `agy acp --login`: true when this process was the login (it has ended).
+pub fn login(args: &[String]) -> bool {
+    if !antigravity() || !args.iter().any(|a| a == "--login") {
+        return false;
+    }
+    use std::io::{BufRead, Write};
+    println!("Open this link to sign in with Google:");
+    println!("{LOGIN_URL}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+    let expected = env("GOAT_ACP_ANTIGRAVITY_LOGIN_CODE").unwrap_or_else(|| "4/mock-code".into());
+    if line.trim() == expected
+        && let Some(path) = env("GOAT_ACP_ANTIGRAVITY_LOGIN_STATE")
+    {
+        let _ = std::fs::write(path, "signed in");
+        std::process::exit(0);
+    }
+    std::process::exit(1);
+}
+
+fn signed_out() -> bool {
+    env("GOAT_ACP_ANTIGRAVITY_LOGIN_STATE").is_some_and(|p| !std::path::Path::new(&p).exists())
+}
 
 struct Profile {
     model: String,
@@ -164,6 +198,15 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                         -32602,
                         &format!("Mock Antigravity rejected auth method {method_id}."),
                     );
+                } else if signed_out() {
+                    // agy acp: the sign-in link, then a wait on the browser that never ends here.
+                    use std::io::Write;
+                    let mut out = agent.out.lock().unwrap();
+                    let _ = writeln!(
+                        out,
+                        "Open the following link to authenticate the ACP server: https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A40111%2F&state=mock"
+                    );
+                    let _ = out.flush();
                 } else {
                     agent.respond(id, json!({}));
                 }

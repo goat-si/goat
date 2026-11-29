@@ -1083,6 +1083,9 @@ fn main() {
     }
     // `grok inspect --json` (GOAT 2): the skill catalog for the prompt rewrite.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if antigravity_fx::login(&args) {
+        return;
+    }
     if args == ["inspect", "--json"] {
         println!(
             "{}",

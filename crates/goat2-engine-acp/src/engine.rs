@@ -631,6 +631,7 @@ impl Shared {
     }
 
     fn auth_required(&self, url: Option<String>, message: Option<String>) {
+        self.flavor.sign_in_required();
         let turn_id = self
             .state
             .lock()
@@ -743,6 +744,7 @@ impl Shared {
                         {
                             state.config_options = options.clone();
                             state.config_options_from_update = true;
+                            flavor.config_options_updated(options);
                         }
                         self.advertised.send_modify(|n| *n += 1);
                     }
@@ -2891,6 +2893,71 @@ impl EngineFactory for AcpEngineFactory {
     ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
         crate::probe::probe_instance(self, target).await
     }
+
+    /// Antigravity signs in from provider settings (v1 `makeAntigravityAuth`, see
+    /// [crate::agents::antigravity_sign_in]); other flavors keep the trait's refusal.
+    fn setup(&self) -> goat2_contracts::ProviderSetup {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::setup();
+        }
+        goat2_contracts::ProviderSetup {
+            can_authenticate: false,
+            can_install: false,
+            documentation_url: None,
+        }
+    }
+
+    async fn auth_methods(
+        &self,
+        _target: &goat2_engine_api::ProviderTarget,
+    ) -> Result<Vec<goat2_contracts::ProviderAuthMethod>, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return Ok(crate::agents::antigravity_sign_in::methods());
+        }
+        Err(EngineError::Unsupported("auth_methods".into()))
+    }
+
+    async fn auth_start(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        _method_id: Option<String>,
+        updates: mpsc::UnboundedSender<goat2_contracts::ProviderAuthState>,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::start(self, target, updates);
+        }
+        Err(EngineError::Unsupported("auth_start".into()))
+    }
+
+    async fn auth_respond(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        flow_id: &str,
+        interaction_id: &str,
+        response: goat2_contracts::ProviderAuthResponse,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::respond(
+                self,
+                target,
+                flow_id,
+                interaction_id,
+                response,
+            );
+        }
+        Err(EngineError::Unsupported("auth_respond".into()))
+    }
+
+    async fn auth_cancel(
+        &self,
+        target: &goat2_engine_api::ProviderTarget,
+        flow_id: &str,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        if self.flavor.antigravity_accounts().is_some() {
+            return crate::agents::antigravity_sign_in::cancel(self, target, flow_id);
+        }
+        Err(EngineError::Unsupported("auth_cancel".into()))
+    }
 }
 
 impl AcpEngineFactory {
@@ -3510,18 +3577,24 @@ impl AcpEngineFactory {
         };
         let session_id = setup.session_id.clone();
         let _ = shared.session_id.set(session_id.clone());
-        {
+        let opened = {
             let mut state = shared.state.lock().expect("state");
             state.subagents.set_session(&session_id);
             state.modes = setup.modes.clone().or_else(|| parse_modes(&setup.raw));
             if !state.config_options_from_update {
                 state.config_options = setup.config_options.clone();
             }
+            let opened = SessionSetup {
+                config_options: state.config_options.clone(),
+                ..setup.clone()
+            };
             state.setup = setup;
             // A resumed session already holds what its first prompt carried.
             state.preamble = (resume_id.is_none() && !preamble_parts.is_empty())
                 .then(|| preamble_parts.join("\n\n"));
-        }
+            opened
+        };
+        flavor.session_started(&opened, resume_id.is_some(), init.agent_version.as_deref());
         let settings = TurnSettings {
             run_id: None,
             model_selection: spec.engine.model_selection.clone(),
