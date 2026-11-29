@@ -115,6 +115,9 @@ pub struct MachineCards {
     rejected: bool,
     /// A place may be better filled by a card left out: a replay would refill the projection.
     refill: bool,
+    /// Replays committed for this machine since the projection began (owner 2026-11-30, perf.md #14: a machine that
+    /// replays more than a few times an hour means the cap needs a bounded keep-list of the best left-out cards).
+    replays: u64,
 }
 
 fn new_generation() -> Epoch {
@@ -170,6 +173,7 @@ impl MachineCards {
             staging: None,
             rejected: false,
             refill: false,
+            replays: 0,
         }
     }
 
@@ -201,6 +205,11 @@ impl MachineCards {
     /// Cards of the machine this projection leaves out.
     pub fn omitted(&self) -> u64 {
         self.omitted.len() as u64
+    }
+
+    /// Replays committed so far (the host reports it in its perf/stall record).
+    pub fn replays(&self) -> u64 {
+        self.replays
     }
 
     pub fn len(&self) -> usize {
@@ -312,6 +321,7 @@ impl MachineCards {
         self.fences.floor = self.fences.floor.max(remote_seq);
         self.remote = Some((epoch, remote_seq));
         let out = self.commit(st.cards);
+        self.replays += 1;
         // the replay picked the best set: nothing is left to refill (review of 9a996bac840, P2 3)
         self.refill = false;
         out

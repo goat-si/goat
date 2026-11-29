@@ -445,3 +445,21 @@ fn a_late_card_of_a_thread_the_replay_no_longer_has_stays_out() {
     // a card past the cursor is new and applies
     assert_eq!(ids(&q.changed(card("x", 12, "t", T))).len(), 1);
 }
+
+#[test]
+fn committed_replays_are_counted_and_cut_ones_are_not() {
+    let mut p = MachineCards::new(machine(), cap(10));
+    live(&mut p, &[("a", 1)]); // a first catch-up without staging is no replay
+    assert_eq!(p.replays(), 0);
+    p.begin_replay();
+    p.changed(card("a", 1, "t", T));
+    p.disconnected(); // cut short: not counted
+    assert_eq!(p.replays(), 0);
+    p.begin_replay();
+    p.changed(card("a", 1, "t", T));
+    p.caught_up(Epoch::new("remote-1"), 1);
+    p.reset(Epoch::new("remote-2"));
+    p.changed(card("a", 1, "t", T));
+    p.caught_up(Epoch::new("remote-2"), 1);
+    assert_eq!(p.replays(), 2);
+}
