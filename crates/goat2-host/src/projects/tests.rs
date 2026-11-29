@@ -1,7 +1,7 @@
 //! Host tests for the projects module. Cases lifted from v1 @ 916b5ccc1b2 cite their v1 test.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use chrono::{Duration, Utc};
 use goat2_contracts::{
@@ -83,7 +83,7 @@ fn real(path: &Path) -> String {
 #[derive(Default)]
 struct FakeThreads {
     ids: Vec<ThreadId>,
-    deleted: RefCell<Vec<ThreadId>>,
+    deleted: Mutex<Vec<ThreadId>>,
     fail_on: Option<ThreadId>,
 }
 
@@ -92,7 +92,7 @@ impl ProjectThreads for FakeThreads {
         Ok(self
             .ids
             .iter()
-            .filter(|id| !self.deleted.borrow().contains(id))
+            .filter(|id| !self.deleted.lock().unwrap().contains(id))
             .cloned()
             .collect())
     }
@@ -100,7 +100,7 @@ impl ProjectThreads for FakeThreads {
         if self.fail_on.as_ref() == Some(id) {
             return Err("thread is running".into());
         }
-        self.deleted.borrow_mut().push(id.clone());
+        self.deleted.lock().unwrap().push(id.clone());
         Ok(())
     }
 }
@@ -124,7 +124,15 @@ fn a_project_is_written_atomically_and_survives_a_restart() {
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(names, vec![PROJECTS_FILE_NAME.to_string()]);
+    let mut names = names;
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            PROJECTS_FILE_NAME.to_string(),
+            format!("{PROJECTS_FILE_NAME}.lock")
+        ]
+    );
 
     // "Restart": a new instance reads the same rows.
     drop(projects);
@@ -286,6 +294,7 @@ fn pin_and_archive_keep_the_first_time_and_clear_on_undo() {
     let undone = projects.update(flags(false, false)).unwrap();
     assert!(undone.pinned_at.is_none() && undone.archived_at.is_none());
     // Archived projects stay listed (the picker hides them); threads and files are kept.
+    drop(projects);
     assert_eq!(env.open().get(&pid("p1"), false), Some(undone));
 }
 
@@ -314,7 +323,9 @@ fn settings_change_and_persist() {
     assert_eq!(updated.title.as_str(), "Renamed");
     assert_eq!(updated.auto_pull, Some(true));
     assert_eq!(updated.scripts.len(), 1);
-    assert_eq!(env.open().get(&pid("p1"), false), Some(updated.clone()));
+    drop(projects);
+    let projects = env.open();
+    assert_eq!(projects.get(&pid("p1"), false), Some(updated.clone()));
     // Clearing the nullable defaults.
     let cleared = projects
         .update(ProjectPatch {
@@ -410,9 +421,9 @@ fn delete_needs_force_with_threads_then_hides_the_project() {
         projects.delete(&pid("p1"), false, &threads),
         Err(ProjectsError::NotEmpty { .. })
     ));
-    assert!(threads.deleted.borrow().is_empty());
+    assert!(threads.deleted.lock().unwrap().is_empty());
     let deleted = projects.delete(&pid("p1"), true, &threads).unwrap();
-    assert_eq!(*threads.deleted.borrow(), threads.ids);
+    assert_eq!(*threads.deleted.lock().unwrap(), threads.ids);
     assert!(deleted.deleted_at.is_some());
     assert!(root.is_dir(), "the folder stays on disk");
     assert!(projects.get(&pid("p1"), false).is_none());
@@ -433,6 +444,7 @@ fn delete_needs_force_with_threads_then_hides_the_project() {
     ));
     // The folder is free again for a new project.
     projects.create(create("p2", &root)).unwrap();
+    drop(projects);
     assert_eq!(env.open().get(&pid("p1"), true), Some(deleted));
 }
 
@@ -456,7 +468,7 @@ fn a_failed_thread_delete_keeps_the_project_for_a_retry() {
     assert!(projects.get(&pid("p1"), false).is_some());
     threads.fail_on = None;
     projects.delete(&pid("p1"), true, &threads).unwrap();
-    assert_eq!(*threads.deleted.borrow(), threads.ids);
+    assert_eq!(*threads.deleted.lock().unwrap(), threads.ids);
 }
 
 #[test]
@@ -488,8 +500,9 @@ fn deleted_rows_are_dropped_thirty_days_after_deletion() {
     std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
 
     let reopened = env.open();
-    let ids: Vec<_> = reopened.list(true).into_iter().map(|p| p.id).collect();
-    assert_eq!(ids, vec![pid("recent"), pid("live")]);
+    let mut ids: Vec<_> = reopened.list(true).into_iter().map(|p| p.id).collect();
+    ids.sort();
+    assert_eq!(ids, vec![pid("live"), pid("recent")]);
     let on_disk: ProjectsFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(on_disk.projects.len(), 2);
 }
@@ -530,6 +543,7 @@ fn a_failed_write_changes_nothing() {
         "{result:?}"
     );
     assert_eq!(projects.get(&pid("p1"), false), Some(before.clone()));
+    drop(projects);
     assert_eq!(env.open().list(true), vec![before]);
 }
 
@@ -589,4 +603,167 @@ fn the_contract_fixture_goat_json_loads() {
     std::fs::copy(fixture, root.join("goat.json")).unwrap();
     let file = load_goat_project_file(&root).unwrap();
     assert!(!file.scripts.unwrap_or_default().is_empty());
+}
+
+// Review round 1 (30962c9) findings.
+
+#[test]
+fn new_projects_store_auto_pull_false_like_v1() {
+    // v1 ProjectStore.ts:249 (autoPull: false on project.created).
+    let env = env();
+    let created = env.open().create(create("p1", &env.repo("a"))).unwrap();
+    assert_eq!(created.auto_pull, Some(false));
+}
+
+#[test]
+fn a_folder_sync_failure_after_the_rename_keeps_memory_equal_to_disk() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    projects
+        .fail_dir_sync
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let renamed = projects
+        .update(ProjectPatch {
+            title: Some(text("Renamed")),
+            ..ProjectPatch::new(pid("p1"))
+        })
+        .unwrap();
+    projects
+        .fail_dir_sync
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(projects.get(&pid("p1"), false), Some(renamed.clone()));
+    // A later change builds on the renamed row instead of overwriting it with the old one.
+    let pinned = projects
+        .update(ProjectPatch {
+            pinned: Some(true),
+            ..ProjectPatch::new(pid("p1"))
+        })
+        .unwrap();
+    assert_eq!(pinned.title.as_str(), "Renamed");
+    drop(projects);
+    assert_eq!(env.open().get(&pid("p1"), false), Some(pinned));
+}
+
+#[test]
+fn only_one_instance_owns_projects_json() {
+    let env = env();
+    let first = env.open();
+    match Projects::open(env.options()) {
+        Err(ProjectsError::Busy { .. }) => {}
+        other => panic!("{:?}", other.err()),
+    }
+    first.create(create("p1", &env.repo("a"))).unwrap();
+    drop(first);
+    assert_eq!(env.open().list(false).len(), 1);
+}
+
+/// Threads that keep a count of deletes; with `appear_once` one more thread shows up after the first
+/// round of deletes, as a thread created while the project is deleted would.
+#[derive(Default)]
+struct RacingThreads {
+    live: Mutex<Vec<ThreadId>>,
+    deleted: Mutex<Vec<ThreadId>>,
+    appear_once: Mutex<Option<ThreadId>>,
+}
+
+impl ProjectThreads for RacingThreads {
+    fn thread_ids(&self, _: &ProjectId) -> Result<Vec<ThreadId>, String> {
+        let mut live = self.live.lock().unwrap();
+        if !self.deleted.lock().unwrap().is_empty()
+            && let Some(late) = self.appear_once.lock().unwrap().take()
+        {
+            live.push(late);
+        }
+        Ok(live.clone())
+    }
+    fn delete_thread(&self, id: &ThreadId) -> Result<(), String> {
+        let mut live = self.live.lock().unwrap();
+        let at = live.iter().position(|t| t == id).ok_or("already deleted")?;
+        live.remove(at);
+        self.deleted.lock().unwrap().push(id.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_forced_delete_also_deletes_a_thread_created_during_the_cascade() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let threads = RacingThreads {
+        live: Mutex::new(vec![ThreadId::new("t1")]),
+        appear_once: Mutex::new(Some(ThreadId::new("late"))),
+        ..Default::default()
+    };
+    projects.delete(&pid("p1"), true, &threads).unwrap();
+    assert_eq!(
+        *threads.deleted.lock().unwrap(),
+        vec![ThreadId::new("t1"), ThreadId::new("late")]
+    );
+    assert!(threads.live.lock().unwrap().is_empty());
+}
+
+#[test]
+fn concurrent_deletes_cascade_once() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let threads = RacingThreads {
+        live: Mutex::new((0..20).map(|i| ThreadId::new(format!("t{i}"))).collect()),
+        ..Default::default()
+    };
+    let results: Vec<_> = std::thread::scope(|s| {
+        let a = s.spawn(|| projects.delete(&pid("p1"), true, &threads));
+        let b = s.spawn(|| projects.delete(&pid("p1"), true, &threads));
+        vec![a.join().unwrap(), b.join().unwrap()]
+    });
+    assert_eq!(
+        results.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{results:?}"
+    );
+    assert!(
+        results
+            .iter()
+            .any(|r| matches!(r, Err(ProjectsError::NotFound { .. })))
+    );
+    assert_eq!(threads.deleted.lock().unwrap().len(), 20);
+}
+
+#[test]
+fn while_live_runs_only_for_a_live_project() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let title = projects
+        .while_live(&pid("p1"), |p| p.title.as_str().to_owned())
+        .unwrap();
+    assert_eq!(title, "p1");
+    projects
+        .delete(&pid("p1"), false, &FakeThreads::default())
+        .unwrap();
+    assert!(matches!(
+        projects.while_live(&pid("p1"), |_| ()),
+        Err(ProjectsError::NotFound { .. })
+    ));
+}
+
+#[test]
+fn an_update_naming_the_current_root_is_no_move() {
+    // v1 ProjectService.ts:508: the current root is dropped from the command. Here it is compared with
+    // the row under the planning lock, so another spelling of the same folder changes nothing.
+    let env = env();
+    let root = env.repo("a");
+    let projects = env.open();
+    let created = projects.create(create("p1", &root)).unwrap();
+    let link = env.repos.join("a-link");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    let updated = projects
+        .update(ProjectPatch {
+            workspace_root: Some(link.display().to_string()),
+            ..ProjectPatch::new(pid("p1"))
+        })
+        .unwrap();
+    assert_eq!(updated.workspace_root, created.workspace_root);
 }
