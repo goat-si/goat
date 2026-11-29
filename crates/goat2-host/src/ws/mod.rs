@@ -850,7 +850,7 @@ struct NativeAgents {
 /// checkpoint (or of its first line) with every later line up to `upto` applied, so the
 /// history matches the replay's cursor, never a newer state. `from_checkpoint` starts at that
 /// checkpoint line (or at seq 1). A tail that starts with neither gives no history (from is
-/// absent: the UI reads it as partial).
+/// absent: the UI reads it as partial); only a log cut outside the store can start that way.
 fn native_agents_at(
     id: &ThreadId,
     epoch: &Epoch,
@@ -2083,6 +2083,37 @@ mod tests {
                 ),
             ]
         };
+        // No checkpoint yet (one run in progress): the fold starts at thread.created.
+        let mut only = run("r0", "i0");
+        only.push(item("r0", "a0", "first-run"));
+        host.store.append(&id, only).unwrap();
+        let mut early = connect(&url).await;
+        write(
+            &mut early,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        let none_yet = loop {
+            let v = read(&mut early).await;
+            if v["type"] == "thread_caught_up" {
+                break v;
+            }
+        };
+        assert_eq!(
+            (
+                none_yet["nativeAgents"][0]["subagentId"].clone(),
+                none_yet["nativeAgentsFrom"].clone()
+            ),
+            (json!("first-run"), json!(1))
+        );
+        host.store
+            .append(
+                &id,
+                vec![ev(
+                    json!({"type": "run.finished", "runId": "r0", "outcome": "completed"}),
+                )],
+            )
+            .unwrap();
         let mut first = run("r1", "i1");
         first.push(item("r1", "a1", "before-checkpoint"));
         first.push(ev(
@@ -2106,6 +2137,7 @@ mod tests {
             vec![
                 "after-checkpoint".to_owned(),
                 "before-checkpoint".to_owned(),
+                "first-run".to_owned(),
             ],
             json!(1),
         );
