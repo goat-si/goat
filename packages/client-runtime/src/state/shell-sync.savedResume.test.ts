@@ -19,6 +19,7 @@ import {
   type PreparedConnection,
 } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import * as ConnectionWakeups from "../connection/wakeups.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -122,9 +123,13 @@ const makeCachedShell = Effect.fn("test.makeCachedShell")(function* (
     clearVcsRefs: () => Effect.void,
     clear: () => Effect.void,
   });
+  const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
   const state = yield* makeEnvironmentShellState().pipe(
     Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     Effect.provideService(Persistence.EnvironmentCacheStore, cache),
+    Effect.provideService(ConnectionWakeups.ConnectionWakeups, {
+      changes: Stream.fromQueue(wakeups),
+    }),
     Effect.provideService(ShellSnapshotLoader.ShellSnapshotLoader, {
       load: () => Ref.update(httpRequests, (count) => count + 1).pipe(Effect.andThen(httpReply)),
     }),
@@ -135,6 +140,7 @@ const makeCachedShell = Effect.fn("test.makeCachedShell")(function* (
     events,
     httpRequests,
     saved,
+    wakeups,
     connect: SubscriptionRef.set(sessions, Option.some(session)),
   };
 });
@@ -358,4 +364,40 @@ it.effect("does not start a cookie read when the primary socket points to anothe
     yield* TestClock.adjust("0 millis");
     expect(yield* Ref.get(h.httpRequests)).toBe(0);
   }),
+);
+
+it.effect(
+  "ignores application-active-probe wakeups and never re-fetches HTTP on repeated long wakeups with a cursor",
+  () =>
+    Effect.gen(function* () {
+      const h = yield* makeCachedShell(origin, authenticatedPrepared);
+      yield* TestClock.adjust("0 millis");
+      expect(yield* Ref.get(h.httpRequests)).toBe(1);
+      yield* h.connect;
+      expect((yield* Queue.take(h.subscriptions)).afterSequence).toBe(23);
+      yield* Queue.offer(h.events, { kind: "synchronized" });
+      yield* SubscriptionRef.changes(h.state).pipe(
+        Stream.filter((state) => state.status === "live"),
+        Stream.runHead,
+      );
+
+      // Routine focus/short-away probes must not tear down or resubscribe a live shell stream.
+      yield* Queue.offer(h.wakeups, "application-active-probe");
+      yield* TestClock.adjust("50 millis");
+      expect(yield* Queue.size(h.subscriptions)).toBe(0);
+      expect((yield* SubscriptionRef.get(h.state)).status).toBe("live");
+
+      // Repeated long wakeups resubscribe with the held cursor and must never flip-flop into HTTP reads.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        yield* Queue.offer(h.wakeups, "application-active-long");
+        const resubscribed = yield* Queue.take(h.subscriptions);
+        expect(resubscribed).toMatchObject({
+          afterSequence: 23,
+          httpSnapshotFallback: true,
+        });
+        yield* Queue.offer(h.events, { kind: "synchronized" });
+        yield* TestClock.adjust("0 millis");
+      }
+      expect(yield* Ref.get(h.httpRequests)).toBe(1);
+    }),
 );

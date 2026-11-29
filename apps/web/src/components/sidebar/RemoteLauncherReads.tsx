@@ -17,6 +17,7 @@ const remoteFamilies = createRemoteLauncherFamilies({
   readyGenerationAtom,
   familyAtom: threadFamilies.familyAtom,
   mount: threadFamilies.mount,
+  batch: threadFamilies.batch,
 });
 
 export function RemoteLauncherReads() {

@@ -23,7 +23,10 @@ export function resetsRetryBackoff(reason: ConnectionWakeup): boolean {
 }
 
 export function shouldResubscribeAfterWakeup(reason: ConnectionWakeup): boolean {
-  return isApplicationActiveWakeup(reason);
+  // Routine focus/short-away probes verify socket liveness via `connectedLease`; a dead socket
+  // opens a replacement session and resubscribes automatically. Tearing down live subscriptions
+  // on every window focus causes multi-environment resync storms.
+  return reason === "application-active" || reason === "application-active-long";
 }
 
 export class ConnectionWakeups extends Context.Service<

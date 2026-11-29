@@ -576,7 +576,11 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
   });
 
   const earlyLoad = yield* SynchronizedRef.make<EarlyShellLoad | null>(null);
-  const useEarlyLoad = (prepared: PreparedConnection | null, claim: boolean) =>
+  const useEarlyLoad = (
+    prepared: PreparedConnection | null,
+    claim: boolean,
+    startIfMissing = true,
+  ) =>
     SynchronizedRef.modifyEffect(
       earlyLoad,
       Effect.fnUntraced(function* (current) {
@@ -592,7 +596,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             : ([current, current] as const);
         }
         if (current !== null) yield* Fiber.interrupt(current.fiber);
-        if (prepared === null || !canReadShellEarly(prepared)) return [null, null] as const;
+        if (!startIfMissing || prepared === null || !canReadShellEarly(prepared))
+          return [null, null] as const;
         const descriptor = prepared.descriptor;
         if (descriptor?.capabilities.shellThreadFamilies === undefined)
           return [null, null] as const;
@@ -654,9 +659,12 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
 
         const hadResumeCursor =
           (yield* snapshotWriteLock.withPermit(heldShellCursor(identity, session))) !== undefined;
+        // Never start a fresh HTTP shell read on resubscribe when a live cursor is already held;
+        // only claim an already in-flight early prefetch from prepare.
         const early = yield* useEarlyLoad(
           Option.getOrNull(yield* SubscriptionRef.get(supervisor.prepared)),
           true,
+          !hadResumeCursor,
         );
         let loaded = Option.none<ShellSnapshotLoader.ShellHttpAnswer>();
         if (early !== null && sameShellIdentity(early.identity, identity)) {
