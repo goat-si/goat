@@ -55,6 +55,95 @@ async fn delete_thread_refusal_is_deduplicated_and_never_echoes() {
     assert!(!format!("{all:?}").contains(SENTINEL));
 }
 
+/// C5-15: the UI's project commands answer not_available until lane P5-P wires them, through the
+/// normal dedupe (same key and arguments: the same answer; other arguments: idempotency_conflict),
+/// and neither a refusal nor a malformed frame quotes a title, path or id.
+#[tokio::test]
+async fn project_commands_are_refused_until_wired_and_never_echo() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = HostConfig {
+        data_dir: dir.path().to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: None,
+    };
+    let running = goat2_host::server::start_with_engine(
+        cfg,
+        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
+    )
+    .await
+    .unwrap();
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", running.ready.ws_url))
+            .await
+            .unwrap();
+    let mut all = Vec::new();
+    // A malformed project frame is refused without quoting its input.
+    let malformed = json!({"type":"create_project","reqId":"bad","clientRequestId":"bad","title":"notes","extra":SENTINEL});
+    ws.send(Message::text(malformed.to_string())).await.unwrap();
+    let bad = until(&mut ws, &mut all, |f| f["code"] == "bad_frame").await;
+    assert_eq!(bad["type"], "error", "{bad}");
+    for (ty, frame, field, different) in [
+        (
+            "create_project",
+            json!({"title":"notes","workspaceRoot":"/Users/me/notes"}),
+            "title",
+            json!(SENTINEL),
+        ),
+        (
+            "update_project",
+            json!({"projectId":"prj_notes","title":"Notes","defaultModelSelection":null}),
+            "title",
+            json!(SENTINEL),
+        ),
+        (
+            "delete_project",
+            json!({"projectId":"prj_notes","force":true}),
+            "projectId",
+            json!(SENTINEL),
+        ),
+        (
+            "open_project_folder",
+            json!({"workspaceRoot":"/Users/me/notes"}),
+            "workspaceRoot",
+            json!(format!("/Users/me/{SENTINEL}")),
+        ),
+    ] {
+        let mut replies = Vec::new();
+        for (n, value) in [(1, frame[field].clone()), (2, frame[field].clone()), (3, different)] {
+            let req = format!("{ty}-{n}");
+            let mut f = frame.clone();
+            f["type"] = json!(ty);
+            f["reqId"] = json!(req);
+            f["clientRequestId"] = json!(format!("{ty}-key"));
+            f[field] = value;
+            ws.send(Message::text(f.to_string())).await.unwrap();
+            replies.push(
+                until(&mut ws, &mut all, |r| {
+                    r["type"] == "command_result" && r["reqId"] == req
+                })
+                .await,
+            );
+        }
+        assert_eq!(replies[0]["ok"], false, "{ty}");
+        assert_eq!(replies[0]["error"]["reason"], "not_available", "{ty}");
+        assert_eq!(replies[1]["error"], replies[0]["error"], "{ty}");
+        assert_eq!(
+            replies[2]["error"]["reason"], "idempotency_conflict",
+            "{ty}"
+        );
+    }
+    assert!(!format!("{all:?}").contains(SENTINEL));
+}
+
 async fn next_text(
     ws: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
 ) -> String {
