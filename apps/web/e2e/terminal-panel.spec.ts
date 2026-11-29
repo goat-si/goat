@@ -116,3 +116,81 @@ test("header toggle opens the drawer; a split pane moves to a right-panel tab an
   await expect(inputsOf(page, "drawer")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+/** The host's running terminals for the thread (a closed one stays listed as not live, as the real host's core does). */
+const listed = (page: Page) => page.evaluate(() =>
+  (window as TerminalTestWindow).__goat2Fake!.terminals.list("t-copy").filter(({ live }) => live).map(({ terminalId }) => terminalId));
+
+/** Opens the drawer, splits it to two terminals and moves the second one to a right-panel tab; returns its id. */
+async function moveSecondTerminalToPanel(page: Page): Promise<string> {
+  await openThread(page);
+  await page.locator("[data-terminal-drawer-toggle]").click();
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  await page.locator('[data-terminal-owner="drawer"]:visible').getByRole("button", { name: /^Split Terminal Horizontally/ }).click();
+  await expect(inputsOf(page, "drawer")).toHaveCount(2);
+  const moved = (await listed(page))[1]!;
+  await page.getByRole("button", { name: "Move terminal to right panel" }).click();
+  await expect(inputsOf(page, "right-panel")).toHaveCount(1);
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  return moved;
+}
+
+// v1 useRightPanelSurfaceClose: closing a terminal tab asks, then closes the tab's host terminals.
+test("closing a terminal tab asks first; cancel keeps it, confirm closes its host terminal", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const moved = await moveSecondTerminalToPanel(page);
+  const [kept] = await listed(page);
+  const dialogs: string[] = [];
+
+  page.once("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+  await page.getByRole("button", { name: `Close ${moved}` }).click();
+  await expect.poll(() => dialogs.length).toBe(1);
+  expect(dialogs[0]).toContain('Close terminal "Demo Terminal"?');
+  await expect(inputsOf(page, "right-panel")).toHaveCount(1);
+  expect(await listed(page)).toEqual([kept, moved]);
+  expect((await frames(page)).filter((frame) => frame.type === "terminal_close")).toHaveLength(0);
+
+  page.once("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.accept(); });
+  await page.getByRole("button", { name: `Close ${moved}` }).click();
+  await expect.poll(() => listed(page)).toEqual([kept]);
+  expect(dialogs).toHaveLength(2);
+  expect((await frames(page)).filter((frame) => frame.type === "terminal_close").map((frame) => frame.terminalId)).toEqual([moved]);
+  // Drawn nowhere: the tab (its last one) is gone with the panel, and the drawer still shows only the terminal it kept.
+  await expect(page.locator("[data-right-panel-tabbar]")).toHaveCount(0);
+  await expect(inputsOf(page, "right-panel")).toHaveCount(0);
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  await expect(page.locator('[data-terminal-owner="drawer"]:visible').getByRole("button", { name: /^Close Demo Terminal/ })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("close all closes the terminal tabs' host terminals without the single-tab question (v1)", async ({ page }) => {
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
+  const moved = await moveSecondTerminalToPanel(page);
+  const [kept] = await listed(page);
+  await page.getByRole("tab", { name: moved }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close all" }).click();
+  await expect.poll(() => listed(page)).toEqual([kept]);
+  expect((await frames(page)).filter((frame) => frame.type === "terminal_close").map((frame) => frame.terminalId)).toEqual([moved]);
+  await expect(page.locator("[data-right-panel-tabbar]")).toHaveCount(0);
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  expect(dialogs).toEqual([]);
+});
+
+test("a terminal tab whose terminal the host no longer lists closes", async ({ page }) => {
+  const moved = await moveSecondTerminalToPanel(page);
+  await expect(page.getByRole("tab", { name: moved })).toBeVisible();
+  // Close the drawer so the fresh fake host after the reload gets no terminal of its own, then load the page again with
+  // a new fake host (the address bar no longer carries ?fake=): the tab is still stored on this device, the host lists
+  // no terminal.
+  await page.locator("[data-terminal-drawer-toggle]").click();
+  await page.goto("/?fake=1NEM-1");
+  const fresh = page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]');
+  if (!(await fresh.isVisible())) await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await fresh.click();
+  await expect.poll(() => frames(page).then((all) => all.some((frame) => frame.type === "terminal_list"))).toBe(true);
+  await expect(page.getByRole("tab", { name: moved })).toHaveCount(0);
+  await expect(page.locator("[data-right-panel-tabbar]")).toHaveCount(0);
+  expect(await listed(page)).toEqual([]);
+});

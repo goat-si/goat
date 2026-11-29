@@ -7,9 +7,10 @@
 // sidebar's header once there are two or more terminals) with that group's markup, without editing the lifted file.
 // Listed in docs/PROVENANCE.md (P3-T panel move).
 import type { ScopedThreadRef } from "@goat/contracts";
-import { useLayoutEffect, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
+import type { TerminalSummary } from "../../../../host/wire.ts";
 import { PanelBottomIcon, PanelRightIcon } from "../../../components/solar";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { focusTerminal } from "../../../lib/terminalFocus";
@@ -23,6 +24,23 @@ export function usePanelTerminalIds(threadRef: ScopedThreadRef | null): readonly
   return useRightPanelStore(useShallow((state) => threadRef === null ? NO_IDS
     : selectThreadRightPanelState(state.byThreadKey, threadRef).surfaces
       .flatMap((surface) => (surface.kind === "terminal" ? surface.terminalIds : []))));
+}
+
+/** Terminal tabs hold only terminals the host lists (as the drawer's adoptList does for its layout): an id the thread's
+ * terminal list lacks leaves its tab, and a tab left with none closes (rightPanelStore closeTerminal). summaries also
+ * carries this client's own opens, so a tab's new terminal is listed before the tab gets it. */
+export function useReconcilePanelTerminals(threadRef: ScopedThreadRef, summaries: ReadonlyArray<TerminalSummary> | null): void {
+  useEffect(() => {
+    if (summaries === null) return;
+    const listed = new Set(summaries.map(({ terminalId }) => terminalId));
+    const store = useRightPanelStore.getState();
+    for (const surface of selectThreadRightPanelState(store.byThreadKey, threadRef).surfaces) {
+      if (surface.kind !== "terminal") continue;
+      for (const terminalId of surface.terminalIds) {
+        if (!listed.has(terminalId)) store.closeTerminal(threadRef, surface.id, terminalId);
+      }
+    }
+  }, [threadRef, summaries]);
 }
 
 /** Drawer -> right-panel tab: the drawer lets the terminal go (suppressed, so a host list does not adopt it back) and

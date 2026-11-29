@@ -4,6 +4,8 @@
 // (seam/state/threadTerminals.ts), shared with the right-panel terminal tabs (PersistentThreadTerminalPanel below,
 // v1 PersistentThreadTerminals.tsx:261-412). The drawer shows only the terminals no panel tab holds (v1 :123-129) and
 // offers "Move terminal to right panel" for its active terminal; a panel tab offers "Move terminal to drawer".
+// Each place shows its own open and close failures (and both the list failure); terminal tabs drop terminals the host
+// no longer lists (useReconcilePanelTerminals).
 import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat/contracts";
 import { resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
@@ -24,7 +26,7 @@ import { MAX_TERMINALS_PER_GROUP } from "../../types";
 import { setTerminalsVisible } from "../state/terminal";
 import { useThreadTerminals } from "../state/threadTerminals";
 import {
-  TerminalMoveAction, moveDrawerTerminalToPanel, movePanelTerminalToDrawer, usePanelTerminalIds,
+  TerminalMoveAction, moveDrawerTerminalToPanel, movePanelTerminalToDrawer, usePanelTerminalIds, useReconcilePanelTerminals,
 } from "../goat2/terminal/terminalMove";
 
 export type PersistentTerminalLaunchContext = { cwd: string };
@@ -83,7 +85,9 @@ export function PersistentThreadTerminalDrawer({
   const layout = useTerminalUiStateStore((state) => selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef));
   const visible = active && layout.terminalOpen;
   const { registry, state: terminals } = useThreadTerminals(client, threadId);
-  const { summaries, listRevision, opening, error } = terminals;
+  const { summaries, listRevision, opening } = terminals;
+  const error = terminals.listError ?? terminals.errors.drawer;
+  useReconcilePanelTerminals(threadRef, summaries);
   const panelIds = new Set(usePanelTerminalIds(threadRef));
   const labels = labelsOf(summaries);
   const drawerIds = layout.terminalIds.filter((id) => labels.has(id) && !panelIds.has(id));
@@ -107,7 +111,7 @@ export function PersistentThreadTerminalDrawer({
     const start = currentLayout(threadRef);
     const group = start.terminalGroups.find(({ id }) => id === start.activeTerminalGroupId);
     if (direction && group && group.terminalIds.length >= MAX_TERMINALS_PER_GROUP) return;
-    void registry.launch(cwd, (terminal) => {
+    void registry.launch(cwd, "drawer", (terminal) => {
       const store = useTerminalUiStateStore.getState();
       const wasOpen = currentLayout(threadRef).terminalOpen;
       if (direction && group) {
@@ -143,7 +147,7 @@ export function PersistentThreadTerminalDrawer({
   useEffect(() => { if (listRevision > 0) adoptLatest(); }, [listRevision]);
 
   const close = (terminalId: string) => {
-    void registry?.close(terminalId, () => {
+    void registry?.close(terminalId, "drawer", () => {
       useTerminalUiStateStore.getState().closeTerminal(threadRef, terminalId);
       if (visibleRef.current) focusActiveDrawerTerminal(threadRef);
     });
@@ -231,6 +235,8 @@ export function PersistentThreadTerminalPanel({
 }: PersistentThreadTerminalPanelProps) {
   const client = useClient();
   const { registry, state: terminals } = useThreadTerminals(client, threadId);
+  useReconcilePanelTerminals(threadRef, terminals.summaries);
+  const error = terminals.listError ?? terminals.errors.panel;
   const labels = labelsOf(terminals.summaries);
   // Until the host's list answers, the tab draws nothing rather than a terminal the host may no longer have.
   const terminalIds = surface.terminalIds.filter((id) => labels.has(id));
@@ -245,7 +251,7 @@ export function PersistentThreadTerminalPanel({
 
   const place = (direction?: "horizontal" | "vertical") => {
     if (direction && terminalIds.length >= MAX_TERMINALS_PER_GROUP) return;
-    void registry?.launch(cwd, ({ terminalId }) => {
+    void registry?.launch(cwd, "panel", ({ terminalId }) => {
       const store = useRightPanelStore.getState();
       if (direction) store.splitTerminal(threadRef, surface.id, terminalId, direction);
       else store.openTerminal(threadRef, terminalId);
@@ -253,7 +259,7 @@ export function PersistentThreadTerminalPanel({
     });
   };
   const close = (terminalId: string) => {
-    void registry?.close(terminalId, () => {
+    void registry?.close(terminalId, "panel", () => {
       useTerminalUiStateStore.getState().closeTerminal(threadRef, terminalId);
       useRightPanelStore.getState().closeTerminal(threadRef, surface.id, terminalId);
       focusActivePanelTerminal(threadRef);
@@ -271,7 +277,7 @@ export function PersistentThreadTerminalPanel({
   const launchLocations = new Map(terminals.summaries?.map((summary) => [summary.terminalId, { cwd: summary.cwd }]));
   return (
     <div ref={setRoot} data-panel-terminal={surface.id} className="flex min-h-0 flex-1 flex-col">
-      {visible && terminals.error && <div role="alert" className="px-3 py-1 text-xs text-destructive">{terminals.error}</div>}
+      {visible && error && <div role="alert" className="px-3 py-1 text-xs text-destructive">{error}</div>}
       {terminals.summaries && (
         <ThreadTerminalDrawer
           mode="panel"
