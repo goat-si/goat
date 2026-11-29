@@ -2,7 +2,7 @@
 
 This specification covers app-owned delegated tasks, launched/watched threads, question escalation, stop, and the parent mailbox. These are different v1 paths: a launched-thread watch is not necessarily a parent/child delegation. Trace expectations below are semantic proposals, not transcripts of a test run; status normalization and observing the provider acceptance boundary require a driver adapter.
 
-Pinned v1: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (`/tmp/goat-v1-916b5cc`).
+Pinned v1: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export of that commit).
 
 ## Rules
 
