@@ -10,17 +10,38 @@ about 30 throw-away review/test build folders in `/tmp` (2-11 GB each), hundreds
 (~18 GB in the merge checkout alone) and a kache store at 2.5x its own limit. These rules exist so
 that never happens again. They are not optional.
 
-### 1. No `.dSYM`, line tables only
+### 1. No `.dSYM`: no debug info in dev and test builds
 
-- The workspace dev profile builds with `debug = "line-tables-only"`, `split-debuginfo = "unpacked"`
-  and `[profile.dev.package."*"] debug = false` (landed by lane A in the root `Cargo.toml`). Backtraces
-  keep file:line; debuggers lose local variables. Do not change these, and do not pass
-  `-C split-debuginfo=packed`, `CARGO_PROFILE_DEV_DEBUG`, `CARGO_PROFILE_DEV_SPLIT_DEBUGINFO` or
-  `RUSTFLAGS` that bring full debug info back. Need a debugger for one crate? Use
-  `CARGO_PROFILE_DEV_PACKAGE_<crate>_DEBUG=true` in that one shell, and `cargo clean -p <crate>` after.
+- The workspace dev profile (tests inherit it) builds with `debug = false`,
+  `split-debuginfo = "unpacked"` and `[profile.dev.package."*"] debug = false` (root `Cargo.toml`).
+  Release builds are unchanged.
+- Why not line tables: on macOS, for every test or bin executable whose rustc call has any debug
+  info (`line-tables-only` included), **rustc or kache writes a `.dSYM` that kache stores and
+  restores next to the binary**, unless `split-debuginfo` is `off` or debug is off. With
+  `unpacked` kache runs `dsymutil` itself; with `packed` (rustc's default) rustc writes the bundle
+  (kache 2.4.0 `wants_debug_bundle`, `compiler/platform.rs`). On macOS `off` leaves no line
+  tables anywhere, so it equals `debug = false`. Measured on 2026-11-29 (kache 2.4.0, rustc 1.95,
+  clean `cargo test -p goat2-host --no-run`, `.dSYM` count / their size / `target/debug`):
+
+  | dev profile | .dSYM | .dSYM size | target/debug | backtrace frames |
+  |---|---|---|---|---|
+  | full debug for workspace crates (deps already off) | 11 | 923 MB | 2.7 GB | file:line |
+  | line-tables-only, unpacked | 11 | 474 MB | 2.2 GB | file:line |
+  | line-tables-only, off | 0 | 0 | 1.5 GB | names only |
+  | **debug = false (chosen)** | 0 | 0 | 1.4 GB | names only |
+
+  Leftover `.rcgu.o` files (rust-lang/rust#161824) did not grow after a touch-and-rebuild in any
+  row; with `debug = false` only 61 small objects (5 MB) remain, against 263 (271 MB) with line tables.
+- Panic messages keep their `file:line:col` (`#[track_caller]` locations need no debug info), so
+  test failures still say where they failed. For file:line in **backtrace frames**, opt in for one run:
+  `CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p <crate>` (this run makes `.dSYM` bundles;
+  opt-in backtraces show `/kache/workspace/...` paths: kache's path remap),
+  then `cargo clean -p <crate>`. Never set it in a shell profile, a script or a config file, and do
+  not pass `-C split-debuginfo=packed` or `RUSTFLAGS` that bring debug info back.
 - Incremental compilation stays off (kache cannot cache incremental crates). Never set
   `CARGO_INCREMENTAL=1` and never override `RUSTC_WRAPPER`.
-- Check after a fresh `cargo test`: `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` must print 0.
+- Check after a fresh `cargo test`: `ls target/debug/deps/*.dSYM 2>/dev/null | wc -l` must print 0
+  on a clean target; old bundles stay until each lane's one-time `cargo clean`.
 
 ### 2. Where builds may live (fixed folders, never `mktemp`)
 
@@ -107,9 +128,31 @@ https://goat2.lidgeai.com/prd/worktree-disk), not by a lane deleting files.
 
 ### 7. What the machines need (owner, once per machine)
 
+Lane machines need kache 2.4.0+ with these settings; the product build and CI must still work without
+kache. kache is a tool of the lane machines, not a dependency of the product: the repo has no
+`.cargo/config.toml` with a rustc-wrapper and nothing in `Cargo.toml` names it, so a machine without
+kache (and CI, `CI` set) builds normally, only slower.
+
+- **kache 2.4.0 or newer**, with `kache-engine` beside it and the daemon running
+  (`kache daemon status`). kache 1.x is refused: it runs dsymutil and floods `target/` with `.dSYM`.
+- **`[cache]` settings** (`kache config list`):
+
+  | key | value |
+  |---|---|
+  | `local_max_size` | set, sized per machine (e.g. "30GiB") |
+  | `auto_recover_min_free_bytes` | set, sized per machine (e.g. "40GiB") |
+  | `auto_recover_targets` | `true` |
+  | `auto_clean_superseded_executables` | `2` |
+  | `auto_clean_unused_units_days` | `7` |
+  | `auto_clean_orphaned_targets` | `true` |
+
+- `scripts/dev-machine-check.sh` checks all of this and prints what is missing with the commands to
+  fix it. `scripts/disk-preflight.sh` runs it, so every heavy build, merge gate and Dev app build
+  (`scripts/build-dev-app.sh`, on its build host) stops on a machine that is not ready.
+
 Global user config is the owner's, not a lane's. Lanes never edit `~/.cargo/config.toml`, `~/.npmrc`
-or the kache config. The owner's checklist (kache upgrade, cleanup and free-space settings) is on the
-private PRD page above.
+or the kache config, and the check never changes them: it only reports. The owner's full checklist is on
+the private PRD page above.
 
 ### 8. iOS / Android builds (simulators, emulators, Xcode, Gradle) (owner 2026-11-29)
 
@@ -130,3 +173,7 @@ quick-boot snapshots, 9.4 GB Gradle caches and 5.4 GB DerivedData. Rules:
   simulators unused for 7 days; erase stock devices with > 200 MB of data unused for 7 days; clear DerivedData older
   than 7 days, the CocoaPods cache, `~/.gradle/caches` when no Gradle is running, and AVD `snapshots/` when no emulator
   is running. Never deletes the shared devices themselves or a booted/running one.
+
+### 9. Toolchains are owner-only (owner 2026-11-29)
+
+Lanes never run `rustup install/update/self update`, `rustup toolchain ...`, `rustup component add`, `brew upgrade`, `nvm install`, `cargo install` of shared tools, or anything that rewrites a shared toolchain: a lane's rustup call raced another lane's build on juns-macbook-pro and left Rust 1.95 half-installed (missing libcompiler_builtins). If a lane needs a toolchain change, it asks the owner, who does it when no build runs on that machine.

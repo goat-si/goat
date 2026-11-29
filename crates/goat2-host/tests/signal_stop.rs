@@ -30,6 +30,7 @@ async fn a_detach_while_a_sigterm_shutdown_is_under_way_is_refused() {
         antigravity_bin: None,
         exit_on_stdin_close: false,
         owner: Default::default(),
+        owner_id: None,
     };
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake.clone())))
         .await

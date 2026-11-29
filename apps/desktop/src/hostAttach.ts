@@ -29,6 +29,12 @@ export interface HostRecord {
   readonly identity: string | null;
   /** Written by a goat2-host from before instance/owner/version (cannot prove which server answers). */
   readonly legacy: boolean;
+  /** The app install that started it (GOAT2_APP_OWNER_ID), when it recorded one. */
+  readonly ownerId: string | null;
+  /** When that server start took the store lock (Unix ms); null when not recorded. */
+  readonly startedAtMs: number | null;
+  /** The data dir it serves, as it recorded it. */
+  readonly dataDir: string | null;
 }
 
 export function parseHostRecord(text: string): HostRecord | null {
@@ -59,6 +65,9 @@ export function parseHostRecord(text: string): HostRecord | null {
     version: typeof value.version === "string" ? value.version : "",
     identity: typeof value.identity === "string" && value.identity !== "" ? value.identity : null,
     legacy,
+    ownerId: typeof value.ownerId === "string" && value.ownerId !== "" ? value.ownerId : null,
+    startedAtMs: int(value.startedAtMs),
+    dataDir: typeof value.dataDir === "string" && value.dataDir !== "" ? value.dataDir : null,
   };
 }
 

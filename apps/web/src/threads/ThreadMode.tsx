@@ -20,7 +20,9 @@ import { needsYouCount } from "../requests/needsYouCount.ts";
 import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
-import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { DEFAULT_SELECTION, ModelChip, modelChangePending, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { followUpModeOf } from "../host/followUpMode.ts";
+import { publishMainComposer, useMainComposer } from "./mainComposer.ts";
 
 // A card shown with this client's unread flag: one copy per card object and flag, so the sidebar's per-card shell cache
 // (seam sidebar/cardShell.ts) still hits and an unread card is not decoded again on every card frame.
@@ -273,6 +275,16 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
   // Needs-you dock (structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
   const dock = useComposerDock({ threadId: card?.id ?? null, openRequests: card ? thread.openRequests : [], requestItems: thread.requestItems,
     hasOlder: thread.hasOlder, draft, setDraft, suspended: editing !== null });
+  // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
+  // is pending the text stays where it is (sending would race the change); an open approval is declined only when the
+  // message really goes out (the dock first), then the text goes out under the thread's follow-up rule.
+  const followUp = async (target: ThreadCard, text: string): Promise<boolean> => {
+    if (modelChangePending(target.id)) return false;
+    if (!(await dock.beforeSend(text))) return false;
+    if (modelChangePending(target.id)) return false;
+    client.sendMessage({ threadId: target.id }, text, followUpModeOf(target));
+    return true;
+  };
   const submit = async () => {
     if (busy.current) return;
     // `/side …` in a main thread opens its side chat with the question instead of sending (v1 useComposerSend.ts:800-818;
@@ -285,9 +297,7 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
     if (!editing && dock.active === "question") { await dock.beforeSend(); return; }
     const text = draft.trim();
     if (!text) return;
-    // An open approval is declined only when the message really goes out (not while a model change is pending).
     if (!editing && card && modelChangePending(card.id)) return;
-    if (!editing && !(await dock.beforeSend())) return;
     busy.current = true; setSubmitting(true);
     try { await submitText(text); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
   };
@@ -298,10 +308,8 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
       return;
     }
     if (card) {
-      // While a model change is pending the message stays in the composer (sending would race the change).
-      if (modelChangePending(card.id)) return;
-      client.sendMessage({ threadId: card.id }, text, card.followUpMode === "steer" ? "steer" : "followup");
-      setDraft((d) => (d.trim() === text ? "" : d));
+      // Text typed while the approval was being declined stays.
+      if (await followUp(card, text)) setDraft((d) => (d.trim() === text ? "" : d));
       return;
     }
     const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: newRuntimeMode, text });
@@ -332,18 +340,44 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing;
   const runningPrimary = running && !sideChat.composerTextIsLocal(draft, sideChatAvailable);
+  // A main thread's composer publishes its follow-up path for its side chat's Send to main thread, with the reason it
+  // could not send a follow-up now: its Send answers an open question instead, a model change is still pending, or an
+  // open approval cannot be declined while the host is not connected.
+  const modelPending = useModelChangePending(card?.id ?? null);
+  const followUpBlocked = dock.active === "question" ? "Answer the main thread's question first."
+    : modelPending ? "The main thread's model change is still being applied."
+    : dock.active === "approval" && snap.connection !== "open" ? "Not connected: the main thread's approval cannot be declined yet."
+    : null;
+  const followUpRef = useRef(followUp);
+  followUpRef.current = followUp;
+  const cardRef = useRef(card);
+  cardRef.current = card;
+  const publishes = card !== null && !card.sideChatOf && sideChatOf === undefined;
+  useEffect(() => {
+    if (!publishes || !card) return;
+    return publishMainComposer(card.id, {
+      blocked: followUpBlocked,
+      send: (text) => (cardRef.current ? followUpRef.current(cardRef.current, text) : Promise.resolve(false)),
+    });
+  }, [publishes, card?.id, followUpBlocked]);
   // "Send to main thread" (owner, P3-T wp5b; v1 has none): the typed text goes to the main thread as one input, prefixed,
-  // under that thread's own follow-up rule (steer or followup), through the same outbox as its own composer.
-  const sendToMain = () => {
+  // through the main thread's own composer path (mainComposer.ts): its dock first, then its follow-up rule, through the
+  // same outbox. The button is disabled, with the main composer's reason, whenever that composer could not send.
+  const mainComposer = useMainComposer(sideChatOf?.id ?? null);
+  const toMainBlocked = sideChatOf === undefined ? null : mainComposer === null ? "The main thread is not open." : mainComposer.blocked;
+  const [sendingToMain, setSendingToMain] = useState(false);
+  const canSendToMain = sideChatOf !== undefined && !editing && draft.trim() !== "" && toMainBlocked === null && !sendingToMain;
+  const sendToMain = async () => {
     const text = draft.trim();
-    if (!sideChatOf || editing || !text || modelChangePending(sideChatOf.id)) return;
-    client.sendMessage({ threadId: sideChatOf.id }, `${FROM_SIDE_CHAT_PREFIX} ${text}`, sideChatOf.followUpMode === "steer" ? "steer" : "followup");
-    setDraft((d) => (d.trim() === text ? "" : d));
+    if (!canSendToMain || !mainComposer) return;
+    setSendingToMain(true);
+    try {
+      if (await mainComposer.send(`${FROM_SIDE_CHAT_PREFIX} ${text}`)) setDraft((d) => (d.trim() === text ? "" : d));
+    } finally { if (mounted.current) setSendingToMain(false); }
   };
-  const canSendToMain = sideChatOf !== undefined && !editing && draft.trim() !== "";
   const toMain = sideChatOf ? (
     // An icon button beside send (the side panel's composer is narrow); the name is in its label and tooltip.
-    <div {...(btn("Send to main thread", sendToMain, { "aria-disabled": !canSendToMain, title: "Send to main thread" }) as object)} data-send-to-main=""
+    <div {...(btn("Send to main thread", () => void sendToMain(), { "aria-disabled": !canSendToMain, title: toMainBlocked ?? "Send to main thread" }) as object)} data-send-to-main=""
       style={{ alignItems: "center", border: "0.5px solid #E2E2E2", borderRadius: 9999, display: "flex", flexShrink: 0, height: 28, justifyContent: "center", opacity: canSendToMain ? 1 : 0.4, width: 28 }}>
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
