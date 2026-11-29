@@ -20,6 +20,11 @@ fn item(item: &TurnItem) -> Option<&'static str> {
         require_known!(native.strength, "item.nativeItemRef.strength");
     }
     match &item.body {
+        TurnItemBody::Unknown(_) => return Some("item.type"),
+        TurnItemBody::WorkspacePreparation {
+            reason: Some(reason),
+            ..
+        } => require_known!(reason, "item.reason"),
         TurnItemBody::UserMessage {
             created_by,
             creation_source,
@@ -156,7 +161,12 @@ pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
         LogEvent::ItemCompleted(e) => return item(&e.item),
         LogEvent::RequestOpened(e) => return request(e),
         LogEvent::RequestResolved(e) => require_known!(e.outcome, "outcome"),
-        LogEvent::RunFinished(e) => require_known!(e.outcome, "outcome"),
+        LogEvent::RunFinished(e) => {
+            require_known!(e.outcome, "outcome");
+            if let Some(v) = &e.stopped_by {
+                require_known!(v, "stoppedBy");
+            }
+        }
         LogEvent::ChildReported(e) => require_known!(e.status, "status"),
         LogEvent::UserNotified(e) => {
             require_known!(e.kind, "kind");

@@ -24,6 +24,8 @@ import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as install
 import { V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
+import { v1Notifications as notificationKit } from "./notifications.ts";
+import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
@@ -44,6 +46,8 @@ export const installGoat2InboxPort: typeof Api.installGoat2InboxPort = installIn
 export const V1SideChatSurface: typeof Api.V1SideChatSurface = SideChatSurface;
 export const V1SideChatToggle: typeof Api.V1SideChatToggle = SideChatToggle;
 export const sideChat: typeof Api.sideChat = SideChat;
+export const v1Notifications: typeof Api.v1Notifications = notificationKit;
+export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.

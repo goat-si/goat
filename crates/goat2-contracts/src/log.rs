@@ -641,12 +641,30 @@ crate::open_enum! {
     }
 }
 
+crate::open_enum! {
+    /// Origin of an explicit stop; absent when it was not recorded.
+    pub enum StoppedBy {
+        Person => "person",
+        Host => "host",
+        Engine => "engine",
+    }
+}
+
 /// `run.finished`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunFinished {
     pub run_id: RunId,
     pub outcome: RunOutcome,
+    /// Origin of a stop, present only for interrupted runs; omit when not recorded.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[schemars(with = "StoppedBy")]
+    #[ts(optional)]
+    pub stopped_by: Option<StoppedBy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<String>,

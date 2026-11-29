@@ -143,3 +143,6 @@ GOAT 2 Part 2 is local only; remote items come with the remote-machines design.
   wording ("unread or decision waiting") is superseded.
 - **O-5 Notifications: keep v1 default `needs_you`.** Finished/failed work notifies only with
   `needs_you_and_results`; `off` sends nothing; no notification for the thread the person is looking at.
+
+
+> **2026-11-29 implementation note:** I-11 (no notification for the thread being viewed) is implemented in `apps/web/src/notifications` (P5-N). GOAT 2 default: thread notifications ON (banner) for needs-you events, results opt-in, sound off; deliberate delta from v1 (`settings.ts:278` default off).

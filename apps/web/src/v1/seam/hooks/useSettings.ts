@@ -32,14 +32,18 @@ export const PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE =
   "This setting is saved on a server, and the hosted app is not anchored to one. Change it from the desktop app or from the server's own address.";
 
 const CLIENT_SETTINGS_KEY = "goat2:v1-client-settings";
+// GOAT 2 defaults over v1's (owner 2026-11-29, structure/71 O-5): thread notifications are on as banners out of the
+// box, sound off (v1 packages/contracts/src/settings.ts:278 defaults notificationMode to "off"). What they cover (needs
+// you by default, results opt-in) is GOAT 2's notifications/prefs.ts.
+const GOAT2_CLIENT_SETTINGS: ClientSettings = { ...DEFAULT_CLIENT_SETTINGS, notificationMode: "notifications" };
 const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettings.fields));
 
 function readStoredClientSettings(): ClientSettings {
   try {
     const raw = window.localStorage.getItem(CLIENT_SETTINGS_KEY);
-    return raw ? { ...DEFAULT_CLIENT_SETTINGS, ...(JSON.parse(raw) as Partial<ClientSettings>) } : DEFAULT_CLIENT_SETTINGS;
+    return raw ? { ...GOAT2_CLIENT_SETTINGS, ...(JSON.parse(raw) as Partial<ClientSettings>) } : GOAT2_CLIENT_SETTINGS;
   } catch {
-    return DEFAULT_CLIENT_SETTINGS;
+    return GOAT2_CLIENT_SETTINGS;
   }
 }
 
@@ -49,7 +53,7 @@ function getClientSettingsSnapshot(): ClientSettings {
   clientSettings ??= readStoredClientSettings();
   return clientSettings;
 }
-function subscribeClientSettings(listener: () => void): () => void {
+export function subscribeClientSettings(listener: () => void): () => void {
   clientListeners.add(listener);
   return () => clientListeners.delete(listener);
 }

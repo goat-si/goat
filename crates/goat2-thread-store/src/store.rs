@@ -402,6 +402,15 @@ fn item_is_finished(item: &TurnItem) -> bool {
         | TurnItemBody::ProposedPlan { streaming, .. } => *streaming,
         _ => false,
     };
+    // An approval or question card is final content while it waits for a person: its open or
+    // answered state lives in request.opened / request.resolved, not in the item's status.
+    let request_card = matches!(
+        item.body,
+        TurnItemBody::ApprovalRequest { .. } | TurnItemBody::UserInputRequest { .. }
+    );
+    if request_card && item.status == TurnItemStatus::Waiting {
+        return true;
+    }
     !streaming
         && !matches!(
             item.status,
@@ -645,6 +654,7 @@ impl Store {
                 })
                 .collect();
             events.push(LogEvent::RunFinished(RunFinished {
+                stopped_by: None,
                 run_id: run_id.clone(),
                 outcome: outcome.clone(),
                 reason: Some("The host restarted before the run finished.".into()),
@@ -1932,6 +1942,11 @@ impl Store {
                     "input {} is a pending steer; a turn delivery cannot settle it",
                     e.input_id
                 ));
+            }
+            LogEvent::RunFinished(e)
+                if e.stopped_by.is_some() && e.outcome != RunOutcome::Interrupted =>
+            {
+                return invalid("stoppedBy requires interrupted outcome".into());
             }
             LogEvent::RunFinished(e) if fold.active_run_id.as_ref() != Some(&e.run_id) => {
                 return invalid(format!("run {} is not the active run", e.run_id));

@@ -46,7 +46,7 @@ pub fn prepare_item(item: &mut ItemCompleted) -> Result<Option<String>> {
     if size <= BLOB_THRESHOLD_BYTES {
         return Ok(None);
     }
-    let kind = item.item.body.type_tag();
+    let kind = item.item.body.type_tag().to_owned();
     let field: Option<&mut String> = match &mut item.item.body {
         TurnItemBody::UserMessage { text, .. }
         | TurnItemBody::AssistantMessage { text, .. }
