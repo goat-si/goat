@@ -751,6 +751,11 @@ pub async fn start_with_engine(
     let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
     // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
     opts.max_runs = max_runs_from_env()?;
+    // GOAT2_AUTO_SETTLE_AFTER_SECS: the auto-settle quiet time (lane D's restart scenarios, P5-T).
+    // Unset = HostOptions' v1 default (7 days); the sweep reads only HostOptions.
+    if let Some(after) = auto_settle_after_from_env()? {
+        opts.auto_settle_after = after;
+    }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
     if let Some(index) = search {
@@ -1284,6 +1289,35 @@ fn parse_max_runs(value: Option<&str>) -> Result<Option<usize>, String> {
     }
 }
 
+/// `GOAT2_AUTO_SETTLE_AFTER_SECS` parsed: unset or empty = None (keep the default); `off` =
+/// Some(None) (automatic settlement off); a positive whole number of seconds = that quiet time.
+fn auto_settle_after_from_env() -> Result<Option<Option<std::time::Duration>>, String> {
+    parse_auto_settle_after(std::env::var_os("GOAT2_AUTO_SETTLE_AFTER_SECS").as_deref())
+}
+
+/// A non-UTF-8 value is refused too (never read as unset).
+fn parse_auto_settle_after(
+    raw: Option<&std::ffi::OsStr>,
+) -> Result<Option<Option<std::time::Duration>>, String> {
+    let refuse = || {
+        format!(
+            "GOAT2_AUTO_SETTLE_AFTER_SECS: expected a positive number of seconds or off, got {raw:?}"
+        )
+    };
+    let value = match raw {
+        None => return Ok(None),
+        Some(raw) => raw.to_str().ok_or_else(refuse)?,
+    };
+    match value.trim() {
+        "" => Ok(None),
+        "off" => Ok(Some(None)),
+        v => match v.parse::<u64>() {
+            Ok(secs) if secs > 0 => Ok(Some(Some(std::time::Duration::from_secs(secs)))),
+            _ => Err(refuse()),
+        },
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::test_support::fake_cfg;
@@ -1300,6 +1334,24 @@ mod tests {
         assert!(parse_max_runs(Some("65")).is_err());
         assert!(parse_max_runs(Some("two")).is_err());
     }
+
+    #[test]
+    fn auto_settle_after_env_is_validated() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        use std::time::Duration;
+        let parse = |v: &str| super::parse_auto_settle_after(Some(OsStr::new(v)));
+        assert_eq!(super::parse_auto_settle_after(None), Ok(None));
+        assert_eq!(parse(" "), Ok(None));
+        assert_eq!(parse("off"), Ok(Some(None)));
+        assert_eq!(parse("90"), Ok(Some(Some(Duration::from_secs(90)))));
+        for bad in ["0", "-1", "1.5", "7d", "OFF"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        // Not UTF-8: refused, never read as unset.
+        assert!(super::parse_auto_settle_after(Some(OsStr::from_bytes(b"9\xff"))).is_err());
+    }
+
     use std::os::unix::process::CommandExt;
 
     /// A process group whose leader's command name is `name` (a symlink to sleep).
