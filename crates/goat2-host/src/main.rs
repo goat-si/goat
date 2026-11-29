@@ -92,8 +92,9 @@ fn main() {
                 let mut buf = [0u8; 256];
                 let mut stdin = std::io::stdin();
                 while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
-                // Detached ("keep running in the background"): the app quitting no longer ends it.
-                if !lifecycle.detached() {
+                // The app went: an owned stop, decided under the lifecycle lock, so a detach that
+                // won first keeps the host running and a detach after this is refused.
+                if lifecycle.stop_if_owned().is_ok() {
                     let _ = tx.send("stdin closed");
                 }
             });

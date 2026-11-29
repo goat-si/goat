@@ -24,6 +24,9 @@
 //   FAKE_HOST_PGID          pgid written to host.json (default: the pid; 0 = Windows shape)
 //   FAKE_HOST_DETACH_DELAY_MS   POST /lifecycle/detach answers this late
 //   FAKE_HOST_LIFECYCLE_DELAY_MS GET /lifecycle answers this late
+//   FAKE_HOST_STOP_DETACHES_SILENTLY=1  stop-if-owned: the host detaches itself instead (owner
+//                                       service) and the reply is lost (connection dropped)
+//   FAKE_HOST_DETACH_THEN_EXIT=1        detach answers 200, then host.json goes and the host exits
 //   FAKE_HOST_HEALTH_OWNER  owner /health answers (default: host.json's current owner, else app)
 //   mode health-other-instance   /health names another instance than host.json
 //   FAKE_HOST_BUSY          GET /lifecycle answers this many busy threads (token required);
@@ -95,12 +98,26 @@ const server = createServer((req, res) => {
         return void res.end(JSON.stringify({ refused: "stopping" }));
       }
       return void setTimeout(() => {
-        writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
+        const thenExit = process.env.FAKE_HOST_DETACH_THEN_EXIT === "1";
+        if (thenExit) {
+          // The record is already gone when the answer is read.
+          try {
+            rmSync(hostJson);
+          } catch {}
+        } else {
+          writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
+        }
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ detached: true, owner: "service" }));
+        res.end(JSON.stringify({ detached: true, owner: "service" }), () => {
+          if (thenExit) setTimeout(() => process.exit(0), 10);
+        });
       }, Number(process.env.FAKE_HOST_DETACH_DELAY_MS ?? 0));
     }
     if (req.method === "POST" && req.url === "/lifecycle/stop-if-owned") {
+      if (process.env.FAKE_HOST_STOP_DETACHES_SILENTLY === "1") {
+        writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
+        return void req.socket.destroy();
+      }
       // As goat2-host: refused once detached; otherwise it shuts itself down.
       if (record.owner === "service") {
         res.writeHead(409, { "content-type": "application/json" });

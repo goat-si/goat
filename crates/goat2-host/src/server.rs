@@ -339,10 +339,25 @@ pub fn read_host_json(path: &Path) -> Option<HostJson> {
 /// write: never one another account could have prepared). Files created in it cannot be opened by
 /// anyone else from the moment they exist, whatever the data dir's mode or inheritable ACLs allow.
 fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
-    let dir = path
+    let parent = path
         .parent()
-        .ok_or_else(|| std::io::Error::other("host.json has no parent folder"))?
-        .join(format!(".host-json-{}", uuid::Uuid::new_v4().simple()));
+        .ok_or_else(|| std::io::Error::other("host.json has no parent folder"))?;
+    // The data dir must be this user's alone to change: otherwise another account could swap the
+    // staging folder between its creation and the token write.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(parent)?;
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        if meta.uid() != me || meta.mode() & 0o022 != 0 {
+            return Err(std::io::Error::other(format!(
+                "{} must be owned by this user and not writable by others to hold host.json",
+                parent.display()
+            )));
+        }
+    }
+    let dir = parent.join(format!(".host-json-{}", uuid::Uuid::new_v4().simple()));
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -821,7 +836,29 @@ fn process_gone(pid: u32) -> Option<bool> {
         let rc = unsafe { libc::kill(pid as i32, 0) };
         Some(rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
     }
-    #[cfg(not(unix))]
+    // Windows: open the pid; an invalid pid is gone, an opened handle tells whether it exited, and
+    // access denied (another account's process) cannot be told.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        // SAFETY: OpenProcess with a pid; a null handle means it could not be opened.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            // SAFETY: reads this thread's last error.
+            let gone = unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
+            return gone.then_some(true);
+        }
+        // SAFETY: a valid handle, closed once below.
+        let exited = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+        unsafe { CloseHandle(handle) };
+        Some(exited)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         None
@@ -1004,6 +1041,7 @@ fn built_in_factories(
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::test_support::fake_cfg;
     use super::*;
     use std::os::unix::process::CommandExt;
 
@@ -1205,107 +1243,6 @@ mod tests {
         first.shutdown().await;
     }
 
-    fn fake_cfg(dir: &Path, port: u16) -> HostConfig {
-        HostConfig {
-            data_dir: dir.to_path_buf(),
-            port,
-            ui_token: None,
-            engine: EngineChoice::Fake,
-            codex_bin: None,
-            claude_bin: None,
-            grok_bin: None,
-            fx_bin: None,
-            antigravity_bin: None,
-            exit_on_stdin_close: false,
-            owner: HostOwner::App,
-        }
-    }
-
-    /// A listener as Node or tokio opens it: SO_REUSEADDR on.
-    fn reuse_listen(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
-        let socket = match addr {
-            SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
-            SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
-        };
-        socket.set_reuseaddr(true)?;
-        socket.bind(addr)?;
-        socket.listen(16)
-    }
-
-    // GOAT v1 "two servers on one port" (2026-11-18): a server already on *:PORT must keep the
-    // host off PORT instead of the host listening on 127.0.0.1:PORT beside it.
-    #[tokio::test]
-    async fn a_server_already_on_the_port_keeps_the_host_off_it() {
-        for wildcard in [
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
-        ] {
-            let Ok(other) = reuse_listen(wildcard) else {
-                continue; // no IPv6 here
-            };
-            let port = other.local_addr().unwrap().port();
-            let dir = tempfile::tempdir().unwrap();
-            match start(fake_cfg(dir.path(), port)).await {
-                Err(StartError::Failed(e)) => assert!(e.contains("already used"), "{e}"),
-                Err(e) => panic!("{wildcard}: {e}"),
-                Ok(running) => {
-                    running.shutdown().await;
-                    panic!("{wildcard}: the host listened beside another server on port {port}");
-                }
-            }
-            assert!(
-                read_host_json(&dir.path().join("host.json")).is_none(),
-                "a host that did not serve writes no host.json"
-            );
-        }
-    }
-
-    // The other direction: while the host runs, a stray server cannot take its loopback port, nor
-    // the wildcard address that captured v1's clients; and whatever else binds (Linux lets [::1]
-    // and [::] in beside bound-only guards), 127.0.0.1 clients keep reaching this host.
-    #[tokio::test]
-    async fn while_the_host_runs_no_other_server_listens_on_its_port() {
-        let dir = tempfile::tempdir().unwrap();
-        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
-        let port = running.ready.port;
-        // Loopback everywhere; the wildcard on unix only (Windows lets a wildcard bind in beside
-        // the exclusive loopback listener, which cannot capture loopback clients).
-        let mut refused: Vec<std::net::IpAddr> = vec![Ipv4Addr::LOCALHOST.into()];
-        if cfg!(unix) {
-            refused.push(Ipv4Addr::UNSPECIFIED.into());
-        }
-        for ip in refused {
-            let addr = SocketAddr::new(ip, port);
-            match reuse_listen(addr) {
-                Ok(_) => panic!("a second server listened on {addr} beside the host"),
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
-                // Winsock refuses a bind on an exclusive address with WSAEACCES.
-                Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {}
-                Err(e) => panic!("{addr}: {e}"),
-            }
-        }
-        let mut others = Vec::new();
-        for ip in [Ipv6Addr::UNSPECIFIED, Ipv6Addr::LOCALHOST] {
-            // Refused on macOS; allowed on Linux. Either way it must not capture 127.0.0.1.
-            if let Ok(other) = reuse_listen(SocketAddr::new(ip.into(), port)) {
-                others.push(other);
-            }
-        }
-        for _ in 0..5 {
-            let health: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{port}/health"))
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            assert_eq!(health["instance"], running.instance.as_str());
-        }
-        drop(others);
-        running.shutdown().await;
-        // The port is free again once the host is gone.
-        drop(reuse_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap());
-    }
-
     #[tokio::test]
     async fn status_is_running_only_when_the_host_json_server_answers_as_itself() {
         let dir = tempfile::tempdir().unwrap();
@@ -1339,36 +1276,6 @@ mod tests {
         assert_eq!(st["running"], false, "{st}");
         assert_eq!(st["reason"], "another server answers on the port");
         other.shutdown().await;
-        running.shutdown().await;
-    }
-
-    /// A local non-loopback address (no packet is sent), if this machine has one.
-    fn lan_ip() -> Option<std::net::IpAddr> {
-        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-        socket.connect("192.0.2.1:9").ok()?;
-        let ip = socket.local_addr().ok()?.ip();
-        (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
-    }
-
-    // Review r1 finding 1: on macOS a server can still bind a LAN address at the host's port. It
-    // never receives loopback connections: 127.0.0.1:PORT keeps reaching this host.
-    #[tokio::test]
-    async fn a_server_on_a_lan_address_at_the_port_never_gets_loopback_clients() {
-        let Some(ip) = lan_ip() else { return };
-        let dir = tempfile::tempdir().unwrap();
-        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
-        let port = running.ready.port;
-        let other = reuse_listen(SocketAddr::new(ip, port));
-        for _ in 0..5 {
-            let health: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{port}/health"))
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            assert_eq!(health["instance"], running.instance.as_str());
-        }
-        drop(other);
         running.shutdown().await;
     }
 
@@ -1588,6 +1495,24 @@ mod tests {
         running.shutdown().await;
     }
 
+    // Final review a65106bb77 finding 7: the token is staged only in a data dir this user alone can
+    // change.
+    #[test]
+    fn host_json_is_refused_in_a_data_dir_others_can_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.json");
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(write_host_json(&path, &record).is_err());
+        assert!(!path.exists());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_host_json(&path, &record).unwrap();
+    }
+
     // Final review finding 4: macOS ACLs are not the mode. A data dir whose ACL makes new files
     // readable by everyone must still give host.json no ACL entry at all.
     #[cfg(target_os = "macos")]
@@ -1660,5 +1585,171 @@ mod tests {
         assert!(!path.exists());
         assert!(!snapshots.write(2, Vec::new()), "late snapshot dropped");
         assert!(!path.exists());
+    }
+}
+
+#[cfg(test)]
+mod test_support {
+    use super::*;
+
+    pub(super) fn fake_cfg(dir: &Path, port: u16) -> HostConfig {
+        HostConfig {
+            data_dir: dir.to_path_buf(),
+            port,
+            ui_token: None,
+            engine: EngineChoice::Fake,
+            codex_bin: None,
+            claude_bin: None,
+            grok_bin: None,
+            fx_bin: None,
+            antigravity_bin: None,
+            exit_on_stdin_close: false,
+            owner: HostOwner::App,
+        }
+    }
+
+    /// A listener as Node or tokio opens it: SO_REUSEADDR on.
+    pub(super) fn reuse_listen(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+        let socket = match addr {
+            SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+        };
+        #[cfg(unix)]
+        socket.set_reuseaddr(true)?;
+        socket.bind(addr)?;
+        socket.listen(16)
+    }
+}
+
+/// Port contract tests, on every OS (Windows: loopback exclusive, wildcard coexistence allowed).
+#[cfg(test)]
+mod port_tests {
+    use super::test_support::{fake_cfg, reuse_listen};
+    use super::*;
+
+    // GOAT v1 "two servers on one port" (2026-11-18): a server already on *:PORT must keep the
+    // host off PORT instead of the host listening on 127.0.0.1:PORT beside it.
+    #[tokio::test]
+    async fn a_server_already_on_the_port_keeps_the_host_off_it() {
+        for wildcard in [
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+            #[cfg(unix)]
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+        ] {
+            let Ok(other) = reuse_listen(wildcard) else {
+                continue; // no IPv6 here
+            };
+            let port = other.local_addr().unwrap().port();
+            let dir = tempfile::tempdir().unwrap();
+            match start(fake_cfg(dir.path(), port)).await {
+                Err(StartError::Failed(e)) => assert!(e.contains("already used"), "{e}"),
+                Err(e) => panic!("{wildcard}: {e}"),
+                Ok(running) => {
+                    running.shutdown().await;
+                    panic!("{wildcard}: the host listened beside another server on port {port}");
+                }
+            }
+            assert!(
+                read_host_json(&dir.path().join("host.json")).is_none(),
+                "a host that did not serve writes no host.json"
+            );
+        }
+    }
+
+    // The other direction: while the host runs, a stray server cannot take its loopback port, nor
+    // the wildcard address that captured v1's clients; and whatever else binds (Linux lets [::1]
+    // and [::] in beside bound-only guards), 127.0.0.1 clients keep reaching this host.
+    #[tokio::test]
+    async fn while_the_host_runs_no_other_server_listens_on_its_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let port = running.ready.port;
+        // Loopback everywhere; the wildcard on unix only (Windows lets a wildcard bind in beside
+        // the exclusive loopback listener, which cannot capture loopback clients).
+        let mut refused: Vec<std::net::IpAddr> = vec![Ipv4Addr::LOCALHOST.into()];
+        if cfg!(unix) {
+            refused.push(Ipv4Addr::UNSPECIFIED.into());
+        }
+        for ip in refused {
+            let addr = SocketAddr::new(ip, port);
+            match reuse_listen(addr) {
+                Ok(_) => panic!("a second server listened on {addr} beside the host"),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+                // Winsock refuses a bind on an exclusive address with WSAEACCES.
+                Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {}
+                Err(e) => panic!("{addr}: {e}"),
+            }
+        }
+        let mut others = Vec::new();
+        for ip in [Ipv6Addr::UNSPECIFIED, Ipv6Addr::LOCALHOST] {
+            // Refused on macOS; allowed on Linux. Either way it must not capture 127.0.0.1.
+            if let Ok(other) = reuse_listen(SocketAddr::new(ip.into(), port)) {
+                others.push(other);
+            }
+        }
+        for _ in 0..5 {
+            let health: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{port}/health"))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(health["instance"], running.instance.as_str());
+        }
+        drop(others);
+        running.shutdown().await;
+        // The port is free again once the host is gone.
+        drop(reuse_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap());
+    }
+
+    /// A local non-loopback address (no packet is sent), if this machine has one.
+    fn lan_ip() -> Option<std::net::IpAddr> {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect("192.0.2.1:9").ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+    }
+
+    // Review r1 finding 1: on macOS a server can still bind a LAN address at the host's port. It
+    // never receives loopback connections: 127.0.0.1:PORT keeps reaching this host.
+    #[tokio::test]
+    async fn a_server_on_a_lan_address_at_the_port_never_gets_loopback_clients() {
+        let Some(ip) = lan_ip() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let port = running.ready.port;
+        let other = reuse_listen(SocketAddr::new(ip, port));
+        for _ in 0..5 {
+            let health: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{port}/health"))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(health["instance"], running.instance.as_str());
+        }
+        drop(other);
+        running.shutdown().await;
+    }
+}
+/// `goat2-host stop` decides "gone" from the process itself on every OS (Windows included: a
+/// stale host.json left by an exited process is not an error).
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    #[test]
+    fn process_gone_tells_a_live_process_from_an_exited_one() {
+        assert_eq!(process_gone(std::process::id()), Some(false));
+        #[cfg(unix)]
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert_eq!(process_gone(pid), Some(true));
     }
 }

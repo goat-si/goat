@@ -27,9 +27,10 @@ Design sources: PRD Part 1 (`goat-si/goat2-design` `prd-src/part1/{runtime,stora
   the `host.json` server answers as itself), `goat2-host version`.
 - The store lock refuses a second host for the same data dir before it signals or writes
   anything; `goat2-host` then exits 75 and the app attaches to the running one.
-- The port is held on every local address: the host binds (never listens on) 0.0.0.0, [::] and
-  [::1] at its port, then listens on 127.0.0.1, so no other server can share the port (GOAT v1's
-  127.0.0.1 vs *:PORT takeover).
+- 127.0.0.1 clients always reach this host (GOAT v1's 127.0.0.1 vs *:PORT takeover). Unix: the host
+  binds (never listens on) 0.0.0.0, [::] and [::1] at its port, then listens on 127.0.0.1, so no
+  other server can listen on the loopback or wildcard address there. Windows: the 127.0.0.1
+  listener is SO_EXCLUSIVEADDRUSE; a later wildcard bind can coexist but never gets loopback clients.
 - `host.json` (0600) = pid, pgid, port, generation, token (per server start), instance (random per
   start), owner, version, engine groups. `/health` answers `{ok, generation, pid, instance, owner,
   version}` so a client checks it reached that server.

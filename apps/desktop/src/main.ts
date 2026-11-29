@@ -629,27 +629,31 @@ app.on("window-all-closed", () => {
 // timer would die with the app).
 let hostStopped = false;
 let quitting = false;
-/** A quit from a signal (terminal closed) cannot wait for an answer: it does not ask. */
-let askBeforeQuit = true;
+/**
+ * The next quit attempt comes from a signal (terminal closed): nobody can answer, so that attempt
+ * does not ask. Read and cleared at the start of each attempt, and cleared when an attempt is
+ * cancelled, so it never carries over to a later quit by a person.
+ */
+let quitFromSignal = false;
 
-async function confirmQuit(): Promise<"stop" | "keep" | "cancel"> {
+async function confirmQuit(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
   // The count and the answer are about one host: if it changed while asking (crash restart,
   // detach), ask again about the current one.
   for (;;) {
     const asked = { pid: supervisor.state.pid, mode: supervisor.state.mode };
-    const answer = await confirmQuitOnce();
+    const answer = await confirmQuitOnce(ask);
     if (supervisor.state.pid === asked.pid && supervisor.state.mode === asked.mode) return answer;
     if (answer === "cancel") return "cancel";
     log("quit: the host changed while asking; asking again");
   }
 }
 
-async function confirmQuitOnce(): Promise<"stop" | "keep" | "cancel"> {
+async function confirmQuitOnce(ask: boolean): Promise<"stop" | "keep" | "cancel"> {
   const ownedLive = supervisor.state.mode === "owned" && supervisor.state.pid !== null;
   const prompt = quitPrompt({
-    ask: askBeforeQuit,
+    ask,
     ownedLive,
-    work: askBeforeQuit && ownedLive ? await supervisor.workStatus() : null,
+    work: ask && ownedLive ? await supervisor.workStatus() : null,
   });
   if (prompt.kind === "none") return "stop";
   const options = {
@@ -669,11 +673,15 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (quitting || supervisor.state.phase === "stopping") return;
   quitting = true;
+  const ask = !quitFromSignal;
+  quitFromSignal = false;
   void (async () => {
-    const answer = await confirmQuit();
+    const answer = await confirmQuit(ask);
     if (answer === "cancel") {
       log("quit: cancelled, work keeps running");
       quitting = false;
+      // A signal that arrived while the question was open does not decide a later quit.
+      quitFromSignal = false;
       return;
     }
     if (answer === "keep" && !(await supervisor.detachAndRelease())) {
@@ -687,6 +695,7 @@ app.on("before-quit", (event) => {
       };
       await (win ? dialog.showMessageBox(win, failed) : dialog.showMessageBox(failed));
       quitting = false;
+      quitFromSignal = false;
       return;
     }
     log(supervisor.state.mode === "attached" ? "quit: disconnecting from the host (it keeps running)" : "quit: stopping host group");
@@ -700,6 +709,6 @@ app.on("before-quit", (event) => {
 // then the host sees stdin close and exits on its own (host contract).
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
   process.on(signal, () => {
-    askBeforeQuit = false;
+    quitFromSignal = true;
     app.quit();
   });

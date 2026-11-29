@@ -471,3 +471,47 @@ test("restart during an in-flight detach ends attached, watched, and replaced wh
   await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
   assert.equal(spawned(), 2);
 });
+// Final review a65106bb77 finding 1: a detach that wins while the stop request is in flight, with
+// the reply lost, must not lead to a fallback signal.
+test("a lost stop reply after the host detached itself leaves the host running", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir, {}, { FAKE_HOST_STOP_DETACHES_SILENTLY: "1" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  cleanups.push(() => {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  await supervisor.stop();
+  assert.equal(alive(pid), true);
+});
+
+// Final review a65106bb77 finding 4: a released host whose record is gone is looked up again,
+// never shown ready on a dead pid.
+test("a detached host that exits right away is not left shown as ready", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir, {}, { FAKE_HOST_DETACH_THEN_EXIT: "1" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const first = supervisor.state.pid!;
+  assert.equal(await supervisor.detachAndRelease(), true);
+  await until(() => !alive(first));
+  await until(() => supervisor.state.phase === "ready" && supervisor.state.pid !== first && supervisor.state.pid !== null && alive(supervisor.state.pid));
+});
+
+// Final review a65106bb77 finding 2: restart acts on the child it started with; crash recovery
+// cannot start a host that restart then ends.
+test("restart while the host accepts the stop and exits gives exactly one new, living host", async () => {
+  const dir = tempDir();
+  const { supervisor, spawned } = await supervised(dir, { restartDelayMs: () => 0 });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const first = supervisor.state.pid!;
+  await supervisor.restart();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  await pause(300);
+  assert.equal(spawned(), 2, "one replacement, no recovery spawn beside it");
+  assert.notEqual(supervisor.state.pid, first);
+  assert.equal(alive(supervisor.state.pid!), true);
+  assert.equal(supervisor.state.restarts, 0, "not counted as a crash");
+});

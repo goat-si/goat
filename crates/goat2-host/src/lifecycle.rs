@@ -91,18 +91,17 @@ impl Lifecycle {
         }
     }
 
-    /// The app ending the host it started: refused once the host is detached.
+    /// The app ending the host it started (its stop request, or its stdin closing): refused once
+    /// the host was ever detached, also after an explicit stop began.
     pub fn stop_if_owned(&self) -> Result<(), Refused> {
         let mut state = self.state.lock().expect("lifecycle");
-        match *state {
-            Ownership::Detached => Err(Refused::Detached),
-            Ownership::Owned | Ownership::Stopping => {
-                *state = Ownership::Stopping;
-                drop(state);
-                self.notify_stop();
-                Ok(())
-            }
+        if self.detached.load(Ordering::SeqCst) || *state == Ownership::Detached {
+            return Err(Refused::Detached);
         }
+        *state = Ownership::Stopping;
+        drop(state);
+        self.notify_stop();
+        Ok(())
     }
 
     /// An explicit stop (`goat2-host stop`, a person): accepted in every state.
@@ -199,4 +198,33 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> Response {
     }
     app.lifecycle.request_stop();
     axum::Json(json!({ "stopping": true })).into_response()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lifecycle(dir: &std::path::Path) -> Arc<Lifecycle> {
+        let snapshots = Arc::new(HostJsonSnapshots::new(
+            dir.join("host.json"),
+            crate::server::HostJson::default(),
+        ));
+        Lifecycle::new(snapshots, HostOwner::App)
+    }
+
+    // Final review a65106bb77 finding 3: once detached, the app's stop stays refused, also after
+    // an explicit stop began; an owned stop (stdin EOF) first refuses a later detach.
+    #[test]
+    fn detached_stays_detached_through_an_explicit_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = lifecycle(dir.path());
+        l.detach().unwrap();
+        l.request_stop();
+        assert_eq!(l.stop_if_owned(), Err(Refused::Detached));
+        assert!(l.detached());
+        let dir = tempfile::tempdir().unwrap();
+        let l = lifecycle(dir.path());
+        l.stop_if_owned().unwrap();
+        assert_eq!(l.detach(), Err(Refused::Stopping));
+        assert!(!l.detached());
+    }
 }
