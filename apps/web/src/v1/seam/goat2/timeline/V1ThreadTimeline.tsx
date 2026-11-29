@@ -15,7 +15,7 @@ import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTime
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
 import type { TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { projectGoat2Thread, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
+import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly onOpenThread: (threadId: string) => void;
@@ -55,9 +55,12 @@ const reportedUndecodable = new Set<string>();
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
   const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null } = props;
   const listRef = useRef<LegendListRef | null>(null);
+  // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
+  // 60fps, no task over 50 ms).
+  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines), [threadId, lines]);
   const projected = useMemo(
-    () => projectGoat2Thread({ threadId, lines, streaming, ...(streamKinds ? { streamKinds } : {}) }),
-    [threadId, lines, streaming, streamKinds],
+    () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}) }),
+    [projectedLines, threadId, streaming, streamKinds],
   );
   for (const bad of projected.undecodable) {
     const key = `${threadId}:${bad.itemId}`;
