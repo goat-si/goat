@@ -94,6 +94,11 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// another epoch, past the end or before a deletion.
     fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter;
     fn delete(&self, id: &ThreadId) -> StoreResult<()>;
+    /// [Self::delete], also answering the `cardSeq` of the card removal when the thread left
+    /// the index (an error reported after that included). Stores that cannot tell answer `None`.
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        (None, self.delete(id))
+    }
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch>;
     /// Last written seq.
     fn last_seq(&self, id: &ThreadId) -> Option<u64>;
@@ -307,9 +312,13 @@ impl ThreadStore for LaneAStore {
     }
 
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+        self.delete_seq(id).1
+    }
+
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
         let lock = self.write_lock(id);
         let _write = lock.lock().expect("write");
-        self.store.delete_thread(id)
+        self.store.delete_thread_seq(id)
     }
 
     fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {

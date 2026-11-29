@@ -362,6 +362,25 @@ fn a_log_replaced_outside_the_store_reads_as_corrupt_not_io() {
 }
 
 #[test]
+fn delete_thread_seq_answers_the_removal_card_seq() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("d", "/w"))
+        .unwrap();
+    let card = store.append(&t, vec![renamed("x")]).unwrap().card;
+    let (seq, result) = store.delete_thread_seq(&t);
+    result.unwrap();
+    assert!(seq.unwrap() > card.card_seq);
+    assert!(matches!(store.card(&t), Ok(None)));
+    // Nothing to delete: no removal, the error says so.
+    let (seq, result) = store.delete_thread_seq(&t);
+    assert_eq!(seq, None);
+    assert!(matches!(result, Err(StoreError::ThreadMissing(_))));
+}
+
+#[test]
 fn a_thread_whose_log_was_replaced_stops_taking_appends() {
     // Review LOW on 0bc245e: after a read finds goat.jsonl shorter than the store wrote, the
     // store must not keep appending through its handle to the removed file (those lines would be

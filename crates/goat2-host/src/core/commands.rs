@@ -995,6 +995,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         Command::SetAutoSettle {
             thread_id, enabled, ..
         } => organize(host, &thread_id, OrganizeOp::SetAutoSettle { enabled }).await,
+        // P5-T: lane C C5-4 delete_thread, a person's delete (v1 thread.delete, ThreadDeletion.ts).
+        Command::DeleteThread { thread_id, .. } => {
+            host.delete_thread(&thread_id).await?;
+            Ok(thread_value(&thread_id))
+        }
         Command::PinThread {
             thread_id,
             order_key,
@@ -1384,7 +1389,6 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         | Command::WriteBotNotes { .. }
         | Command::MarkRead { .. }
         | Command::RetryThread { .. }
-        | Command::DeleteThread { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::HandoffWorktree { .. } => Err(Refused::passing(
             Reason::NotAvailable,

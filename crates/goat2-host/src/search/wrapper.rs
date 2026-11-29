@@ -142,6 +142,14 @@ impl ThreadStore for SearchingStore {
         Ok(())
     }
 
+    fn delete_seq(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        let (seq, result) = self.inner.delete_seq(id);
+        if seq.is_some() {
+            self.index.remove(id);
+        }
+        (seq, result)
+    }
+
     fn thread_epoch(&self, id: &ThreadId) -> Option<goat2_contracts::Epoch> {
         self.inner.thread_epoch(id)
     }

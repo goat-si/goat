@@ -3342,10 +3342,34 @@ impl Store {
 
     /// Delete a thread: its folder goes to trash, then its row is removed.
     pub fn delete_thread(&self, id: &ThreadId) -> Result<()> {
+        self.delete_thread_inner(id, false).1
+    }
+
+    /// [Self::delete_thread], also answering the `cardSeq` of the card removal it published
+    /// (`CardUpdate::Removed`), present whenever the thread left the index, an error reported
+    /// after that included (the delete is then a fact; the error is about durability).
+    pub fn delete_thread_seq(&self, id: &ThreadId) -> (Option<u64>, Result<()>) {
         self.delete_thread_inner(id, false)
     }
 
-    fn delete_thread_inner(&self, id: &ThreadId, stop_after_rename: bool) -> Result<()> {
+    fn delete_thread_inner(
+        &self,
+        id: &ThreadId,
+        stop_after_rename: bool,
+    ) -> (Option<u64>, Result<()>) {
+        match self.delete_thread_rows(id, stop_after_rename) {
+            Ok((seq, result)) => (seq, result),
+            Err(e) => (None, Err(e)),
+        }
+    }
+
+    /// The delete itself: `Err` before anything changed; `Ok((seq, result))` once the folder is
+    /// renamed away (`seq` = the removal's `cardSeq` when the row was removed).
+    fn delete_thread_rows(
+        &self,
+        id: &ThreadId,
+        stop_after_rename: bool,
+    ) -> Result<(Option<u64>, Result<()>)> {
         let entry = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
@@ -3391,8 +3415,9 @@ impl Store {
             first_error = Some(e.into());
         }
         if stop_after_rename {
-            return first_error.map_or(Ok(()), Err);
+            return Ok((None, first_error.map_or(Ok(()), Err)));
         }
+        let removal_seq;
         {
             let mut shared = lock(&self.shared);
             // Remove the row only once the rename is durable. If the directory sync failed, a power
@@ -3414,6 +3439,7 @@ impl Store {
             let seq = shared.next_card_seq;
             shared.next_card_seq += 1;
             shared.last_deletion_seq = seq;
+            removal_seq = seq;
             let update = CardUpdate::Removed {
                 thread_id: id.clone(),
                 card_seq: seq,
@@ -3434,7 +3460,7 @@ impl Store {
         if first_error.is_none() {
             let _ = fs::remove_dir_all(&trash);
         }
-        first_error.map_or(Ok(()), Err)
+        Ok((Some(removal_seq), first_error.map_or(Ok(()), Err)))
     }
 
     /// The card index epoch (new for every `open`).
@@ -3520,7 +3546,7 @@ pub mod testing {
 
     /// Run `delete_thread` and stop right after the folder moved to trash.
     pub fn delete_thread_stopping_after_rename(store: &Store, id: &ThreadId) -> Result<()> {
-        store.delete_thread_inner(id, true)
+        store.delete_thread_inner(id, true).1
     }
 }
 

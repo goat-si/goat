@@ -940,6 +940,54 @@ impl Host {
         tx.is_some_and(|tx| tx.send(msg).is_ok())
     }
 
+    /// Delete a thread from the store and broadcast the card removal, under the thread's publish
+    /// lock so no write of it is broadcast after the removal.
+    pub(crate) fn delete_published(&self, id: &ThreadId) -> (Option<u64>, StoreResult<()>) {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let (seq, result) = self.inner.store.delete_seq(id);
+        if let Some(card_seq) = seq {
+            let _ = self.inner.cards_tx.send(CardUpdate::Removed {
+                thread_id: id.clone(),
+                card_seq,
+            });
+        }
+        (seq, result)
+    }
+
+    /// Retire a deleted thread's actor (`tx`, the one that took [Msg::Delete]) once the store
+    /// delete is done or failed. One step under the actors lock: its map entry goes (only if it is
+    /// still this actor, never a newer one) and only then is it told to end, so no command can see
+    /// its closed mailbox while the entry still names it. After a failed delete the card is still
+    /// there and the next command spawns a fresh actor for it.
+    pub(crate) fn retire_actor(&self, id: &ThreadId, tx: &mpsc::UnboundedSender<Msg>) {
+        let mut actors = self.inner.actors.lock().expect("actors");
+        if actors
+            .get(id)
+            .is_some_and(|current| current.same_channel(tx))
+        {
+            actors.remove(id);
+        }
+        let _ = tx.send(Msg::Forget);
+    }
+
+    /// After a thread was deleted from the store (its actor already retired by
+    /// [Host::retire_actor]): drop what the host kept for it (its runtime row, session entry, live
+    /// subscriptions, publish lock and agent tokens). A later message for the id finds no card and
+    /// spawns nothing.
+    pub(crate) fn forget_thread(&self, id: &ThreadId) {
+        self.stream_clear(id);
+        self.inner.runtime.lock().expect("runtime").remove(id);
+        self.inner.sessions.lock().expect("sessions").remove(id);
+        self.inner.live.lock().expect("live").remove(id);
+        self.inner
+            .publish_order
+            .lock()
+            .expect("publish order")
+            .remove(id);
+        self.revoke_tokens(id);
+    }
+
     /// Subscribe to the providers list; the first subscription starts the initial probes.
     pub(crate) fn providers_subscribe(
         &self,
@@ -1831,6 +1879,49 @@ fn new_live() -> LiveThread {
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
+
+    /// P5-T delete review r3 (P1): retiring a deleted thread's actor removes its map entry and
+    /// tells it to end in one step, and never removes a newer actor that took the id.
+    #[tokio::test]
+    async fn retiring_a_deleted_actor_never_removes_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let id = ThreadId::new("thr_retire".to_owned());
+        let (old, mut old_rx) = mpsc::unbounded_channel();
+        let (newer, _newer_rx) = mpsc::unbounded_channel();
+        // A newer actor already holds the id: a late retire of the old one leaves it in place.
+        host.inner
+            .actors
+            .lock()
+            .unwrap()
+            .insert(id.clone(), newer.clone());
+        host.retire_actor(&id, &old);
+        assert!(matches!(old_rx.try_recv(), Ok(Msg::Forget)));
+        assert!(
+            host.inner
+                .actors
+                .lock()
+                .unwrap()
+                .get(&id)
+                .is_some_and(|tx| tx.same_channel(&newer))
+        );
+        // The deleted actor still holds the id: its entry is gone by the time it is told to end.
+        host.inner
+            .actors
+            .lock()
+            .unwrap()
+            .insert(id.clone(), old.clone());
+        host.retire_actor(&id, &old);
+        assert!(matches!(old_rx.try_recv(), Ok(Msg::Forget)));
+        assert!(host.inner.actors.lock().unwrap().get(&id).is_none());
+    }
 
     /// Holds a Host clone and drops it slowly, as an aborted actor or flusher still being torn
     /// down does.

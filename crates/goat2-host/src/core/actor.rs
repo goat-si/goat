@@ -157,6 +157,12 @@ pub enum Msg {
         run_id: RunId,
         reply: Reply<bool>,
     },
+    /// The thread is being deleted (v1 ThreadDeletion.ts:57-88): its run ends, its engine stops,
+    /// and from here the actor refuses everything (the store delete follows, [Host::delete_thread]).
+    Delete(Reply<()>),
+    /// After [Msg::Delete]: the store delete is done (or failed) and the host forgets this actor;
+    /// it ends once no engine start is still to be answered.
+    Forget,
     ChildResult {
         outcome: ChildOutcome,
         delivered_in_wait: bool,
@@ -205,6 +211,8 @@ impl std::fmt::Debug for Msg {
             Msg::Queue(..) => "queue",
             Msg::Organize(..) => "organize",
             Msg::ArmSettleAfter { .. } => "arm_settle_after",
+            Msg::Delete(_) => "delete",
+            Msg::Forget => "forget",
             Msg::ChildResult { .. } => "child_result",
             Msg::Permit(_) => "permit",
             Msg::Started { .. } => "started",
@@ -340,6 +348,10 @@ struct Actor {
     /// The last run that ended here, its outcome and the steers it took: an end-of-turn settle
     /// asked just as that run ended still applies to it (v1 waits on the run, ended or not).
     last_run_end: Option<(RunId, RunOutcome, RunSteers)>,
+    /// Set by [Msg::Delete]: every later message is refused (the thread is gone).
+    deleted: bool,
+    /// Set by [Msg::Forget]: the host no longer routes to this actor.
+    forgotten: bool,
     /// Session request keys already answered or closed in this session (each at most once).
     settled_session_keys: std::collections::HashSet<String>,
     /// Continuation inputs of this session (`ContinuationRequested`): input -> engine key.
@@ -396,6 +408,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         settled_session_keys: std::collections::HashSet::new(),
         settle_after: None,
         last_run_end: None,
+        deleted: false,
+        forgotten: false,
         continuations: Vec::new(),
         tx: tx.clone(),
     };
@@ -406,6 +420,16 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
             let started = Instant::now();
             let label = format!("{msg:?}");
             actor.handle(msg).await;
+            // A deleted thread's actor stays (refusing everything) until the host has deleted the
+            // store thread and forgotten it, so no command can find a closed mailbox while the card
+            // still exists and spawn a replacement; then it ends once no engine start is still to
+            // be answered.
+            if actor.deleted {
+                if actor.forgotten && actor.pending_starts == 0 {
+                    break;
+                }
+                continue;
+            }
             actor.withdraw_stale_starts();
             if actor.is_fenced() {
                 actor.settle_fenced().await;
@@ -423,6 +447,25 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
     });
     tracker.track(&task);
     tx
+}
+
+/// After [Msg::Delete]: every request is answered "thread not found"; engine and timer messages
+/// are dropped.
+fn refuse_deleted(msg: Msg) {
+    let gone = || Refusal::new(Reason::ThreadNotFound, "thread not found");
+    match msg {
+        Msg::Input(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::Stop {
+            reply: Some(reply), ..
+        } => drop(reply.send(Err(gone()))),
+        Msg::ResumeQueue(reply) => drop(reply.send(Err(gone()))),
+        Msg::Resolve(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::Queue(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::Organize(_, reply) => drop(reply.send(Err(gone()))),
+        Msg::ArmSettleAfter { reply, .. } => drop(reply.send(Err(gone()))),
+        Msg::Delete(reply) => drop(reply.send(Err(gone()))),
+        _ => {}
+    }
 }
 
 /// The refusal a fenced thread answers every write with (shown to the person as a command error).
@@ -739,7 +782,50 @@ impl Actor {
     }
 
     async fn handle(&mut self, msg: Msg) {
+        if self.deleted {
+            match msg {
+                // A start answered after the delete: on_started sees the old pgen, shuts the engine
+                // down and settles the host's start record (never left holding a process group).
+                Msg::Started {
+                    pgen,
+                    start,
+                    result,
+                    usage_epoch,
+                } => {
+                    self.on_started(pgen, start, result, usage_epoch).await;
+                    self.pending_starts -= 1;
+                }
+                Msg::Forget => self.forgotten = true,
+                other => refuse_deleted(other),
+            }
+            return;
+        }
         match msg {
+            Msg::Delete(reply) => {
+                // v1 cancels queued, starting and active runs (ThreadDeletion.ts:70-88). A run
+                // going ends as interrupted, so a waiting parent hears the child ended
+                // (after_run); a slot wait is withdrawn and a start in progress is fenced, as
+                // stop() does.
+                self.settle_after = None;
+                match self.phase {
+                    Phase::Running(_) => {
+                        self.finish_run(
+                            RunOutcome::Interrupted,
+                            Some("the thread was deleted".to_owned()),
+                        )
+                        .await;
+                    }
+                    Phase::WaitingPermit | Phase::Starting(_) => {
+                        self.stop(true).await;
+                    }
+                    Phase::Idle => {}
+                }
+                self.stop_session("deleted").await;
+                self.deleted = true;
+                let _ = reply.send(Ok(()));
+            }
+            // Only sent after Msg::Delete (handled above for a deleted actor).
+            Msg::Forget => {}
             Msg::Input(input, reply) => {
                 let result = match self.check_tui_free().await {
                     Ok(()) => self.accept(input).await,

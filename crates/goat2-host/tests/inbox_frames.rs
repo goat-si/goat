@@ -103,7 +103,9 @@ async fn delete_thread_refusal_is_deduplicated_and_never_echoes() {
         ws.send(Message::text(f.to_string())).await.unwrap();
         replies.push(until(&mut ws, &mut all, |f| f["reqId"] == req).await);
     }
-    assert_eq!(replies[0]["error"]["reason"], "not_available");
+    // P5-T wired delete_thread: deleting a thread that does not exist is refused (it answered
+    // not_available before); the refusal is still deduplicated and never echoes the id.
+    assert_eq!(replies[0]["error"]["reason"], "thread_not_found");
     assert_eq!(replies[1]["error"], replies[0]["error"]);
     assert_eq!(replies[2]["error"]["reason"], "idempotency_conflict");
     assert!(!format!("{all:?}").contains(SENTINEL));
