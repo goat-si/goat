@@ -4640,6 +4640,12 @@ impl goat2_host::store::ThreadStore for FlakyStore {
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> goat2_host::store::StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
     }
+    fn native_agents(
+        &self,
+        id: &ThreadId,
+    ) -> goat2_host::store::StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
+        self.inner.native_agents(id)
+    }
     fn latest_run_started(
         &self,
         id: &ThreadId,

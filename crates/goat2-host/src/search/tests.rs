@@ -166,6 +166,21 @@ impl World {
     }
 }
 
+/// The production host wraps its store for search: the wrapper must hand out the store's
+/// native agent history (thread_caught_up reads it through here), never fall back to none.
+#[test]
+fn the_search_wrapper_forwards_the_native_agent_history() {
+    let world = World::new();
+    let id = world.thread("t", "native", None);
+    let through_wrapper = world.store().native_agents(&id).unwrap();
+    let direct = world.store().inner().native_agents(&id).unwrap();
+    assert!(
+        through_wrapper.is_some(),
+        "the wrapper answers for an existing thread"
+    );
+    assert_eq!(through_wrapper, direct);
+}
+
 #[test]
 fn v1_korean_japanese_chinese_and_whole_short_words() {
     // v1 ThreadSearch.test.ts:602-666 "matches Korean, Japanese, and two-character Chinese words".
@@ -497,6 +512,12 @@ impl ThreadStore for Counting {
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         self.count(id);
         self.inner.latest_checkpoint_seq(id)
+    }
+    fn native_agents(
+        &self,
+        id: &ThreadId,
+    ) -> StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
+        self.inner.native_agents(id)
     }
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
         self.inner.latest_run_started(id)
@@ -1045,6 +1066,12 @@ impl ThreadStore for NoReads {
     fn latest_checkpoint_seq(&self, _: &ThreadId) -> StoreResult<Option<u64>> {
         Ok(None)
     }
+    fn native_agents(
+        &self,
+        _: &ThreadId,
+    ) -> StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
+        Ok(None)
+    }
     fn latest_run_started(&self, _: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
         Ok(None)
     }
@@ -1249,6 +1276,12 @@ impl ThreadStore for Blocking {
     }
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
+    }
+    fn native_agents(
+        &self,
+        id: &ThreadId,
+    ) -> StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
+        self.inner.native_agents(id)
     }
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
         self.inner.latest_run_started(id)

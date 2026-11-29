@@ -899,14 +899,16 @@ fn replay_once(
     // history with its head, from the store under the thread's lock (lane A): the replay sends
     // lines only up to that head, so the history matches the cursor sent; later lines reach
     // the client as live frames.
+    // The epoch before everything: replay() compares it after all the reads, so a recreate
+    // anywhere in between (checkpoint, history, lines) reads again (review P3).
+    let epoch = store
+        .thread_epoch(id)
+        .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
     let checkpoint = store.latest_checkpoint_seq(id)?;
     let (head, native) = match store.native_agents(id)? {
         Some((head, native)) => (Some(head), native),
         None => (None, NativeAgents::default()),
     };
-    let epoch = store
-        .thread_epoch(id)
-        .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
     let last = store
         .last_seq(id)
         .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;

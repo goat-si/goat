@@ -189,6 +189,12 @@ impl ThreadStore for CountingStore {
         self.read(id);
         self.inner.latest_checkpoint_seq(id)
     }
+    fn native_agents(
+        &self,
+        id: &ThreadId,
+    ) -> StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
+        self.inner.native_agents(id)
+    }
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
         self.read(id);
         if self

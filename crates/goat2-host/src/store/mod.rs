@@ -121,14 +121,13 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
     /// The thread's native agent history and the head it is as of, under one thread lock
-    /// (lane A); `None` for a missing thread, and for stores that keep no history (tests).
+    /// (lane A); `None` for a missing thread.
+    /// No default: a store wrapper that forgot to forward it would send every subscriber an
+    /// empty history (review P1).
     fn native_agents(
         &self,
         id: &ThreadId,
-    ) -> StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
-        let _ = id;
-        Ok(None)
-    }
+    ) -> StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>>;
     /// Run id of the latest `run.started` line (`None` when the thread never ran).
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<RunId>>;
     /// Write batched in-run card updates (called on a timer).

@@ -179,6 +179,12 @@ impl ThreadStore for SearchingStore {
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
     }
+    fn native_agents(
+        &self,
+        id: &ThreadId,
+    ) -> StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
+        self.inner.native_agents(id)
+    }
     fn latest_run_started(&self, id: &ThreadId) -> StoreResult<Option<goat2_contracts::RunId>> {
         self.inner.latest_run_started(id)
     }
