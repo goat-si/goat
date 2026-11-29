@@ -1051,60 +1051,121 @@ async fn a_question_asked_after_the_snooze_wakes_it_even_with_an_older_one_open(
     );
 }
 #[tokio::test]
-async fn an_archive_landing_after_a_settle_withdrew_its_question_lets_the_settle_finish() {
+async fn a_settle_decides_once_on_the_locked_card_and_withdraws_in_its_own_commit() {
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;
     // An idle thread whose engine session asked a question outside any run.
-    let id = start_thread(&t, "archive-race", Some("hi")).await;
-    eventually("running", || running(&t, &id)).await;
-    assert!(t.fake.finish_turn(&id, "done"));
-    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
-    t.fake.emit(
-        &id,
-        EngineEvent::SessionRequestOpened {
-            key: "q".into(),
-            item_id: None,
-            kind: RequestKind::Question,
-            summary: "Anything else?".into(),
-            item: None,
-        },
-    );
-    eventually("question open", || card(&t, &id).open_asks == 1).await;
-    // The settle first withdraws the question (one write), then commits. The archive lands
-    // between those two writes: the first hook (on the withdrawal) arms the second (on the
-    // commit), which archives the thread just before the commit reads the card.
-    let slot = t.before_append_if.clone();
-    *t.before_append_if.lock().unwrap() = Some(Box::new(move |_: &LaneAStore, _: &ThreadId| {
-        *slot.lock().unwrap() = Some(Box::new(|inner: &LaneAStore, id: &ThreadId| {
-            inner
-                .append(
-                    id,
-                    vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
-                        archived_at: Some(Some(format_ms(now_ms()))),
-                        ..ThreadChanged::default()
-                    }))],
-                )
-                .unwrap();
-        }));
+    let idle_asking = |key: &'static str| {
+        let t = &t;
+        async move {
+            let id = start_thread(t, key, Some("hi")).await;
+            eventually("running", || running(t, &id)).await;
+            assert!(t.fake.finish_turn(&id, "done"));
+            eventually("idle", || card(t, &id).status == ThreadStatus::Idle).await;
+            t.fake.emit(
+                &id,
+                EngineEvent::SessionRequestOpened {
+                    key: format!("{key}-q"),
+                    item_id: None,
+                    kind: RequestKind::Question,
+                    summary: "Anything else?".into(),
+                    item: None,
+                },
+            );
+            eventually("question open", || card(t, &id).open_asks == 1).await;
+            id
+        }
+    };
+    // An archive landing just before the decision: refused, and the question is left open
+    // (nothing was withdrawn).
+    let id = idle_asking("archive-first").await;
+    *t.before_append_if.lock().unwrap() = Some(Box::new(|inner: &LaneAStore, id: &ThreadId| {
+        inner
+            .append(
+                id,
+                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                    archived_at: Some(Some(format_ms(now_ms()))),
+                    ..ThreadChanged::default()
+                }))],
+            )
+            .unwrap();
     }));
+    let refused = t
+        .host
+        .organize(&id, OrganizeOp::Settle { settled_at: None })
+        .await
+        .unwrap_err();
+    assert_eq!(refused.message, format!("Thread {id} is archived."));
+    assert!(t.before_append_if.lock().unwrap().is_none(), "the hook ran");
+    let c = card(&t, &id);
+    assert_eq!(c.open_asks, 1, "the question stays open");
+    assert_eq!(c.settled_override, None);
+
+    // Without a race: the withdrawal and the settle are one commit, and an engine that fails
+    // to take the withdrawal changes nothing in the log.
+    let id = idle_asking("withdraw-and-settle").await;
+    let before = t.host.store().last_seq(&id).unwrap();
+    t.fake.fail_answers(true);
     let settled = t
         .host
         .organize(&id, OrganizeOp::Settle { settled_at: None })
         .await
         .unwrap();
-    assert!(
-        t.before_append_if.lock().unwrap().is_none(),
-        "both hooks ran"
-    );
-    // The settle was admitted first, so it finishes; the archive follows it.
-    assert!(settled.archived_at.is_some());
+    t.fake.fail_answers(false);
     assert_eq!(settled.settled_override, Some(SettledOverride::Settled));
     assert_eq!(settled.open_asks, 0);
-    // An action admitted after the archive is refused as v1 refuses it.
+    let lines = t.host.store().read_after(&id, before).unwrap();
+    let tags: Vec<&str> = lines.iter().map(|l| l.event.type_tag()).collect();
+    assert_eq!(
+        tags,
+        vec!["request.resolved", "thread.changed"],
+        "one append"
+    );
+    assert!(lines.windows(2).all(|w| w[0].seq + 1 == w[1].seq));
+}
+
+#[tokio::test]
+async fn an_approval_landing_before_a_snooze_commits_refuses_the_snooze() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "approval-race", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    // An agent's request (written outside the actor) opens just before the snooze's locked read.
+    *t.before_append_if.lock().unwrap() = Some(Box::new(|inner: &LaneAStore, id: &ThreadId| {
+        inner
+            .append(
+                id,
+                vec![LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                    opened_at: None,
+                    request_id: "agent-approval".into(),
+                    run_id: None,
+                    item_id: None,
+                    kind: RequestKind::Approval,
+                    summary: "May I?".into(),
+                    context: None,
+                    options: None,
+                    recommended: None,
+                    item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
+                })],
+            )
+            .unwrap();
+    }));
     let refused = t
         .host
-        .organize(&id, OrganizeOp::Unsettle)
+        .organize(
+            &id,
+            OrganizeOp::Snooze {
+                snoozed_until: format_ms(now_ms() + 3_600_000),
+            },
+        )
         .await
         .unwrap_err();
-    assert_eq!(refused.message, format!("Thread {id} is archived."));
+    assert_eq!(
+        refused.message,
+        format!("Thread {id} has a pending approval and cannot be snoozed.")
+    );
+    assert_eq!(card(&t, &id).snoozed_until, None);
 }

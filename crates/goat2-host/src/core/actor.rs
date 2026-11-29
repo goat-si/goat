@@ -75,9 +75,6 @@ impl Refusal {
 
 pub type Reply<T> = oneshot::Sender<Result<T, Refusal>>;
 
-/// How often a thread action is decided again when another write lands first.
-const ORGANIZE_ATTEMPTS: usize = 4;
-
 /// Answer to an accepted input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InputAck {
@@ -2513,8 +2510,14 @@ impl Actor {
         Ok(())
     }
 
-    /// A thread action: decided on the card, fold and this actor's run state, then the open
-    /// questions and automatic inputs it withdraws, then its one `thread.changed`.
+    /// A thread action, decided once on the card and fold read under the thread's write lock
+    /// (writers outside this actor, such as a pin, an archive, an agent's request.ask or the
+    /// auto-settle sweep, either land before that read and are seen, or after the commit). One
+    /// append carries everything it does: withdrawn questions (`request.resolved` cancel),
+    /// dropped automatic inputs (`input.changed` cancelled) and its `thread.changed`. Telling the
+    /// engine about a withdrawn question comes after the commit; a failure there is logged and
+    /// changes nothing in the log (the question is closed either way, and settling leaves the
+    /// session to its idle stop).
     async fn organize(
         &mut self,
         op: crate::thread_actions::OrganizeOp,
@@ -2522,116 +2525,117 @@ impl Actor {
         if self.is_fenced() {
             return Err(fenced_refusal());
         }
-        let not_found = || Refusal::new(Reason::ThreadNotFound, "thread not found");
         let store = self.host.inner.store.clone();
-        // Set once this action has withdrawn questions or automatic inputs: from then on it was
-        // admitted, and an archive landing before its commit (archive writes outside the actor)
-        // comes after it, as with v1's serialized commands: the action still commits.
-        let mut withdrew = false;
-        // Writes that do not pass through this actor (pin, archive, rename, the auto-settle sweep)
-        // can land at any time: the change commits only on the card it was decided on, and is
-        // decided again on the newer card otherwise.
-        for _ in 0..ORGANIZE_ATTEMPTS {
-            let card = store.card(&self.id).ok_or_else(not_found)?;
-            let fold = store.fold(&self.id).ok_or_else(not_found)?;
-            let facts = crate::thread_actions::ActorFacts {
-                running: !matches!(self.phase, Phase::Idle),
-                pending: self.pending(),
-                automatic: self
-                    .continuations
-                    .iter()
-                    .map(|(id, _)| id.clone())
-                    .collect(),
+        let id = self.id.clone();
+        let running = !matches!(self.phase, Phase::Idle);
+        let automatic: Vec<InputId> = self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        let mut outcome: Option<Result<crate::thread_actions::Plan, Refusal>> = None;
+        let written = self.host.append_decided(&self.id, |card| {
+            let Some(fold) = store.fold(&id) else {
+                outcome = Some(Err(Refusal::new(
+                    Reason::ThreadNotFound,
+                    "thread not found",
+                )));
+                return Vec::new();
             };
-            let plan = crate::thread_actions::decide(
+            let pending: Vec<QueuedInput> = fold
+                .queued_inputs
+                .iter()
+                .filter(|q| !fold.active_run_input_ids.contains(&q.input_id))
+                .cloned()
+                .collect();
+            let facts = crate::thread_actions::ActorFacts {
+                running,
+                pending,
+                automatic: automatic.clone(),
+            };
+            match crate::thread_actions::decide(
                 &op,
-                &card,
+                card,
                 &fold,
                 &facts,
                 crate::thread_actions::now_ms(),
-            )?;
-            if !plan.cancel_requests.is_empty() || !plan.cancel_inputs.is_empty() {
-                for request_id in plan.cancel_requests {
-                    self.resolve(Resolution {
-                        request_id,
-                        outcome: RequestOutcome::Cancel,
-                        option_id: None,
-                        text: None,
-                        answers: None,
-                    })
-                    .await?;
+            ) {
+                Err(refusal) => {
+                    outcome = Some(Err(refusal));
+                    Vec::new()
                 }
-                for input_id in plan.cancel_inputs {
-                    self.edit_queue(QueueEdit::Cancel { input_id }).await?;
+                Ok(plan) => {
+                    let mut events: Vec<LogEvent> = plan
+                        .cancel_requests
+                        .iter()
+                        .map(|request_id| {
+                            LogEvent::RequestResolved(RequestResolved {
+                                request_id: request_id.clone(),
+                                outcome: RequestOutcome::Cancel,
+                                option_id: None,
+                                text: None,
+                                answers: None,
+                            })
+                        })
+                        .collect();
+                    events.extend(plan.cancel_inputs.iter().map(|input_id| {
+                        LogEvent::InputChanged(InputChanged {
+                            input_id: input_id.clone(),
+                            text: None,
+                            mode: None,
+                            cancelled: Some(true),
+                            position: None,
+                        })
+                    }));
+                    if let Some(change) = &plan.change {
+                        events.push(LogEvent::ThreadChanged(Box::new(change.clone())));
+                    }
+                    outcome = Some(Ok(plan));
+                    events
                 }
-                withdrew = true;
-                // Decide again on the card these withdrawals produced.
-                continue;
             }
-            if plan.change.is_none() {
-                return Ok(card);
-            }
-            if self.is_fenced() {
+        });
+        let appended = match written {
+            Ok(appended) => appended,
+            Err(err) => {
+                tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
+                self.trip_fence();
                 return Err(fenced_refusal());
             }
-            // Commit: decided once more on the card read under the thread's write lock, so a
-            // write landing since (a pin, a rename, the sweep) is taken into account and the
-            // commit itself cannot be lost to one. Withdrawals are never due again here: open
-            // questions and automatic inputs only change through this actor.
-            let mut outcome: Option<Result<(), Refusal>> = None;
-            let written = self.host.append_decided(&self.id, |card| {
-                let unarchived;
-                let card = if withdrew && card.archived_at.is_some() {
-                    unarchived = ThreadCard {
-                        archived_at: None,
-                        ..card.clone()
-                    };
-                    &unarchived
-                } else {
-                    card
+        };
+        let plan = match outcome {
+            Some(Ok(plan)) => plan,
+            Some(Err(refusal)) => return Err(refusal),
+            None => return Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
+        };
+        // After the commit: the engine hears about withdrawn runless questions, and dropped
+        // continuations are forgotten.
+        for request_id in &plan.cancel_requests {
+            let Some(key) = self
+                .session_requests
+                .iter()
+                .find(|(_, r)| r == request_id)
+                .map(|(k, _)| k.clone())
+            else {
+                continue;
+            };
+            self.session_requests.retain(|(k, _)| k != &key);
+            self.settled_session_keys.insert(key.clone());
+            if let Some(session) = &self.session {
+                let answer = RequestAnswer {
+                    outcome: RequestOutcome::Cancel,
+                    text: None,
+                    answers: None,
                 };
-                let decided = crate::thread_actions::decide(
-                    &op,
-                    card,
-                    &fold,
-                    &facts,
-                    crate::thread_actions::now_ms(),
-                );
-                match decided {
-                    Ok(plan)
-                        if plan.cancel_requests.is_empty() && plan.cancel_inputs.is_empty() =>
-                    {
-                        outcome = Some(Ok(()));
-                        plan.change
-                            .map(|change| vec![LogEvent::ThreadChanged(Box::new(change))])
-                            .unwrap_or_default()
-                    }
-                    Ok(_) => Vec::new(),
-                    Err(refusal) => {
-                        outcome = Some(Err(refusal));
-                        Vec::new()
-                    }
+                if session.session.answer_request(&key, answer).await.is_err() {
+                    tracing::warn!(thread = %self.id, "the engine did not take a withdrawn question");
                 }
-            });
-            match (written, outcome) {
-                (Err(err), _) => {
-                    tracing::error!(thread = %self.id, %err, "write failed: fencing the thread");
-                    self.trip_fence();
-                    return Err(fenced_refusal());
-                }
-                (Ok(_), Some(Err(refusal))) => return Err(refusal),
-                (Ok(Some(appended)), _) => return Ok(appended.card),
-                (Ok(None), Some(Ok(()))) => {
-                    return store.card(&self.id).ok_or_else(not_found);
-                }
-                // Something to withdraw after all: go round once more.
-                (Ok(None), None) => {}
             }
         }
-        Err(Refusal::new(
-            Reason::Internal,
-            "the thread kept changing; try again",
-        ))
+        self.continuations
+            .retain(|(input, _)| !plan.cancel_inputs.contains(input));
+        match appended {
+            Some(appended) => Ok(appended.card),
+            None => store
+                .card(&self.id)
+                .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found")),
+        }
     }
 
     async fn edit_queue(&mut self, edit: QueueEdit) -> Result<(), Refusal> {
