@@ -1,16 +1,22 @@
 //! `git worktree add` for a thread.
 //!
 //! Ported from v1 `GitVcsDriverCore.ts:3776-4345` (`createWorktree`), with the helpers it uses:
-//! `resolveBranchBase` (`:3256-3286`), `resolveWorktreeBaseRemote` (`:4543-4581`),
-//! `fetchWorktreeBase` / `fetchWorktreeBaseCommit` (`:4621-4725`), `worktreeCreationLock.ts`,
-//! `gitBranchBaseKeys.ts`. The start-from-origin rule follows `ThreadLaunchService.ts:407-459`.
+//! `readBranchTip` / `inspectExistingBranch` (`:3621-3703`), `resolveBranchBase`
+//! (`:3256-3286`), `findPrimaryRemoteName` (`:1056-1063`), `resolveWorktreeBaseRemote`
+//! (`:4543-4581`), `removeStaleTemporaryPacks` (`:4588-4613`), `fetchWorktreeBase` /
+//! `fetchWorktreeBaseCommit` (`:4621-4725`), `existingBranchConflict.ts`,
+//! `worktreeCreationLock.ts` and `gitBranchBaseKeys.ts`. The start-from-origin rule follows
+//! `ThreadLaunchService.ts:407-459`.
 //!
-//! Not ported (see `docs/PROVENANCE.md`): reusing an existing branch (`reuseExistingBranch`),
-//! sparse-checkout excludes, Windows checkout settings, `core.worktree` pinning for submodule
-//! git dirs, post-checkout hook replay, keeping a worktree whose post-checkout hook stalled, and the
-//! background index refresh.
+//! Not ported (see `docs/PROVENANCE.md`): sparse-checkout excludes, Windows checkout settings,
+//! `core.worktree` pinning and post-checkout replay for submodule git dirs, keeping a worktree
+//! whose post-checkout hook stalled, the background index refresh, the submodule clone-recovery
+//! retry and workspace leases (GOAT 2 re-checks the branch state instead).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
@@ -19,7 +25,7 @@ use super::git::{
     Git, GitCommandError, GitFailureReason, GitOptions, LineSink, NON_INTERACTIVE_ENV,
     WORKTREE_ADD_STALL, WORKTREE_BASE_FETCH_STALL,
 };
-use super::list::list_worktrees;
+use super::list::{WorktreeRecord, list_worktrees};
 use super::names::{
     available_worktree_path, generated_worktree_name, is_same_worktree_path, refuse_option_like_ref,
 };
@@ -57,6 +63,9 @@ pub struct CreateWorktreeInput {
     pub submodules: Option<SubmoduleMode>,
     /// Sets `GOAT_WORKTREE_SETUP=0` for the repository's own hooks while GOAT runs setup itself.
     pub skip_setup_hook: bool,
+    /// v1 `reuseExistingBranch`: continue a branch an earlier attempt left, when that loses
+    /// nothing (no commits the base lacks, no uncommitted changes, checked out only here).
+    pub reuse_existing_branch: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,6 +74,16 @@ pub struct SubmoduleOutcome {
     pub mode: SubmoduleMode,
     pub ok: bool,
     pub detail: Option<String>,
+}
+
+/// How an existing branch was continued (v1 `onExistingBranch`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExistingBranch {
+    /// Its worktree already was this launch's folder.
+    Reused,
+    /// It had no worktree; one was added for it.
+    Added,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,17 +95,111 @@ pub struct CreatedWorktree {
     /// Git's lock on the new worktree while GOAT prepares it; [`release_worktree`] removes it.
     pub lock_reason: Option<String>,
     pub submodules: Option<SubmoduleOutcome>,
+    pub existing: Option<ExistingBranch>,
+    pub fast_forwarded: bool,
 }
 
-/// v1 `worktreeCreationReason` without a workspace-lease holder (`worktreeCreationLock.ts:9-12`).
+/// Creation locks this process holds (by reason) until [`release_worktree`].
+static ACTIVE_LOCKS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+const LOCK_PREFIX: &str = "goat2-create-";
+
+/// v1 `worktreeCreationReason` (`worktreeCreationLock.ts:9-12`). GOAT 2 records its process id
+/// as the holder, and uses its own prefix so a v1 server on the same machine never takes GOAT 2's
+/// lock for its own (or the reverse).
 fn creation_reason() -> String {
-    format!("goat-create-{}", uuid::Uuid::new_v4())
+    format!(
+        "{LOCK_PREFIX}{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HolderState {
+    /// Still being prepared.
+    Live,
+    /// The preparing process is gone; the lock can be recovered.
+    Dead,
+    /// GOAT cannot tell (a v1 lock, or a process id now used by another program).
+    Unknown,
+}
+
+/// v1 `worktreeCreationHolder` (`worktreeCreationLock.ts:14-17`); `None` for a lock that is not
+/// a creation lock.
+pub fn creation_holder(reason: &str) -> Option<HolderState> {
+    if reason.starts_with("goat-create-") {
+        return Some(HolderState::Unknown);
+    }
+    let rest = reason.strip_prefix(LOCK_PREFIX)?;
+    let pid: u32 = rest.split('-').next()?.parse().ok()?;
+    if pid == std::process::id() {
+        let live = ACTIVE_LOCKS.lock().unwrap().contains(reason);
+        return Some(if live {
+            HolderState::Live
+        } else {
+            HolderState::Dead
+        });
+    }
+    Some(if pid_alive(pid) {
+        HolderState::Unknown
+    } else {
+        HolderState::Dead
+    })
+}
+
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only checks whether the process exists.
+        let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
 }
 
 /// v1 `branchBaseConfigKey` (`gitBranchBaseKeys.ts:2`). The key is shared with v1 on the same
 /// repositories, so both read the same base.
 pub fn branch_base_config_key(branch: &str) -> String {
     format!("branch.{branch}.t3-merge-base")
+}
+
+/// v1 `uniqueCommitsProblem` (`existingBranchConflict.ts:1-3`).
+pub fn unique_commits_problem(count: u64, base_ref: &str) -> String {
+    format!(
+        "has {count} commit{} that {base_ref} does not",
+        if count == 1 { "" } else { "s" }
+    )
+}
+
+/// v1 `existingBranchConflictDetail` (`existingBranchConflict.ts:6-24`).
+pub fn existing_branch_conflict_detail(
+    branch: &str,
+    problem: &str,
+    worktree_path: Option<&str>,
+    suggested_path: &str,
+) -> String {
+    let workspace = serde_json::json!({
+        "type": "existing_worktree",
+        "worktreePath": worktree_path.unwrap_or(suggested_path),
+        "branch": branch,
+    });
+    let relaunch = format!(
+        "relaunch with workspaceStrategy (workspace for ssh.thread_launch through goat_call) {workspace}"
+    );
+    let resume = match worktree_path {
+        None => format!(
+            "To continue it, run git worktree add \"{suggested_path}\" {branch}, then {relaunch}."
+        ),
+        Some(_) => format!("To continue in that worktree, {relaunch}."),
+    };
+    format!(
+        "Branch {branch} already exists and {problem}, so GOAT will not reuse or reset it. {resume} To start fresh, launch with a different branch name."
+    )
 }
 
 pub struct RepositoryPaths {
@@ -116,21 +229,36 @@ pub async fn repository_paths(git: &Git, cwd: &Path) -> Result<RepositoryPaths, 
     })
 }
 
-/// Remote names, longest first, so `a/b` beats `a` when matching `a/b/main`.
+/// Remote names in git's order (`git remote`).
 async fn remote_names(git: &Git, cwd: &Path) -> Result<Vec<String>, GitCommandError> {
     let out = git.lenient(OP, cwd, &["remote"]).await?;
-    let mut names: Vec<String> = out
+    Ok(out
         .lines()
         .map(str::to_string)
         .filter(|n| !n.is_empty())
-        .collect();
-    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
-    Ok(names)
+        .collect())
 }
 
-/// v1 `parseRemoteRefWithRemoteNames`: `origin/main` -> (origin, main).
-fn parse_remote_ref(reference: &str, remotes: &[String]) -> Option<(String, String)> {
-    remotes.iter().find_map(|r| {
+/// Longest first, so `a/b` beats `a` when matching `a/b/main` (v1 sorts before parsing).
+fn longest_first(remotes: &[String]) -> Vec<String> {
+    let mut sorted = remotes.to_vec();
+    sorted.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    sorted
+}
+
+/// v1 `findPrimaryRemoteName` (`GitVcsDriverCore.ts:1056-1063`): `origin` when it exists, else
+/// the first remote git lists.
+fn primary_remote(remotes: &[String]) -> Option<String> {
+    if remotes.iter().any(|r| r == "origin") {
+        Some("origin".into())
+    } else {
+        remotes.first().cloned()
+    }
+}
+
+/// v1 `parseRemoteRefWithRemoteNames`: `origin/main` -> (origin, main), remotes longest first.
+fn parse_remote_ref(reference: &str, longest_first: &[String]) -> Option<(String, String)> {
+    longest_first.iter().find_map(|r| {
         reference
             .strip_prefix(r.as_str())
             .and_then(|rest| rest.strip_prefix('/'))
@@ -166,12 +294,7 @@ pub async fn resolve_branch_base(
         .await?;
     let remotes = remote_names(git, cwd).await?;
     if full.is_empty() {
-        let primary = if remotes.iter().any(|r| r == "origin") {
-            Some("origin".to_string())
-        } else {
-            remotes.last().cloned()
-        };
-        let Some(remote) = primary else {
+        let Some(remote) = primary_remote(&remotes) else {
             return Ok(None);
         };
         let tracking = format!("refs/remotes/{remote}/{ref_name}");
@@ -194,7 +317,7 @@ pub async fn resolve_branch_base(
         return Ok(None);
     };
     Ok(
-        parse_remote_ref(rest, &remotes).map(|(_, branch)| BranchBase {
+        parse_remote_ref(rest, &longest_first(&remotes)).map(|(_, branch)| BranchBase {
             base_ref: full.clone(),
             branch_name: branch,
         }),
@@ -245,7 +368,7 @@ pub async fn resolve_worktree_base_remote(
                 _ => None,
             }
         }
-        None => parse_remote_ref(ref_name, &remotes),
+        None => parse_remote_ref(ref_name, &longest_first(&remotes)),
     };
     let (remote_name, branch_name) = target.unwrap_or(("origin".into(), ref_name.to_string()));
     if branch_name.starts_with('-') || !is_plain_branch_name(&branch_name) {
@@ -276,15 +399,59 @@ pub struct FetchedBase {
     pub remote_ref_name: String,
 }
 
+/// `removeStaleTemporaryPacks` (`GitVcsDriverCore.ts:4588-4613`): the temporary packs a killed
+/// fetch leaves in objects/pack, untouched for a whole stall window. Best effort.
+pub async fn remove_stale_temporary_packs(git: &Git, cwd: &Path, untouched_for: Duration) -> usize {
+    let Ok(dir) = git
+        .stdout(OP, cwd, &["rev-parse", "--git-path", "objects/pack"])
+        .await
+    else {
+        return 0;
+    };
+    let dir = cwd.join(dir);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let now = SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("tmp_pack_") && !name.starts_with("tmp_idx_") {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= untouched_for);
+        if old && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// `GitVcsDriverCore.ts:4621-4725`: fetch the base branch from its remote. `Ok(None)` when the
 /// remote has no such branch (a stale tracking ref is never used); any other fetch failure, such
-/// as no network, is an error. A stalled fetch is retried once; another fetch winning the
-/// tracking-ref lock is retried once.
+/// as no network, is an error. A stalled fetch is retried once after the packs it abandoned are
+/// cleared; another fetch winning the tracking-ref lock is retried once.
 pub async fn fetch_worktree_base_commit(
     git: &Git,
     cwd: &Path,
     remote: &RemoteBranch,
     on_line: Option<LineSink<'_>>,
+) -> Result<Option<FetchedBase>, GitCommandError> {
+    fetch_with_stall(git, cwd, remote, on_line, WORKTREE_BASE_FETCH_STALL).await
+}
+
+pub(crate) async fn fetch_with_stall(
+    git: &Git,
+    cwd: &Path,
+    remote: &RemoteBranch,
+    on_line: Option<LineSink<'_>>,
+    stall: Duration,
 ) -> Result<Option<FetchedBase>, GitCommandError> {
     let RemoteBranch {
         remote_name,
@@ -310,7 +477,7 @@ pub async fn fetch_worktree_base_commit(
                     .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
                     .collect(),
                 allow_non_zero_exit: true,
-                stall: Some(WORKTREE_BASE_FETCH_STALL),
+                stall: Some(stall),
                 on_line,
                 ..Default::default()
             },
@@ -325,8 +492,15 @@ pub async fn fetch_worktree_base_commit(
     };
     let result = match run().await {
         Err(e) if e.reason == GitFailureReason::Stalled => {
+            let removed = remove_stale_temporary_packs(git, cwd, stall).await;
+            tracing::warn!(cwd = %cwd.display(), removed, "worktree base fetch stalled; retrying once");
             if let Some(sink) = on_line {
-                sink(&format!("{} Retrying once.", e.detail));
+                let packs = match removed {
+                    0 => String::new(),
+                    1 => " after removing 1 abandoned temporary pack file".into(),
+                    n => format!(" after removing {n} abandoned temporary pack files"),
+                };
+                sink(&format!("{} Retrying once{packs}.", e.detail));
             }
             run().await.map_err(|mut retry| {
                 if retry.reason == GitFailureReason::Stalled {
@@ -385,6 +559,161 @@ async fn config_value(git: &Git, cwd: &Path, key: &str) -> Result<Option<String>
     Ok((!v.is_empty()).then_some(v))
 }
 
+/// v1 `readBranchTip` (`GitVcsDriverCore.ts:3621-3627`).
+pub async fn read_branch_tip(
+    git: &Git,
+    cwd: &Path,
+    branch: &str,
+) -> Result<Option<String>, GitCommandError> {
+    let tip = git
+        .lenient(
+            OP,
+            cwd,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}^{{commit}}"),
+            ],
+        )
+        .await?;
+    Ok((!tip.is_empty()).then_some(tip))
+}
+
+/// What an existing branch holds (v1 `inspectExistingBranch`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchState {
+    pub tip: String,
+    pub base_sha: String,
+    /// Commits on the branch its base lacks.
+    pub unique_commits: u64,
+    pub worktree_path: Option<PathBuf>,
+    pub dirty: bool,
+}
+
+/// `inspectExistingBranch` (`GitVcsDriverCore.ts:3629-3703`): `None` when the branch does not
+/// exist. A creation lock left by a preparing process that is gone is recovered (unlocked); one
+/// still held, or one GOAT cannot place, refuses.
+pub async fn inspect_existing_branch(
+    git: &Git,
+    cwd: &Path,
+    branch: &str,
+    base_ref: &str,
+) -> Result<Option<BranchState>, GitCommandError> {
+    let Some(tip) = read_branch_tip(git, cwd, branch).await? else {
+        return Ok(None);
+    };
+    let base_sha = git
+        .stdout(
+            OP,
+            cwd,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{base_ref}^{{commit}}"),
+            ],
+        )
+        .await?;
+    // A record whose folder is gone still claims the branch until pruned.
+    git.run(
+        OP,
+        cwd,
+        &["worktree", "prune"],
+        GitOptions {
+            timeout: Some(Duration::from_secs(15)),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let find = |records: Vec<WorktreeRecord>| {
+        records
+            .into_iter()
+            .find(|r| r.branch.as_deref() == Some(branch))
+    };
+    let checkout = find(list_worktrees(git, OP, cwd).await?);
+    if let Some(record) = &checkout
+        && let Some(reason) = record.locked.as_deref()
+        && let Some(holder) = creation_holder(reason)
+    {
+        let mut recovered = false;
+        if holder == HolderState::Dead {
+            let current = list_worktrees(git, OP, cwd).await?.into_iter().find(|r| {
+                is_same_worktree_path(&r.path.to_string_lossy(), &record.path.to_string_lossy())
+            });
+            if current.as_ref().and_then(|c| c.locked.as_deref()) == Some(reason)
+                && current.as_ref().and_then(|c| c.branch.as_deref()) == Some(branch)
+            {
+                let path = record.path.to_string_lossy().into_owned();
+                git.run(
+                    OP,
+                    cwd,
+                    &["worktree", "unlock", "--", &path],
+                    GitOptions::default(),
+                )
+                .await?;
+                recovered = true;
+            }
+        }
+        if !recovered {
+            let recovery = if holder == HolderState::Live {
+                "It is still being prepared.".to_string()
+            } else {
+                "GOAT cannot tell if it is still being prepared. After confirming no GOAT setup is using it, run git worktree unlock -- \"<checkout path>\" from the project, then retry.".to_string()
+            };
+            return Err(GitCommandError {
+                operation: OP,
+                command: "git worktree list".into(),
+                cwd: cwd.to_path_buf(),
+                detail: format!(
+                    "Branch {branch} has a reserved checkout at {}. {recovery}",
+                    record.path.display()
+                ),
+                reason: GitFailureReason::BranchAlreadyExists,
+                exit_code: None,
+            });
+        }
+    }
+    let worktree_path = checkout.map(|r| r.path);
+    let unique_commits = git
+        .stdout(
+            OP,
+            cwd,
+            &[
+                "rev-list",
+                "--count",
+                "--end-of-options",
+                &format!("{base_sha}..{tip}"),
+            ],
+        )
+        .await?
+        .parse::<u64>()
+        .unwrap_or(u64::MAX);
+    let dirty = match &worktree_path {
+        Some(p) => !git
+            .stdout(
+                OP,
+                p,
+                &[
+                    "-c",
+                    "status.showUntrackedFiles=normal",
+                    "status",
+                    "--porcelain",
+                ],
+            )
+            .await?
+            .is_empty(),
+        None => false,
+    };
+    Ok(Some(BranchState {
+        tip,
+        base_sha,
+        unique_commits,
+        worktree_path,
+        dirty,
+    }))
+}
+
 /// v1 `defaultCheckoutWorkers` (`worktreeCheckout.ts:114-116`).
 fn default_checkout_workers() -> &'static str {
     if cfg!(windows) { "8" } else { "0" }
@@ -409,10 +738,43 @@ fn project_file_submodules(worktree: &Path) -> SubmoduleMode {
     SubmoduleMode::default()
 }
 
-/// Creates the worktree. The new worktree stays locked by git (`--lock --reason goat-create-…`)
+fn real(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Releases GOAT's creation lock if the creation is dropped (cancelled) before it hands the
+/// worktree to its caller (v1's interruption-safe `release`, `GitVcsDriverCore.ts:3969-3980,4142-4188`).
+struct LockGuard {
+    git: Git,
+    cwd: PathBuf,
+    path: PathBuf,
+    reason: String,
+    armed: bool,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        ACTIVE_LOCKS.lock().unwrap().remove(&self.reason);
+        let (git, cwd, path, reason) = (
+            self.git.clone(),
+            self.cwd.clone(),
+            self.path.clone(),
+            self.reason.clone(),
+        );
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move { unlock_if_ours(&git, &cwd, &path, &reason).await });
+        }
+    }
+}
+
+/// Creates the worktree. The new worktree stays locked by git (`--lock --reason goat2-create-…`)
 /// until [`release_worktree`], so a concurrent `git worktree prune` or cleanup never removes it
-/// while GOAT prepares it. On failure the lock is released; a checkout git already registered is
-/// kept and named in the error.
+/// while GOAT prepares it. On failure or cancellation the lock is released; a checkout git already
+/// registered is kept and named in the error, and a retry with `reuse_existing_branch` continues
+/// it.
 pub async fn create_worktree(
     git: &Git,
     input: &CreateWorktreeInput,
@@ -422,7 +784,7 @@ pub async fn create_worktree(
     refuse_option_like_ref(OP, cwd, Some(&input.ref_name))?;
     refuse_option_like_ref(OP, cwd, input.new_branch.as_deref())?;
     let target_branch = input.new_branch.as_deref().unwrap_or(&input.ref_name);
-    let (path, directory) = match &input.path {
+    let (mut path, directory) = match &input.path {
         Some(p) => (super::directory::normalize(&cwd.join(p)), None),
         None => {
             let repo = repository_paths(git, cwd).await?;
@@ -446,151 +808,268 @@ pub async fn create_worktree(
                     status.directory.display()
                 ));
             }
-            let base = status.directory.join(&repo_name).join(name);
-            let path = available_worktree_path(&base).map_err(|e| {
-                GitCommandError::new(
-                    OP,
-                    cwd,
-                    GitFailureReason::Spawn,
-                    format!("Could not inspect the worktree destination: {e}"),
-                )
-            })?;
-            (path, Some(status))
+            (status.directory.join(&repo_name).join(name), Some(status))
         }
     };
-    let path_str = path.to_string_lossy().into_owned();
 
-    let help = git
-        .run(
-            OP,
-            cwd,
-            &["worktree", "add", "-h"],
-            GitOptions {
-                allow_non_zero_exit: true,
-                ..Default::default()
-            },
-        )
-        .await?;
-    let lock_on_add = format!("{}\n{}", help.stdout, help.stderr).contains("--reason");
-    let lock_reason = creation_reason();
-    let workers = config_value(git, cwd, "checkout.workers")
-        .await?
-        .unwrap_or_else(|| default_checkout_workers().to_string());
-    let base = match (&input.new_branch, &input.base_ref_name) {
-        (Some(_), Some(b)) => resolve_branch_base(git, cwd, b).await?,
+    let new_branch = input.new_branch.as_deref();
+    let reuse = new_branch.is_some() && input.reuse_existing_branch;
+    let state = match (reuse, new_branch) {
+        (true, Some(b)) => inspect_existing_branch(git, cwd, b, &input.ref_name).await?,
         _ => None,
     };
-
-    let mut args: Vec<String> = vec!["-c".into(), format!("checkout.workers={workers}")];
-    if input.new_branch.is_some() {
-        args.extend(["-c".into(), "branch.autoSetupMerge=false".into()]);
-    }
-    args.extend(["worktree".into(), "add".into()]);
-    if lock_on_add {
-        args.extend(["--lock".into(), "--reason".into(), lock_reason.clone()]);
-    }
-    if let Some(b) = &input.new_branch {
-        args.extend(["-b".into(), b.clone()]);
-    }
-    args.extend(["--".into(), path_str.clone(), input.ref_name.clone()]);
-    let mut env = vec![("GIT_PROGRESS_DELAY".to_string(), "0".to_string())];
-    if input.skip_setup_hook {
-        env.push(("GOAT_WORKTREE_SETUP".into(), "0".into()));
-    }
-    let created = CreatedWorktree {
-        path: path.clone(),
-        branch: input.new_branch.clone(),
-        directory,
-        lock_reason: Some(lock_reason.clone()),
-        submodules: None,
-    };
-    let added = async {
-        git.run(
-            OP,
-            cwd,
-            &args,
-            GitOptions {
-                env,
-                stall: Some(WORKTREE_ADD_STALL),
-                on_line: Some(log),
-                fallback_detail: Some("git worktree add failed"),
-                ..Default::default()
-            },
-        )
-        .await?;
-        if !lock_on_add {
-            // Git before 2.29 cannot lock on add; lock right after (best effort, as v1).
-            let _ = git
-                .run(
-                    OP,
-                    cwd,
-                    &[
-                        "worktree",
-                        "lock",
-                        "--reason",
-                        &lock_reason,
-                        "--",
-                        &path_str,
-                    ],
-                    GitOptions {
-                        allow_non_zero_exit: true,
-                        ..Default::default()
-                    },
-                )
-                .await;
+    let mut existing = None;
+    let mut fast_forwarded = false;
+    if let (Some(branch), Some(state)) = (new_branch, &state) {
+        let checked_out_at = state.worktree_path.clone();
+        let target = path.to_string_lossy().into_owned();
+        let conflict = |problem: String| GitCommandError {
+            operation: OP,
+            command: "git worktree add".into(),
+            cwd: cwd.to_path_buf(),
+            detail: existing_branch_conflict_detail(
+                branch,
+                &problem,
+                checked_out_at
+                    .as_deref()
+                    .map(|p| p.to_string_lossy())
+                    .as_deref(),
+                &target,
+            ),
+            reason: GitFailureReason::BranchAlreadyExists,
+            exit_code: None,
+        };
+        if state.unique_commits > 0 {
+            return Err(conflict(unique_commits_problem(
+                state.unique_commits,
+                &input.ref_name,
+            )));
         }
-        if let Some(branch) = &input.new_branch {
-            let start = if input.ref_name == "-" {
-                "@{-1}"
-            } else {
-                input.ref_name.as_str()
-            };
-            let symbolic = git
-                .lenient(OP, cwd, &["rev-parse", "--symbolic-full-name", start])
-                .await?;
-            if symbolic.starts_with("refs/remotes/") {
+        fast_forwarded = state.tip != state.base_sha;
+        if let Some(at) = &checked_out_at {
+            let at_str = at.to_string_lossy();
+            let same = is_same_worktree_path(&at_str, &target)
+                || is_same_worktree_path(&at_str, &real(&path).to_string_lossy())
+                || real(at) == real(&path);
+            if !same {
+                return Err(conflict(format!(
+                    "is checked out at {at_str}, outside this launch's worktree folder {target}"
+                )));
+            }
+            if state.dirty {
+                return Err(conflict(format!(
+                    "its worktree {at_str} has uncommitted changes"
+                )));
+            }
+            let current = inspect_existing_branch(git, cwd, branch, &input.ref_name).await?;
+            let unchanged = current.as_ref().is_some_and(|c| {
+                c.worktree_path.as_deref() == Some(at.as_path()) && c.tip == state.tip && !c.dirty
+            });
+            if !unchanged {
+                return Err(conflict(
+                    "changed while GOAT was checking its worktree".into(),
+                ));
+            }
+            if fast_forwarded {
                 git.run(
                     OP,
-                    cwd,
-                    &[
-                        "branch",
-                        &format!("--set-upstream-to={symbolic}"),
-                        "--",
-                        branch,
-                    ],
+                    at,
+                    &["merge", "--ff-only", "--quiet", &state.base_sha],
                     GitOptions::default(),
                 )
                 .await?;
             }
+            path = at.clone();
+            existing = Some(ExistingBranch::Reused);
+        } else {
+            if fast_forwarded {
+                git.run(
+                    OP,
+                    cwd,
+                    &["branch", "--force", "--", branch, &state.base_sha],
+                    GitOptions::default(),
+                )
+                .await?;
+            }
+            existing = Some(ExistingBranch::Added);
         }
-        Ok::<(), GitCommandError>(())
+        log(&format!(
+            "Branch {branch} already exists; {}{}.",
+            if existing == Some(ExistingBranch::Reused) {
+                "continuing in its worktree"
+            } else {
+                "adding a worktree for it"
+            },
+            if fast_forwarded {
+                " after moving it to the base"
+            } else {
+                ""
+            }
+        ));
     }
-    .await;
-    if let Err(mut error) = added {
-        let registered = registered_with(git, cwd, &path, &lock_reason).await;
-        release_worktree(git, cwd, &created).await;
-        if error.stderr_mentions_existing_branch() {
-            error.reason = GitFailureReason::BranchAlreadyExists;
+    if input.path.is_none() && existing != Some(ExistingBranch::Reused) {
+        path = available_worktree_path(&path).map_err(|e| {
+            GitCommandError::new(
+                OP,
+                cwd,
+                GitFailureReason::Spawn,
+                format!("Could not inspect the worktree destination: {e}"),
+            )
+        })?;
+    }
+    let path_str = path.to_string_lossy().into_owned();
+    let base = match (new_branch, &input.base_ref_name) {
+        (Some(_), Some(b)) => resolve_branch_base(git, cwd, b).await?,
+        _ => None,
+    };
+    let mut created = CreatedWorktree {
+        path: path.clone(),
+        branch: input.new_branch.clone(),
+        directory,
+        lock_reason: None,
+        submodules: None,
+        existing,
+        fast_forwarded,
+    };
+
+    if existing != Some(ExistingBranch::Reused) {
+        let help = git
+            .run(
+                OP,
+                cwd,
+                &["worktree", "add", "-h"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        let lock_on_add = format!("{}\n{}", help.stdout, help.stderr).contains("--reason");
+        let lock_reason = creation_reason();
+        let workers = config_value(git, cwd, "checkout.workers")
+            .await?
+            .unwrap_or_else(|| default_checkout_workers().to_string());
+        let mut args: Vec<String> = vec!["-c".into(), format!("checkout.workers={workers}")];
+        let creates_branch = new_branch.is_some() && existing.is_none();
+        if creates_branch {
+            args.extend(["-c".into(), "branch.autoSetupMerge=false".into()]);
         }
-        if registered {
-            error.detail = format!(
-                "{}. The unfinished checkout and branch were kept at {}.",
-                error.detail, path_str
-            );
+        args.extend(["worktree".into(), "add".into()]);
+        if lock_on_add {
+            args.extend(["--lock".into(), "--reason".into(), lock_reason.clone()]);
         }
-        return Err(error);
+        if creates_branch {
+            args.extend(["-b".into(), new_branch.unwrap().to_string()]);
+        }
+        let start = if existing == Some(ExistingBranch::Added) {
+            new_branch.unwrap().to_string()
+        } else {
+            input.ref_name.clone()
+        };
+        args.extend(["--".into(), path_str.clone(), start]);
+        let mut env = vec![("GIT_PROGRESS_DELAY".to_string(), "0".to_string())];
+        if input.skip_setup_hook {
+            env.push(("GOAT_WORKTREE_SETUP".into(), "0".into()));
+        }
+        ACTIVE_LOCKS.lock().unwrap().insert(lock_reason.clone());
+        let mut guard = LockGuard {
+            git: git.clone(),
+            cwd: cwd.to_path_buf(),
+            path: path.clone(),
+            reason: lock_reason.clone(),
+            armed: true,
+        };
+        created.lock_reason = Some(lock_reason.clone());
+        let added = async {
+            git.run(
+                OP,
+                cwd,
+                &args,
+                GitOptions {
+                    env,
+                    stall: Some(WORKTREE_ADD_STALL),
+                    on_line: Some(log),
+                    fallback_detail: Some("git worktree add failed"),
+                    ..Default::default()
+                },
+            )
+            .await?;
+            if !lock_on_add {
+                // Git before 2.29 cannot lock on add; lock right after (best effort, as v1).
+                let _ = git
+                    .run(
+                        OP,
+                        cwd,
+                        &[
+                            "worktree",
+                            "lock",
+                            "--reason",
+                            &lock_reason,
+                            "--",
+                            &path_str,
+                        ],
+                        GitOptions {
+                            allow_non_zero_exit: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+            }
+            if creates_branch {
+                let branch = new_branch.unwrap();
+                let start = if input.ref_name == "-" {
+                    "@{-1}"
+                } else {
+                    input.ref_name.as_str()
+                };
+                let symbolic = git
+                    .lenient(OP, cwd, &["rev-parse", "--symbolic-full-name", start])
+                    .await?;
+                if symbolic.starts_with("refs/remotes/") {
+                    git.run(
+                        OP,
+                        cwd,
+                        &[
+                            "branch",
+                            &format!("--set-upstream-to={symbolic}"),
+                            "--",
+                            branch,
+                        ],
+                        GitOptions::default(),
+                    )
+                    .await?;
+                }
+            }
+            Ok::<(), GitCommandError>(())
+        }
+        .await;
+        if let Err(mut error) = added {
+            let registered = registered_with(git, cwd, &path, &lock_reason).await;
+            guard.armed = false;
+            ACTIVE_LOCKS.lock().unwrap().remove(&lock_reason);
+            unlock_if_ours(git, cwd, &path, &lock_reason).await;
+            if error.detail.contains("already exists") && error.detail.contains("branch") {
+                error.reason = GitFailureReason::BranchAlreadyExists;
+            }
+            if registered {
+                error.detail = format!(
+                    "{}. The unfinished checkout and branch were kept at {}.",
+                    error.detail, path_str
+                );
+            }
+            return Err(error);
+        }
+        guard.armed = false;
     }
 
-    let submodules = if path.join(".gitmodules").exists() {
+    if path.join(".gitmodules").exists() {
         let mode = input
             .submodules
             .unwrap_or_else(|| project_file_submodules(&path));
-        Some(update_submodules(git, &path, mode, log).await)
-    } else {
-        None
-    };
+        created.submodules = Some(update_submodules(git, &path, mode, log).await);
+    }
 
-    if let (Some(branch), Some(base)) = (&input.new_branch, &base) {
+    if let (Some(branch), Some(base)) = (new_branch, &base) {
         let env = vec![("LC_ALL".to_string(), "C".to_string())];
         let mut write = vec![(branch_base_config_key(branch), base.branch_name.clone())];
         if base.base_ref.starts_with("refs/remotes/") {
@@ -620,21 +1099,12 @@ pub async fn create_worktree(
             }
         }
     }
-
-    Ok(CreatedWorktree {
-        submodules,
-        ..created
-    })
-}
-
-impl GitCommandError {
-    fn stderr_mentions_existing_branch(&self) -> bool {
-        self.detail.contains("already exists") && self.detail.contains("branch")
-    }
+    Ok(created)
 }
 
 /// `GitVcsDriverCore.ts:4198-4315`: `worktree add` leaves submodules empty, which can omit a
-/// project's skills, tools or source. A failure is reported, not fatal.
+/// project's skills, tools or source. No time limit, as v1 (`timeoutMs: null`). A failure is
+/// reported, not fatal.
 async fn update_submodules(
     git: &Git,
     worktree: &Path,
@@ -655,19 +1125,8 @@ async fn update_submodules(
         if mode == SubmoduleMode::Recursive {
             args.push("--recursive");
         }
-        git.run(
-            OP,
-            worktree,
-            &args,
-            GitOptions {
-                env: vec![("LANGUAGE".into(), "C".into())],
-                stall: Some(WORKTREE_ADD_STALL),
-                on_line: Some(log),
-                fallback_detail: Some("git submodule update failed"),
-                ..Default::default()
-            },
-        )
-        .await
+        git.run(OP, worktree, &args, submodule_update_options(log))
+            .await
     };
     match run.await {
         Ok(_) => SubmoduleOutcome {
@@ -686,8 +1145,18 @@ async fn update_submodules(
     }
 }
 
+pub(crate) fn submodule_update_options(log: LineSink<'_>) -> GitOptions<'_> {
+    GitOptions {
+        env: vec![("LANGUAGE".into(), "C".into())],
+        unbounded: true,
+        on_line: Some(log),
+        fallback_detail: Some("git submodule update failed"),
+        ..Default::default()
+    }
+}
+
 async fn registered_with(git: &Git, cwd: &Path, path: &Path, reason: &str) -> bool {
-    let physical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let physical = real(path);
     let Ok(records) = list_worktrees(git, OP, cwd).await else {
         return false;
     };
@@ -698,16 +1167,11 @@ async fn registered_with(git: &Git, cwd: &Path, path: &Path, reason: &str) -> bo
     })
 }
 
-/// Unlocks the worktree GOAT created, when its lock is still GOAT's (v1 `release`,
-/// `GitVcsDriverCore.ts:3946-3980`). Best effort: a failure is logged.
-pub async fn release_worktree(git: &Git, cwd: &Path, created: &CreatedWorktree) {
-    let Some(reason) = &created.lock_reason else {
-        return;
-    };
-    if !registered_with(git, cwd, &created.path, reason).await {
+async fn unlock_if_ours(git: &Git, cwd: &Path, path: &Path, reason: &str) {
+    if !registered_with(git, cwd, path, reason).await {
         return;
     }
-    let path = created.path.to_string_lossy().into_owned();
+    let path = path.to_string_lossy().into_owned();
     if let Err(e) = git
         .run(
             OP,
@@ -719,4 +1183,14 @@ pub async fn release_worktree(git: &Git, cwd: &Path, created: &CreatedWorktree) 
     {
         tracing::warn!(worktree = %path, error = %e, "could not unlock the created worktree");
     }
+}
+
+/// Unlocks the worktree GOAT created, when its lock is still GOAT's (v1 `release`,
+/// `GitVcsDriverCore.ts:3969-3980`). Best effort: a failure is logged.
+pub async fn release_worktree(git: &Git, cwd: &Path, created: &CreatedWorktree) {
+    let Some(reason) = &created.lock_reason else {
+        return;
+    };
+    ACTIVE_LOCKS.lock().unwrap().remove(reason);
+    unlock_if_ours(git, cwd, &created.path, reason).await;
 }

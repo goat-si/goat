@@ -2,9 +2,11 @@
 //!
 //! Ported from v1 `apps/server/src/vcs/VcsProcess.ts:100-181` (environment) and the
 //! `executeGit` options used by `GitVcsDriverCore.ts` (stall and total timeouts, per-line
-//! progress callbacks, allow-non-zero-exit). Output is read as it arrives; a stall timeout counts
-//! silence, so a long checkout or fetch that keeps printing progress is never cut off
-//! (`gitOperationTimeouts.ts:3-8`).
+//! progress callbacks, allow-non-zero-exit, bounded output). Output is read as it arrives; a stall
+//! timeout counts silence, so a long checkout or fetch that keeps printing progress is never cut
+//! off (`gitOperationTimeouts.ts:3-8`). The deadlines cover the process itself, not only its
+//! pipes: a git that closes both and keeps running is still stopped. A stopped, timed-out or
+//! dropped (cancelled) run kills git's whole process group.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -13,6 +15,8 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc;
+
+use super::redact::mask_unfinished;
 
 /// v1 `WORKTREE_ADD_STALL_TIMEOUT_MS` (`gitOperationTimeouts.ts:5`).
 pub const WORKTREE_ADD_STALL: Duration = Duration::from_secs(120);
@@ -23,8 +27,15 @@ pub const WORKTREE_REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
 /// Total limit for short read-only commands (rev-parse, config, for-each-ref).
 pub const QUICK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Kept output per stream; the tail is what explains a failure.
-const OUTPUT_CAP: usize = 1 << 20;
+/// Machine-readable stdout kept whole up to v1's `INDEX_LIST_MAX_BYTES` (`worktreeRemoval.ts:10`);
+/// beyond it the output is marked truncated and callers that parse it refuse it.
+pub const STDOUT_CAP: usize = 64 << 20;
+/// Stderr keeps its tail, which is what explains a failure.
+const STDERR_CAP: usize = 1 << 20;
+/// A line longer than this is cut (masking a credential the cut leaves unfinished).
+const PARTIAL_LINE_CAP: usize = 64 * 1024;
+/// After git exits, how long its pipes are still read: a hook may leave a descendant holding them.
+const EXIT_DRAIN: Duration = Duration::from_secs(2);
 
 /// v1 `REPOSITORY_SELECTORS` (`VcsProcess.ts:159-167`): inherited selectors such as a hook's
 /// `GIT_DIR` are unset so git finds the repository from the working directory.
@@ -65,12 +76,17 @@ pub struct GitOptions<'a> {
     pub allow_non_zero_exit: bool,
     /// Stop when neither stream printed anything for this long.
     pub stall: Option<Duration>,
-    /// Stop after this long in total. `None` with no stall means [`QUICK_TIMEOUT`].
+    /// Stop after this long in total. With neither this nor `stall` (and not `unbounded`) the
+    /// limit is [`QUICK_TIMEOUT`].
     pub timeout: Option<Duration>,
+    /// No time limit at all (v1 `timeoutMs: null`, as for submodule updates).
+    pub unbounded: bool,
     pub on_line: Option<LineSink<'a>>,
     pub stdin: Option<String>,
     /// Failure text when git exits non-zero, before the end of its stderr.
     pub fallback_detail: Option<&'static str>,
+    /// Overrides [`STDOUT_CAP`] (tests).
+    pub max_stdout: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +94,8 @@ pub struct GitOutput {
     pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+    /// Stdout went past its cap; `stdout` holds only its beginning.
+    pub stdout_truncated: bool,
 }
 
 impl GitOutput {
@@ -100,7 +118,9 @@ pub enum GitFailureReason {
     Stalled,
     TimedOut,
     NonZeroExit,
-    /// A branch a new worktree should create already exists.
+    /// Machine-readable output went past [`STDOUT_CAP`].
+    OutputTooLarge,
+    /// A branch a new worktree should create already exists and cannot be reused.
     BranchAlreadyExists,
     InvalidInput,
 }
@@ -148,6 +168,34 @@ impl Default for Git {
     }
 }
 
+/// Kills a process group when dropped while armed, so a cancelled run leaves no git or hook
+/// behind.
+pub(crate) struct GroupGuard(Option<u32>);
+
+impl GroupGuard {
+    pub(crate) fn new(pid: Option<u32>) -> Self {
+        Self(pid)
+    }
+    pub(crate) fn kill(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.0 {
+            // SAFETY: signals the process group the child was started in (process_group(0)).
+            unsafe {
+                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+            }
+        }
+    }
+    pub(crate) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
 impl Git {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
@@ -156,7 +204,7 @@ impl Git {
     }
 
     /// Runs git and returns its output. Non-zero exit is an error unless
-    /// `allow_non_zero_exit`; a stall or timeout kills git's whole process group.
+    /// `allow_non_zero_exit`; a stall, timeout or cancellation kills git's whole process group.
     pub async fn run<S: AsRef<str>>(
         &self,
         operation: &'static str,
@@ -203,6 +251,7 @@ impl Git {
                 None,
             )
         })?;
+        let mut guard = GroupGuard::new(child.id());
         if let Some(input) = opts.stdin.clone()
             && let Some(mut stdin) = child.stdin.take()
         {
@@ -211,79 +260,104 @@ impl Git {
             });
         }
         let (tx, mut rx) = mpsc::channel::<(bool, Vec<u8>)>(64);
+        let mut pumps = Vec::new();
         if let Some(mut out) = child.stdout.take() {
             let tx = tx.clone();
-            tokio::spawn(async move { pump(&mut out, false, tx).await });
+            pumps.push(tokio::spawn(async move { pump(&mut out, false, tx).await }));
         }
         if let Some(mut err) = child.stderr.take() {
             let tx = tx.clone();
-            tokio::spawn(async move { pump(&mut err, true, tx).await });
+            pumps.push(tokio::spawn(async move { pump(&mut err, true, tx).await }));
         }
         drop(tx);
 
         let start = Instant::now();
-        let total = match (opts.timeout, opts.stall) {
-            (Some(t), _) => Some(t),
-            (None, None) => Some(QUICK_TIMEOUT),
-            (None, Some(_)) => None,
+        let total = match (opts.timeout, opts.stall, opts.unbounded) {
+            (Some(t), _, _) => Some(t),
+            (None, None, false) => Some(QUICK_TIMEOUT),
+            _ => None,
         };
+        let stdout_cap = opts.max_stdout.unwrap_or(STDOUT_CAP);
         let mut last = start;
-        let mut streams = [Stream::default(), Stream::default()];
+        let mut out = Stream::new(stdout_cap, false);
+        let mut err = Stream::new(STDERR_CAP, true);
+        let mut exited = None;
+        let mut pipes_open = true;
+        let mut drain_until: Option<Instant> = None;
         loop {
+            if exited.is_some() && !pipes_open {
+                break;
+            }
             let stall_at = opts.stall.map(|s| last + s);
             let total_at = total.map(|t| start + t);
-            let deadline = [stall_at, total_at].into_iter().flatten().min();
-            let next = match deadline {
-                Some(at) => match tokio::time::timeout_at(at.into(), rx.recv()).await {
-                    Ok(next) => next,
-                    Err(_) => {
-                        kill_group(&mut child);
-                        let stalled = match (stall_at, total_at) {
-                            (Some(s), Some(t)) => s < t,
-                            (Some(_), None) => true,
-                            _ => false,
-                        };
-                        let (reason, detail) = if stalled {
-                            (
-                                GitFailureReason::Stalled,
-                                format!(
-                                    "{command} printed nothing for {} s and was stopped.",
-                                    opts.stall.unwrap_or_default().as_secs()
-                                ),
-                            )
-                        } else {
-                            (
-                                GitFailureReason::TimedOut,
-                                format!(
-                                    "{command} did not finish within {} s and was stopped.",
-                                    total.unwrap_or_default().as_secs()
-                                ),
-                            )
-                        };
-                        return Err(fail(reason, detail, None));
-                    }
-                },
-                None => rx.recv().await,
+            let deadline = [stall_at, total_at, drain_until]
+                .into_iter()
+                .flatten()
+                .min();
+            let sleep = async {
+                match deadline {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
             };
-            let Some((is_err, chunk)) = next else { break };
-            last = Instant::now();
-            streams[usize::from(is_err)].push(&chunk, opts.on_line);
+            tokio::select! {
+                next = rx.recv(), if pipes_open => match next {
+                    Some((is_err, chunk)) => {
+                        last = Instant::now();
+                        if is_err { err.push(&chunk, opts.on_line) } else { out.push(&chunk, opts.on_line) }
+                    }
+                    None => pipes_open = false,
+                },
+                status = child.wait(), if exited.is_none() => {
+                    let status = status.map_err(|e| {
+                        fail(GitFailureReason::Spawn, format!("Git did not exit: {e}"), None)
+                    })?;
+                    exited = Some(status);
+                    drain_until = Some(Instant::now() + EXIT_DRAIN);
+                },
+                () = sleep => {
+                    if exited.is_some() {
+                        // Git exited; a descendant still holds its pipes. Stop reading them.
+                        break;
+                    }
+                    guard.kill();
+                    let _ = child.start_kill();
+                    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+                    guard.disarm();
+                    let stalled = match (stall_at, total_at) {
+                        (Some(s), Some(t)) => s < t,
+                        (Some(_), None) => true,
+                        _ => false,
+                    };
+                    let detail = if stalled {
+                        format!(
+                            "{command} printed nothing for {} s and was stopped.",
+                            opts.stall.unwrap_or_default().as_secs()
+                        )
+                    } else {
+                        format!(
+                            "{command} did not finish within {} s and was stopped.",
+                            total.unwrap_or_default().as_secs()
+                        )
+                    };
+                    let reason = if stalled { GitFailureReason::Stalled } else { GitFailureReason::TimedOut };
+                    return Err(fail(reason, detail, None));
+                }
+            }
         }
-        for s in &mut streams {
-            s.finish(opts.on_line);
+        // Git exited on its own: whatever it left running is not GOAT's to stop (v1 leaves it too).
+        guard.disarm();
+        for p in pumps {
+            p.abort();
         }
-        let status = child.wait().await.map_err(|e| {
-            fail(
-                GitFailureReason::Spawn,
-                format!("Git did not exit: {e}"),
-                None,
-            )
-        })?;
-        let [out, err] = streams;
+        out.finish(opts.on_line);
+        err.finish(opts.on_line);
+        let status = exited.expect("loop ends after exit");
         let output = GitOutput {
             exit_code: status.code(),
             stdout: String::from_utf8_lossy(&out.buf).into_owned(),
             stderr: String::from_utf8_lossy(&err.buf).into_owned(),
+            stdout_truncated: out.truncated,
         };
         if !output.success() && !opts.allow_non_zero_exit {
             let base = opts
@@ -303,7 +377,8 @@ impl Git {
         Ok(output)
     }
 
-    /// Trimmed stdout of a command that must succeed, with the quick timeout.
+    /// Trimmed stdout of a command that must succeed, with the quick timeout. Refuses output
+    /// past the cap, since callers parse it.
     pub async fn stdout<S: AsRef<str>>(
         &self,
         operation: &'static str,
@@ -313,10 +388,12 @@ impl Git {
         let out = self
             .run(operation, cwd, args, GitOptions::default())
             .await?;
+        complete(operation, cwd, &out)?;
         Ok(out.stdout.trim().to_string())
     }
 
-    /// Trimmed stdout, or empty when git exits non-zero (v1's lenient reads).
+    /// Trimmed stdout, or empty when git exits non-zero (v1's lenient reads). Refuses output past
+    /// the cap.
     pub async fn lenient<S: AsRef<str>>(
         &self,
         operation: &'static str,
@@ -334,8 +411,29 @@ impl Git {
                 },
             )
             .await?;
+        complete(operation, cwd, &out)?;
         Ok(out.ok_stdout().to_string())
     }
+}
+
+/// An error when the output was cut and so cannot be parsed as complete.
+pub fn complete(
+    operation: &'static str,
+    cwd: &Path,
+    out: &GitOutput,
+) -> Result<(), GitCommandError> {
+    if out.stdout_truncated {
+        return Err(GitCommandError::new(
+            operation,
+            cwd,
+            GitFailureReason::OutputTooLarge,
+            format!(
+                "Git printed more than {} MB; GOAT does not read a partial answer.",
+                STDOUT_CAP >> 20
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// v1 `gitConfigEnv` (`VcsProcess.ts:100-134`): append GOAT's settings after any inherited
@@ -381,50 +479,90 @@ async fn pump(
     }
 }
 
-#[derive(Default)]
-struct Stream {
-    buf: Vec<u8>,
+/// One output stream: the kept bytes (head for stdout, tail for stderr) and the line splitter.
+pub(crate) struct LineSplitter {
     partial: Vec<u8>,
+    overflow: bool,
+    cap: usize,
 }
 
-impl Stream {
-    fn push(&mut self, chunk: &[u8], sink: Option<LineSink<'_>>) {
-        self.buf.extend_from_slice(chunk);
-        if self.buf.len() > 2 * OUTPUT_CAP {
-            let cut = self.buf.len() - OUTPUT_CAP;
-            self.buf.drain(..cut);
+impl LineSplitter {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            partial: Vec::new(),
+            overflow: false,
+            cap,
         }
-        let Some(sink) = sink else { return };
+    }
+    pub(crate) fn push(&mut self, chunk: &[u8], sink: &mut dyn FnMut(&str)) {
         for &b in chunk {
             if b == b'\n' || b == b'\r' {
-                if !self.partial.is_empty() {
-                    sink(&String::from_utf8_lossy(&self.partial));
-                    self.partial.clear();
-                }
-            } else if self.partial.len() < 64 * 1024 {
+                self.emit(sink);
+            } else if self.partial.len() < self.cap {
                 self.partial.push(b);
+            } else {
+                self.overflow = true;
             }
         }
     }
-    fn finish(&mut self, sink: Option<LineSink<'_>>) {
-        if let Some(sink) = sink
-            && !self.partial.is_empty()
-        {
-            sink(&String::from_utf8_lossy(&self.partial));
-            self.partial.clear();
+    pub(crate) fn emit(&mut self, sink: &mut dyn FnMut(&str)) {
+        if self.partial.is_empty() {
+            self.overflow = false;
+            return;
         }
+        let text = String::from_utf8_lossy(&self.partial);
+        if self.overflow {
+            sink(&format!("{}…", mask_unfinished(&text)));
+        } else {
+            sink(&text);
+        }
+        self.partial.clear();
+        self.overflow = false;
     }
 }
 
-fn kill_group(child: &mut tokio::process::Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id() {
-        // SAFETY: signals the process group git was started in (process_group(0)).
-        unsafe {
-            libc::killpg(pid as libc::pid_t, libc::SIGKILL);
+struct Stream {
+    buf: Vec<u8>,
+    cap: usize,
+    keep_tail: bool,
+    truncated: bool,
+    lines: LineSplitter,
+}
+
+impl Stream {
+    fn new(cap: usize, keep_tail: bool) -> Self {
+        Self {
+            buf: Vec::new(),
+            cap,
+            keep_tail,
+            truncated: false,
+            lines: LineSplitter::new(PARTIAL_LINE_CAP),
         }
     }
-    let _ = child.start_kill();
+    fn push(&mut self, chunk: &[u8], sink: Option<LineSink<'_>>) {
+        if self.keep_tail {
+            self.buf.extend_from_slice(chunk);
+            if self.buf.len() > 2 * self.cap {
+                let cut = self.buf.len() - self.cap;
+                self.buf.drain(..cut);
+                self.truncated = true;
+            }
+        } else {
+            let room = self.cap.saturating_sub(self.buf.len());
+            if chunk.len() > room {
+                self.truncated = true;
+            }
+            self.buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        }
+        if let Some(sink) = sink {
+            self.lines.push(chunk, &mut |l| sink(l));
+        }
+    }
+    fn finish(&mut self, sink: Option<LineSink<'_>>) {
+        if let Some(sink) = sink {
+            self.lines.emit(&mut |l| sink(l));
+        }
+    }
 }
 
 /// The last meaningful stderr lines, for a failure message.

@@ -13,7 +13,8 @@ use super::git::{Git, GitFailureReason};
 use super::list::list_worktrees;
 use super::names::*;
 use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
-use super::prep_log::{PreparationLog, redact_log_text};
+use super::prep_log::PreparationLog;
+use super::redact::redact_log_text;
 use super::remove::remove_worktree;
 use super::setup_script::{ProjectScriptSpec, run_setup_script, setup_project_script};
 
@@ -64,6 +65,7 @@ fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
         home: None,
         submodules: None,
         skip_setup_hook: false,
+        reuse_existing_branch: false,
     }
 }
 
@@ -301,7 +303,7 @@ async fn creates_a_locked_worktree_and_releases_it() {
         .find(|r| r.branch.as_deref() == Some("feature/one"))
         .unwrap();
     assert_eq!(rec.locked.as_deref(), created.lock_reason.as_deref());
-    assert!(rec.locked.as_deref().unwrap().starts_with("goat-create-"));
+    assert!(rec.locked.as_deref().unwrap().starts_with("goat2-create-"));
     release_worktree(&git, &root, &created).await;
     let records = list_worktrees(&git, "t", &root).await.unwrap();
     let rec = records
@@ -604,4 +606,399 @@ async fn preflight_refuses_what_v1_refuses() {
         ),
         "{e}"
     );
+}
+
+mod review_round_1 {
+    //! One test per finding of review round 1 on 807d33ae7b.
+    use super::*;
+    use crate::worktree::create::{
+        ExistingBranch, inspect_existing_branch, remove_stale_temporary_packs, resolve_branch_base,
+        submodule_update_options,
+    };
+    use crate::worktree::git::{GitOptions, complete};
+    use crate::worktree::redact::mask_unfinished;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks existence.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    async fn wait_for(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..100 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        f()
+    }
+
+    #[test]
+    fn finding_1_redaction_covers_pem_bodies_fields_and_jwts() {
+        let mut log = PreparationLog::new();
+        log.append("installing key");
+        log.append("-----BEGIN OPENSSH PRIVATE KEY-----");
+        log.append("b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW");
+        log.append("QyNTUxOQAAACBhc2Rmc2FkZmFzZGZhc2RmYXNkZmFzZGZhc2RmYXNkZgAAAJgAAAAA");
+        log.append("-----END OPENSSH PRIVATE KEY-----");
+        log.append("done");
+        let text = log.render().unwrap();
+        assert!(
+            !text.contains("b3BlbnNz") && !text.contains("QyNTUxOQ"),
+            "{text}"
+        );
+        assert!(
+            text.contains("-----BEGIN OPENSSH PRIVATE KEY-----***"),
+            "{text}"
+        );
+        assert!(text.contains("-----END OPENSSH PRIVATE KEY-----"), "{text}");
+        assert!(text.ends_with("done"), "{text}");
+
+        assert_eq!(redact_log_text("password: hunter2 ok"), "password: *** ok");
+        assert_eq!(
+            redact_log_text(r#"{"token": "abc def", "user": "jun"}"#),
+            r#"{"token": ***, "user": "jun"}"#
+        );
+        assert_eq!(
+            redact_log_text("client_secret='a b'c next"),
+            "client_secret=*** next"
+        );
+        // header {"alg":"HS256","typ":"JWT"} . payload . signature
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        assert_eq!(redact_log_text(&format!("got {jwt} back")), "got *** back");
+        assert_eq!(
+            redact_log_text("see serverLogger.test.ts now"),
+            "see serverLogger.test.ts now"
+        );
+        assert_eq!(
+            redact_log_text("GOAT2_HOST_TOKEN=abcdef123"),
+            "GOAT2_HOST_TOKEN=[redacted]"
+        );
+        // a line cut inside a token
+        assert_eq!(mask_unfinished("pushing with ghp_ab"), "pushing with ***");
+        assert_eq!(
+            mask_unfinished("remote: https://jun:sec"),
+            "remote: https://***"
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_2_deadlines_cover_a_git_that_closes_its_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = script(dir.path(), "git", "exec >/dev/null 2>&1; sleep 30");
+        let git = Git::new(&fake);
+        let started = Instant::now();
+        let err = git
+            .run(
+                "t",
+                dir.path(),
+                &["status"],
+                GitOptions {
+                    stall: Some(Duration::from_millis(500)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, GitFailureReason::Stalled, "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let err = git
+            .run(
+                "t",
+                dir.path(),
+                &["status"],
+                GitOptions {
+                    timeout: Some(Duration::from_millis(500)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, GitFailureReason::TimedOut, "{err:?}");
+        // a git that exits while a descendant holds its pipes returns promptly
+        let fake = script(dir.path(), "git2", "sleep 30 & echo started");
+        let out = Git::new(&fake)
+            .run("t", dir.path(), &["x"], GitOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(out.stdout.trim(), "started");
+    }
+
+    #[tokio::test]
+    async fn finding_3_cancelling_a_run_kills_its_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        let fake = script(
+            dir.path(),
+            "git",
+            &format!("sleep 30 & echo $! > {}; wait", pidfile.display()),
+        );
+        let git = Git::new(&fake);
+        let run = git.run(
+            "t",
+            dir.path(),
+            &["fetch"],
+            GitOptions {
+                unbounded: true,
+                ..Default::default()
+            },
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(800), run).await;
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            wait_for(|| !alive(pid)).await,
+            "grandchild {pid} still running"
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_3_cancelling_a_create_releases_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let pidfile = dir.path().join("hook.pid");
+        script(
+            &hooks,
+            "post-checkout",
+            &format!("echo $$ > {}; exec sleep 30", pidfile.display()),
+        );
+        sh(
+            &root,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let inp = input(&root, dir.path(), "cancel/me");
+        let created =
+            tokio::time::timeout(Duration::from_secs(3), create_worktree(&git, &inp, &sink)).await;
+        assert!(created.is_err(), "the hook keeps the create running");
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(wait_for(|| !alive(pid)).await, "hook {pid} still running");
+        let mut unlocked = false;
+        for _ in 0..100 {
+            let records = list_worktrees(&git, "t", &root).await.unwrap();
+            let rec = records
+                .iter()
+                .find(|r| r.branch.as_deref() == Some("cancel/me"))
+                .unwrap();
+            if rec.locked.is_none() {
+                unlocked = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            unlocked,
+            "the creation lock was released after cancellation"
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_4_retry_continues_the_branch_a_failed_attempt_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        script(
+            &hooks,
+            "post-checkout",
+            "echo 'setup hook failed' >&2; exit 1",
+        );
+        sh(
+            &root,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let mut inp = input(&root, dir.path(), "retry/me");
+        let failed = create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert!(failed.detail.contains("were kept at"), "{}", failed.detail);
+        // the left checkout is unlocked (its holder released it) and loses nothing if reused
+        let state = inspect_existing_branch(&git, &root, "retry/me", "main")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.unique_commits, 0);
+        let launch = WorktreeLaunch {
+            project_title: "Project",
+            workspace_root: &root,
+            base_ref: "main",
+            branch: Some("retry/me"),
+            start_from_origin: false,
+        };
+        check_worktree_base(&git, &launch).await.unwrap();
+        inp.reuse_existing_branch = true;
+        let retried = create_worktree(&git, &inp, &sink).await.unwrap();
+        assert_eq!(retried.existing, Some(ExistingBranch::Reused));
+        assert_eq!(
+            std::fs::canonicalize(&retried.path).unwrap(),
+            std::fs::canonicalize(state.worktree_path.unwrap()).unwrap()
+        );
+        // a branch with work of its own is never reset
+        std::fs::write(retried.path.join("work.txt"), "mine").unwrap();
+        sh(&retried.path, &["add", "."]);
+        sh(
+            &retried.path,
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-q",
+                "-m",
+                "work",
+            ],
+        );
+        let refused = create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert_eq!(refused.reason, GitFailureReason::BranchAlreadyExists);
+        assert!(
+            refused.detail.contains("has 1 commit that main does not"),
+            "{}",
+            refused.detail
+        );
+        assert!(check_worktree_base(&git, &launch).await.is_err());
+        // an unmerged branch with no worktree is added back, never reset
+        sh(&root, &["branch", "spare"]);
+        let mut spare = input(&root, dir.path(), "spare");
+        spare.reuse_existing_branch = true;
+        sh(&root, &["config", "--unset", "core.hooksPath"]);
+        let added = create_worktree(&git, &spare, &sink).await.unwrap();
+        assert_eq!(added.existing, Some(ExistingBranch::Added));
+        release_worktree(&git, &root, &added).await;
+    }
+
+    #[test]
+    fn finding_4_creation_holders() {
+        use crate::worktree::create::{HolderState, creation_holder};
+        assert_eq!(
+            creation_holder("goat-create-abc"),
+            Some(HolderState::Unknown)
+        );
+        assert_eq!(creation_holder("someone else"), None);
+        let ours = format!("goat2-create-{}-x", std::process::id());
+        assert_eq!(creation_holder(&ours), Some(HolderState::Dead));
+        assert_eq!(
+            creation_holder("goat2-create-999999999-x"),
+            Some(HolderState::Dead)
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_5_setup_output_is_bounded_and_exit_ends_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: "head -c 200000 /dev/zero | tr '\\0' x; echo; sleep 30 & echo bye".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = {
+            let lines = lines.clone();
+            Arc::new(move |l: &str| lines.lock().unwrap().push(l.to_string()))
+        };
+        let started = Instant::now();
+        let done = run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        let got = lines.lock().unwrap().clone();
+        assert!(
+            got.iter().all(|l| l.chars().count() <= 400),
+            "lines are bounded"
+        );
+        assert!(got.contains(&"bye".to_string()), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn finding_6_cut_output_is_never_parsed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = script(dir.path(), "git", "head -c 5000 /dev/zero | tr '\\0' a");
+        let git = Git::new(&fake);
+        let out = git
+            .run(
+                "t",
+                dir.path(),
+                &["worktree", "list"],
+                GitOptions {
+                    max_stdout: Some(1000),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(out.stdout_truncated);
+        assert_eq!(out.stdout.len(), 1000);
+        assert_eq!(
+            complete("t", dir.path(), &out).unwrap_err().reason,
+            GitFailureReason::OutputTooLarge
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_7_primary_remote_is_git_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let upstream = repo(dir.path(), "upstream");
+        sh(&upstream, &["branch", "feature"]);
+        let local = repo(dir.path(), "local");
+        sh(&local, &["remote", "add", "zz", upstream.to_str().unwrap()]);
+        sh(
+            &local,
+            &["remote", "add", "alpha", upstream.to_str().unwrap()],
+        );
+        sh(&local, &["fetch", "-q", "alpha"]);
+        let git = Git::default();
+        let base = resolve_branch_base(&git, &local, "feature")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(base.base_ref, "refs/remotes/alpha/feature");
+    }
+
+    #[tokio::test]
+    async fn finding_8_stale_packs_and_submodule_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let pack = root.join(".git/objects/pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("tmp_pack_abc"), "x").unwrap();
+        std::fs::write(pack.join("tmp_idx_abc"), "x").unwrap();
+        std::fs::write(pack.join("keep.pack"), "x").unwrap();
+        let git = Git::default();
+        assert_eq!(
+            remove_stale_temporary_packs(&git, &root, Duration::from_secs(3600)).await,
+            0
+        );
+        assert_eq!(
+            remove_stale_temporary_packs(&git, &root, Duration::ZERO).await,
+            2
+        );
+        assert!(pack.join("keep.pack").exists());
+        let noop = |_: &str| {};
+        let opts = submodule_update_options(&noop);
+        assert!(opts.unbounded && opts.stall.is_none() && opts.timeout.is_none());
+    }
 }

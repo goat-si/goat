@@ -3,8 +3,10 @@
 //! Ported from v1 `apps/server/src/orchestration-v2/preparationLog.ts:1-47`: what GOAT did and the
 //! end of the git and setup script output, kept only to explain a failure, so it holds the last
 //! lines, redacted on the way in because it ends up in the thread. Redaction is an adapted subset
-//! of v1 `observability/LogTextRedaction.ts` (shapes git and setup output carry: URL userinfo,
-//! Authorization / Bearer values, credential assignments, provider token shapes, PEM blocks).
+//! is v1's (`observability/LogTextRedaction.ts`, ported in [`super::redact`]); the log carries
+//! open PEM blocks from line to line so a private key's body lines are hidden too.
+
+use super::redact::redact_log_line;
 
 /// `preparationLog.ts:12`.
 pub const MAX_LINES: usize = 40;
@@ -13,11 +15,11 @@ pub const LINE_MAX_CHARS: usize = 300;
 /// v1 `ORCHESTRATION_V2_PROVIDER_FAILURE_LOG_MAX_CHARS` (`orchestrationV2.ts:1341`).
 pub const FAILURE_LOG_MAX_CHARS: usize = 6_000;
 
-const MASK: &str = "***";
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PreparationLog {
     lines: Vec<String>,
+    /// Labels of PEM private-key blocks opened on an earlier line and not yet closed.
+    open_keys: Vec<String>,
 }
 
 impl PreparationLog {
@@ -36,7 +38,11 @@ impl PreparationLog {
         if trimmed.trim().is_empty() {
             return;
         }
-        let redacted = redact_log_text(trimmed);
+        let redacted = redact_log_line(trimmed, &mut self.open_keys);
+        if redacted.trim().is_empty() {
+            // A line wholly inside a private key.
+            return;
+        }
         let line = if redacted.chars().count() <= LINE_MAX_CHARS {
             redacted
         } else {
@@ -96,93 +102,4 @@ fn progress_step(line: &str) -> Option<&str> {
         }
     }
     None
-}
-
-const TOKEN_PREFIXES: [&str; 10] = [
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "ghr_",
-    "github_pat_",
-    "glpat-",
-    "xoxb-",
-    "xoxp-",
-    "sk-",
-];
-
-const CREDENTIAL_SUFFIXES: [&str; 9] = [
-    "token",
-    "apikey",
-    "api_key",
-    "api-key",
-    "secret",
-    "password",
-    "passwd",
-    "authorization",
-    "cookie",
-];
-
-/// Masks credentials in one log line.
-pub fn redact_log_text(line: &str) -> String {
-    if line.contains("-----BEGIN") && line.contains("PRIVATE KEY") {
-        return MASK.to_string();
-    }
-    let lower = line.to_ascii_lowercase();
-    if let Some(i) = lower.find("authorization:") {
-        return format!("{} {MASK}", &line[..i + "authorization:".len()]);
-    }
-    let mut out = String::with_capacity(line.len());
-    let mut mask_next = false;
-    for (n, word) in line.split(' ').enumerate() {
-        if n > 0 {
-            out.push(' ');
-        }
-        if mask_next && !word.is_empty() {
-            out.push_str(MASK);
-            mask_next = false;
-            continue;
-        }
-        let lw = word.to_ascii_lowercase();
-        if lw == "bearer" || lw == "token" {
-            mask_next = true;
-            out.push_str(word);
-            continue;
-        }
-        out.push_str(&redact_word(word));
-    }
-    out
-}
-
-fn redact_word(word: &str) -> String {
-    // URL userinfo: scheme://user:secret@host -> scheme://***@host
-    if let Some(scheme_end) = word.find("://") {
-        let rest = &word[scheme_end + 3..];
-        let authority_end = rest.find('/').unwrap_or(rest.len());
-        if let Some(at) = rest[..authority_end].rfind('@') {
-            return format!("{}{MASK}{}", &word[..scheme_end + 3], &rest[at..]);
-        }
-    }
-    // key=value / key:value with a credential key
-    for sep in ['=', ':'] {
-        if let Some(i) = word.find(sep) {
-            let key = word[..i]
-                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-');
-            let lk = key.to_ascii_lowercase();
-            if !key.is_empty()
-                && i + 1 < word.len()
-                && CREDENTIAL_SUFFIXES.iter().any(|s| lk.ends_with(s))
-            {
-                return format!("{}{MASK}", &word[..=i]);
-            }
-        }
-    }
-    let bare = word.trim_matches(|c: char| "\"'()[]{}<>,;".contains(c));
-    if TOKEN_PREFIXES
-        .iter()
-        .any(|p| bare.starts_with(p) && bare.len() >= p.len() + 16)
-    {
-        return word.replace(bare, MASK);
-    }
-    word.to_string()
 }

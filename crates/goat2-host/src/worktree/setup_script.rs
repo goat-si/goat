@@ -14,7 +14,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::AsyncReadExt;
+
+use super::git::{GroupGuard, LineSplitter};
 use tokio::process::Command;
 
 /// The fields of v1 `ProjectScript` (`packages/contracts/src/project.ts:35-50`) the setup step
@@ -109,8 +111,16 @@ fn clean_line(raw: &str) -> String {
     out
 }
 
-/// Runs the script to completion. Each output line goes to `on_line`. Dropping the future
-/// kills the script's process group.
+/// v1 `PARTIAL_LINE_MAX_LENGTH` (`ProjectSetupScriptRunner.ts:143`): an unterminated line is cut
+/// here, so a script printing without newlines cannot grow memory.
+const PARTIAL_LINE_MAX: usize = 4_096;
+/// After the shell exits, how long its pipes are still read: a background child it started may
+/// hold them open for as long as it runs.
+const EXIT_DRAIN: Duration = Duration::from_secs(1);
+
+/// Runs the script until its shell exits. Each output line goes to `on_line`. Dropping the
+/// future kills the script's process group; once the shell has exited, anything it left running
+/// in the background is left alone (as v1's terminal does).
 pub async fn run_setup_script(
     shell: &Path,
     script: &ProjectScriptSpec,
@@ -134,7 +144,7 @@ pub async fn run_setup_script(
     #[cfg(unix)]
     cmd.process_group(0);
     let mut child = cmd.spawn()?;
-    let guard = GroupGuard(child.id());
+    let mut guard = GroupGuard::new(child.id());
     let mut readers = Vec::new();
     if let Some(out) = child.stdout.take() {
         readers.push(tokio::spawn(read_lines(out, on_line.clone())));
@@ -143,10 +153,16 @@ pub async fn run_setup_script(
         readers.push(tokio::spawn(read_lines(err, on_line.clone())));
     }
     let status = child.wait().await?;
+    guard.disarm();
+    let drain = async {
+        for r in &mut readers {
+            let _ = r.await;
+        }
+    };
+    let _ = tokio::time::timeout(EXIT_DRAIN, drain).await;
     for r in readers {
-        let _ = r.await;
+        r.abort();
     }
-    std::mem::forget(guard);
     Ok(SetupCompletion {
         exit_code: status.code(),
         duration: started.elapsed(),
@@ -154,32 +170,22 @@ pub async fn run_setup_script(
 }
 
 async fn read_lines(
-    reader: impl tokio::io::AsyncRead + Unpin,
+    mut reader: impl tokio::io::AsyncRead + Unpin,
     on_line: Arc<dyn Fn(&str) + Send + Sync>,
 ) {
-    let mut lines = BufReader::new(reader).split(b'\n');
-    while let Ok(Some(raw)) = lines.next_segment().await {
-        let text = String::from_utf8_lossy(&raw);
-        for part in text.split('\r') {
-            let line = clean_line(part);
-            if !line.trim().is_empty() {
-                on_line(&line);
-            }
+    let mut lines = LineSplitter::new(PARTIAL_LINE_MAX);
+    let mut buf = vec![0u8; 8192];
+    let mut sink = |raw: &str| {
+        let line = clean_line(raw);
+        if !line.trim().is_empty() {
+            on_line(&line);
+        }
+    };
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => lines.push(&buf[..n], &mut sink),
         }
     }
-}
-
-/// Kills the script's process group if the run is dropped before it exits.
-struct GroupGuard(Option<u32>);
-
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.0 {
-            // SAFETY: signals the process group the script was started in.
-            unsafe {
-                libc::killpg(pid as libc::pid_t, libc::SIGKILL);
-            }
-        }
-    }
+    lines.emit(&mut sink);
 }

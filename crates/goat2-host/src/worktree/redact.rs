@@ -1,0 +1,615 @@
+//! Credential redaction for preparation logs.
+//!
+//! Ported from v1 `apps/server/src/observability/LogTextRedaction.ts:1-443` (whole file), with
+//! `packages/shared/src/urlCredentialRedaction.ts:3-7` and the variable-name pass of
+//! `apps/server/src/mcp/goatCredentialRedaction.ts:1-45` (GOAT 2's `GOAT2_HOST_TOKEN` added).
+//! Every pass is linear in the text, as v1's. One addition: v1's preparation log redacts each line
+//! on its own (`preparationLog.ts:18-23`), so the body lines of a multi-line PEM key pass through;
+//! [`redact_log_line`] carries the open-block state from line to line and hides them.
+
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
+pub const MASK: &str = "***";
+
+const CREDENTIAL_KEY: &str = r"(?:(?:access|refresh|id|session|auth|bearer|csrf|xsrf|api|client)[_-]?)?token|(?:x[_-])?api[_-]?key|client[_-]?secret|secret|password|passwd|authorization|(?:set[_-]?)?cookie";
+
+fn re(src: &str) -> Regex {
+    Regex::new(src).expect("valid redaction regex")
+}
+
+static IS_CREDENTIAL_KEY: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!("(?i)^(?:{CREDENTIAL_KEY})$")));
+
+struct FieldName {
+    name: Regex,
+    escaped: bool,
+    decode: fn(&str) -> String,
+}
+
+fn json_string(body: &str) -> String {
+    serde_json::from_str::<String>(&format!("\"{body}\"")).unwrap_or_else(|_| body.to_string())
+}
+
+fn decode_escaped(raw: &str) -> String {
+    static UNESCAPE: LazyLock<Regex> = LazyLock::new(|| re(r#"\\(\\|")"#));
+    json_string(&UNESCAPE.replace_all(raw, "$1"))
+}
+
+fn decode_single(raw: &str) -> String {
+    json_string(&raw.replace("\\'", "'").replace('"', "\\\""))
+}
+
+static FIELD_NAMES: LazyLock<[FieldName; 3]> = LazyLock::new(|| {
+    [
+        FieldName {
+            name: re(
+                r#"\\"((?:\\\\(?:\\\\|\\"|[^\\"])|[^\\"]){1,128})\\"(?:\s|\\[nrt])*:(?:\s|\\[nrt])*"#,
+            ),
+            escaped: true,
+            decode: decode_escaped,
+        },
+        FieldName {
+            name: re(r#""((?:\\.|[^"\\]){1,128})"\s*:\s*"#),
+            escaped: false,
+            decode: json_string,
+        },
+        FieldName {
+            name: re(r#"'((?:\\.|[^'\\]){1,128})'\s*:\s*"#),
+            escaped: false,
+            decode: decode_single,
+        },
+    ]
+});
+
+const ESCAPED_QUOTE: &[u8] = b"\\\"";
+const ESCAPED_BACKSLASH: &[u8] = b"\\\\";
+
+/// `valueEnd` (`LogTextRedaction.ts:62-108`): where the JSON value starting at `start` ends. A
+/// value that never closes runs to the end of the text, so a cut value is hidden whole.
+fn value_end(text: &str, start: usize, escaped: bool) -> usize {
+    let b = text.as_bytes();
+    let starts = |i: usize, pat: &[u8]| b.get(i..i + pat.len()) == Some(pat);
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = start;
+    while i < b.len() {
+        if let Some(q) = quote {
+            if escaped {
+                if starts(i, ESCAPED_BACKSLASH) {
+                    let next = b.get(i + 2..i + 4);
+                    i += if next == Some(ESCAPED_BACKSLASH) || next == Some(ESCAPED_QUOTE) {
+                        4
+                    } else {
+                        3
+                    };
+                    continue;
+                }
+                if starts(i, ESCAPED_QUOTE) {
+                    quote = None;
+                    i += 2;
+                    if depth == 0 {
+                        return i.min(b.len());
+                    }
+                    continue;
+                }
+            } else if b[i] == b'\\' {
+                i += 2;
+                continue;
+            } else if b[i] == q {
+                quote = None;
+                i += 1;
+                if depth == 0 {
+                    return i;
+                }
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        let c = b[i];
+        if escaped && starts(i, ESCAPED_QUOTE) {
+            quote = Some(b'"');
+            i += 2;
+            continue;
+        }
+        if !escaped && (c == b'"' || c == b'\'') {
+            quote = Some(c);
+            i += 1;
+            continue;
+        }
+        if c == b'[' || c == b'{' {
+            depth += 1;
+        } else if c == b']' || c == b'}' {
+            if depth == 0 {
+                return i;
+            }
+            depth -= 1;
+            if depth == 0 {
+                return i + 1;
+            }
+        } else if depth == 0 && (c == b',' || c == b'\\' || c.is_ascii_whitespace()) {
+            return i;
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+/// `maskCredentialFields` (`:111-128`).
+fn mask_credential_fields(text: &str) -> String {
+    let mut masked = text.to_string();
+    for field in FIELD_NAMES.iter() {
+        let mut out = String::new();
+        let mut shown = 0usize;
+        let mut pos = 0usize;
+        while pos <= masked.len() {
+            let Some(c) = field.name.captures_at(&masked, pos) else {
+                break;
+            };
+            let m = c.get(0).unwrap();
+            if m.start() < shown || !IS_CREDENTIAL_KEY.is_match(&(field.decode)(&c[1])) {
+                pos = next_pos(&masked, m.end().max(m.start() + 1));
+                continue;
+            }
+            let start = m.end();
+            let end = value_end(&masked, start, field.escaped);
+            out.push_str(&masked[shown..start]);
+            out.push_str(MASK);
+            shown = end;
+            pos = next_pos(&masked, end.max(start).max(m.start() + 1));
+        }
+        out.push_str(&masked[shown..]);
+        masked = out;
+    }
+    masked
+}
+
+/// The first char boundary at or after `i`.
+fn next_pos(text: &str, mut i: usize) -> usize {
+    while i < text.len() && !text.is_char_boundary(i) {
+        i += 1;
+    }
+    i
+}
+
+/// Node's lenient base64url decode: other characters are skipped.
+fn b64url(part: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(part.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in part.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => continue,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    out
+}
+
+fn decoded(part: &str) -> String {
+    String::from_utf8_lossy(&b64url(part)).into_owned()
+}
+
+fn opens_object(s: &str) -> bool {
+    s.trim_start().starts_with('{')
+}
+
+/// `isJoseHeader` (`:131-141`).
+fn is_jose_header(part: &str) -> bool {
+    let d = decoded(part);
+    opens_object(&d)
+        && serde_json::from_str::<serde_json::Value>(&d)
+            .is_ok_and(|v| v.as_object().is_some_and(|o| o.contains_key("alg")))
+}
+
+/// `mayStartObject` (`:148-156`).
+fn may_start_object(part: &[u8], offset: usize) -> bool {
+    let lead = part.get(offset).copied().unwrap_or(0);
+    let next = part.get(offset + 1).copied().unwrap_or(0);
+    match lead {
+        b'e' => matches!(next, b'w'..=b'z' | b'0'..=b'9' | b'_' | b'-'),
+        b'I' => matches!(next, b'A'..=b'P'),
+        b'C' => matches!(next, b'Q'..=b'Z' | b'a'..=b'v'),
+        b'D' => matches!(next, b'Q'..=b'Z' | b'a'..=b'f'),
+        _ => false,
+    }
+}
+
+const MAX_HEADER_CHECKS: usize = 8;
+
+/// `headerOffset` (`:166-181`).
+fn header_offset(part: &str, accepts: &dyn Fn(&str) -> bool) -> Option<usize> {
+    let b = part.as_bytes();
+    if b.len() < 8 {
+        return None;
+    }
+    let mut first = None;
+    let mut checks = 0;
+    for offset in 0..=b.len() - 8 {
+        if !may_start_object(b, offset) {
+            continue;
+        }
+        let rest = &part[offset..];
+        if !opens_object(&decoded(&rest[..rest.len().min(16)])) {
+            continue;
+        }
+        first.get_or_insert(offset);
+        checks += 1;
+        if checks > MAX_HEADER_CHECKS {
+            return first;
+        }
+        if accepts(rest) {
+            return Some(with_leading_whitespace(part, offset));
+        }
+    }
+    None
+}
+
+/// `withLeadingWhitespace` (`:184-192`).
+fn with_leading_whitespace(part: &str, offset: usize) -> usize {
+    let mut start = offset;
+    while start >= 4 {
+        let d = decoded(&part[start - 4..start]);
+        if d.is_empty() || !d.chars().all(char::is_whitespace) {
+            break;
+        }
+        start -= 4;
+    }
+    start
+}
+
+type Accepts = Box<dyn Fn(&str) -> bool>;
+
+/// `maskFromHeader` (`:195-208`).
+fn mask_from_header(
+    parts: &[&str],
+    accepts_at: &dyn Fn(usize) -> Option<Accepts>,
+) -> Option<String> {
+    for (index, part) in parts.iter().enumerate() {
+        let Some(accepts) = accepts_at(index) else {
+            continue;
+        };
+        if let Some(offset) = header_offset(part, &*accepts) {
+            let mut head: Vec<String> = parts[..index].iter().map(|p| p.to_string()).collect();
+            head.push(format!("{}{MASK}", &part[..offset]));
+            return Some(head.join("."));
+        }
+    }
+    None
+}
+
+fn run_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c == b'-'
+}
+
+/// `maskUnfinishedJose` (`:215-225`).
+fn mask_unfinished_jose(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut start = b.len();
+    while start > 0 && (run_byte(b[start - 1]) || b[start - 1] == b'.') {
+        start -= 1;
+    }
+    let parts: Vec<&str> = text[start..].split('.').collect();
+    let last = parts.len() - 1;
+    let masked = mask_from_header(&parts, &|index| {
+        Some(if index == last {
+            Box::new(|rest: &str| opens_object(&decoded(rest)) || is_jose_header(rest)) as Accepts
+        } else {
+            Box::new(is_jose_header) as Accepts
+        })
+    });
+    match masked {
+        Some(m) => format!("{}{m}", &text[..start]),
+        None => text.to_string(),
+    }
+}
+
+/// `maskUnfinishedUrl` (`:231-233`).
+fn mask_unfinished_url(text: &str) -> String {
+    static URL_TAIL: LazyLock<Regex> =
+        LazyLock::new(|| re(r"(?i)([a-z][a-z0-9+.-]{0,31}://)[^/\r\n?#]*$"));
+    URL_TAIL.replace(text, format!("${{1}}{MASK}")).into_owned()
+}
+
+/// `isJsonObject` (`:241-252`).
+fn is_json_object(part: &str) -> bool {
+    if part.len() < 2 || !may_start_object(part.as_bytes(), 0) {
+        return false;
+    }
+    let d = decoded(part);
+    if !d.trim_end().ends_with('}') {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(&d).is_ok_and(|v| v.is_object())
+}
+
+/// `maskJoseToken` (`:259-268`).
+fn mask_jose_token(run: &str) -> String {
+    let parts: Vec<&str> = run.split('.').collect();
+    let n = parts.len();
+    if let Some(m) = mask_from_header(&parts, &|index| {
+        (index + 2 < n).then(|| Box::new(is_jose_header) as Accepts)
+    }) {
+        return m;
+    }
+    for index in 0..n.saturating_sub(2) {
+        if is_json_object(parts[index + 1]) {
+            let mut head: Vec<&str> = parts[..index].to_vec();
+            head.push(MASK);
+            return head.join(".");
+        }
+    }
+    run.to_string()
+}
+
+/// v1 `JOSE_RUN` without its lookbehind: matches are found leftmost and end where the run ends,
+/// so a run never starts right after a run character.
+static JOSE_RUN: LazyLock<Regex> = LazyLock::new(|| re(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){2,}"));
+
+static ASSIGNMENT: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r"(?i)\b({CREDENTIAL_KEY})\s*[=:]\s*")));
+static LONE_SCHEME_WORD: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^[A-Za-z][\w+.~-]*[ \t]*[\r\n]\s*"));
+
+/// `maskAssignments` (`:283-311`).
+fn mask_assignments(text: &str) -> String {
+    let mut out = String::new();
+    let mut shown = 0usize;
+    let mut pos = 0usize;
+    while pos <= text.len() {
+        let Some(c) = ASSIGNMENT.captures_at(text, pos) else {
+            break;
+        };
+        let m = c.get(0).unwrap();
+        let start = m.end();
+        if m.start() < shown || start >= text.len() {
+            pos = next_pos(text, m.end().max(m.start() + 1));
+            continue;
+        }
+        let lead = text.as_bytes()[start];
+        let key = c[1].to_ascii_lowercase();
+        let line_end = |b: u8| b == b'\r' || b == b'\n';
+        let end = if lead == b'{' || lead == b'[' {
+            value_end(text, start, false)
+        } else if key == "authorization" {
+            word_end(text, start + lone_scheme_length(text, start), line_end)
+        } else if key == "cookie" {
+            word_end(text, start, line_end)
+        } else {
+            word_end(text, start, |b| b.is_ascii_whitespace())
+        };
+        if end == start {
+            pos = next_pos(text, m.end().max(m.start() + 1));
+            continue;
+        }
+        out.push_str(&text[shown..start]);
+        out.push_str(MASK);
+        shown = end;
+        pos = end;
+    }
+    out.push_str(&text[shown..]);
+    out
+}
+
+fn lone_scheme_length(text: &str, start: usize) -> usize {
+    match LONE_SCHEME_WORD.find(&text[start..]) {
+        Some(m)
+            if text[start + m.end()..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace()) =>
+        {
+            m.end()
+        }
+        _ => 0,
+    }
+}
+
+/// `wordEnd` (`:318-334`).
+fn word_end(text: &str, start: usize, stop: impl Fn(u8) -> bool) -> usize {
+    let b = text.as_bytes();
+    let mut i = start;
+    while i < b.len() {
+        let c = b[i];
+        if stop(c) {
+            break;
+        }
+        if c == b'\\' {
+            i += 2;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            i += 1;
+            while i < b.len() && b[i] != c {
+                i += if b[i] == b'\\' && c == b'"' { 2 } else { 1 };
+            }
+        }
+        i += 1;
+    }
+    next_pos(text, i.min(b.len()))
+}
+
+static PRIVATE_KEY_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| re(r"-----(BEGIN|END) ((?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?)-----"));
+
+/// `maskPrivateKeys` (`:345-365`), resumable: `open` holds the labels of blocks still open
+/// from earlier lines; the text inside them is hidden.
+fn mask_private_keys(text: &str, open: &mut Vec<String>) -> String {
+    let mut out = String::new();
+    let mut shown: Option<usize> = open.is_empty().then_some(0);
+    for c in PRIVATE_KEY_MARKER.captures_iter(text) {
+        let whole = c.get(0).unwrap();
+        let label = c[2].to_string();
+        if &c[1] == "BEGIN" {
+            if open.is_empty()
+                && let Some(s) = shown
+            {
+                out.push_str(&text[s..whole.end()]);
+                out.push_str(MASK);
+                shown = None;
+            }
+            open.push(label);
+        } else if open.last() == Some(&label) {
+            open.pop();
+            if open.is_empty() {
+                shown = Some(whole.start());
+            }
+        }
+    }
+    if let Some(s) = shown {
+        out.push_str(&text[s..]);
+    }
+    out
+}
+
+static TOKEN_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"gh[pousr]_|github_pat_|[sr]k-|[sr]k_(?:live|test)_|AKIA|AIza|xox[a-z]-|xapp-")
+});
+
+/// `maskUnfinishedToken` (`:374-379`).
+fn mask_unfinished_token(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut start = b.len();
+    while start > 0 && run_byte(b[start - 1]) {
+        start -= 1;
+    }
+    match TOKEN_PREFIX.find(&text[start..]) {
+        Some(m) => format!("{}{MASK}", &text[..start + m.start()]),
+        None => text.to_string(),
+    }
+}
+
+/// `maskUnfinished` (`:417-421`): a cut text with whatever credential the cut leaves unfinished
+/// masked. Used wherever GOAT cuts a line before it is redacted.
+pub fn mask_unfinished(cut: &str) -> String {
+    let jose = mask_unfinished_jose(cut);
+    let token = mask_unfinished_token(cut);
+    mask_unfinished_url(if jose.len() <= token.len() {
+        &jose
+    } else {
+        &token
+    })
+}
+
+/// v1 `REDACTIONS` (`:381-412`); the JOSE pass runs between the first and second entry.
+static REDACTIONS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
+    vec![
+        (
+            re(r"(?i)\b((?:set-)?cookie\s*:\s*)[^\r\n]+(?:(?:\r?\n|\r)[ \t][^\r\n]*)*"),
+            format!("${{1}}{MASK}"),
+        ),
+        (
+            re(r"(?i)([a-z][a-z0-9+.-]{0,31}://)[^/\r\n?#]*@"),
+            format!("${{1}}{MASK}@"),
+        ),
+        (
+            re(r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})"),
+            MASK.into(),
+        ),
+        (re(r"\b(?:sk|rk)-[A-Za-z0-9_-]{16,}"), MASK.into()),
+        (re(r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{10,}"), MASK.into()),
+        (
+            re(r"\b(?:xoxe\.)?(?:xox[a-z]|xapp)-[A-Za-z0-9-]{10,}"),
+            MASK.into(),
+        ),
+        (re(r"\bAIza[0-9A-Za-z_-]{35,}"), MASK.into()),
+        (re(r"\bAKIA[0-9A-Z]{16}\b"), MASK.into()),
+        (
+            re(r"(?i)\b(Bearer|Basic|token)\s+[A-Za-z0-9._~+/=-]{12,}"),
+            format!("${{1}} {MASK}"),
+        ),
+        (
+            re(r"(?i)\b(authorization\s*:\s*)[^\r\n]+(?:(?:\r?\n|\r)[ \t][^\r\n]*)*"),
+            format!("${{1}}{MASK}"),
+        ),
+    ]
+});
+
+/// `redactUrlCredentials` (`urlCredentialRedaction.ts:3-7`).
+fn redact_url_credentials(text: &str) -> String {
+    static P: LazyLock<Regex> = LazyLock::new(|| re(r#"(^|[?&"\s])(wsTicket|dpop)=[^&#"\\\s]*"#));
+    P.replace_all(text, "${1}${2}=<redacted>").into_owned()
+}
+
+/// The variable-name pass of `goatCredentialRedaction.ts:20-45`.
+fn redact_goat_credentials(text: &str) -> String {
+    static P: LazyLock<Regex> = LazyLock::new(|| {
+        let names = [
+            "GOAT_ACP_MCP_AUTHORIZATION",
+            "GOAT_MCP_AUTHORIZATION",
+            "GOAT_MCP_BEARER_TOKEN",
+            "GOAT_CUA_LEASE_AUTHORIZATION",
+            "T3CODE_ACP_MCP_AUTHORIZATION",
+            "T3CODE_MCP_AUTHORIZATION",
+            "T3CODE_MCP_BEARER_TOKEN",
+            "T3CODE_CUA_LEASE_AUTHORIZATION",
+            "GOAT2_HOST_TOKEN",
+        ]
+        .join("|");
+        re(&format!(
+            r#"((?:{names})\\?["']?[ \t]{{0,8}}[=:][ \t]{{0,8}}\\?["']?(?:Bearer(?:\\?[ \t]){{1,8}})?)[^\s"'\\,;\x00]{{1,256}}"#
+        ))
+    });
+    P.replace_all(text, "${1}[redacted]").into_owned()
+}
+
+const MAX_STRING: usize = 32_000;
+const MAX_SCANNED: usize = 8 * MAX_STRING;
+
+fn floor_boundary(text: &str, mut i: usize) -> usize {
+    while !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// v1 `redactLogText` (`:424-443`): credentials replaced, then the text cut to a bound.
+pub fn redact_log_text(text: &str) -> String {
+    redact_log_line(text, &mut Vec::new())
+}
+
+/// [`redact_log_text`] for one line of a log, carrying open PEM blocks across lines.
+pub fn redact_log_line(text: &str, open_keys: &mut Vec<String>) -> String {
+    let cut = text.len() > MAX_SCANNED;
+    let scanned = if cut {
+        mask_unfinished(&text[..floor_boundary(text, MAX_SCANNED)])
+    } else {
+        text.to_string()
+    };
+    let mut current = mask_credential_fields(&redact_goat_credentials(&mask_private_keys(
+        &redact_url_credentials(&scanned),
+        open_keys,
+    )));
+    for (i, (pattern, replacement)) in REDACTIONS.iter().enumerate() {
+        if i == 1 {
+            current = JOSE_RUN
+                .replace_all(&current, |c: &Captures| mask_jose_token(&c[0]))
+                .into_owned();
+        }
+        current = pattern
+            .replace_all(&current, replacement.as_str())
+            .into_owned();
+    }
+    let assigned = mask_assignments(&current);
+    if assigned.len() <= MAX_STRING && !cut {
+        assigned
+    } else {
+        format!(
+            "{}…[cut from {} characters]",
+            &assigned[..floor_boundary(&assigned, MAX_STRING.min(assigned.len()))],
+            text.chars().count()
+        )
+    }
+}

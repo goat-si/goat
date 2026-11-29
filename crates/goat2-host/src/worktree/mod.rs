@@ -21,6 +21,7 @@ pub mod list;
 pub mod names;
 pub mod preflight;
 pub mod prep_log;
+pub mod redact;
 pub mod remove;
 pub mod setup_script;
 

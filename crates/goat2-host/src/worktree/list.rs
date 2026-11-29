@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::git::{Git, GitCommandError, GitOptions};
+use super::git::{Git, GitCommandError, GitOptions, complete};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorktreeRecord {
@@ -90,5 +90,7 @@ pub async fn list_worktrees(
             },
         )
         .await?;
+    // A cut listing would hide worktrees (and the locks GOAT owns); it is refused, not parsed.
+    complete(operation, cwd, &out)?;
     Ok(parse_worktree_list_z(&out.stdout))
 }

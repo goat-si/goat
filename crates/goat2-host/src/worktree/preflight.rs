@@ -7,14 +7,16 @@
 //!   during preparation. That puts a network round trip (minutes on a slow remote) in front of
 //!   acceptance. GOAT 2 accepts first (PRD part5/worktree §3) and only checks here that the base has
 //!   a remote to fetch from; the one fetch happens in preparation, where a failure gets Retry.
-//! - v1 reuses an existing branch when that loses nothing (`reuseExistingBranch`); GOAT 2 does
-//!   not port reuse yet, so any existing branch of that name is refused here.
+//!
+//! A branch an earlier attempt left is accepted when reusing it loses nothing, as v1
+//! (`WorktreePreflight.ts:157-186`); preparation then continues it with `reuse_existing_branch`.
 
 use std::path::Path;
 
-use super::create::resolve_worktree_base_remote;
+use super::create::{
+    inspect_existing_branch, resolve_worktree_base_remote, unique_commits_problem,
+};
 use super::git::Git;
-use super::list::{list_worktrees, worktree_branch_paths};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PreflightError {
@@ -174,30 +176,38 @@ pub async fn check_worktree_base(
                 conflicting_branch: (*conflict).to_string(),
             });
         }
-        if names.contains(&branch) {
-            let at = list_worktrees(git, "worktree.preflight", cwd)
-                .await
-                .ok()
-                .and_then(|r| worktree_branch_paths(&r).get(branch).cloned());
+        // A branch left by an earlier attempt is reused when that loses nothing; an unresolvable
+        // base leaves the decision to preparation, which fetches it first.
+        if let Ok(Some(state)) = inspect_existing_branch(git, cwd, branch, launch.base_ref).await {
             // Git prints real paths (macOS `/private/var/…` for `/var/…`).
             let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-            let main = at.as_deref().is_some_and(|p| {
-                super::names::is_same_worktree_path(
-                    &real(p).to_string_lossy(),
-                    &real(cwd).to_string_lossy(),
-                )
-            });
-            return Err(PreflightError::Branch {
-                project_title: title,
-                workspace_root: root_str,
-                branch: branch.to_string(),
-                worktree_path: at.map(|p| p.to_string_lossy().into_owned()),
-                problem: if main {
-                    "is the project's main checkout".into()
-                } else {
-                    "GOAT does not reuse existing branches yet".into()
-                },
-            });
+            let main = state
+                .worktree_path
+                .as_deref()
+                .is_some_and(|p| real(p) == real(cwd));
+            let problem = if state.unique_commits > 0 {
+                Some(unique_commits_problem(
+                    state.unique_commits,
+                    launch.base_ref,
+                ))
+            } else if state.dirty {
+                Some("has uncommitted changes there".to_string())
+            } else if main {
+                Some("is the project's main checkout".to_string())
+            } else {
+                None
+            };
+            if let Some(problem) = problem {
+                return Err(PreflightError::Branch {
+                    project_title: title,
+                    workspace_root: root_str,
+                    branch: branch.to_string(),
+                    worktree_path: state
+                        .worktree_path
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    problem,
+                });
+            }
         }
     }
     let base = launch.base_ref;
