@@ -90,6 +90,13 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         tokio::sync::watch::channel(None).1
     }
+    /// The `projects` list (live projects, stored order): the current value and every change, or why
+    /// this host serves no projects.
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        Err("this feed is not available yet".to_owned())
+    }
     /// Record how long the host itself was stalled, so silent-connection checks can ignore it.
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         let _ = since;

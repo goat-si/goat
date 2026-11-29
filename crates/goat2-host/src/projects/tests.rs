@@ -1056,3 +1056,24 @@ fn the_mcp_update_arguments_become_a_patch() {
     assert_eq!(patch.pinned, Some(true));
     assert!(patch.archived.is_none() && patch.workspace_root.is_none());
 }
+
+#[test]
+fn the_live_list_follows_every_change() {
+    let env = env();
+    let projects = env.open();
+    let mut rx = projects.subscribe();
+    assert!(rx.borrow_and_update().is_empty());
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    assert!(rx.has_changed().unwrap());
+    assert_eq!(rx.borrow_and_update()[0].id, pid("p1"));
+    // A refused change publishes nothing.
+    assert!(projects.create(create("p1", &env.repo("b"))).is_err());
+    assert!(!rx.has_changed().unwrap());
+    projects
+        .delete(&pid("p1"), false, None, &FakeThreads::default())
+        .unwrap();
+    assert!(
+        rx.borrow_and_update().is_empty(),
+        "deleted projects leave the list"
+    );
+}

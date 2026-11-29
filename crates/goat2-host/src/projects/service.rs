@@ -119,6 +119,9 @@ pub struct Projects {
     file: Mutex<ProjectsFile>,
     /// Held for each whole change; reads take only `rows`.
     ops: Mutex<()>,
+    /// Live projects (deleted ones left out) in stored order, for the `projects` frame (C5-2c): set
+    /// when the file is opened and after every change it holds.
+    live: tokio::sync::watch::Sender<Vec<Project>>,
     /// Exclusive lock on `projects.json.lock`, released when this instance drops.
     _owner: fs::File,
     #[cfg(test)]
@@ -153,6 +156,14 @@ fn expired(project: &Project, now: DateTime<Utc>) -> bool {
             chrono::Duration::days(DELETED_PROJECT_RETENTION_DAYS),
         )
     })
+}
+
+fn live_rows(file: &ProjectsFile) -> Vec<Project> {
+    file.projects
+        .iter()
+        .filter(|p| p.deleted_at.is_none())
+        .cloned()
+        .collect()
 }
 
 fn prune_receipts(receipts: &mut Vec<ProjectReceipt>, now: DateTime<Utc>) {
@@ -339,6 +350,7 @@ impl Projects {
             options,
             file: Mutex::new(empty_file()),
             ops: Mutex::new(()),
+            live: tokio::sync::watch::channel(Vec::new()).0,
             _owner: owner,
             #[cfg(test)]
             fail_dir_sync: std::sync::atomic::AtomicBool::new(false),
@@ -347,8 +359,14 @@ impl Projects {
             prune_receipts(&mut file.receipts, now);
             this.write(&file, "purge-deleted", None)?;
         }
+        this.live.send_replace(live_rows(&file));
         *this.lock() = file;
         Ok(this)
+    }
+
+    /// The live projects now and after every change (the `projects` frame, C5-2c).
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<Vec<Project>> {
+        self.live.subscribe()
     }
 
     pub fn path(&self) -> &Path {
@@ -603,6 +621,9 @@ impl Projects {
         }
         prune_receipts(&mut staged.receipts, now);
         self.write(&staged, "dispatch-project-command", Some(&project_id))?;
+        if planned.is_ok() {
+            self.live.send_replace(live_rows(&staged));
+        }
         *file = staged;
         planned.map_err(|rejection| rejection_error(&project_id, rejection))
     }
