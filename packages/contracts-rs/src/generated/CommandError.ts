@@ -27,9 +27,9 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * `failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;
  * `conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.
  * Messages never include the path or contents.
- * `workspace_asset_url` is answered `unavailable` / `not_available` (after its `clientRequestId` is
- * reserved) until the host asset service for workspace files lands; it will then refuse with the same
- * tags as `workspace_read_file`.
+ * `workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered
+ * `unavailable` / `not_available`; a reservation that fails (for example `conflict` /
+ * `idempotency_conflict`) is answered with that reservation error instead.
  *
  * `workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):
  * `invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;
