@@ -161,10 +161,10 @@ export function withInterruptedRun(w: FakeWorld): FakeWorld {
   return w;
 }
 
-/** Verification scenes "project-scripts" / "project-scripts-refused" (P3-T project scripts, not Paper boards): the demo
- * threads' projects as the host serves them, web-dashboard with two v1 project scripts and api-server with none, or the
- * projects feed refused as goat2-host refuses it until lane P5-P's projects module lands (ws/mod.rs not_available).
- * Checked in e2e/project-scripts.spec.ts. */
+/** P3-T project scripts (not Paper boards): the demo threads' projects as the host serves them, web-dashboard with two v1
+ * project scripts and api-server with none (withProjectScripts), or the projects feed refused as goat2-host refuses it
+ * until lane P5-P's projects module lands (withRefusedProjects; ws/mod.rs not_available). Used by
+ * seam/goat2/terminal/projectScripts.browser.test.tsx; no scene serves them yet (the control mounts with P3-W's ≡). */
 export function withProjectScripts(w: FakeWorld): FakeWorld {
   const project = (id: string, title: string, scripts: Project["scripts"]): Project => ({
     id, title, workspaceRoot: `~/Developer/${id}`, defaultModelSelection: null, scripts,
