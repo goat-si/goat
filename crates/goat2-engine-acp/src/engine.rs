@@ -2970,7 +2970,12 @@ impl AcpEngineFactory {
         let stderr_hook = {
             let weak = Arc::downgrade(&shared);
             let flavor = Arc::clone(&flavor);
+            let sign_in = self.sign_in.clone();
             Arc::new(move |line: &str| {
+                // A sign-in run watches for a sign-in link while `authenticate` runs.
+                if let Some(run) = &sign_in {
+                    run.stderr_line(line);
+                }
                 let event = flavor.stderr_line(line);
                 if event == StderrLine::Ignore {
                     return;
@@ -3232,7 +3237,10 @@ impl AcpEngineFactory {
                 if let Some(run) = &self.sign_in {
                     return Err(run.fail(crate::sign_in::failure_detail(
                         run.initialize_failure(),
-                        Some(&error.message),
+                        Some(&crate::sign_in::error_text(
+                            &error.message,
+                            error.data.as_ref(),
+                        )),
                     )));
                 }
                 return Err(handshake_error("initialize", error, &stderr().await));
@@ -3398,7 +3406,10 @@ impl AcpEngineFactory {
                 let run = self.sign_in.as_ref().expect("checked");
                 return Err(run.fail(crate::sign_in::failure_detail(
                     "The provider could not create a session after sign-in.",
-                    Some(&error.message),
+                    Some(&crate::sign_in::error_text(
+                        &error.message,
+                        error.data.as_ref(),
+                    )),
                 )));
             }
             Err(error) if is_auth_required(&error) && self.probe => {
@@ -3533,7 +3544,7 @@ impl AcpEngineFactory {
         init: &InitializeInfo,
         run: &crate::sign_in::SignInRun,
     ) -> Result<(), EngineError> {
-        use crate::sign_in::{SignInAction, SignInOutcome, failure_detail};
+        use crate::sign_in::{SignInAction, SignInOutcome, error_text, failure_detail};
         match run.action() {
             SignInAction::Discover => Err(run.finish(SignInOutcome::Discovered(init.raw.clone()))),
             SignInAction::Logout => {
@@ -3550,7 +3561,7 @@ impl AcpEngineFactory {
                     .request("logout", json!({}), self.timeouts.request)
                     .await
                     .err()
-                    .map(|e| e.message);
+                    .map(|e| error_text(&e.message, e.data.as_ref()));
                 Err(match failed {
                     None => run.finish(SignInOutcome::SignedOut),
                     Some(message) => run.fail(failure_detail(
@@ -3568,17 +3579,24 @@ impl AcpEngineFactory {
                 match method.kind.as_deref() {
                     None | Some("agent") => {
                         let request = AuthenticateRequest::new(method_id.clone());
-                        if let Err(error) = shared
+                        // GOAT 2 addition: a sign-in link the agent prints on stderr meanwhile
+                        // reaches the flow (Cline's device-code login). v1 waits for the agent
+                        // here without a request timeout of its own, within the flow's five
+                        // minutes (auth.ts:308-315, providerAuthFlow.ts:80): a person may take
+                        // longer than a minute to finish the sign-in in the browser.
+                        run.authenticating(true);
+                        let answered = shared
                             .request(
                                 "authenticate",
                                 json_or_null(&request),
-                                self.timeouts.request,
+                                crate::sign_in::SIGN_IN_TIMEOUT,
                             )
-                            .await
-                        {
+                            .await;
+                        run.authenticating(false);
+                        if let Err(error) = answered {
                             return Err(run.fail(failure_detail(
                                 "The ACP agent could not complete sign-in.",
-                                Some(&error.message),
+                                Some(&error_text(&error.message, error.data.as_ref())),
                             )));
                         }
                     }

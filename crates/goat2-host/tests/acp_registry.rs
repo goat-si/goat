@@ -250,6 +250,43 @@ fn accept(instance: &str, elicitation_id: &str) -> ClientFrame {
     }
 }
 
+/// [add_agent] with these instance environment variables (v1 `EnvironmentPatch`, kept in the
+/// host's secrets file), as a person sets them in the provider's settings.
+fn add_agent_with_env(agent_id: &str, environment: &[(&str, &str)]) -> ClientFrame {
+    let ClientFrame::SetProviderInstance {
+        req_id,
+        client_request_id,
+        instance_id,
+        driver,
+        acp_agent_id,
+        enabled,
+        display_name,
+        config,
+        ..
+    } = add_agent(agent_id)
+    else {
+        unreachable!()
+    };
+    ClientFrame::SetProviderInstance {
+        req_id,
+        client_request_id,
+        instance_id,
+        driver,
+        acp_agent_id,
+        enabled,
+        display_name,
+        config,
+        environment: environment
+            .iter()
+            .map(|(name, value)| goat2_contracts::ProviderEnvironmentPatch {
+                name: (*name).to_owned(),
+                value: Some((*value).to_owned()),
+                sensitive: Some(true),
+            })
+            .collect(),
+    }
+}
+
 /// The instance's row once `pred` holds for it (awaits list changes).
 async fn row(
     host: &Host,
@@ -1038,6 +1075,188 @@ async fn signing_out_removes_the_kept_key() {
             advertises_logout,
             "{requests}"
         );
+    }
+}
+
+// P2-B sign-in fix round (P2-M's check with Qwen Code 0.29.0 and Cline 3.0.76).
+
+/// Qwen Code's base URL for [an_agents_failure_detail_reaches_the_failed_sign_in]: an instance
+/// variable the agent echoes in its error.
+const BASE_URL_SECRET: &str = "https://proxy.invalid/t-goat2-base-url-secret-9031";
+
+/// A signed-out agent like Qwen Code 0.29.0: `authenticate` fails unless `OPENAI_API_KEY` is
+/// in its environment. Listed with these instance variables.
+async fn qwen_like_agent(dir: &Path, environment: &[(&str, &str)]) -> Setup {
+    let mut scenario = sign_in_scenario(dir);
+    scenario.push(("GOAT_ACP_AUTH_NEEDS_ENV", "OPENAI_API_KEY".into()));
+    let s = setup(&scenario).await;
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent_with_env("example-agent", environment)).await;
+    row(&s.host, "acp-example-agent", checked).await;
+    s
+}
+
+/// Fix A: an agent that fails `authenticate` with "Internal error" and its reason in
+/// `data.details` shows that reason in the failed flow; an instance variable it echoes is
+/// replaced.
+#[tokio::test]
+async fn an_agents_failure_detail_reaches_the_failed_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = qwen_like_agent(dir.path(), &[("OPENAI_BASE_URL", BASE_URL_SECRET)]).await;
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    let flow = done.auth_flow.unwrap();
+    assert_eq!(flow.phase, ProviderAuthPhase::Failed, "{flow:?}");
+    assert_eq!(
+        flow.message.as_deref(),
+        Some(
+            "The ACP agent could not complete sign-in. Internal error: Missing API key for \
+             openai auth. Current model: 'coder-model', baseUrl: '<redacted>'. Provide an API \
+             key via settings (security.auth.apiKey), or set the environment variable \
+             'OPENAI_API_KEY'."
+        )
+    );
+}
+
+/// Fix A: an instance environment variable (set in the provider's settings, kept in the secrets
+/// file) reaches the agent process that runs `authenticate`: the mock signs in only with it.
+#[tokio::test]
+async fn an_instance_variable_reaches_the_agent_that_signs_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = qwen_like_agent(dir.path(), &[("OPENAI_API_KEY", API_KEY)]).await;
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    let flow = done.auth_flow.unwrap();
+    assert_eq!(flow.phase, ProviderAuthPhase::Succeeded, "{flow:?}");
+    let requests = std::fs::read_to_string(dir.path().join("requests.log")).unwrap();
+    assert!(
+        requests.contains(r#""methodId":"agent-login""#),
+        "{requests}"
+    );
+}
+
+/// An agent whose `authenticate` prints `lines` on stderr, then waits until the returned pipe
+/// is written (the person finished in the browser).
+async fn device_login_agent(dir: &Path, lines: &[&str]) -> (Setup, PathBuf) {
+    let fifo = dir.join("signed-in-browser");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut scenario = sign_in_scenario(dir);
+    scenario.push(("GOAT_ACP_AUTH_STDERR", lines.join("\n")));
+    scenario.push(("GOAT_ACP_AUTH_HOLD_FIFO", fifo.display().to_string()));
+    let s = setup(&scenario).await;
+    signed_out_agent(&s).await;
+    (s, fifo)
+}
+
+/// The person finished in the browser: the agent answers `authenticate`.
+async fn finish_in_browser(fifo: PathBuf) {
+    tokio::task::spawn_blocking(move || std::fs::write(fifo, "done"))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// The flow's first `waiting` row (or its end).
+async fn waiting_or_ended(s: &Setup) -> goat2_contracts::ProviderAuthState {
+    row(&s.host, "acp-example-agent", |e| {
+        phase(e) == Some(ProviderAuthPhase::Waiting) || ended(e)
+    })
+    .await
+    .auth_flow
+    .unwrap()
+}
+
+/// Fix B: Cline 3.0.76's device-code login sends no elicitation; it prints the code and the link
+/// on stderr and waits. The flow waits with the link as `authorizationUrl` and the code in its
+/// message, then completes when `authenticate` does. The link stays out of tracing.
+#[tokio::test(flavor = "current_thread")]
+async fn a_sign_in_link_on_stderr_becomes_the_authorization_url() {
+    let logs = Logs::default();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    tracing::info!("capture check");
+    let link = "https://authkit.example.invalid/device?user_code=HFDJ-KZGB";
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fifo) = device_login_agent(
+        dir.path(),
+        &[
+            "[acp/auth] Starting OAuth login for cline…",
+            "[acp/auth] Enter this code in your browser: HFDJ-KZGB",
+            &format!("[acp/auth] {link}"),
+        ],
+    )
+    .await;
+    let (frames, recording) = record_lists(&s.host);
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let waiting = waiting_or_ended(&s).await;
+    assert_eq!(waiting.phase, ProviderAuthPhase::Waiting, "{waiting:?}");
+    assert_eq!(waiting.authorization_url.as_deref(), Some(link));
+    assert_eq!(
+        waiting.message.as_deref(),
+        Some("Enter code HFDJ-KZGB on the sign-in page.")
+    );
+    assert_eq!(waiting.interaction, Some(None));
+    finish_in_browser(fifo).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    let flow = done.auth_flow.unwrap();
+    assert_eq!(flow.phase, ProviderAuthPhase::Succeeded, "{flow:?}");
+    assert_eq!(flow.authorization_url, None);
+    recording.abort();
+    assert!(frames.lock().unwrap().contains(link));
+    let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("capture check"), "the capture is on");
+    assert!(
+        !logs.contains("authkit.example.invalid"),
+        "the link leaked into tracing"
+    );
+}
+
+/// Fix B: plain http and malformed links on stderr are ignored; the first usable https link is
+/// the flow's, a later one never replaces it.
+#[tokio::test]
+async fn only_the_first_usable_https_link_on_stderr_is_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fifo) = device_login_agent(
+        dir.path(),
+        &[
+            "Open http://insecure.example.invalid/device",
+            "Open https:// now",
+            "Open https://[::1/login",
+            "Then https://example.invalid/device",
+            "Or https://example.invalid/second",
+        ],
+    )
+    .await;
+    let (frames, recording) = record_lists(&s.host);
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let waiting = waiting_or_ended(&s).await;
+    assert_eq!(waiting.phase, ProviderAuthPhase::Waiting, "{waiting:?}");
+    assert_eq!(
+        waiting.authorization_url.as_deref(),
+        Some("https://example.invalid/device")
+    );
+    assert_eq!(
+        waiting.message.as_deref(),
+        Some("Complete sign-in to continue.")
+    );
+    finish_in_browser(fifo).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    assert_eq!(phase(&done), Some(ProviderAuthPhase::Succeeded));
+    recording.abort();
+    let frames = frames.lock().unwrap().clone();
+    for ignored in ["insecure.example.invalid", "[::1", "example.invalid/second"] {
+        assert!(!frames.contains(ignored), "{ignored} was used");
     }
 }
 

@@ -13,6 +13,12 @@
 //! stores them as the instance's environment variables, where v1 keeps them. GOAT 2 has no login
 //! terminal (v1 `PtyAdapter`), so terminal methods are left out as v1 does without one
 //! (auth.ts:168).
+//!
+//! GOAT 2 additions (P2-B sign-in fix round, from P2-M's check with real agents): a failed ACP
+//! request's detail carries the agent's `error.data` text after its message (Qwen Code answers
+//! "Internal error" with the reason in `data.details`), and a sign-in link the agent prints on
+//! stderr while `authenticate` runs (Cline's device-code login sends no elicitation) becomes the
+//! flow's `authorizationUrl`, with the device code in its message. v1 auth.ts handles neither.
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
@@ -83,7 +89,21 @@ pub enum SignInOutcome {
 pub struct SignInRun {
     action: SignInAction,
     on_verifying: Box<dyn Fn() + Send + Sync>,
+    on_link: Box<LinkHandler>,
+    link: Mutex<LinkWatch>,
     result: Mutex<Option<Result<SignInOutcome, String>>>,
+}
+
+/// Gets a sign-in link and the device code seen with it (see [SignInRun::on_link]).
+type LinkHandler = dyn Fn(&str, Option<&str>) + Send + Sync;
+
+/// What the stderr watch of one sign-in run has seen (see [SignInRun::stderr_line]).
+#[derive(Default)]
+struct LinkWatch {
+    /// True only while `authenticate` runs.
+    authenticating: bool,
+    url: Option<String>,
+    code: Option<String>,
 }
 
 impl SignInRun {
@@ -91,6 +111,8 @@ impl SignInRun {
         Self {
             action,
             on_verifying: Box::new(|| {}),
+            on_link: Box::new(|_, _| {}),
+            link: Mutex::new(LinkWatch::default()),
             result: Mutex::new(None),
         }
     }
@@ -98,6 +120,13 @@ impl SignInRun {
     /// Called once sign-in is done and the session check starts (v1 `context.verifying`).
     pub fn on_verifying(mut self, f: impl Fn() + Send + Sync + 'static) -> Self {
         self.on_verifying = Box::new(f);
+        self
+    }
+
+    /// Called with the first sign-in link (and the device code, once seen) the agent prints on
+    /// stderr while `authenticate` runs (GOAT 2 addition, see [SignInRun::stderr_line]).
+    pub fn on_link(mut self, f: impl Fn(&str, Option<&str>) + Send + Sync + 'static) -> Self {
+        self.on_link = Box::new(f);
         self
     }
 
@@ -120,6 +149,41 @@ impl SignInRun {
         (self.on_verifying)();
     }
 
+    /// Start or stop watching stderr for a sign-in link. Stopping waits for a link being
+    /// reported, so nothing is reported once it returns (the session check comes after).
+    pub(crate) fn authenticating(&self, on: bool) {
+        self.link
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .authenticating = on;
+    }
+
+    /// One stderr line of the agent (GOAT 2 addition, P2-B sign-in fix round). While
+    /// `authenticate` runs, the first https link that is a usable sign-in URL is reported, and
+    /// again once a device code line (`Enter this code in your browser: HFDJ-KZGB`) is seen. The
+    /// line itself is never logged here.
+    pub(crate) fn stderr_line(&self, line: &str) {
+        let mut watch = self.link.lock().unwrap_or_else(|e| e.into_inner());
+        if !watch.authenticating {
+            return;
+        }
+        if watch.code.is_none()
+            && let Some(code) = device_code(line)
+        {
+            watch.code = Some(code);
+            if let Some(url) = &watch.url {
+                (self.on_link)(url, watch.code.as_deref());
+            }
+            return;
+        }
+        if watch.url.is_none()
+            && let Some(url) = stderr_sign_in_url(line)
+        {
+            (self.on_link)(&url, watch.code.as_deref());
+            watch.url = Some(url);
+        }
+    }
+
     /// Record a failure (the first one wins) and end the start with it.
     pub(crate) fn fail(&self, detail: String) -> EngineError {
         let mut result = self.result.lock().unwrap_or_else(|e| e.into_inner());
@@ -137,6 +201,72 @@ impl SignInRun {
 
     fn take(&self) -> Option<Result<SignInOutcome, String>> {
         self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+/// The first https URL on a stderr line, when it is a usable sign-in URL (v1
+/// `normalizeAcpRegistryWebUrl`, [crate::probe::registry::normalize_web_url], with a host);
+/// plain http and malformed links are ignored.
+pub(crate) fn stderr_sign_in_url(line: &str) -> Option<String> {
+    let start = line.find("https://")?;
+    let raw = line[start..]
+        .split(|c: char| c.is_whitespace() || c.is_control() || "\"'<>`".contains(c))
+        .next()?
+        .trim_end_matches(|c: char| ".,;:)]}!".contains(c));
+    let url = crate::probe::registry::normalize_web_url(raw)?;
+    let parsed = reqwest::Url::parse(&url).ok()?;
+    (parsed.scheme() == "https" && parsed.host_str().is_some_and(|h| !h.is_empty())).then_some(url)
+}
+
+/// A device code on a stderr line without a link, as Cline prints it (`Enter this code in your
+/// browser: HFDJ-KZGB`): the word after the last colon of a line that mentions a code, made of
+/// upper-case letters and digits in groups joined by `-`, 4 to 32 characters.
+pub(crate) fn device_code(line: &str) -> Option<String> {
+    if line.contains("://") || !line.to_ascii_lowercase().contains("code") {
+        return None;
+    }
+    let (_, rest) = line.rsplit_once(':')?;
+    let token = rest
+        .split_whitespace()
+        .next()?
+        .trim_end_matches(|c: char| ".,;!".contains(c));
+    let groups: Vec<&str> = token.split('-').collect();
+    let ok = (4..=32).contains(&token.len())
+        && groups.len() >= 2
+        && groups.iter().all(|g| {
+            !g.is_empty()
+                && g.chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        });
+    ok.then(|| token.to_owned())
+}
+
+/// A failed ACP request as text for [failure_detail]: its message, then the agent's own detail
+/// from `error.data` (`details`, else `message`, else `data` itself when it is a string)
+/// when it adds something (GOAT 2 addition: v1 used the message only, so Qwen Code's "Internal
+/// error" hid its reason).
+pub fn error_text(message: &str, data: Option<&Value>) -> String {
+    let message = message.trim();
+    let detail = data.and_then(|data| {
+        data.get("details")
+            .and_then(Value::as_str)
+            .or_else(|| data.get("message").and_then(Value::as_str))
+            .or_else(|| data.as_str())
+    });
+    match detail
+        .map(str::trim)
+        .filter(|d| !d.is_empty() && !message.contains(d))
+    {
+        None => message.to_owned(),
+        Some(detail) if message.is_empty() => detail.to_owned(),
+        Some(detail) => {
+            let sep = if message.ends_with(['.', ':']) {
+                " "
+            } else {
+                ": "
+            };
+            format!("{message}{sep}{detail}")
+        }
     }
 }
 
@@ -315,6 +445,14 @@ pub async fn sign_in(
     method: &ProbeAuthMethod,
     flow: &FlowHandle,
 ) -> Result<BTreeMap<String, String>, String> {
+    // The instance's own variables reach this agent too: a value it echoes in an error is
+    // replaced like a value the person gives here.
+    flow.keep_secrets(
+        target
+            .launch
+            .iter()
+            .flat_map(|launch| launch.env.values().cloned()),
+    );
     let mut values = BTreeMap::new();
     let mut url_auth = None;
     if method.kind == "env_var" {
@@ -326,11 +464,13 @@ pub async fn sign_in(
         url_auth = Some(flow.url_auth());
     }
     let verifying = flow.clone();
+    let linked = flow.clone();
     let run = Arc::new(
         SignInRun::new(SignInAction::Authenticate {
             method_id: method.id.clone(),
         })
-        .on_verifying(move || verifying.verifying()),
+        .on_verifying(move || verifying.verifying())
+        .on_link(move |url, code| linked.sign_in_link(url, code)),
     );
     run_on_agent(factory, target, cwd, &values, run, url_auth).await?;
     Ok(values)
@@ -580,6 +720,47 @@ impl FlowHandle {
         self.publish(|flow| flow.state.methods = Some(methods));
     }
 
+    /// Values to replace in the flow's failure message (never shown or logged).
+    fn keep_secrets(&self, values: impl IntoIterator<Item = String>) {
+        let mut flows = self.flows.lock();
+        if let Some(flow) = flows
+            .get_mut(&self.instance_id)
+            .filter(|f| f.id == self.flow_id)
+        {
+            flow.secrets
+                .extend(values.into_iter().filter(|v| !v.is_empty()));
+        }
+    }
+
+    /// GOAT 2 addition (P2-B sign-in fix round): a sign-in link the agent printed while
+    /// `authenticate` runs. The flow waits with it as `authorizationUrl` (the UI opens it) and
+    /// the device code, if any, in the message; the agent finishes the sign-in by itself. Left
+    /// alone while the flow waits on an interaction or checks the session.
+    pub fn sign_in_link(&self, url: &str, code: Option<&str>) {
+        let mut flows = self.flows.lock();
+        let Some(flow) = flows.get_mut(&self.instance_id).filter(|f| {
+            f.id == self.flow_id
+                && f.waiting.is_none()
+                && matches!(
+                    f.state.phase,
+                    ProviderAuthPhase::Starting | ProviderAuthPhase::Waiting
+                )
+        }) else {
+            return;
+        };
+        flow.state = ProviderAuthState {
+            phase: ProviderAuthPhase::Waiting,
+            authorization_url: Some(url.to_owned()),
+            message: Some(match code {
+                Some(code) => format!("Enter code {code} on the sign-in page."),
+                None => WAITING.to_owned(),
+            }),
+            interaction: Some(None),
+            ..flow.state.clone()
+        };
+        let _ = flow.updates.send(flow.state.clone());
+    }
+
     /// v1 `context.verifying` (providerAuthFlow.ts:335-344). Sent once.
     pub fn verifying(&self) {
         let mut flows = self.flows.lock();
@@ -751,6 +932,116 @@ mod tests {
         assert_eq!(
             redact("bad key sk-1 here".into(), &["sk-1".into()]),
             "bad key <redacted> here"
+        );
+    }
+
+    /// P2-B sign-in fix round: Qwen Code 0.29.0 answers a failed `authenticate` with
+    /// "Internal error" and the reason in `data.details`; the detail shows that reason.
+    #[test]
+    fn an_agents_error_data_follows_its_message() {
+        let details = serde_json::json!({"details": "Missing API key for openai auth."});
+        assert_eq!(
+            failure_detail(
+                "The ACP agent could not complete sign-in.",
+                Some(&error_text("Internal error", Some(&details)))
+            ),
+            "The ACP agent could not complete sign-in. Internal error: Missing API key for openai auth."
+        );
+        let message = serde_json::json!({"message": "token expired"});
+        assert_eq!(
+            error_text("Failed.", Some(&message)),
+            "Failed. token expired"
+        );
+        let text = serde_json::json!("quota reached");
+        assert_eq!(
+            error_text("Internal error", Some(&text)),
+            "Internal error: quota reached"
+        );
+        // Nothing to add: no data, data without text, or the same text.
+        assert_eq!(error_text(" bad key ", None), "bad key");
+        assert_eq!(
+            error_text("bad key", Some(&serde_json::json!({"code": 1}))),
+            "bad key"
+        );
+        assert_eq!(
+            error_text("bad key", Some(&serde_json::json!("bad key"))),
+            "bad key"
+        );
+        assert_eq!(error_text("", Some(&text)), "quota reached");
+        // The 500-character cut applies to the whole text.
+        let long = serde_json::json!({"details": "z".repeat(600)});
+        let detail = failure_detail("D.", Some(&error_text("Internal error", Some(&long))));
+        assert!(detail.ends_with('…') && detail.chars().count() == 3 + 500 + 1);
+    }
+
+    /// Cline 3.0.76's device-code login prints these lines on stderr and sends no elicitation.
+    #[test]
+    fn sign_in_links_and_device_codes_are_read_from_stderr_lines() {
+        assert_eq!(
+            stderr_sign_in_url("[acp/auth] https://authkit.cline.bot/device?user_code=HFDJ-KZGB"),
+            Some("https://authkit.cline.bot/device?user_code=HFDJ-KZGB".into())
+        );
+        assert_eq!(
+            stderr_sign_in_url("Open (https://example.com/login). then"),
+            Some("https://example.com/login".into())
+        );
+        for ignored in [
+            "[acp/auth] Starting OAuth login for cline…",
+            "Open http://example.com/device",
+            "Open https:// now",
+            "Open https://[::1/login",
+            "ftp://example.com https:/broken",
+        ] {
+            assert_eq!(stderr_sign_in_url(ignored), None, "{ignored}");
+        }
+        assert_eq!(
+            stderr_sign_in_url(&format!("https://example.com/{}", "a".repeat(2_100))),
+            None
+        );
+        assert_eq!(
+            device_code("[acp/auth] Enter this code in your browser: HFDJ-KZGB"),
+            Some("HFDJ-KZGB".into())
+        );
+        for ignored in [
+            "[acp/auth] https://authkit.cline.bot/device?user_code=HFDJ-KZGB",
+            "exit code: 1",
+            "error code: E-500x",
+            "Enter this code: ABCDEFGH",
+            "something else: AB12-CD34",
+        ] {
+            assert_eq!(device_code(ignored), None, "{ignored}");
+        }
+    }
+
+    /// Only while `authenticate` runs, the first link only, the code added once it is seen.
+    #[test]
+    fn a_sign_in_run_reports_the_first_link_while_authenticate_runs() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&seen);
+        let run = SignInRun::new(SignInAction::Authenticate {
+            method_id: "cline".into(),
+        })
+        .on_link(move |url, code| {
+            into.lock()
+                .unwrap()
+                .push((url.to_owned(), code.map(str::to_owned)));
+        });
+        run.stderr_line("https://example.com/before");
+        run.authenticating(true);
+        run.stderr_line("https://example.com/first");
+        run.stderr_line("https://example.com/second");
+        run.stderr_line("Enter this code in your browser: AB12-CD34");
+        run.authenticating(false);
+        run.stderr_line("https://example.com/after");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                ("https://example.com/first".to_owned(), None),
+                (
+                    "https://example.com/first".to_owned(),
+                    Some("AB12-CD34".to_owned())
+                ),
+            ]
         );
     }
 
