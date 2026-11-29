@@ -27,4 +27,5 @@ pub mod terminal;
 pub mod thread_actions;
 pub mod util;
 pub mod vcs_refs;
+pub mod worktree;
 pub mod ws;

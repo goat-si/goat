@@ -1,0 +1,3078 @@
+//! Worktree module tests on real temporary git repositories.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use super::create::{
+    CreateWorktreeInput, branch_base_config_key, create_worktree, fetch_worktree_base_commit,
+    release_worktree, resolve_worktree_base_remote,
+};
+use super::directory::*;
+use super::git::{Git, GitFailureReason};
+use super::list::list_worktrees;
+use super::names::*;
+use super::preflight::{PreflightError, WorktreeLaunch, check_worktree_base};
+use super::prep_log::PreparationLog;
+use super::redact::redact_log_text;
+use super::remove::remove_worktree;
+use super::setup_script::{ProjectScriptSpec, run_setup_script, setup_project_script};
+
+fn sh(cwd: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args([
+            "-c",
+            "user.name=GOAT Test",
+            "-c",
+            "user.email=test@goat.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A repository with one commit on `main`.
+fn repo(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    sh(&path, &["init", "-q", "-b", "main"]);
+    std::fs::write(path.join("README.md"), "hello\n").unwrap();
+    sh(&path, &["add", "."]);
+    sh(&path, &["commit", "-q", "-m", "init"]);
+    path
+}
+
+fn input(cwd: &Path, data: &Path, branch: &str) -> CreateWorktreeInput {
+    CreateWorktreeInput {
+        cwd: cwd.to_path_buf(),
+        ref_name: "main".into(),
+        new_branch: Some(branch.into()),
+        base_ref_name: Some("main".into()),
+        path: None,
+        worktrees_directory: String::new(),
+        default_dir: data.join("worktrees"),
+        home: None,
+        submodules: None,
+        skip_setup_hook: false,
+        reuse_existing_branch: false,
+    }
+}
+
+fn collect() -> (Arc<Mutex<PreparationLog>>, impl Fn(&str) + Send + Sync) {
+    let log = Arc::new(Mutex::new(PreparationLog::new()));
+    let sink = {
+        let log = log.clone();
+        move |l: &str| log.lock().unwrap().append(l)
+    };
+    (log, sink)
+}
+
+#[test]
+fn folder_names_follow_v1() {
+    assert_eq!(folder_name_for("feature/login", false), "feature-login");
+    assert_eq!(folder_name_for("a<b>|c.", true), "a-b--c");
+    assert_eq!(folder_name_for("con", true), "con-branch");
+    assert_eq!(folder_name_for("...", true), "worktree");
+    let name = generated_worktree_name("feature/a-very-long-branch-name-here", "/r/.git");
+    let (prefix, hash) = name.rsplit_once('-').unwrap();
+    assert!(prefix.len() <= 23, "{prefix}");
+    assert_eq!(hash.len(), 16);
+    assert_eq!(
+        name,
+        generated_worktree_name("feature/a-very-long-branch-name-here", "/r/.git")
+    );
+    assert_ne!(
+        name,
+        generated_worktree_name("feature/a-very-long-branch-name-here", "/s/.git")
+    );
+    // multi-byte names are cut on a character boundary
+    let korean = generated_worktree_name("결제-기능-추가-작업", "/r");
+    assert!(korean.rsplit_once('-').unwrap().0.len() <= 23);
+}
+
+#[test]
+fn available_path_adds_a_suffix() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("wt");
+    assert_eq!(available_worktree_path(&base).unwrap(), base);
+    std::fs::create_dir(&base).unwrap();
+    std::fs::create_dir(dir.path().join("wt-2")).unwrap();
+    assert_eq!(
+        available_worktree_path(&base).unwrap(),
+        dir.path().join("wt-3")
+    );
+    assert!(is_same_worktree_path("/a/b/", "/a/b"));
+    assert!(refuse_option_like_ref("t", dir.path(), Some("--force")).is_err());
+    assert!(refuse_option_like_ref("t", dir.path(), Some("-")).is_ok());
+}
+
+#[test]
+fn managed_folder_setting_and_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let default = dir.path().join("data/worktrees");
+    let home = dir.path().join("home");
+    assert_eq!(
+        resolve_worktrees_directory("", &default, None),
+        Some(default.clone())
+    );
+    assert_eq!(resolve_worktrees_directory("rel/dir", &default, None), None);
+    assert_eq!(resolve_worktrees_directory("/", &default, None), None);
+    assert_eq!(
+        resolve_worktrees_directory("~/wt/../trees", &default, Some(&home)),
+        Some(home.join("trees"))
+    );
+    // a missing folder whose parent exists is fine; git creates it
+    assert_eq!(check_worktrees_directory(&dir.path().join("new")), None);
+    assert_eq!(
+        check_worktrees_directory(&dir.path().join("no/such/parent")),
+        Some(UnavailableReason::Missing)
+    );
+    std::fs::write(dir.path().join("file"), "").unwrap();
+    assert_eq!(
+        check_worktrees_directory(&dir.path().join("file")),
+        Some(UnavailableReason::NotADirectory)
+    );
+    assert_eq!(
+        check_worktrees_directory(Path::new("/Volumes/goat-no-such-drive/worktrees")),
+        Some(UnavailableReason::Unmounted)
+    );
+    assert_eq!(
+        check_worktrees_directory(Path::new("/Volumes/goat-no-such-drive")),
+        Some(UnavailableReason::Unmounted)
+    );
+    // an unusable setting falls back to the default with the reason
+    let s = resolve_available_worktrees_directory("/Volumes/goat-no-such-drive/wt", &default, None);
+    assert_eq!(s.directory, default);
+    assert_eq!(s.unavailable.unwrap().reason, UnavailableReason::Unmounted);
+    let s = resolve_available_worktrees_directory("relative", &default, None);
+    assert_eq!(s.unavailable.unwrap().reason, UnavailableReason::Invalid);
+    let good = dir.path().join("mine");
+    let s = resolve_available_worktrees_directory(good.to_str().unwrap(), &default, None);
+    assert_eq!((s.directory, s.unavailable), (good.clone(), None));
+    let json =
+        serde_json::to_value(resolve_available_worktrees_directory("x", &default, None)).unwrap();
+    assert_eq!(json["unavailable"]["reason"], "invalid");
+    // managed = exactly <root>/<repo>/<name>
+    let roots = managed_worktrees_directories(good.to_str().unwrap(), &[], &default, None);
+    assert_eq!(roots, vec![default.clone(), good.clone()]);
+    assert!(is_managed_worktree_location(
+        &default,
+        &default.join("repo/name")
+    ));
+    assert!(!is_managed_worktree_location(
+        &default,
+        &default.join("repo")
+    ));
+    assert!(!is_managed_worktree_location(
+        &default,
+        &default.join("repo/name/deeper")
+    ));
+    assert!(is_managed_worktree_path(&good.join("repo/name"), &roots));
+    assert!(!is_managed_worktree_path(
+        &good.join("repo/../repo/name"),
+        &roots
+    ));
+    assert!(!is_managed_worktree_path(
+        &dir.path().join("elsewhere/repo/name"),
+        &roots
+    ));
+}
+
+#[test]
+fn temp_folders_are_refused_unless_the_data_dir_is_there() {
+    let default = PathBuf::from("/Users/nobody/.goat2/worktrees");
+    let s = resolve_available_worktrees_directory("/tmp/goat-worktrees", &default, None);
+    assert_eq!(s.directory, default);
+    assert_eq!(s.unavailable.unwrap().reason, UnavailableReason::Invalid);
+    let temp_default = PathBuf::from("/tmp/goat2-test/worktrees");
+    let s = resolve_available_worktrees_directory("/tmp", &temp_default, None);
+    assert_ne!(
+        s.unavailable.map(|u| u.reason),
+        Some(UnavailableReason::Invalid)
+    );
+}
+
+#[test]
+fn preparation_log_is_bounded_and_redacted() {
+    let mut log = PreparationLog::new();
+    log.append("Receiving objects:  10% (1/10)");
+    log.append("Receiving objects:  90% (9/10)");
+    log.append("   ");
+    assert_eq!(log.lines(), ["Receiving objects:  90% (9/10)"]);
+    log.append("Resolving deltas: 100% (3/3)");
+    assert_eq!(log.lines().len(), 2);
+    for i in 0..50 {
+        log.append(&format!("line {i}"));
+    }
+    assert_eq!(log.lines().len(), 40);
+    assert_eq!(log.lines()[39], "line 49");
+    log.append(&"x".repeat(400));
+    assert_eq!(log.lines()[39].chars().count(), 300);
+    assert!(log.lines()[39].ends_with('…'));
+    let mut big = PreparationLog::new();
+    for _ in 0..40 {
+        big.append(&"y".repeat(299));
+    }
+    let text = big.render().unwrap();
+    assert!(
+        text.starts_with("…\n") && text.chars().count() <= 6_000,
+        "{}",
+        text.len()
+    );
+    assert_eq!(PreparationLog::new().render(), None);
+
+    assert_eq!(
+        redact_log_text("fatal: unable to access 'https://jun:ghp_A1b2C3d4@github.com/x.git/'"),
+        "fatal: unable to access 'https://***@github.com/x.git/'"
+    );
+    assert_eq!(
+        redact_log_text("Authorization: Bearer abc"),
+        "Authorization: ***"
+    );
+    assert_eq!(
+        redact_log_text("API_TOKEN=abc123 npm i"),
+        "API_TOKEN=*** npm i"
+    );
+    assert_eq!(
+        redact_log_text("using ghp_0123456789abcdefghij now"),
+        "using *** now"
+    );
+    assert_eq!(
+        redact_log_text("Cloning into 'x'..."),
+        "Cloning into 'x'..."
+    );
+}
+
+#[tokio::test]
+async fn creates_a_locked_worktree_and_releases_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    let git = Git::default();
+    let (_log, sink) = collect();
+    let created = create_worktree(&git, &input(&root, dir.path(), "feature/one"), &sink)
+        .await
+        .unwrap();
+    let parent = created.path.parent().unwrap();
+    assert_eq!(parent, dir.path().join("worktrees/project"));
+    assert!(
+        created
+            .path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("feature-one-")
+    );
+    assert!(created.path.join("README.md").exists());
+    assert_eq!(
+        sh(&created.path, &["branch", "--show-current"]),
+        "feature/one"
+    );
+    assert_eq!(
+        sh(
+            &root,
+            &["config", "--get", &branch_base_config_key("feature/one")]
+        ),
+        "main"
+    );
+    // no upstream for a local start point (branch.autoSetupMerge=false)
+    assert!(
+        Command::new("git")
+            .args(["rev-parse", "--abbrev-ref", "feature/one@{upstream}"])
+            .current_dir(&root)
+            .output()
+            .unwrap()
+            .status
+            .code()
+            != Some(0)
+    );
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    let rec = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some("feature/one"))
+        .unwrap();
+    assert_eq!(rec.locked.as_deref(), created.lock_reason.as_deref());
+    assert!(rec.locked.as_deref().unwrap().starts_with("goat2-create-"));
+    release_worktree(&git, &root, &created).await;
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    let rec = records
+        .iter()
+        .find(|r| r.branch.as_deref() == Some("feature/one"))
+        .unwrap();
+    assert_eq!(rec.locked, None);
+}
+
+#[tokio::test]
+async fn three_threads_get_separate_worktrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    let git = Git::default();
+    let (_log, sink) = collect();
+    let inputs: Vec<_> = ["t/a", "t/b", "t/c"]
+        .iter()
+        .map(|b| input(&root, dir.path(), b))
+        .collect();
+    let (a, b, c) = tokio::join!(
+        create_worktree(&git, &inputs[0], &sink),
+        create_worktree(&git, &inputs[1], &sink),
+        create_worktree(&git, &inputs[2], &sink),
+    );
+    let paths = [a.unwrap().path, b.unwrap().path, c.unwrap().path];
+    for (i, p) in paths.iter().enumerate() {
+        std::fs::write(p.join("README.md"), format!("thread {i}\n")).unwrap();
+    }
+    for (i, p) in paths.iter().enumerate() {
+        assert_eq!(
+            std::fs::read_to_string(p.join("README.md")).unwrap(),
+            format!("thread {i}\n")
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join("README.md")).unwrap(),
+        "hello\n"
+    );
+    // same branch again in another folder: the folder gets a suffix, the branch is refused
+    let again = create_worktree(&git, &inputs[0], &sink).await.unwrap_err();
+    assert_eq!(
+        again.reason,
+        GitFailureReason::BranchAlreadyExists,
+        "{again:?}"
+    );
+}
+
+#[tokio::test]
+async fn fetches_the_base_from_origin_and_fails_without_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = repo(dir.path(), "upstream");
+    let remote = dir.path().join("remote.git");
+    sh(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            upstream.to_str().unwrap(),
+            remote.to_str().unwrap(),
+        ],
+    );
+    let clone = dir.path().join("clone");
+    sh(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    // a new commit lands on the remote after the clone
+    let pusher = dir.path().join("pusher");
+    sh(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            remote.to_str().unwrap(),
+            pusher.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(pusher.join("NEW.md"), "new\n").unwrap();
+    sh(&pusher, &["add", "."]);
+    sh(&pusher, &["commit", "-q", "-m", "remote work"]);
+    sh(&pusher, &["push", "-q", "origin", "main"]);
+    let remote_head = sh(&pusher, &["rev-parse", "HEAD"]);
+
+    let git = Git::default();
+    let target = resolve_worktree_base_remote(&git, &clone, "main")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (target.remote_name.as_str(), target.branch_name.as_str()),
+        ("origin", "main")
+    );
+    let (log, sink) = collect();
+    let fetched = fetch_worktree_base_commit(&git, &clone, &target, Some(&sink))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.commit_sha, remote_head);
+    assert_eq!(fetched.remote_ref_name, "origin/main");
+
+    // the worktree starts from the fetched commit and tracks the remote base
+    let mut inp = input(&clone, dir.path(), "from-origin");
+    inp.ref_name = "origin/main".into();
+    inp.base_ref_name = Some("origin/main".into());
+    let created = create_worktree(&git, &inp, &sink).await.unwrap();
+    assert!(created.path.join("NEW.md").exists());
+    assert_eq!(
+        sh(
+            &clone,
+            &["config", "--get", "branch.from-origin.t3-merge-base"]
+        ),
+        "main"
+    );
+    assert_eq!(
+        sh(
+            &clone,
+            &["config", "--get", "branch.from-origin.t3-merge-base-ref"]
+        ),
+        "refs/remotes/origin/main"
+    );
+    assert_eq!(
+        sh(
+            &clone,
+            &["rev-parse", "--abbrev-ref", "from-origin@{upstream}"]
+        ),
+        "origin/main"
+    );
+
+    // a branch the remote does not have is not an error: the local base is used
+    let missing = super::create::RemoteBranch {
+        remote_name: "origin".into(),
+        branch_name: "no-such-branch".into(),
+    };
+    assert_eq!(
+        fetch_worktree_base_commit(&git, &clone, &missing, None)
+            .await
+            .unwrap(),
+        None
+    );
+    // also when redaction would mask the branch name (review round 11)
+    let masked = super::create::RemoteBranch {
+        remote_name: "origin".into(),
+        branch_name: "feature/token-cleanup".into(),
+    };
+    assert_eq!(
+        fetch_worktree_base_commit(&git, &clone, &masked, None)
+            .await
+            .unwrap(),
+        None
+    );
+
+    // an unreachable remote (no network) is a preparation failure with the git output logged
+    std::fs::rename(&remote, dir.path().join("gone.git")).unwrap();
+    let err = fetch_worktree_base_commit(&git, &clone, &target, Some(&sink))
+        .await
+        .unwrap_err();
+    assert_eq!(err.reason, GitFailureReason::NonZeroExit);
+    assert!(
+        err.detail.contains("remote.git") || err.detail.to_lowercase().contains("repository"),
+        "{}",
+        err.detail
+    );
+    assert!(log.lock().unwrap().render().is_some());
+}
+
+#[tokio::test]
+async fn removes_worktrees_as_v1() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    let git = Git::default();
+    let (_log, sink) = collect();
+    let created = create_worktree(&git, &input(&root, dir.path(), "rm/me"), &sink)
+        .await
+        .unwrap();
+    release_worktree(&git, &root, &created).await;
+    std::fs::write(created.path.join("untracked.txt"), "x").unwrap();
+    let refused = remove_worktree(&git, &root, &created.path, false)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.detail.contains("git worktree remove failed"),
+        "{}",
+        refused.detail
+    );
+    assert!(created.path.exists());
+    remove_worktree(&git, &root, &created.path, true)
+        .await
+        .unwrap();
+    assert!(!created.path.exists());
+    // the branch stays
+    assert_eq!(sh(&root, &["branch", "--list", "rm/me"]), "rm/me");
+    // removing again (already gone) is a no-op
+    remove_worktree(&git, &root, &created.path, false)
+        .await
+        .unwrap();
+    // removed outside GOAT: prune
+    let other = create_worktree(&git, &input(&root, dir.path(), "rm/two"), &sink)
+        .await
+        .unwrap();
+    release_worktree(&git, &root, &other).await;
+    std::fs::remove_dir_all(&other.path).unwrap();
+    remove_worktree(&git, &root, &other.path, false)
+        .await
+        .unwrap();
+    let records = list_worktrees(&git, "t", &root).await.unwrap();
+    assert!(
+        records
+            .iter()
+            .all(|r| r.branch.as_deref() != Some("rm/two"))
+    );
+}
+
+#[tokio::test]
+async fn setup_script_runs_in_the_worktree_with_v1_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    let wt = dir.path().join("wt");
+    std::fs::create_dir(&wt).unwrap();
+    let scripts: Vec<ProjectScriptSpec> = serde_json::from_value(serde_json::json!([
+        {"id": "dev", "name": "Dev", "command": "echo dev", "runOnWorktreeCreate": false},
+        {"id": "setup", "name": "Setup", "command": "printf '%s|%s\\n' \"$GOAT_WORKTREE_PATH\" \"$T3CODE_PROJECT_ROOT\" > out.txt; echo done; echo oops >&2; exit 3", "runOnWorktreeCreate": true, "async": false}
+    ]))
+    .unwrap();
+    let script = setup_project_script(&scripts).unwrap();
+    assert_eq!(script.id, "setup");
+    assert!(!script.is_async());
+    assert!(scripts[0].is_async());
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = {
+        let lines = lines.clone();
+        Arc::new(move |l: &str| lines.lock().unwrap().push(l.to_string()))
+    };
+    let done = run_setup_script(Path::new("/bin/sh"), script, &root, &wt, sink)
+        .await
+        .unwrap();
+    assert_eq!(done.exit_code, Some(3));
+    assert_eq!(
+        std::fs::read_to_string(wt.join("out.txt")).unwrap(),
+        format!("{}|{}\n", wt.display(), root.display())
+    );
+    let mut got = lines.lock().unwrap().clone();
+    got.sort();
+    assert_eq!(got, ["done", "oops"]);
+}
+
+#[tokio::test]
+async fn preflight_refuses_what_v1_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = repo(dir.path(), "project");
+    sh(&root, &["branch", "feat"]);
+    let git = Git::default();
+    let launch = |base: &'static str, branch: Option<&'static str>| WorktreeLaunch {
+        project_title: "Project",
+        workspace_root: Box::leak(root.clone().into_boxed_path()),
+        base_ref: base,
+        branch,
+        start_from_origin: false,
+    };
+    check_worktree_base(&git, &launch("main", Some("new/one")))
+        .await
+        .unwrap();
+    let e = check_worktree_base(&git, &launch("nope", None))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, PreflightError::BaseRef { .. }), "{e}");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "Base ref \"nope\" does not resolve to a commit in project \"Project\" ({}).",
+            root.display()
+        )
+    );
+    let e = check_worktree_base(&git, &launch("main", Some("feat/x")))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, PreflightError::BranchConflict { .. }), "{e}");
+    let e = check_worktree_base(&git, &launch("main", Some("main")))
+        .await
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("is the project's main checkout"),
+        "{e}"
+    );
+    let plain = dir.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let e = check_worktree_base(
+        &git,
+        &WorktreeLaunch {
+            project_title: "Plain",
+            workspace_root: &plain,
+            base_ref: "main",
+            branch: None,
+            start_from_origin: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PreflightError::NotRepository {
+                check_failed: None,
+                ..
+            }
+        ),
+        "{e}"
+    );
+}
+
+mod review_round_1 {
+    //! One test per finding of review round 1 on 807d33ae7b.
+    use super::*;
+    use crate::worktree::create::{
+        ExistingBranch, inspect_existing_branch, remove_stale_temporary_packs, resolve_branch_base,
+        submodule_update_options,
+    };
+    use crate::worktree::git::{GitOptions, complete};
+    use crate::worktree::redact::mask_unfinished;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn alive(pid: i32) -> bool {
+        // SAFETY: signal 0 only checks existence.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    async fn wait_for(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..100 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        f()
+    }
+
+    #[test]
+    fn finding_1_redaction_covers_pem_bodies_fields_and_jwts() {
+        let mut log = PreparationLog::new();
+        log.append("installing key");
+        log.append("-----BEGIN OPENSSH PRIVATE KEY-----");
+        log.append("b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW");
+        log.append("QyNTUxOQAAACBhc2Rmc2FkZmFzZGZhc2RmYXNkZmFzZGZhc2RmYXNkZgAAAJgAAAAA");
+        log.append("-----END OPENSSH PRIVATE KEY-----");
+        log.append("done");
+        let text = log.render().unwrap();
+        assert!(
+            !text.contains("b3BlbnNz") && !text.contains("QyNTUxOQ"),
+            "{text}"
+        );
+        // since review round 10 a line naming a private key is hidden whole, with the rest
+        assert_eq!(text, "installing key\n***");
+
+        assert_eq!(redact_log_text("password: hunter2 ok"), "password: *** ok");
+        assert_eq!(
+            redact_log_text(r#"{"token": "abc def", "user": "jun"}"#),
+            r#"{"token": ***, "user": "jun"}"#
+        );
+        assert_eq!(
+            redact_log_text("client_secret='a b'c next"),
+            "client_secret=*** next"
+        );
+        // header {"alg":"HS256","typ":"JWT"} . payload . signature
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
+        assert_eq!(redact_log_text(&format!("got {jwt} back")), "got *** back");
+        assert_eq!(
+            redact_log_text("see serverLogger.test.ts now"),
+            "see serverLogger.test.ts now"
+        );
+        assert_eq!(
+            redact_log_text("GOAT2_HOST_TOKEN=abcdef123"),
+            "GOAT2_HOST_TOKEN=[redacted]"
+        );
+        // a line cut inside a token
+        assert_eq!(mask_unfinished("pushing with ghp_ab"), "pushing with ***");
+        assert_eq!(
+            mask_unfinished("remote: https://jun:sec"),
+            "remote: https://***"
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_2_deadlines_cover_a_git_that_closes_its_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = script(dir.path(), "git", "exec >/dev/null 2>&1; sleep 30");
+        let git = Git::new(&fake);
+        let started = Instant::now();
+        let err = git
+            .run(
+                "t",
+                dir.path(),
+                &["status"],
+                GitOptions {
+                    stall: Some(Duration::from_millis(500)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, GitFailureReason::Stalled, "{err:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let err = git
+            .run(
+                "t",
+                dir.path(),
+                &["status"],
+                GitOptions {
+                    timeout: Some(Duration::from_millis(500)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, GitFailureReason::TimedOut, "{err:?}");
+        // a git that exits while a descendant holds its pipes returns promptly
+        let fake = script(dir.path(), "git2", "sleep 30 & echo started");
+        let out = Git::new(&fake)
+            .run("t", dir.path(), &["x"], GitOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(out.stdout.trim(), "started");
+    }
+
+    #[tokio::test]
+    async fn finding_3_cancelling_a_run_kills_its_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        let fake = script(
+            dir.path(),
+            "git",
+            &format!("sleep 30 & echo $! > {}; wait", pidfile.display()),
+        );
+        let git = Git::new(&fake);
+        let run = git.run(
+            "t",
+            dir.path(),
+            &["fetch"],
+            GitOptions {
+                unbounded: true,
+                ..Default::default()
+            },
+        );
+        // Cancel once the grandchild is running: the select drops `run`.
+        tokio::select! {
+            _ = run => panic!("the fake fetch never ends"),
+            ok = wait_for(|| std::fs::read_to_string(&pidfile).is_ok_and(|s| s.ends_with('\n'))) => assert!(ok),
+        }
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            wait_for(|| !alive(pid)).await,
+            "grandchild {pid} still running"
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_3_cancelling_a_create_releases_its_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let pidfile = dir.path().join("hook.pid");
+        script(
+            &hooks,
+            "post-checkout",
+            &format!("echo $$ > {}; exec sleep 30", pidfile.display()),
+        );
+        sh(
+            &root,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let inp = input(&root, dir.path(), "cancel/me");
+        // Cancel while the post-checkout hook runs: the select drops the create.
+        tokio::select! {
+            _ = create_worktree(&git, &inp, &sink) => panic!("the hook keeps the create running"),
+            ok = async {
+                for _ in 0..600 {
+                    if std::fs::read_to_string(&pidfile).is_ok_and(|s| s.ends_with('\n')) {
+                        return true;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                false
+            } => assert!(ok, "the hook started"),
+        }
+        let pid: i32 = std::fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(wait_for(|| !alive(pid)).await, "hook {pid} still running");
+        let mut unlocked = false;
+        for _ in 0..100 {
+            let records = list_worktrees(&git, "t", &root).await.unwrap();
+            let rec = records
+                .iter()
+                .find(|r| r.branch.as_deref() == Some("cancel/me"))
+                .unwrap();
+            if rec.locked.is_none() {
+                unlocked = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            unlocked,
+            "the creation lock was released after cancellation"
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_4_retry_continues_the_branch_a_failed_attempt_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        script(
+            &hooks,
+            "post-checkout",
+            "echo 'setup hook failed' >&2; exit 1",
+        );
+        sh(
+            &root,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let mut inp = input(&root, dir.path(), "retry/me");
+        let failed = create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert!(failed.detail.contains("were kept at"), "{}", failed.detail);
+        // the left checkout is unlocked (its holder released it) and loses nothing if reused
+        let state = inspect_existing_branch(&git, &root, "retry/me", "main")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.unique_commits, 0);
+        let launch = WorktreeLaunch {
+            project_title: "Project",
+            workspace_root: &root,
+            base_ref: "main",
+            branch: Some("retry/me"),
+            start_from_origin: false,
+        };
+        check_worktree_base(&git, &launch).await.unwrap();
+        inp.reuse_existing_branch = true;
+        let retried = create_worktree(&git, &inp, &sink).await.unwrap();
+        assert_eq!(retried.existing, Some(ExistingBranch::Reused));
+        assert_eq!(
+            std::fs::canonicalize(&retried.path).unwrap(),
+            std::fs::canonicalize(state.worktree_path.unwrap()).unwrap()
+        );
+        // a branch with work of its own is never reset
+        std::fs::write(retried.path.join("work.txt"), "mine").unwrap();
+        sh(&retried.path, &["add", "."]);
+        sh(
+            &retried.path,
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "-q",
+                "-m",
+                "work",
+            ],
+        );
+        let refused = create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert_eq!(refused.reason, GitFailureReason::BranchAlreadyExists);
+        assert!(
+            refused.detail.contains("has 1 commit that main does not"),
+            "{}",
+            refused.detail
+        );
+        assert!(check_worktree_base(&git, &launch).await.is_err());
+        // an unmerged branch with no worktree is added back, never reset
+        sh(&root, &["branch", "spare"]);
+        let mut spare = input(&root, dir.path(), "spare");
+        spare.reuse_existing_branch = true;
+        sh(&root, &["config", "--unset", "core.hooksPath"]);
+        let added = create_worktree(&git, &spare, &sink).await.unwrap();
+        assert_eq!(added.existing, Some(ExistingBranch::Added));
+        release_worktree(&git, &root, &added).await;
+    }
+
+    #[test]
+    fn finding_4_creation_holders() {
+        use crate::worktree::create::{HolderState, creation_holder};
+        assert_eq!(
+            creation_holder("goat-create-abc"),
+            Some(HolderState::Unknown)
+        );
+        assert_eq!(creation_holder("someone else"), None);
+        let ours = format!("goat2-create-{}-x", std::process::id());
+        assert_eq!(creation_holder(&ours), Some(HolderState::Dead));
+        assert_eq!(
+            creation_holder("goat2-create-999999999-x"),
+            Some(HolderState::Dead)
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_5_setup_output_is_bounded_and_exit_ends_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: "head -c 200000 /dev/zero | tr '\\0' x; echo; sleep 30 & echo bye".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = {
+            let lines = lines.clone();
+            Arc::new(move |l: &str| lines.lock().unwrap().push(l.to_string()))
+        };
+        let started = Instant::now();
+        let done = run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            started.elapsed()
+        );
+        let got = lines.lock().unwrap().clone();
+        assert!(
+            // v1 PARTIAL_LINE_MAX_LENGTH: cut at 4,096 (plus the cut marks); the preparation log
+            // redacts the whole line and then cuts it to 300 for display.
+            got.iter().all(|l| l.chars().count() <= 4_097),
+            "lines are bounded"
+        );
+        // "bye" came after a line cut for length, so it is hidden (fail closed)
+        assert_eq!(got.last().map(String::as_str), Some("***"), "{got:?}");
+        assert!(!got.contains(&"bye".to_string()), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn finding_6_cut_output_is_never_parsed() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = script(dir.path(), "git", "head -c 5000 /dev/zero | tr '\\0' a");
+        let git = Git::new(&fake);
+        let out = git
+            .run(
+                "t",
+                dir.path(),
+                &["worktree", "list"],
+                GitOptions {
+                    max_stdout: Some(1000),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(out.stdout_truncated);
+        assert_eq!(out.stdout.len(), 1000);
+        assert_eq!(
+            complete("t", dir.path(), &out).unwrap_err().reason,
+            GitFailureReason::OutputTooLarge
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_7_primary_remote_is_git_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let upstream = repo(dir.path(), "upstream");
+        sh(&upstream, &["branch", "feature"]);
+        let local = repo(dir.path(), "local");
+        sh(&local, &["remote", "add", "zz", upstream.to_str().unwrap()]);
+        sh(
+            &local,
+            &["remote", "add", "alpha", upstream.to_str().unwrap()],
+        );
+        sh(&local, &["fetch", "-q", "alpha"]);
+        let git = Git::default();
+        let base = resolve_branch_base(&git, &local, "feature")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(base.base_ref, "refs/remotes/alpha/feature");
+    }
+
+    #[tokio::test]
+    async fn finding_8_stale_packs_and_submodule_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let pack = root.join(".git/objects/pack");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("tmp_pack_abc"), "x").unwrap();
+        std::fs::write(pack.join("tmp_idx_abc"), "x").unwrap();
+        std::fs::write(pack.join("keep.pack"), "x").unwrap();
+        let git = Git::default();
+        assert_eq!(
+            remove_stale_temporary_packs(&git, &root, Duration::from_secs(3600)).await,
+            0
+        );
+        assert_eq!(
+            remove_stale_temporary_packs(&git, &root, Duration::ZERO).await,
+            2
+        );
+        assert!(pack.join("keep.pack").exists());
+        let noop = |_: &str| {};
+        let opts = submodule_update_options(&noop);
+        assert!(opts.unbounded && opts.stall.is_none() && opts.timeout.is_none());
+    }
+}
+
+mod review_round_2 {
+    //! One test per finding of review round 2 on 3c9d579613.
+    use super::*;
+    use crate::worktree::create::{ExistingBranch, test_hooks::PAUSE_AFTER_ADD};
+    use crate::worktree::lease::try_lease;
+    use crate::worktree::redact::MAX_OPEN_KEYS;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn finding_1_cancelling_after_the_add_releases_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        PAUSE_AFTER_ADD.lock().unwrap().insert("late/cancel".into());
+        let inp = input(&root, dir.path(), "late/cancel");
+        let r =
+            tokio::time::timeout(Duration::from_secs(3), create_worktree(&git, &inp, &sink)).await;
+        assert!(r.is_err(), "the create was paused after git worktree add");
+        let mut unlocked = false;
+        for _ in 0..100 {
+            let records = list_worktrees(&git, "t", &root).await.unwrap();
+            let rec = records
+                .iter()
+                .find(|r| r.branch.as_deref() == Some("late/cancel"))
+                .unwrap();
+            if rec.locked.is_none() {
+                unlocked = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            unlocked,
+            "the lock was released although the add had finished"
+        );
+        // and the branch it left is reusable at once (its holder is gone)
+        PAUSE_AFTER_ADD.lock().unwrap().remove("late/cancel");
+        let mut again = input(&root, dir.path(), "late/cancel");
+        again.reuse_existing_branch = true;
+        let reused = create_worktree(&git, &again, &sink).await.unwrap();
+        assert_eq!(reused.existing, Some(ExistingBranch::Reused));
+    }
+
+    #[tokio::test]
+    async fn finding_2_reuse_waits_for_no_one_holding_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let first = create_worktree(&git, &input(&root, dir.path(), "held/branch"), &sink)
+            .await
+            .unwrap();
+        release_worktree(&git, &root, &first).await;
+        let mut again = input(&root, dir.path(), "held/branch");
+        again.reuse_existing_branch = true;
+        let lease = try_lease(&first.path).expect("free");
+        // the same checkout through its /private real path is the same lease
+        assert!(try_lease(&std::fs::canonicalize(&first.path).unwrap()).is_none());
+        let refused = create_worktree(&git, &again, &sink).await.unwrap_err();
+        assert!(
+            refused.detail.contains("has a worktree that is in use"),
+            "{}",
+            refused.detail
+        );
+        drop(lease);
+        let reused = create_worktree(&git, &again, &sink).await.unwrap();
+        assert_eq!(reused.existing, Some(ExistingBranch::Reused));
+    }
+
+    #[test]
+    fn finding_3_unmatched_pem_markers_keep_bounded_state_and_fail_closed() {
+        let mut log = PreparationLog::new();
+        for i in 0..10_000 {
+            log.append(&format!("-----BEGIN K{} PRIVATE KEY-----", i % 7));
+        }
+        log.append("-----END K0 PRIVATE KEY-----");
+        log.append("secret body after the flood");
+        let text = log.render().unwrap();
+        assert!(!text.contains("secret body"), "{text}");
+        assert!(log.open_key_depth() <= MAX_OPEN_KEYS);
+    }
+}
+
+mod review_round_3 {
+    //! One test per finding of review round 3 on 0cef32a144.
+    use super::*;
+    use crate::worktree::create::test_hooks::PAUSE_BEFORE_UNLOCK;
+    use crate::worktree::git::{DROPPED_KEY_MARKER, LineSplitter};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn finding_1_a_key_after_column_400_in_setup_output_stays_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: format!(
+                "printf '%s -----BEGIN RSA PRIVATE KEY-----\\n' {}; echo MIIEsecretbody; echo '-----END RSA PRIVATE KEY-----'; echo after",
+                "x".repeat(500)
+            ),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            Arc::new(move |l: &str| log.lock().unwrap().append(l))
+        };
+        run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("MIIEsecretbody"), "{text}");
+        assert!(text.ends_with("***") && !text.contains("after"), "{text}");
+    }
+
+    #[test]
+    fn finding_1_a_cut_line_that_hid_a_key_opening_fails_closed() {
+        let mut lines = LineSplitter::new(4096);
+        let mut out = Vec::new();
+        let mut line = "y".repeat(4500);
+        line.push_str(" -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n");
+        lines.push(line.as_bytes(), &mut |l, _| out.push(l.to_string()));
+        assert!(
+            out[0].ends_with(DROPPED_KEY_MARKER),
+            "{}",
+            &out[0][out[0].len() - 60..]
+        );
+        let mut log = PreparationLog::new();
+        for l in &out {
+            log.append(l);
+        }
+        log.append("-----END OPENSSH PRIVATE KEY-----");
+        log.append("still hidden");
+        let text = log.render().unwrap();
+        assert!(
+            !text.contains("b3BlbnNzaC1rZXk") && !text.contains("still hidden"),
+            "{text}"
+        );
+        // a cut line without a key opening is just cut
+        let mut plain = LineSplitter::new(16);
+        let mut got = Vec::new();
+        plain.push(b"0123456789abcdefghijk\n", &mut |l, _| {
+            got.push(l.to_string())
+        });
+        assert_eq!(got, ["0123456789abcdef…"]);
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_cancelled_release_still_unlocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let c = create_worktree(&git, &input(&root, dir.path(), "rel/cancel"), &sink)
+            .await
+            .unwrap();
+        PAUSE_BEFORE_UNLOCK.lock().unwrap().insert(c.path.clone());
+        let r = tokio::time::timeout(
+            Duration::from_millis(500),
+            release_worktree(&git, &root, &c),
+        )
+        .await;
+        assert!(r.is_err(), "the release was stopped before its unlock");
+        let mut unlocked = false;
+        for _ in 0..100 {
+            let records = list_worktrees(&git, "t", &root).await.unwrap();
+            let rec = records
+                .iter()
+                .find(|r| r.branch.as_deref() == Some("rel/cancel"))
+                .unwrap();
+            if rec.locked.is_none() {
+                unlocked = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            unlocked,
+            "the cancelled release's guard unlocked the worktree"
+        );
+    }
+}
+
+mod review_round_4 {
+    //! One test per finding of review round 4 on 59128481af.
+    use super::*;
+    use crate::worktree::create::{ExistingBranch, test_hooks::BEFORE_BRANCH_MOVE};
+    use crate::worktree::git::{DROPPED_KEY_MARKER, LineSplitter, stderr_summary};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn finding_1_a_key_header_cut_at_any_point_fails_closed() {
+        let header = "-----BEGIN RSA PRIVATE KEY-----";
+        for kept in 0..=header.len() {
+            let cap = 64;
+            let line = format!("{}{header}", "y".repeat(cap - kept));
+            let mut lines = LineSplitter::new(cap);
+            let mut out = Vec::new();
+            lines.push(
+                format!("{line}\nMIIEsecretbody\n").as_bytes(),
+                &mut |l, _| out.push(l.to_string()),
+            );
+            let mut log = PreparationLog::new();
+            for l in &out {
+                log.append(l);
+            }
+            log.append("-----END RSA PRIVATE KEY-----");
+            let text = log.render().unwrap_or_default();
+            assert!(!text.contains("MIIEsecretbody"), "kept {kept}: {text}");
+            if kept < header.len() {
+                assert!(
+                    out[0].ends_with(DROPPED_KEY_MARKER),
+                    "kept {kept}: {}",
+                    out[0]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_2_git_error_details_are_redacted() {
+        let stderr = "remote: -----BEGIN OPENSSH PRIVATE KEY-----\nremote: b3BlbnNzaC1rZXktdjE\nremote: -----END OPENSSH PRIVATE KEY-----\nfatal: password: hunter2 rejected\n";
+        let summary = stderr_summary(stderr).unwrap();
+        assert!(
+            !summary.contains("b3BlbnNzaC1rZXktdjE") && !summary.contains("hunter2"),
+            "{summary}"
+        );
+        // a fake git failing with a credential in stderr: the error carries no secret
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("git");
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho \"fatal: unable to access 'https://jun:ghp_0123456789abcdefghij@github.com/x.git/'\" >&2\nexit 128\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let remote = crate::worktree::create::RemoteBranch {
+            remote_name: "origin".into(),
+            branch_name: "main".into(),
+        };
+        let err = crate::worktree::create::fetch_worktree_base_commit(
+            &Git::new(&fake),
+            dir.path(),
+            &remote,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            !err.detail.contains("ghp_0123456789abcdefghij"),
+            "{}",
+            err.detail
+        );
+        // since review round 14 every URL is cut to its origin
+        assert!(
+            err.detail.contains("https://github.com …"),
+            "{}",
+            err.detail
+        );
+        let err = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["status"],
+                crate::worktree::git::GitOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !err.detail.contains("ghp_0123456789abcdefghij"),
+            "{}",
+            err.detail
+        );
+    }
+
+    #[tokio::test]
+    async fn finding_3_a_concurrent_commit_on_a_reused_branch_is_never_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        // a branch behind main with no worktree, so reuse moves it to the base
+        sh(&root, &["branch", "behind"]);
+        std::fs::write(root.join("README.md"), "newer\n").unwrap();
+        sh(&root, &["commit", "-q", "-am", "main moves on"]);
+        let racer = root.clone();
+        BEFORE_BRANCH_MOVE.lock().unwrap().insert(
+            "behind".into(),
+            Box::new(move || {
+                // another process commits on the branch after GOAT inspected it
+                sh(
+                    &racer,
+                    &[
+                        "commit-tree",
+                        "-m",
+                        "theirs",
+                        "-p",
+                        "behind",
+                        "behind^{tree}",
+                    ],
+                );
+                let sha = sh(
+                    &racer,
+                    &[
+                        "commit-tree",
+                        "-m",
+                        "theirs",
+                        "-p",
+                        "behind",
+                        "behind^{tree}",
+                    ],
+                );
+                sh(&racer, &["update-ref", "refs/heads/behind", &sha]);
+            }),
+        );
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let mut inp = input(&root, dir.path(), "behind");
+        inp.reuse_existing_branch = true;
+        let before = sh(&root, &["rev-parse", "main"]);
+        let err = create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert_eq!(err.reason, GitFailureReason::BranchAlreadyExists, "{err:?}");
+        assert!(
+            err.detail.contains("changed while GOAT was checking it"),
+            "{}",
+            err.detail
+        );
+        let tip = sh(&root, &["log", "-1", "--format=%s", "behind"]);
+        assert_eq!(tip, "theirs", "the concurrent commit stays on the branch");
+        assert_ne!(sh(&root, &["rev-parse", "behind"]), before);
+    }
+
+    #[tokio::test]
+    async fn finding_4_retry_continues_a_checkout_that_got_a_collision_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let (_l, sink) = collect();
+        // the generated folder is taken by something else
+        let probe = create_worktree(&git, &input(&root, dir.path(), "probe/name"), &sink)
+            .await
+            .unwrap();
+        let name = crate::worktree::names::generated_worktree_name(
+            "coll/one",
+            &crate::worktree::create::repository_paths(&git, &root)
+                .await
+                .unwrap()
+                .git_common_dir
+                .to_string_lossy(),
+        );
+        let taken = probe.path.parent().unwrap().join(&name);
+        std::fs::create_dir_all(&taken).unwrap();
+        // the first attempt lands in <name>-2 and fails in its post-checkout hook
+        let hooks = dir.path().join("hooks");
+        std::fs::create_dir(&hooks).unwrap();
+        let hook = hooks.join("post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        sh(
+            &root,
+            &["config", "core.hooksPath", hooks.to_str().unwrap()],
+        );
+        let mut inp = input(&root, dir.path(), "coll/one");
+        let failed = create_worktree(&git, &inp, &sink).await.unwrap_err();
+        assert!(
+            failed.detail.contains(&format!("{name}-2")),
+            "{}",
+            failed.detail
+        );
+        inp.reuse_existing_branch = true;
+        let retried = create_worktree(&git, &inp, &sink).await.unwrap();
+        assert_eq!(retried.existing, Some(ExistingBranch::Reused));
+        assert!(
+            retried
+                .path
+                .to_string_lossy()
+                .ends_with(&format!("{name}-2"))
+        );
+    }
+}
+
+mod review_round_5 {
+    //! The finding of review round 5 on 013933123c.
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn finding_1_stderr_is_redacted_as_it_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("git");
+        // a key opening, then far more body than the kept stderr tail, then a failure
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho '-----BEGIN RSA PRIVATE KEY-----' >&2\ni=0; while [ $i -lt 40000 ]; do echo 'MIIEsecretbodyMIIEsecretbodyMIIEsecretbodyMIIEsecretbody' >&2; i=$((i+1)); done\necho 'fatal: password: hunter2' >&2\nexit 128\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                crate::worktree::git::GitOptions {
+                    allow_non_zero_exit: true,
+                    timeout: Some(std::time::Duration::from_secs(60)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out.stderr.contains("MIIEsecretbody"),
+            "the kept tail is redacted"
+        );
+        assert!(!out.stderr.contains("hunter2"));
+        let err = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                crate::worktree::git::GitOptions {
+                    timeout: Some(std::time::Duration::from_secs(60)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !err.detail.contains("MIIEsecretbody") && !err.detail.contains("hunter2"),
+            "{}",
+            err.detail
+        );
+        // a single line past the per-line scan limit with an opening in it
+        let long = dir.path().join("git-long");
+        std::fs::write(
+            &long,
+            "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\\\0' y >&2; echo ' -----BEGIN RSA PRIVATE KEY-----' >&2\necho MIIEsecretbody >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&long, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = Git::new(&long)
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                crate::worktree::git::GitOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(!err.detail.contains("MIIEsecretbody"), "{}", err.detail);
+    }
+}
+
+mod review_round_6 {
+    //! The finding of review round 6 on fbf76f9396: folded credential headers.
+    use super::*;
+    use crate::worktree::git::stderr_summary;
+    use std::os::unix::fs::PermissionsExt;
+
+    const FOLDED: &str = "remote: Authorization: Bearer\n\tfoldedsecretvalue\nremote: Cookie: a=1;\n b=sessionsecret\nafter\n";
+
+    #[test]
+    fn finding_1_folded_headers_stay_hidden_line_by_line() {
+        // the preparation log, fed line by line
+        let mut log = PreparationLog::new();
+        for l in FOLDED.lines() {
+            log.append(l);
+        }
+        let text = log.render().unwrap();
+        assert!(
+            !text.contains("foldedsecret") && !text.contains("sessionsecret"),
+            "{text}"
+        );
+        assert!(text.ends_with("***") && !text.contains("after"), "{text}");
+        // failure summaries
+        let s = stderr_summary(FOLDED).unwrap();
+        assert!(
+            !s.contains("foldedsecret") && !s.contains("sessionsecret"),
+            "{s}"
+        );
+        // a dangling authorization assignment, value after a blank line
+        let mut log = PreparationLog::new();
+        for l in [
+            "export authorization=Bearer",
+            "",
+            "valuesecret0123456789",
+            "next",
+        ] {
+            log.append(l);
+        }
+        let text = log.render().unwrap();
+        assert!(!text.contains("valuesecret"), "{text}");
+        assert!(text.ends_with("***") && !text.contains("next"), "{text}");
+        // since review round 9 a blank line does not end the hiding either
+        let mut log = PreparationLog::new();
+        for l in ["Authorization: Bearer abc", "", "  indented and harmless"] {
+            log.append(l);
+        }
+        assert!(!log.render().unwrap().contains("indented and harmless"));
+    }
+
+    #[tokio::test]
+    async fn finding_1_streamed_stderr_hides_folded_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("git");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '{}' >&2\nexit 128\n",
+                FOLDED.replace('\t', "\\t").replace('\n', "\\n")
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                crate::worktree::git::GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out.stderr.contains("foldedsecret") && !out.stderr.contains("sessionsecret"),
+            "{}",
+            out.stderr
+        );
+        let err = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                crate::worktree::git::GitOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !err.detail.contains("foldedsecret") && !err.detail.contains("sessionsecret"),
+            "{}",
+            err.detail
+        );
+    }
+}
+
+mod review_round_7 {
+    //! The findings of review round 7 on 9474e6129e.
+    use super::*;
+    use crate::worktree::git::{GitOptions, stderr_summary};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fake(dir: &Path, body: &str) -> PathBuf {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn finding_1_interleaved_streams_keep_their_own_folds() {
+        let dir = tempfile::tempdir().unwrap();
+        // stderr opens a folded header, stdout prints in between, stderr continues it. The
+        // header waits until the sink has seen it; stdout never reaches the log (review round
+        // 13), so nothing waits for it.
+        let body = format!(
+            "echo 'Authorization: Bearer' >&2; {}; echo 'stdout progress'; printf '\\tfoldsecretvalue\\n' >&2",
+            wait_for(&dir.path().join("seen-1")),
+        );
+        let git = Git::new(fake(dir.path(), &format!("{body}; exit 1")));
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = handshake_sink(log.clone(), dir.path());
+        let err = git
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                GitOptions {
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("foldsecretvalue"), "{text}");
+        // since review round 11 both streams of a run share one state: stdout hides its rest too
+        assert!(!text.contains("stdout progress"), "{text}");
+        assert!(!err.detail.contains("foldsecretvalue"), "{}", err.detail);
+        assert!(!dir.path().join("handshake-timeout").exists());
+        // the setup script's two streams too
+        let script_dir = tempfile::tempdir().unwrap();
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: format!(
+                "echo 'Authorization: Bearer' >&2; {}; echo 'stdout line'; {}; printf '\\tfoldsecretvalue\\n' >&2",
+                wait_for(&script_dir.path().join("seen-1")),
+                wait_for(&script_dir.path().join("seen-2")),
+            ),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = Arc::new(handshake_sink(log.clone(), script_dir.path()));
+        let done = run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        assert!(!script_dir.path().join("handshake-timeout").exists());
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("foldsecretvalue"), "{text}");
+    }
+
+    /// Shell that waits (up to 10 s) for `flag` to exist, and leaves `handshake-timeout` beside
+    /// it when it never came (the test then fails: the order was not the one intended).
+    pub(super) fn wait_for(flag: &Path) -> String {
+        format!(
+            "i=0; while [ ! -e '{f}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -e '{f}' ] || touch '{t}'",
+            f = flag.display(),
+            t = flag.with_file_name("handshake-timeout").display(),
+        )
+    }
+
+    /// A log sink that creates `seen-<n>` in `dir` after its n-th line.
+    pub(super) fn handshake_sink(
+        log: Arc<Mutex<PreparationLog>>,
+        dir: &Path,
+    ) -> impl Fn(&str) + Send + Sync + 'static {
+        let dir = dir.to_path_buf();
+        let seen = std::sync::atomic::AtomicUsize::new(0);
+        move |l: &str| {
+            log.lock().unwrap().append(l);
+            let n = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            std::fs::write(dir.join(format!("seen-{n}")), "").unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_header_right_after_a_dangling_value_keeps_its_fold() {
+        let lines = [
+            "Authorization: Bearer",
+            "Cookie: a=1",
+            " b=cookiesecretvalue",
+            "after",
+        ];
+        let mut log = PreparationLog::new();
+        for l in lines {
+            log.append(l);
+        }
+        let text = log.render().unwrap();
+        assert!(!text.contains("cookiesecretvalue"), "{text}");
+        assert!(text.ends_with("***") && !text.contains("after"), "{text}");
+        let joined = lines.join("\n");
+        assert!(
+            !stderr_summary(&joined)
+                .unwrap()
+                .contains("cookiesecretvalue")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let git = Git::new(fake(
+            dir.path(),
+            &format!("printf '{}\\n' >&2; exit 1", lines.join("\\n")),
+        ));
+        let out = git
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!out.stderr.contains("cookiesecretvalue"), "{}", out.stderr);
+    }
+
+    #[tokio::test]
+    async fn finding_3_a_streamed_blank_line_ends_a_fold() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = Git::new(fake(
+            dir.path(),
+            "printf 'Authorization: Bearer abcdefghijklmnop\\r\\n\\r\\n  indented and harmless\\r\\n' >&2; exit 1",
+        ));
+        let out = git
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out.stderr.contains("indented and harmless"),
+            "{}",
+            out.stderr
+        );
+        assert!(!out.stderr.contains("abcdefghijklmnop"), "{}", out.stderr);
+    }
+}
+
+mod review_round_8 {
+    //! The findings of review round 8 on d7f4418e2d.
+    use super::*;
+    use crate::worktree::git::{GitOptions, stderr_summary};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn through_log(lines: &[&str]) -> String {
+        let mut log = PreparationLog::new();
+        for l in lines {
+            log.append(l);
+        }
+        log.render().unwrap()
+    }
+
+    #[test]
+    fn finding_1_a_masked_continuation_can_leave_a_value_pending() {
+        for (lines, secret) in [
+            (
+                &[
+                    "Cookie: a=1",
+                    " Authorization: Bearer",
+                    "secretvalueone",
+                    "after",
+                ][..],
+                "secretvalueone",
+            ),
+            (
+                &["Authorization:", "Bearer", "secretvaluetwo", "after"][..],
+                "secretvaluetwo",
+            ),
+        ] {
+            let text = through_log(lines);
+            assert!(!text.contains(secret), "{text}");
+            assert!(text.ends_with("***") && !text.contains("after"), "{text}");
+            assert!(!stderr_summary(&lines.join("\n")).unwrap().contains(secret));
+        }
+    }
+
+    fn fake(dir: &Path, body: &str) -> PathBuf {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// Runs a fake git; answers its stderr and the preparation log of both streams.
+    async fn git_stream(dir: &Path, body: &str) -> (String, String) {
+        let git = Git::new(fake(dir, body));
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = git
+            .run(
+                "t",
+                dir,
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap_or_default();
+        (out.stderr, text)
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_header_in_the_dropped_part_of_a_long_line_stays_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        // git cuts lines at 64 KB; the header or the dangling value sits past the cut
+        for (tail, secret) in [
+            (r"Cookie: a=1\n folded-secret-one\n", "folded-secret-one"),
+            (
+                r"Authorization: Bearer\nsecret-value-two\n",
+                "secret-value-two",
+            ),
+        ] {
+            for stream in ["", " >&2"] {
+                let body = format!(
+                    "{{ head -c 70000 /dev/zero | tr '\\0' x; printf '{tail}'; echo more; echo after; }}{stream}; exit 1"
+                );
+                let (stderr, log) = git_stream(dir.path(), &body).await;
+                assert!(!log.contains(secret), "{stream}: {log}");
+                if stream.is_empty() {
+                    // stdout never reaches the log
+                    assert!(log.is_empty(), "{log}");
+                } else {
+                    assert!(
+                        log.ends_with("***") && !log.contains("after"),
+                        "{stream}: {log}"
+                    );
+                }
+                assert!(!stderr.contains(secret), "{stderr}");
+            }
+        }
+        // the setup script cuts lines at 4,096 characters
+        for stream in ["", " >&2"] {
+            let script = ProjectScriptSpec {
+                id: "s".into(),
+                name: "Setup".into(),
+                command: format!(
+                    r"{{ head -c 5000 /dev/zero | tr '\0' x; printf 'Cookie: a=1\n folded-secret-three\nmore\nafter\n'; }}{stream}"
+                ),
+                run_on_worktree_create: true,
+                run_async: Some(false),
+            };
+            let log = Arc::new(Mutex::new(PreparationLog::new()));
+            let sink = {
+                let log = log.clone();
+                Arc::new(move |l: &str| log.lock().unwrap().append(l))
+            };
+            run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+                .await
+                .unwrap();
+            let text = log.lock().unwrap().render().unwrap();
+            assert!(!text.contains("folded-secret-three"), "{stream}: {text}");
+            assert!(
+                text.ends_with("***") && !text.contains("after"),
+                "{stream}: {text}"
+            );
+        }
+    }
+}
+
+mod review_round_9 {
+    //! The findings of review round 9 on 42458e8742: line-by-line tracking of folded and pending
+    //! values kept missing cases, so a log now hides everything after a line naming an
+    //! authorization or a cookie, and a stream everything after a line cut for length.
+    use super::*;
+    use crate::worktree::git::{GitOptions, LineSplitter, stderr_summary};
+    use crate::worktree::redact::{LineState, redact_log_line};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn through_log(lines: &[&str]) -> String {
+        let mut log = PreparationLog::new();
+        for l in lines {
+            log.append(l);
+        }
+        log.render().unwrap()
+    }
+
+    async fn setup_log(dir: &Path, command: String) -> String {
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command,
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            Arc::new(move |l: &str| log.lock().unwrap().append(l))
+        };
+        let done = run_setup_script(Path::new("/bin/sh"), &script, dir, dir, sink)
+            .await
+            .unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        log.lock().unwrap().render().unwrap()
+    }
+
+    async fn git_log(dir: &Path, body: &str) -> (String, String) {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = Git::new(p)
+            .run(
+                "t",
+                dir,
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap();
+        (out.stderr, text)
+    }
+
+    #[tokio::test]
+    async fn finding_1_a_name_kept_whole_before_the_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        // the kept part ends exactly with " Authorization"; the colon is dropped
+        let text = setup_log(
+            dir.path(),
+            r"{ head -c 4082 /dev/zero | tr '\0' x; printf ' Authorization: Bearer\nsecretvalue\n'; } >&2".into(),
+        )
+        .await;
+        assert!(!text.contains("secretvalue"), "{text}");
+        let (stderr, text) = git_log(
+            dir.path(),
+            r"{ head -c 65522 /dev/zero | tr '\0' x; printf ' Authorization: Bearer\nsecretvalue\n'; } >&2; exit 1",
+        )
+        .await;
+        assert!(!text.contains("secretvalue"), "{text}");
+        assert!(!stderr.contains("secretvalue"), "{stderr}");
+    }
+
+    #[test]
+    fn finding_2_several_continuations_after_a_scheme() {
+        let lines = [
+            "Authorization:",
+            "Bearer",
+            " secret-one",
+            "",
+            " secret-two",
+            "secret-three",
+        ];
+        let text = through_log(&lines);
+        for s in ["secret-one", "secret-two", "secret-three"] {
+            assert!(!text.contains(s), "{text}");
+            assert!(!stderr_summary(&lines.join("\n")).unwrap().contains(s));
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_3_an_escape_across_the_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = setup_log(
+            dir.path(),
+            r"head -c 4094 /dev/zero | tr '\0' x; printf '\033[31m Authorization: Bearer\nsecretvalue\n'".into(),
+        )
+        .await;
+        assert!(!text.contains("secretvalue"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn finding_4_a_name_split_by_terminal_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        // past the cut
+        let text = setup_log(
+            dir.path(),
+            r"head -c 4096 /dev/zero | tr '\0' x; printf ' Authori\033[31mzation: Bearer\nsecretvalue\n'".into(),
+        )
+        .await;
+        assert!(!text.contains("secretvalue"), "{text}");
+        // and on a line of its own, for git; each case on a fresh stream
+        for (body, secret) in [
+            (
+                r"printf 'Authori\033[31mzation: Bearer\nsecretvalue\n' >&2; exit 1",
+                "secretvalue",
+            ),
+            (
+                r"printf 'Author\342\200\213ization: Bearer samelinesecret\n' >&2; exit 1",
+                "samelinesecret",
+            ),
+        ] {
+            let (stderr, text) = git_log(dir.path(), body).await;
+            assert!(!text.contains(secret), "{text}");
+            assert!(!stderr.contains(secret), "{stderr}");
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_5_unicode_case_folding() {
+        // U+212A KELVIN SIGN folds to k: in the dropped part of a cut line
+        let dir = tempfile::tempdir().unwrap();
+        let text = setup_log(
+            dir.path(),
+            r"head -c 4096 /dev/zero | tr '\0' x; printf 'Coo\342\204\252ie: a=1\n folded-secret\n'".into(),
+        )
+        .await;
+        assert!(!text.contains("folded-secret"), "{text}");
+        // and on a line of its own: the line itself and what follows
+        let mut state = LineState::default();
+        assert_eq!(
+            redact_log_line("Coo\u{212A}ie: a=1secret", &mut state),
+            "***"
+        );
+        assert_eq!(redact_log_line(" folded-secret", &mut state), "***");
+    }
+
+    #[test]
+    fn a_cut_line_hides_the_rest_of_its_stream_only() {
+        let mut splitter = LineSplitter::new(8);
+        let mut got = Vec::new();
+        splitter.push(b"0123456789\nnext\n", &mut |l, cut| {
+            got.push((l.to_string(), cut))
+        });
+        assert_eq!(
+            got,
+            [("01234567…".to_string(), true), ("next".to_string(), false)]
+        );
+    }
+}
+
+mod review_round_10 {
+    //! The findings of review round 10 on c12689b42c.
+    use super::*;
+    use crate::worktree::git::{GitOptions, stderr_summary};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn through_log(lines: &[&str]) -> String {
+        let mut log = PreparationLog::new();
+        for l in lines {
+            log.append(l);
+        }
+        log.render().unwrap()
+    }
+
+    /// A fake git printing `body` to stderr and failing: the log, the kept stderr of a run that
+    /// accepts the failure, and the error detail of one that does not.
+    async fn git_outputs(dir: &Path, body: &str) -> [String; 3] {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\nprintf '{body}' >&2; exit 1\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git::new(p);
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = git
+            .run(
+                "t",
+                dir,
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let err = git
+            .run("t", dir, &["x"], GitOptions::default())
+            .await
+            .unwrap_err();
+        let text = log.lock().unwrap().render().unwrap_or_default();
+        [text, out.stderr, err.detail]
+    }
+
+    #[tokio::test]
+    async fn finding_1_a_line_naming_a_credential_is_hidden_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        for (body, secret) in [
+            (
+                r"HTTP_COOKIE=session=zq7verylongvalue\n",
+                "zq7verylongvalue",
+            ),
+            (r"HTTP_AUTHORIZATION=Weird opaquevalue\n", "opaquevalue"),
+        ] {
+            for got in git_outputs(dir.path(), body).await {
+                assert!(!got.contains(secret), "{got}");
+            }
+            assert!(!through_log(&[body.trim_end_matches(r"\n")]).contains(secret));
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_terminal_title_cannot_split_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for body in [
+            // a complete OSC (BEL and ST endings)
+            r"Authori\033]0;title\007zation: Bearer\nzq7opaquevalue\n",
+            r"Authori\033]0;title\033\\zation: Bearer\nzq7opaquevalue\n",
+            // an incomplete one: the line is hidden with the rest
+            r"Authori\033]0;title zation: Bearer\nzq7opaquevalue\n",
+        ] {
+            for got in git_outputs(dir.path(), body).await {
+                assert!(!got.contains("zq7opaquevalue"), "{body}: {got}");
+            }
+        }
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: r"printf 'Authori\033]0;title\007zation: Bearer\nzq7opaquevalue\n'".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            Arc::new(move |l: &str| log.lock().unwrap().append(l))
+        };
+        run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("zq7opaquevalue"), "{text}");
+    }
+
+    #[test]
+    fn finding_3_every_credential_name_and_escaped_names() {
+        for lines in [
+            &["password:", "hunter2value"][..],
+            &["  access_token =", "hunter2value"][..],
+            &["client-secret", "hunter2value"][..],
+            &[r#"{"\u0061uthorization":"#, "hunter2value"][..],
+            &["x-api%2Dkey:", "hunter2value"][..],
+        ] {
+            let text = through_log(lines);
+            assert!(!text.contains("hunter2value"), "{lines:?}: {text}");
+            assert!(
+                !stderr_summary(&lines.join("\n"))
+                    .unwrap()
+                    .contains("hunter2value")
+            );
+        }
+    }
+
+    #[test]
+    fn finding_4_a_line_too_long_to_scan_hides_the_rest() {
+        let mut log = PreparationLog::new();
+        log.append(&format!(
+            "{}-----BEGIN RSA PRIVATE KEY-----",
+            "x".repeat(300_000)
+        ));
+        log.append("zq7keybody");
+        let text = log.render().unwrap();
+        assert!(!text.contains("zq7keybody"), "{text}");
+    }
+
+    #[test]
+    fn git_sign_in_failures_still_explain_the_failure() {
+        let text = through_log(&[
+            "fatal: could not read Password for 'https://jun@github.com': terminal prompts disabled",
+            "anything after",
+        ]);
+        assert_eq!(
+            text,
+            "fatal: could not read Password for 'https://github.com': terminal prompts disabled\n***"
+        );
+        let line = "remote: Support for password authentication was removed on August 13, 2021.";
+        assert_eq!(through_log(&[line, "then"]), format!("{line}\n***"));
+        // a line naming a credential that is not one of these is hidden whole
+        assert_eq!(
+            through_log(&["fatal: could not read Password: hunter2value"]),
+            "***"
+        );
+        let text = through_log(&[
+            "fatal: Authentication failed for 'https://jun:pw123456@github.com/x.git/'",
+        ]);
+        assert_eq!(
+            text,
+            "fatal: Authentication failed for 'https://github.com'"
+        );
+    }
+}
+
+mod review_round_11 {
+    //! The findings of review round 11 on 17eb11005f.
+    use super::review_round_7::{handshake_sink, wait_for};
+    use super::*;
+    use crate::worktree::git::GitOptions;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn through_log(lines: &[&str]) -> String {
+        let mut log = PreparationLog::new();
+        for l in lines {
+            log.append(l);
+        }
+        log.render().unwrap()
+    }
+
+    #[test]
+    fn finding_1_a_sign_in_failure_keeps_only_the_url_origin() {
+        for (line, kept) in [
+            (
+                "fatal: Authentication failed for 'https://example.invalid/repo?api%2Dkey=zq7opaque'",
+                "fatal: Authentication failed for 'https://example.invalid'",
+            ),
+            (
+                "fatal: could not read Password for 'https://u:zq7opaque@example.invalid:8443/x?token=zq7opaque': terminal prompts disabled",
+                "fatal: could not read Password for 'https://example.invalid:8443': terminal prompts disabled",
+            ),
+        ] {
+            assert_eq!(through_log(&[line]), kept);
+        }
+    }
+
+    #[test]
+    fn finding_3_remote_messages_match_whole() {
+        let text =
+            through_log(&["remote: Invalid username or password. HTTP_COOKIE=session=zq7opaque"]);
+        assert_eq!(text, "***");
+    }
+
+    #[tokio::test]
+    async fn finding_2_one_stream_hiding_hides_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        // stdout prints the prompt, then stderr the value. Stdout never reaches the log (review
+        // round 13) but shares the run's redaction state; git gives no signal when it has read
+        // a chunk, so the value waits a second.
+        let body = "echo 'password:'; sleep 1; echo 'zq7opaque' >&2; exit 1";
+        let p = dir.path().join("git");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = handshake_sink(log.clone(), dir.path());
+        let err = Git::new(p)
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                GitOptions {
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("zq7opaque"), "{text}");
+        assert!(!err.detail.contains("zq7opaque"), "{}", err.detail);
+        // a line cut on stdout, then a value on stderr
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("git");
+        std::fs::write(
+            &p,
+            "#!/bin/sh\n{ head -c 70000 /dev/zero | tr '\\0' x; echo; }; sleep 1; echo 'zq7opaque' >&2; exit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = handshake_sink(log.clone(), dir.path());
+        let out = Git::new(p)
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap_or_default();
+        assert!(!text.contains("zq7opaque"), "{text}");
+        assert!(!out.stderr.contains("zq7opaque"), "{}", out.stderr);
+        // the setup script's two streams
+        let script_dir = tempfile::tempdir().unwrap();
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: format!(
+                "echo 'password:'; {}; echo 'zq7opaque' >&2",
+                wait_for(&script_dir.path().join("seen-1"))
+            ),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = Arc::new(handshake_sink(log.clone(), script_dir.path()));
+        let done = run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        assert!(!script_dir.path().join("handshake-timeout").exists());
+        let text = log.lock().unwrap().render().unwrap();
+        assert!(!text.contains("zq7opaque"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn finding_4_reuse_never_overwrites_an_ignored_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        std::fs::write(root.join(".git/info/exclude"), "local.conf\n").unwrap();
+        let git = Git::default();
+        let (_l, sink) = collect();
+        let mut inp = input(&root, dir.path(), "wt");
+        inp.path = Some(dir.path().join("wt"));
+        let created = create_worktree(&git, &inp, &sink).await.unwrap();
+        release_worktree(&git, &root, &created).await;
+        // an ignored local file in the worktree, then main starts tracking the same path
+        std::fs::write(created.path.join("local.conf"), "mine\n").unwrap();
+        std::fs::write(root.join("local.conf"), "base\n").unwrap();
+        sh(&root, &["add", "-f", "local.conf"]);
+        sh(&root, &["commit", "-q", "-m", "track local.conf"]);
+        inp.reuse_existing_branch = true;
+        let result = create_worktree(&git, &inp, &sink).await;
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(
+            std::fs::read_to_string(created.path.join("local.conf")).unwrap(),
+            "mine\n"
+        );
+    }
+}
+
+mod review_round_12 {
+    //! The findings of review round 12 on 501718ca23.
+    use super::*;
+    use crate::worktree::git::GitOptions;
+    use std::os::unix::fs::PermissionsExt;
+
+    async fn git_outputs(dir: &Path, script: &str) -> [String; 3] {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\n{script}\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git::new(p);
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = git
+            .run(
+                "t",
+                dir,
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let err = git
+            .run("t", dir, &["x"], GitOptions::default())
+            .await
+            .unwrap_err();
+        let text = log.lock().unwrap().render().unwrap_or_default();
+        [text, out.stderr, err.detail]
+    }
+
+    #[tokio::test]
+    async fn finding_1_every_sign_in_failure_is_rebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        for (line, kept) in [
+            (
+                "fatal: Authentication failed for 'https://example.invalid/repo?sig=zq7opaque'",
+                "fatal: Authentication failed for 'https://example.invalid'",
+            ),
+            (
+                "fatal: could not read Username for 'https://example.invalid/zq7opaque/x': terminal prompts disabled",
+                "fatal: could not read Username for 'https://example.invalid': terminal prompts disabled",
+            ),
+        ] {
+            let mut log = PreparationLog::new();
+            log.append(line);
+            assert_eq!(log.render().unwrap(), kept);
+            for got in git_outputs(dir.path(), &format!("echo \"{line}\" >&2")).await {
+                assert!(!got.contains("zq7opaque"), "{got}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_2_an_unfinished_prompt_hides_the_other_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        // git: the prompt stays unfinished on stdout; the value comes on stderr. Git gives no
+        // signal when it has read a chunk, so the value waits a second (the prompt is one write).
+        for got in git_outputs(
+            dir.path(),
+            "printf 'password: '; sleep 1; echo zq7opaque >&2",
+        )
+        .await
+        {
+            assert!(!got.contains("zq7opaque"), "{got}");
+        }
+        // the setup script's streams share one pipe, so its output keeps its order without
+        // waiting: run it many times, the value never shows
+        for i in 0..20 {
+            for command in [
+                "printf 'password: '; echo zq7opaque >&2",
+                "echo 'password:'; echo zq7opaque >&2",
+            ] {
+                let script = ProjectScriptSpec {
+                    id: "s".into(),
+                    name: "Setup".into(),
+                    command: command.into(),
+                    run_on_worktree_create: true,
+                    run_async: Some(false),
+                };
+                let log = Arc::new(Mutex::new(PreparationLog::new()));
+                let sink = {
+                    let log = log.clone();
+                    Arc::new(move |l: &str| log.lock().unwrap().append(l))
+                };
+                let done =
+                    run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+                        .await
+                        .unwrap();
+                assert_eq!(done.exit_code, Some(0));
+                let text = log.lock().unwrap().render().unwrap_or_default();
+                // the prompt line and what follows show as one hidden run
+                assert_eq!(text, "***", "run {i} {command}");
+            }
+        }
+    }
+}
+
+mod review_round_13 {
+    //! The findings of review round 13 on 7c5e5cf135.
+    use super::*;
+    use crate::worktree::git::GitOptions;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn through_log(line: &str) -> String {
+        let mut log = PreparationLog::new();
+        log.append(line);
+        log.render().unwrap()
+    }
+
+    #[test]
+    fn finding_1_the_origin_ends_at_the_authority() {
+        for (url, origin) in [
+            (
+                "https://example.invalid?sig=alice@zq7opaque",
+                "https://example.invalid",
+            ),
+            (
+                "https://example.invalid#frag@zq7opaque",
+                "https://example.invalid",
+            ),
+            (
+                "https://user:pw@example.invalid:8443/a@zq7opaque",
+                "https://example.invalid:8443",
+            ),
+            ("https://zq7opaque", "https://zq7opaque"),
+            ("https://exa mple.invalid/", "<url>"),
+        ] {
+            assert_eq!(
+                through_log(&format!("fatal: Authentication failed for '{url}'")),
+                format!("fatal: Authentication failed for '{origin}'")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_2_git_stdout_never_reaches_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("git");
+        // a value on stdout first, then anything on stderr: the value is machine output only
+        std::fs::write(
+            &p,
+            "#!/bin/sh\necho zq7opaque\necho 'password:' >&2\necho zq7second >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git::new(p);
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = git
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out.stdout.trim(),
+            "zq7opaque",
+            "the caller still reads stdout"
+        );
+        let err = git
+            .run("t", dir.path(), &["x"], GitOptions::default())
+            .await
+            .unwrap_err();
+        let text = log.lock().unwrap().render().unwrap();
+        for got in [&text, &out.stderr, &err.detail] {
+            assert!(
+                !got.contains("zq7opaque") && !got.contains("zq7second"),
+                "{got}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_3_a_background_child_outlives_the_setup_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let alive = dir.path().join("alive");
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            // writes after the run has ended (1 s drain), then proves it is still running
+            command: format!(
+                "( sleep 2; echo late; echo late again >&2; sleep 1; touch '{}' ) & echo started",
+                alive.display()
+            ),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            Arc::new(move |l: &str| log.lock().unwrap().append(l))
+        };
+        let done = run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+            .await
+            .unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !alive.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the background child died writing to a closed pipe"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let text = log.lock().unwrap().render().unwrap();
+        assert_eq!(text, "started", "later output is read but not logged");
+    }
+
+    #[test]
+    fn p2_only_known_reasons_are_kept() {
+        assert_eq!(
+            through_log(
+                "fatal: could not read Password for 'https://example.invalid': opaque reason words"
+            ),
+            "***"
+        );
+    }
+}
+
+mod review_round_14 {
+    //! The findings of review round 14 on 3f77555bc8.
+    use super::*;
+    use crate::worktree::git::GitOptions;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fake(dir: &Path, body: &str) -> Git {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Git::new(p)
+    }
+
+    #[tokio::test]
+    async fn finding_1_every_url_is_cut_to_its_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = fake(
+            dir.path(),
+            "echo \"fatal: unable to access 'http://127.0.0.1:1/repo?sig=zq7opaque/'\" >&2; exit 128",
+        );
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = git
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let err = git
+            .run("t", dir.path(), &["x"], GitOptions::default())
+            .await
+            .unwrap_err();
+        let text = log.lock().unwrap().render().unwrap();
+        // since review round 16 a URL with a query ends the line
+        // since review round 17 a URL line keeps its first plain words and URL origins only
+        assert_eq!(text, "fatal: unable to access http://127.0.0.1:1 …");
+        for got in [&text, &out.stderr, &err.detail] {
+            assert!(!got.contains("zq7opaque"), "{got}");
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_hook_writes_both_streams_to_git_stderr_in_order() {
+        // Git runs hooks with their stdout on its stderr, so a hook's prompt and value reach
+        // the log through one pipe in the order written: no reader can reorder them.
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let hook = root.join(".git/hooks/post-checkout");
+        std::fs::write(&hook, "#!/bin/sh\necho 'password:'\necho zq7opaque\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = Git::default()
+            .run(
+                "t",
+                &root,
+                &["checkout", "-q", "-b", "hooked"],
+                GitOptions {
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out.stdout.contains("zq7opaque"),
+            "the hook's stdout is git's stderr"
+        );
+        let text = log.lock().unwrap().render().unwrap();
+        assert_eq!(text, "***");
+        assert!(!out.stderr.contains("zq7opaque"), "{}", out.stderr);
+    }
+
+    #[tokio::test]
+    async fn finding_3_stdout_not_read_to_its_end_is_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        // git exits; something it started holds stdout open past the drain window
+        let git = fake(dir.path(), "( sleep 4; echo late ) & echo partial; exit 0");
+        let err = git.stdout("t", dir.path(), &["x"]).await.unwrap_err();
+        assert_eq!(err.reason, GitFailureReason::OutputIncomplete, "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn finding_4_a_child_git_left_running_never_gets_sigpipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let alive = dir.path().join("alive");
+        let git = fake(
+            dir.path(),
+            &format!(
+                "( sleep 3; echo late; echo late >&2; sleep 1; touch '{}' ) & exit 0",
+                alive.display()
+            ),
+        );
+        let out = git
+            .run("t", dir.path(), &["x"], GitOptions::default())
+            .await
+            .unwrap();
+        assert!(out.success());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !alive.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child died writing to a closed pipe"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+}
+
+mod review_round_15 {
+    //! The findings of review round 15 on 43e3e786f2.
+    use super::*;
+    use crate::worktree::git::{GitOptions, pump};
+    use std::os::unix::fs::PermissionsExt;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    async fn outputs(dir: &Path, line: &str) -> [String; 3] {
+        let p = dir.join("git");
+        std::fs::write(&p, "#!/bin/sh\nprintf '%s\\n' \"$LINE\" >&2\nexit 128\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let git = Git::new(p);
+        let env = vec![("LINE".to_string(), line.to_string())];
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = git
+            .run(
+                "t",
+                dir,
+                &["x"],
+                GitOptions {
+                    env: env.clone(),
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let err = git
+            .run(
+                "t",
+                dir,
+                &["x"],
+                GitOptions {
+                    env,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        let text = log.lock().unwrap().render().unwrap_or_default();
+        [text, out.stderr, err.detail]
+    }
+
+    #[tokio::test]
+    async fn finding_1_urls_in_any_case_and_broken_urls_keep_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        for line in [
+            "fatal: unable to access 'HTTPS://example.invalid/repo?sig=zq7opaque'",
+            "fatal: unable to access 'Https://example.invalid/repo#zq7opaque'",
+            "fatal: unable to access 'https://example.invalid/re po?sig=zq7opaque'",
+            "fatal: unable to access 'https://example.invalid/repo'?sig=zq7opaque",
+            "fatal: unable to access https://example.invalid/x sig=zq7opaque",
+        ] {
+            for got in outputs(dir.path(), line).await {
+                assert!(!got.contains("zq7opaque"), "{line}: {got}");
+            }
+        }
+    }
+
+    /// Hands out `data` once, then fails (or ends) as told.
+    struct Reader {
+        steps: Vec<std::io::Result<Vec<u8>>>,
+    }
+    impl tokio::io::AsyncRead for Reader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.steps.is_empty() {
+                return Poll::Ready(Ok(()));
+            }
+            match self.steps.remove(0) {
+                Ok(bytes) => {
+                    buf.put_slice(&bytes);
+                    Poll::Ready(Ok(()))
+                }
+                Err(e) => Poll::Ready(Err(e)),
+            }
+        }
+    }
+
+    async fn pumped(steps: Vec<std::io::Result<Vec<u8>>>) -> Vec<Vec<u8>> {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        pump(&mut Reader { steps }, false, tx).await;
+        let mut got = Vec::new();
+        while let Some((_, chunk)) = rx.recv().await {
+            got.push(chunk);
+        }
+        got
+    }
+
+    #[tokio::test]
+    async fn finding_2_a_failed_read_is_no_end_of_output() {
+        use std::io::{Error, ErrorKind};
+        // data, then a failure: no end mark, so the output stays unfinished
+        assert_eq!(
+            pumped(vec![Ok(b"partial".to_vec()), Err(Error::other("gone"))]).await,
+            vec![b"partial".to_vec()]
+        );
+        // an interrupted read is retried; a clean end is marked
+        assert_eq!(
+            pumped(vec![
+                Ok(b"a".to_vec()),
+                Err(Error::from(ErrorKind::Interrupted)),
+                Ok(b"b".to_vec()),
+            ])
+            .await,
+            vec![b"a".to_vec(), b"b".to_vec(), Vec::new()]
+        );
+    }
+
+    #[test]
+    fn p2_an_unknown_could_not_read_form_is_masked() {
+        for line in [
+            "fatal: could not read Username for 'https://example.invalid/zq7opaque': something odd",
+            "fatal: could not read Password for 'https://example.invalid': zq7opaque",
+        ] {
+            let mut log = PreparationLog::new();
+            log.append(line);
+            assert_eq!(log.render().unwrap(), "***", "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn p3_a_hook_writes_both_its_streams_to_git_stderr_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = repo(dir.path(), "project");
+        let hook = root.join(".git/hooks/post-checkout");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\necho hook-out-1\necho hook-err-2 >&2\necho hook-out-3\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Git::default()
+            .run(
+                "t",
+                &root,
+                &["checkout", "-q", "-b", "hooked"],
+                GitOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.stdout, "");
+        let lines: Vec<&str> = out.stderr.lines().collect();
+        assert_eq!(lines, ["hook-out-1", "hook-err-2", "hook-out-3"]);
+    }
+}
+
+mod review_round_16 {
+    //! The findings of review round 16 on 852f5f2698.
+    use super::*;
+
+    fn through_log(line: &str) -> String {
+        let mut log = PreparationLog::new();
+        log.append(line);
+        log.render().unwrap()
+    }
+
+    #[test]
+    fn finding_1_quoted_or_spaced_query_values_keep_nothing() {
+        for line in [
+            r#"fatal: unable to access 'https://example.invalid/repo?sig="zq7opaque"'"#,
+            "fatal: unable to access 'https://example.invalid/repo?sig= zq7opaque'",
+            r#"fatal: unable to access https://example.invalid/repo sig="zq7opaque""#,
+            "fatal: unable to access https://example.invalid/repo sig= zq7opaque",
+            "fatal: unable to access https://example.invalid/repo#frag zq7opaque",
+        ] {
+            let text = through_log(line);
+            assert!(!text.contains("zq7opaque"), "{line}: {text}");
+            assert!(
+                !crate::worktree::git::stderr_summary(line)
+                    .unwrap()
+                    .contains("zq7opaque")
+            );
+        }
+    }
+
+    #[test]
+    fn a_plain_url_line_keeps_its_words_and_key_names() {
+        assert_eq!(
+            through_log("remote ref=main at https://example.invalid/x.git is gone"),
+            "https://example.invalid …"
+        );
+        assert_eq!(
+            through_log("cloning https://example.invalid into place"),
+            "https://example.invalid …"
+        );
+    }
+}
+
+mod review_round_17 {
+    //! The findings of review round 17 on f4a9aa581c.
+    use super::*;
+    use crate::worktree::git::stderr_summary;
+    use crate::worktree::redact::{LineState, redact_log_line};
+
+    fn through_log(line: &str) -> String {
+        let mut log = PreparationLog::new();
+        log.append(line);
+        log.render().unwrap()
+    }
+
+    #[test]
+    fn finding_1_and_2_values_before_or_inside_a_url_keep_nothing() {
+        for line in [
+            r#"fetch sig="zq7opaque" from https://example.invalid/repo"#,
+            "fetch sig= zq7opaque from https://example.invalid/repo",
+            "fatal: unable to access 'https://u:'zq7opaque'@example.invalid/repo'",
+            "fatal: unable to access 'https://u: zq7opaque@example.invalid/repo'",
+            "zq7opaque ://broken then https://example.invalid/",
+        ] {
+            let text = through_log(line);
+            assert!(!text.contains("zq7opaque"), "{line}: {text}");
+            assert!(
+                !stderr_summary(line).unwrap().contains("zq7opaque"),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn finding_3_thousands_of_urls_on_one_line() {
+        let line = "https://x ".repeat(6_000);
+        assert!(line.len() < 64 * 1024);
+        let started = std::time::Instant::now();
+        let text = through_log(&line);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(text, "https://x https://x https://x https://x …");
+    }
+
+    #[test]
+    fn a_line_redacted_twice_reads_the_same() {
+        for line in [
+            "fatal: unable to access 'https://example.invalid/repo?sig=zq7': error",
+            "fatal: repository 'https://example.invalid/x/' not found",
+        ] {
+            let once = redact_log_line(line, &mut LineState::default());
+            let twice = redact_log_line(&once, &mut LineState::default());
+            assert_eq!(once, twice);
+        }
+    }
+}
+
+mod review_round_18 {
+    //! The findings of review round 18 on 45849d2a06.
+    use super::*;
+    use crate::worktree::git::stderr_summary;
+    use crate::worktree::redact::{LineState, redact_log_line};
+
+    fn through_log(line: &str) -> String {
+        let mut log = PreparationLog::new();
+        log.append(line);
+        log.render().unwrap()
+    }
+
+    #[test]
+    fn finding_1_a_url_line_keeps_only_fixed_words() {
+        for line in [
+            "fetch sig correcthorse from https://example.invalid/repo",
+            "correcthorse https://example.invalid",
+            "fatal: correcthorse https://example.invalid",
+        ] {
+            assert!(!through_log(line).contains("correcthorse"), "{line}");
+            assert!(
+                !stderr_summary(line).unwrap().contains("correcthorse"),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            through_log(
+                "fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host"
+            ),
+            "fatal: unable to access https://example.invalid …"
+        );
+        assert_eq!(
+            through_log("fatal: repository 'https://example.invalid/x/' not found"),
+            "fatal: repository https://example.invalid …"
+        );
+    }
+
+    #[test]
+    fn p2_a_second_pass_never_brings_anything_back() {
+        // exact outputs of a first and a second pass: the second keeps or drops, never adds
+        for (line, once_want, twice_want) in [
+            (
+                "fatal: https://u: broken https://example.invalid/x",
+                "fatal: https://example.invalid …",
+                "fatal: https://example.invalid …",
+            ),
+            (
+                "fatal: https://ghp_0123456789abcdefghij.example/x",
+                "fatal: …",
+                "fatal: …",
+            ),
+            (
+                "error: https://example.invalid/?sig=zq7opaque",
+                "error: https://example.invalid …",
+                "error: https://example.invalid …",
+            ),
+            (
+                "fatal: Authentication failed for 'https://sk-abcdefghijklmnop.example/'",
+                "fatal: Authentication failed for 'https://***.example'",
+                "fatal: Authentication failed for '<url>'",
+            ),
+        ] {
+            let once = redact_log_line(line, &mut LineState::default());
+            let twice = redact_log_line(&once, &mut LineState::default());
+            assert_eq!(once, once_want, "{line}");
+            assert_eq!(twice, twice_want, "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn p2_cancel_stops_logging_a_writer_outside_the_group() {
+        // The writer needs perl's setpgrp to leave the script's process group; macOS and the
+        // Linux build hosts have it. Without it the test cannot isolate the guard: say so.
+        let perl = std::process::Command::new("perl")
+            .args(["-e", "setpgrp(0,0); exit 0"])
+            .status();
+        if !perl.is_ok_and(|s| s.success()) {
+            eprintln!("SKIPPED: perl with setpgrp is not available on this host");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // perl leaves the script's process group, so killing the group does not stop it: only
+        // the logging guard keeps its late lines out of the log
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command: "perl -e 'setpgrp(0,0); $|=1; print \"first\\n\"; sleep 2; print \"late\\n\" for 1..3; sleep 1' & sleep 30".into(),
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = {
+            let log = log.clone();
+            Arc::new(move |l: &str| log.lock().unwrap().push(l.to_string()))
+        };
+        let root = dir.path().to_path_buf();
+        let run = tokio::spawn(async move {
+            run_setup_script(Path::new("/bin/sh"), &script, &root, &root, sink).await
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while log.lock().unwrap().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no first line");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        run.abort();
+        let _ = run.await;
+        // the writer prints its late lines after the cancel, into a pipe still being read
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        assert_eq!(*log.lock().unwrap(), vec!["first".to_string()]);
+    }
+}
+
+mod review_round_19 {
+    //! The findings of review round 19 on e6383165ac.
+    use super::*;
+    use crate::worktree::git::stderr_summary;
+
+    #[test]
+    fn finding_1_a_rebuilt_sign_in_failure_still_masks_a_token_shaped_host() {
+        for line in [
+            "fatal: Authentication failed for 'https://sk-abcdefghijklmnop.example/'",
+            "fatal: could not read Username for 'https://sk-abcdefghijklmnop.example': terminal prompts disabled",
+            "fatal: could not read Password for 'https://ghp_0123456789abcdefghij.example': terminal prompts disabled",
+        ] {
+            let mut log = PreparationLog::new();
+            log.append(line);
+            let text = log.render().unwrap();
+            for got in [text, stderr_summary(line).unwrap()] {
+                assert!(
+                    !got.contains("abcdefghijklmnop") && !got.contains("0123456789abcdefghij"),
+                    "{line}: {got}"
+                );
+            }
+        }
+    }
+}
