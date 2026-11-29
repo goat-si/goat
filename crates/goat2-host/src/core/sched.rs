@@ -55,7 +55,7 @@ pub struct Scheduler {
 pub struct Admission {
     pub running: usize,
     pub waiting: usize,
-    /// Threads whose next run is held by pressure alone, oldest first.
+    /// Threads whose next run waits while the host is critical, oldest first, each once.
     pub held_by_pressure: Vec<ThreadId>,
     pub max_runs: Option<usize>,
 }
@@ -327,6 +327,8 @@ impl Scheduler {
     ) -> oneshot::Receiver<RunPermit> {
         let (tx, rx) = oneshot::channel();
         let mut state = self.state.lock().expect("sched");
+        // A waiter whose receiver is gone (a stopped thread) never holds up a live one.
+        state.waiters.retain(|w| !w.tx.is_closed());
         // Granted at once only when nobody admissible is waiting ahead of it.
         let ahead = state
             .waiters
@@ -384,18 +386,25 @@ impl Scheduler {
 
     pub fn admission(&self) -> Admission {
         let state = self.state.lock().expect("sched");
-        let cap_free = self.max_runs.is_none_or(|max| state.running < max);
         let mut held: Vec<&Waiter> = state
             .waiters
             .iter()
-            .filter(|w| !w.resume && w.thread.is_some())
-            .filter(|_| cap_free && state.level == Level::Critical)
+            .filter(|w| !w.resume && w.thread.is_some() && !w.tx.is_closed())
+            .filter(|_| state.level == Level::Critical)
             .collect();
         held.sort_by_key(|w| w.since);
+        let mut ids: Vec<ThreadId> = Vec::new();
+        for w in held {
+            if let Some(id) = &w.thread
+                && !ids.contains(id)
+            {
+                ids.push(id.clone());
+            }
+        }
         Admission {
             running: state.running,
-            waiting: state.waiters.len(),
-            held_by_pressure: held.iter().filter_map(|w| w.thread.clone()).collect(),
+            waiting: state.waiters.iter().filter(|w| !w.tx.is_closed()).count(),
+            held_by_pressure: ids,
             max_runs: self.max_runs,
         }
     }
@@ -425,6 +434,7 @@ impl Scheduler {
 
     /// Grant waiters, best first, while one is admissible.
     fn admit(self: &Arc<Self>, state: &mut State) {
+        state.waiters.retain(|w| !w.tx.is_closed());
         loop {
             let now = Instant::now();
             let Some(best) = state

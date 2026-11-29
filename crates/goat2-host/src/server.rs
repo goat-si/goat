@@ -729,7 +729,9 @@ pub async fn start_with_engine(
         None => built_in_factories(&cfg, &data_dir),
     };
     let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
-    let opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
+    let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
+    // GOAT2_MAX_RUNS: a fixed run cap (Part 1 demo, tests). Unset = admission by host pressure.
+    opts.max_runs = max_runs_from_env()?;
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
@@ -1243,10 +1245,37 @@ fn built_in_factories(
     factories
 }
 
+/// `GOAT2_MAX_RUNS` parsed: unset or empty = None; otherwise 1..=MAX_CONCURRENT_RUNS.
+fn max_runs_from_env() -> Result<Option<usize>, String> {
+    parse_max_runs(std::env::var("GOAT2_MAX_RUNS").ok().as_deref())
+}
+
+fn parse_max_runs(value: Option<&str>) -> Result<Option<usize>, String> {
+    let max = goat2_contracts::limits::MAX_CONCURRENT_RUNS;
+    match value.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) if (1..=max).contains(&n) => Ok(Some(n)),
+            _ => Err(format!("GOAT2_MAX_RUNS: expected 1..={max}, got {v:?}")),
+        },
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::test_support::fake_cfg;
     use super::*;
+
+    #[test]
+    fn max_runs_env_is_validated() {
+        assert_eq!(parse_max_runs(None), Ok(None));
+        assert_eq!(parse_max_runs(Some("")), Ok(None));
+        assert_eq!(parse_max_runs(Some("2")), Ok(Some(2)));
+        assert_eq!(parse_max_runs(Some("4")), Ok(Some(4)));
+        assert!(parse_max_runs(Some("0")).is_err());
+        assert!(parse_max_runs(Some("5")).is_err());
+        assert!(parse_max_runs(Some("two")).is_err());
+    }
     use std::os::unix::process::CommandExt;
 
     /// A process group whose leader's command name is `name` (a symlink to sleep).

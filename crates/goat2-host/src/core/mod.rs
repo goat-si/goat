@@ -1063,7 +1063,11 @@ impl Host {
             loop {
                 tick.tick().await;
                 let sampler = sampler.clone();
-                let Ok(sample) = tokio::task::spawn_blocking(move || sampler.sample()).await else {
+                // A reading that hangs (a stuck volume) is skipped; the level stands until the
+                // next one.
+                let read = tokio::task::spawn_blocking(move || sampler.sample());
+                let Ok(Ok(sample)) = tokio::time::timeout(Duration::from_secs(10), read).await
+                else {
                     continue;
                 };
                 host.pressure_reading(&sample);

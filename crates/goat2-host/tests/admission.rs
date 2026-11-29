@@ -248,3 +248,57 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
     assert_eq!(frame["admission"]["waitingThreadIds"][0], held.as_str());
     assert!(frame["admission"]["maxRuns"].is_null());
 }
+
+#[tokio::test]
+async fn a_thread_stopped_while_held_by_pressure_no_longer_reads_as_waiting() {
+    let t = setup().await;
+    t.machine.set(memory_critical());
+    eventually("critical", || t.host.pressure().level == Level::Critical).await;
+    let held = start_thread(&t, "held").await;
+    eventually("held by pressure", || {
+        t.host.admission().held_by_pressure == vec![held.clone()]
+    })
+    .await;
+    t.host
+        .command(ClientFrame::StopThread {
+            req_id: "r".into(),
+            client_request_id: "stop-held".into(),
+            thread_id: held.clone(),
+        })
+        .await
+        .unwrap();
+    eventually("withdrawn", || {
+        t.host.admission().held_by_pressure.is_empty()
+    })
+    .await;
+    assert_eq!(t.host.admission().waiting, 0);
+    // Clearing the pressure starts nothing for the stopped thread.
+    t.machine.set(calm());
+    eventually("ok", || t.host.pressure().level == Level::Ok).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!running(&t, &held));
+}
+
+#[tokio::test]
+async fn a_slow_engine_start_is_not_host_pressure() {
+    // Admission review P1: an actor handler that awaits a slow start_turn is recorded as a slow
+    // handler, not a runtime stall; with the real sampler it must not make the host critical.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    let stall = StallRecorder::open(&path).unwrap();
+    let sampler = goat2_host::pressure::SystemSampler::new(path.clone(), Some(stall.clone()));
+    sampler.sample();
+    stall.record("actor", 16_000, serde_json::json!({"msg": "started"}));
+    let sample = sampler.sample();
+    assert_eq!(sample.event_loop_delay_ms, Some(0), "{sample:?}");
+    let mut state = goat2_host::pressure::State::new(std::time::SystemTime::now());
+    state.step(
+        &Sample {
+            event_loop_delay_ms: sample.event_loop_delay_ms,
+            ..Sample::default()
+        },
+        &Settings::default(),
+        std::time::SystemTime::now(),
+    );
+    assert_eq!(state.level, Level::Ok);
+}

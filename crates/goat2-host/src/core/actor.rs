@@ -189,6 +189,8 @@ struct Actor {
     parent: Option<ThreadId>,
     phase: Phase,
     session: Option<Session>,
+    /// The task waiting for this thread's run slot; aborting it withdraws the request.
+    permit_wait: Option<tokio::task::AbortHandle>,
     pgen: u64,
     held: bool,
     not_before: Option<Instant>,
@@ -241,6 +243,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         parent,
         phase: Phase::Idle,
         session: None,
+        permit_wait: None,
         pgen: 0,
         held: false,
         not_before: None,
@@ -969,14 +972,16 @@ impl Actor {
         self.phase = Phase::WaitingPermit;
         let rx = self.host.inner.sched.acquire_for(priority, self.id.clone());
         let tx = self.tx.clone();
-        tokio::spawn(async move {
+        let wait = tokio::spawn(async move {
             if let Ok(permit) = rx.await {
                 let _ = tx.send(Msg::Permit(permit));
             }
         });
+        self.permit_wait = Some(wait.abort_handle());
     }
 
     async fn on_permit(&mut self, permit: RunPermit) {
+        self.permit_wait = None;
         if !matches!(self.phase, Phase::WaitingPermit) {
             return;
         }
@@ -2215,6 +2220,10 @@ impl Actor {
             // ignored (phase/pgen fence).
             Phase::WaitingPermit | Phase::Starting(_) => {
                 self.held = true;
+                // Withdraw a pending slot request: the thread no longer reads as waiting.
+                if let Some(wait) = self.permit_wait.take() {
+                    wait.abort();
+                }
                 if matches!(self.phase, Phase::Starting(_)) {
                     self.pgen += 1;
                     self.host.revoke_tokens(&self.id);
