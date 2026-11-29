@@ -3,13 +3,19 @@ import type { DecisionOption } from "./DecisionOption.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestKind } from "./RequestKind.ts";
+import type { RequestOrigin } from "./RequestOrigin.ts";
+import type { RequestSecret } from "./RequestSecret.ts";
 import type { RunId } from "./RunId.ts";
 import type { TurnItem } from "./TurnItem.ts";
 
 /**
  * `request.opened`: a person is needed.
  */
-export type RequestOpened = { requestId: RequestId, runId: RunId | null,
+export type RequestOpened = {
+/**
+ * Fold-only opening time, copied from the log line; absent in old caches means unknown.
+ */
+openedAt?: string | null, requestId: RequestId, runId: RunId | null,
 /**
  * The approval/question item, when the request came from the engine.
  */
@@ -37,4 +43,18 @@ recommended?: string,
  * needs a run, so the request carries its own card, including a question's choices. A request
  * inside a run references its item through `itemId` instead and leaves this unset.
  */
-item?: TurnItem, };
+item?: TurnItem,
+/**
+ * Who asked; absent = `engine`.
+ */
+origin?: RequestOrigin,
+/**
+ * When the request expires unanswered, RFC 3339 UTC (v1 `DecisionItem.expiresAt`); the host
+ * then resolves it `expired`.
+ */
+expiresAt?: string,
+/**
+ * Kind `secret` only, and required there (the store refuses a mismatch): what to ask for.
+ * Never the value: the answer travels in `answer_secret_request` and is never written here.
+ */
+secret?: RequestSecret, };

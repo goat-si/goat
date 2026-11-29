@@ -1,7 +1,7 @@
 // Seam for the npm module @tanstack/react-router, which lifted v1 files import (settingsLayout, ModelPickerProviderNotices, TimelineWorkEntryRow, lib/sentFromNavigation).
 // GOAT 2 has its own navigation (apps/web/src/ui-state), so this module answers v1's two hooks: useLocation reads the
 // location the GOAT 2 frame sets, and useNavigate hands v1 paths to the GOAT 2 frame (setGoat2Navigator).
-import { useSyncExternalStore, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useSyncExternalStore, type AnchorHTMLAttributes, type ReactNode } from "react";
 
 export interface HistoryState {}
 
@@ -20,7 +20,15 @@ export interface NavigateOptions {
   readonly state?: HistoryState;
   readonly hashScrollIntoView?: boolean;
   readonly resetScroll?: boolean;
+  /** v1 route params (e.g. "/$environmentId/$threadId"), filled into the path before the GOAT 2 navigator sees it (G6). */
+  readonly params?: Record<string, string>;
 }
+
+const withParams = (options: NavigateOptions): NavigateOptions => {
+  if (!options.to || !options.params) return options;
+  const params = options.params;
+  return { ...options, to: options.to.replace(/\$([A-Za-z]+)/g, (whole, name: string) => params[name] ?? whole) };
+};
 
 let location: Goat2Location = { pathname: "/settings/providers", hash: "", search: {}, state: {} };
 const listeners = new Set<() => void>();
@@ -49,9 +57,18 @@ export function useLocation<T = Goat2Location>(options?: { readonly select?: (lo
 
 export function useNavigate() {
   return (options: NavigateOptions) => {
-    navigator(options);
+    navigator(withParams(options));
     return Promise.resolve();
   };
+}
+
+/** v1 <Navigate>: navigates once when shown (lane F, gap G6: the inbox's targeted-handoff redirect). */
+export function Navigate(props: NavigateOptions): null {
+  useEffect(() => {
+    navigator(withParams(props));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return null;
 }
 
 /** v1's router register interface; lifted files augment it (lib/sentFromNavigation.ts). */
@@ -66,10 +83,12 @@ export function Link(
   props: Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & {
     readonly to: string;
     readonly params?: Record<string, string>;
+    /** v1 route search (e.g. an automation link); GOAT 2 has no settings route for it, so it is not encoded. */
+    readonly search?: Record<string, unknown>;
     readonly children?: ReactNode;
   },
 ) {
-  const { to, params, onClick, children, ...rest } = props;
+  const { to, params, onClick, children, search: _search, ...rest } = props;
   const path = to.replace(/\$([A-Za-z]+)/g, (whole, name: string) => params?.[name] ?? whole);
   return (
     <a
@@ -85,4 +104,12 @@ export function Link(
       {children}
     </a>
   );
+}
+
+/** v1 useRouter({ warn: false }) returns null outside a router; GOAT 2 has none (lane F wp7: useSentCallReveal reads
+ * history.location.state.sentFrom, which GOAT 2 never sets). */
+export function useRouter(_options?: { readonly warn?: boolean }): {
+  readonly history: { readonly subscribe: (onChange: () => void) => () => void; readonly location: { readonly state: HistoryState } };
+} | null {
+  return null;
 }

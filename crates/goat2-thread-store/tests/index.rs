@@ -66,10 +66,10 @@ fn find_uses_only_index_fields() {
     store
         .append(
             &tid("t3"),
-            vec![LogEvent::ThreadChanged(ThreadChanged {
+            vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
                 archived_at: Some(Some("2026-11-28T10:00:00Z".into())),
                 ..Default::default()
-            })],
+            }))],
         )
         .unwrap();
     store

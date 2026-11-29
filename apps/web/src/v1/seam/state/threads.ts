@@ -1,0 +1,72 @@
+// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/state/threads.ts @916b5cc. GOAT 2 threads come from the host log (seam goat2/timeline), not v1 thread atoms: no deferred work to page in, no live subagent details; (G6) the inbox's two answer commands.
+// Listed in docs/PROVENANCE.md (v1 bridge table).
+import * as Cause from "effect/Cause";
+import { Atom, AsyncResult } from "effect/reactivity";
+import type { AtomCommand } from "@goat/client-runtime/state/runtime";
+import type { EnvironmentId, ScopedThreadRef } from "@goat/contracts";
+import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
+import { currentGoat2InboxPort, currentGoat2InboxSource, type Goat2InboxResolve } from "../goat2/inbox/source";
+import { dockRequests, KNOWN_APPROVAL_DECISIONS, resolveBody } from "../goat2/dock/requests";
+import type * as DateTime from "effect/DateTime";
+
+const noHistory = new Error("GOAT 2 replays the whole thread; there is no earlier history to load.");
+
+// Lane F, gap G6: the decision inbox answers a thread's approval or question with v1's respondToApproval /
+// respondToUserInput (v1 threadCommands.ts:488-499; inputs as v1's useDecisionInbox.ts sends them). GOAT 2 sends them as
+// resolve_request through the inbox port (seam goat2/inbox/source.ts), which the workspace's InboxBridge installs, with
+// the composer dock's bodies: an approval's decision is the outcome; a question's answers go through the dock's
+// resolveBody (a bot decision answers decided + optionId, a resend ask resend / dropped). A request whose waiting item
+// is not loaded cannot be answered here (as in the dock) and says to open the thread.
+type RespondInput<T> = {
+  readonly environmentId: EnvironmentId;
+  readonly input: { readonly threadId: string; readonly requestId: string } & T;
+};
+const openTheThread = "Open the thread to answer this request.";
+function respond<T>(label: string, toResolve: (input: RespondInput<T>["input"]) => Goat2InboxResolve | string): AtomCommand<RespondInput<T>, void, Error> {
+  return {
+    label,
+    run: async (_registry, { environmentId, input }) => {
+      const port = currentGoat2InboxPort();
+      if (environmentId !== GOAT2_ENVIRONMENT_ID || port === null) return AsyncResult.failure(Cause.fail(new Error("Not connected to GOAT host.")));
+      const body = toResolve(input);
+      if (typeof body === "string") return AsyncResult.failure(Cause.fail(new Error(body)));
+      const result = await port.resolve(body);
+      return result.ok ? AsyncResult.success(undefined) : AsyncResult.failure(Cause.fail(new Error(result.message)));
+    },
+  };
+}
+
+export const threadEnvironment: {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly loadEarlierHistory: AtomCommand<any, { readonly _tag: "error" }, Error>;
+  readonly respondToApproval: AtomCommand<RespondInput<{ readonly decision: string }>, void, Error>;
+  readonly respondToUserInput: AtomCommand<RespondInput<{ readonly answers: Readonly<Record<string, unknown>> }>, void, Error>;
+} = {
+  loadEarlierHistory: {
+    label: "thread:load-earlier-history",
+    run: async () => AsyncResult.failure(Cause.fail(noHistory)),
+  },
+  respondToApproval: respond("environment-data:commands:thread:respond-to-approval", (input) =>
+    KNOWN_APPROVAL_DECISIONS.has(input.decision)
+      ? { threadId: input.threadId, requestId: input.requestId, outcome: input.decision }
+      : openTheThread),
+  respondToUserInput: respond("environment-data:commands:thread:respond-to-user-input", (input) => {
+    const thread = currentGoat2InboxSource().threads[input.threadId];
+    if (!thread) return openTheThread;
+    const body = resolveBody(input.requestId, { ...input.answers }, dockRequests(thread.open, thread.items));
+    return body ? { threadId: input.threadId, requestId: input.requestId, ...body } : openTheThread;
+  }),
+};
+
+interface Goat2LiveSubagent {
+  readonly id: string;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  readonly status: any;
+  readonly startedAt: DateTime.Utc | null;
+  readonly completedAt: DateTime.Utc | null;
+}
+const noThread = Atom.make<{ readonly projection: { readonly subagents?: ReadonlyArray<Goat2LiveSubagent> } } | null>(null);
+
+export const environmentThreadDetails = {
+  threadAtom: (_ref: ScopedThreadRef) => noThread,
+} as const;

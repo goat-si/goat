@@ -1,0 +1,15 @@
+{
+  "projectId": "prj_goat",
+  "title": "GOAT",
+  "defaultModelSelection": null,
+  "projectIcon": {
+    "kind": "lucide",
+    "name": "git-branch",
+    "color": "violet"
+  },
+  "faviconPath": null,
+  "defaultThreadEnvMode": "worktree",
+  "autoPull": true,
+  "pinned": true,
+  "archived": false
+}

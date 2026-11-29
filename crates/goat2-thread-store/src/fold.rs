@@ -26,6 +26,7 @@ pub fn initial(
         project_id: created.project_id.clone(),
         bot_id: created.bot_id.clone(),
         parent: created.parent.clone(),
+        side_chat_of: created.side_chat_of.clone(),
         engine: created.engine.clone(),
         engine_ref: None,
         status: ThreadStatus::Idle,
@@ -36,6 +37,19 @@ pub fn initial(
         archived_at: None,
         pinned_at: None,
         pin_order_key: None,
+        workspace: None,
+        snoozed_until: None,
+        snoozed_at: None,
+        settled_at: None,
+        unsettled_at: None,
+        settled_override: None,
+        auto_settle_disabled_at: None,
+        forked_from: None,
+        title_source: None,
+        needs_you_at: None,
+        last_activity_at: None,
+        latest_run_completed_at: None,
+        last_snooze_wake_at: None,
         updated_at: at.to_owned(),
         epoch: epoch.clone(),
         applied_seq: seq,
@@ -43,6 +57,7 @@ pub fn initial(
         open_asks: 0,
         unread: false,
         context_usage: None,
+        open_resends: None,
     };
     (card, Fold::default())
 }
@@ -58,7 +73,7 @@ fn take_pending_steer(fold: &mut Fold, id: &InputId) -> Option<QueuedInput> {
 }
 
 /// Index of the hold for `run`, creating it and its `resend` request if needed.
-fn ensure_resend(fold: &mut Fold, run: &RunId) -> usize {
+fn ensure_resend(fold: &mut Fold, run: &RunId, at: &str) -> usize {
     let request_id = resend_request_id(run);
     if !fold
         .open_requests
@@ -66,6 +81,7 @@ fn ensure_resend(fold: &mut Fold, run: &RunId) -> usize {
         .any(|r| r.request_id == request_id)
     {
         fold.open_requests.push(RequestOpened {
+            opened_at: Some(at.to_owned()),
             request_id: request_id.clone(),
             run_id: Some(run.clone()),
             item_id: None,
@@ -78,6 +94,9 @@ fn ensure_resend(fold: &mut Fold, run: &RunId) -> usize {
             recommended: None,
             context: None,
             item: None,
+            origin: None,
+            expires_at: None,
+            secret: None,
         });
     }
     if let Some(i) = fold.held_inputs.iter().position(|h| &h.run_id == run) {
@@ -89,6 +108,21 @@ fn ensure_resend(fold: &mut Fold, run: &RunId) -> usize {
         inputs: Vec::new(),
     });
     fold.held_inputs.len() - 1
+}
+
+fn timestamp(value: &str) -> Option<time::OffsetDateTime> {
+    time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).ok()
+}
+
+fn record_activity(card: &mut ThreadCard, at: &str) {
+    if timestamp(at).is_some_and(|new| {
+        card.last_activity_at
+            .as_deref()
+            .and_then(timestamp)
+            .is_none_or(|old| new > old)
+    }) {
+        card.last_activity_at = Some(at.to_owned());
+    }
 }
 
 fn is_active(fold: &Fold, run: &RunId) -> bool {
@@ -108,6 +142,9 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::ThreadChanged(e) => {
+            if let Some(id) = &e.provider_instance_id {
+                card.engine.provider_instance_id = id.clone();
+            }
             if let Some(title) = &e.title {
                 card.title = clamp_chars(title, CARD_TITLE_MAX_CHARS);
             }
@@ -129,8 +166,41 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if let Some(value) = &e.pin_order_key {
                 card.pin_order_key = value.clone();
             }
+            if let Some(value) = &e.workspace {
+                card.workspace = value.clone();
+            }
+            if let Some(value) = &e.snoozed_until {
+                card.snoozed_until = value.clone();
+            }
+            if let Some(value) = &e.snoozed_at {
+                card.snoozed_at = value.clone();
+            }
+            if let Some(value) = &e.last_snooze_wake_at {
+                card.last_snooze_wake_at = value.clone();
+            }
+            if let Some(value) = &e.settled_at {
+                card.settled_at = value.clone();
+            }
+            if let Some(value) = &e.unsettled_at {
+                card.unsettled_at = value.clone();
+            }
+            if let Some(value) = &e.settled_override {
+                card.settled_override = value.clone();
+            }
+            if let Some(value) = &e.auto_settle_disabled_at {
+                card.auto_settle_disabled_at = value.clone();
+            }
+            if let Some(value) = &e.forked_from {
+                card.forked_from = value.clone();
+            }
+            if let Some(value) = &e.title_source {
+                card.title_source = value.clone();
+            }
         }
         LogEvent::InputAccepted(e) => {
+            if e.from == InputSource::User {
+                record_activity(card, &line.at);
+            }
             fold.counters.inputs += 1;
             let known = fold.queued_inputs.iter().any(|q| q.input_id == e.input_id)
                 || fold.steered_inputs.iter().any(|q| q.input_id == e.input_id)
@@ -234,12 +304,13 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     take_queued(fold, &e.input_id)
                 };
                 if let Some(input) = taken {
-                    let i = ensure_resend(fold, &e.run_id);
+                    let i = ensure_resend(fold, &e.run_id, &line.at);
                     fold.held_inputs[i].inputs.push(input);
                 }
             }
         },
         LogEvent::RunStarted(e) => {
+            record_activity(card, &line.at);
             fold.active_run_id = Some(e.run_id.clone());
             fold.active_run_input_ids = e.input_ids.clone();
             fold.active_run_reached_engine = false;
@@ -280,7 +351,9 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 .iter()
                 .any(|r| r.request_id == e.request_id)
             {
-                fold.open_requests.push(e.clone());
+                let mut request = e.clone();
+                request.opened_at = Some(line.at.clone());
+                fold.open_requests.push(request);
             }
         }
         LogEvent::RequestResolved(e) => {
@@ -299,6 +372,8 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::RunFinished(e) => {
+            record_activity(card, &line.at);
+            card.latest_run_completed_at = Some(line.at.clone());
             if is_active(fold, &e.run_id) {
                 if let Some(usage) = &e.token_usage {
                     card.context_usage = Some(usage.clone());
@@ -322,17 +397,17 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                         .iter()
                         .filter_map(|id| take_queued(fold, id))
                         .collect();
-                    let i = ensure_resend(fold, &e.run_id);
+                    let i = ensure_resend(fold, &e.run_id, &line.at);
                     fold.held_inputs[i].inputs.extend(held);
                 }
                 if matches!(e.outcome, RunOutcome::KnownUnknown | RunOutcome::Unknown(_)) {
-                    ensure_resend(fold, &e.run_id);
+                    ensure_resend(fold, &e.run_id, &line.at);
                 }
                 // Steers still in their send window may have reached the engine: held for the
                 // person to resend or drop, never delivered again by themselves.
                 if !fold.pending_steers.is_empty() {
                     let pending = std::mem::take(&mut fold.pending_steers);
-                    let i = ensure_resend(fold, &e.run_id);
+                    let i = ensure_resend(fold, &e.run_id, &line.at);
                     fold.held_inputs[i].inputs.extend(pending);
                 }
                 fold.active_run_id = None;
@@ -363,12 +438,7 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 /// failed; else idle.
 pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     card.children.running = fold.running_child_ids.len() as u32;
-    // Questions that need a person: every open request except the store's own `resend` holds.
-    card.open_asks = fold
-        .open_requests
-        .iter()
-        .filter(|r| r.kind != RequestKind::Resend)
-        .count() as u32;
+    refresh_counts(card, fold);
     if let Some(request) = fold.open_requests.last() {
         card.status = ThreadStatus::NeedsYou;
         card.needs_you = Some(NeedsYou {
@@ -387,4 +457,43 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     } else {
         ThreadStatus::Idle
     };
+}
+
+/// The request counts on the card, derived from the fold: `openAsks` (open requests except the
+/// store's own `resend` holds and usage limits, the bot's needs-you strip only, structure/71
+/// section 1) and `openResends` (open `resend` holds, absent when 0). Returns true when a count
+/// changed, e.g. for a card cached by a build older than a count (step 3h-2 `openResends`).
+pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
+    let before = (card.open_asks, card.open_resends, card.needs_you_at.clone());
+    let counted = fold
+        .open_requests
+        .iter()
+        .filter(|r| r.kind != RequestKind::UsageLimit);
+    card.needs_you_at = if counted
+        .clone()
+        .any(|r| r.opened_at.as_deref().and_then(timestamp).is_none())
+    {
+        None
+    } else {
+        counted
+            .filter_map(|r| {
+                r.opened_at
+                    .as_ref()
+                    .and_then(|at| timestamp(at).map(|instant| (instant, at)))
+            })
+            .min_by_key(|(instant, _)| *instant)
+            .map(|(_, at)| at.clone())
+    };
+    card.open_asks = fold
+        .open_requests
+        .iter()
+        .filter(|r| r.kind != RequestKind::Resend && r.kind != RequestKind::UsageLimit)
+        .count() as u32;
+    let resends = fold
+        .open_requests
+        .iter()
+        .filter(|r| r.kind == RequestKind::Resend)
+        .count() as u32;
+    card.open_resends = (resends > 0).then_some(resends);
+    before != (card.open_asks, card.open_resends, card.needs_you_at.clone())
 }

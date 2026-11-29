@@ -95,6 +95,10 @@ pub trait WsHost: Send + Sync + 'static {
         let _ = since;
         0
     }
+    /// The host's terminals (lane P3-T); `None` = this host serves no terminal frames.
+    fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------- MCP

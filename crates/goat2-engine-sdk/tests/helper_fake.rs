@@ -63,6 +63,7 @@ fn target(launch: goat2_engine_api::LaunchSpec) -> Option<goat2_engine_api::Prov
 
 fn settings() -> TurnSettings {
     TurnSettings {
+        run_id: None,
         model_selection: model(),
         runtime_mode: RuntimeMode::FullAccess,
     }
@@ -252,6 +253,7 @@ async fn steer_then_interrupt() {
 async fn set_config_applies_or_reports_unsupported() {
     let mut handle = start("thread-config").await;
     let switched = TurnSettings {
+        run_id: None,
         model_selection: ModelSelection {
             model: "other-model".into(),
             ..model()

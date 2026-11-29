@@ -53,6 +53,9 @@ pub trait RegistryAgents: Send + Sync {
     /// The setup flags of instance `instance_id` of agent `agent_id` (v1 builds one driver per
     /// instance, so two instances of one agent never share them).
     fn setup(&self, agent_id: &str, instance_id: &str) -> goat2_contracts::ProviderSetup;
+    /// Forget the instance's setup flags (a turned-off instance cannot sign in, v1
+    /// driverSnapshots.ts:71-78).
+    fn clear_setup(&self, agent_id: &str, instance_id: &str);
 }
 
 /// v1 settings `providerInstances` entry.
@@ -451,17 +454,29 @@ impl Providers {
                     }
                     _ => None,
                 };
-                (i.instance_id.clone(), *generation, probe, methods)
+                // A turned-off registry instance keeps no sign-in (v1 driverSnapshots.ts:71-78).
+                let turned_off = (!i.enabled && i.driver == ACP_REGISTRY)
+                    .then(|| i.acp_agent_id.clone().unwrap_or_default());
+                (
+                    i.instance_id.clone(),
+                    *generation,
+                    probe,
+                    methods,
+                    turned_off,
+                )
             }))
             .await;
         {
             let mut state = self.state.lock().expect("providers");
-            for (id, generation, probe, methods) in probes {
+            for (id, generation, probe, methods, turned_off) in probes {
                 // A settings change or a newer refresh since this probe started wins.
                 if state.gens.get(&id) != Some(&generation) {
                     continue;
                 }
                 state.probes.insert(id.clone(), probe);
+                if let Some(agent_id) = turned_off {
+                    self.forget_registry_sign_in(&mut state, &agent_id, &id);
+                }
                 if let Some(methods) = methods
                     && state
                         .auth
@@ -829,6 +844,30 @@ impl Providers {
                     next.instance_id, other.instance_id
                 )));
             }
+            // An instance keeps its driver and agent: two windows can pick the same id for two
+            // different agents, and an update must never turn one agent's instance (its config,
+            // secrets and home) into another's.
+            if let Some(current) = state
+                .instances
+                .iter()
+                .find(|i| i.instance_id == next.instance_id)
+            {
+                if current.driver != next.driver {
+                    return Err(ProviderRefusal::Invalid(format!(
+                        "{} uses driver {}; it cannot change to {}",
+                        current.instance_id, current.driver, next.driver
+                    )));
+                }
+                // Only a registry instance runs an agent; a built-in driver ignores the field.
+                if current.driver == ACP_REGISTRY && current.acp_agent_id != next.acp_agent_id {
+                    return Err(ProviderRefusal::Invalid(format!(
+                        "{} already runs agent {}; it cannot become {}",
+                        current.instance_id,
+                        current.acp_agent_id.as_deref().unwrap_or("none"),
+                        next.acp_agent_id.as_deref().unwrap_or("none")
+                    )));
+                }
+            }
             // Saved first: a failed save changes nothing.
             let mut instances = state.instances.clone();
             let existing = instances.iter().find(|i| i.instance_id == next.instance_id);
@@ -888,6 +927,10 @@ impl Providers {
                     next.instance_id.clone(),
                     status_only(ServerProviderState::Disabled, "Turned off in settings."),
                 );
+                if next.driver == ACP_REGISTRY {
+                    let agent_id = next.acp_agent_id.clone().unwrap_or_default();
+                    self.forget_registry_sign_in(&mut state, &agent_id, &next.instance_id);
+                }
             } else if state
                 .probes
                 .get(&next.instance_id)
@@ -1147,6 +1190,21 @@ impl Providers {
     /// Listed: a valid id and a driver this build has.
     fn listed(&self, instance: &ProviderInstance) -> bool {
         valid_instance_id(&instance.instance_id) && self.factory_of(instance).is_some()
+    }
+
+    /// A turned-off registry instance offers no sign-in (v1 driverSnapshots.ts:71-78): its setup
+    /// flags are cleared and an idle sign-in entry (its methods) goes; a running flow stays.
+    fn forget_registry_sign_in(&self, state: &mut State, agent_id: &str, instance_id: &str) {
+        if let Some(registry) = self.registry.get() {
+            registry.clear_setup(agent_id, instance_id);
+        }
+        if state
+            .auth
+            .get(instance_id)
+            .is_some_and(|a| a.phase == ProviderAuthPhase::Idle)
+        {
+            state.auth.remove(instance_id);
+        }
     }
 
     /// The instance as a driver runs it. A non-default instance gets its private home,

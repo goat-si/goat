@@ -10,11 +10,23 @@ pub mod commands;
 pub mod mcp_ops;
 pub mod sched;
 pub mod settle;
+mod side_chat;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+/// How long the host waits for all engine sessions together at shutdown before it kills the
+/// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
+pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
+
+/// An engine start admitted before shutdown (see `Inner::starting`).
+struct StartInFlight {
+    /// The engine's process group once the factory produced it.
+    group: Option<i32>,
+    task: Option<tokio::task::AbortHandle>,
+}
 
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
@@ -55,6 +67,12 @@ pub struct HostOptions {
     /// How long a background subagent that reported its end keeps its origin turn and the
     /// engine's idle protection while its finished item is still on the way.
     pub subagent_item_grace: Duration,
+    /// Settle a thread after this long without activity (v1 `sidebarAutoSettleAfterDays`,
+    /// default 7 days, settingsAppearance.ts:37); `None` turns automatic settlement off.
+    pub auto_settle_after: Option<Duration>,
+    /// How often the auto-settle sweep reads the card index (PRD part5/thread-actions.md: hourly
+    /// and at start).
+    pub auto_settle_sweep: Duration,
 }
 
 impl HostOptions {
@@ -79,6 +97,11 @@ impl HostOptions {
             memory_sample: Duration::from_secs(ENGINE_MEMORY_SAMPLE_SECS),
             max_wait: Duration::from_secs(60),
             subagent_item_grace: Duration::from_secs(60),
+            auto_settle_after: Some(Duration::from_millis(
+                (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
+                    * crate::thread_actions::rules::DAY_MS) as u64,
+            )),
+            auto_settle_sweep: Duration::from_secs(60 * 60),
         }
     }
 }
@@ -92,6 +115,9 @@ pub struct Runtime {
     pub process_generation: u64,
     pub session_alive: bool,
     pub active_run: Option<RunId>,
+    /// Engine-native subagents of this session still working (they outlive their turn and keep
+    /// the engine; stopping the host ends them too).
+    pub live_subagents: usize,
     /// A run is active or inputs are queued.
     pub busy: bool,
     /// `thread.report_result` for the active run.
@@ -178,6 +204,16 @@ pub(crate) struct Inner {
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     pub sessions: Mutex<HashMap<ThreadId, LiveSession>>,
+    /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
+    /// after that is shut down instead of registered.
+    pub shutting_down: std::sync::atomic::AtomicBool,
+    /// Engine starts admitted before shutdown that are not registered or discarded yet (also
+    /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
+    /// together with `shutting_down`: shutdown waits for them within its budget and kills the
+    /// process group of any that did not end.
+    starting: Mutex<HashMap<u64, StartInFlight>>,
+    start_seq: std::sync::atomic::AtomicU64,
+    starts_settled: tokio::sync::Notify,
     pub bots: Mutex<Vec<BotProfile>>,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
@@ -185,6 +221,8 @@ pub(crate) struct Inner {
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
     pub command_lock: tokio::sync::Mutex<()>,
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
+    /// Terminals in herdr-core (lane P3-T); connects on first use.
+    pub terminals: Arc<crate::terminal::TerminalService>,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
@@ -195,6 +233,10 @@ pub(crate) struct Inner {
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Per-thread lock held from a log write until its lines and card are broadcast, so live
+    /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
+    /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
+    publish_order: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same
@@ -273,6 +315,9 @@ impl Host {
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(1024);
         let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        let terminals = Arc::new(crate::terminal::TerminalService::new(
+            crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
+        ));
         let host = Self {
             inner: Arc::new(Inner {
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
@@ -290,16 +335,22 @@ impl Host {
                 child_reservations: Mutex::new(HashMap::new()),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
+                shutting_down: std::sync::atomic::AtomicBool::new(false),
+                starting: Mutex::new(HashMap::new()),
+                start_seq: std::sync::atomic::AtomicU64::new(0),
+                starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
                 memory_warned: Mutex::new(HashSet::new()),
+                terminals,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 acp_registry: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
+                publish_order: Mutex::new(HashMap::new()),
             }),
         };
         Ok(host)
@@ -377,6 +428,17 @@ impl Host {
         &self.inner.store
     }
 
+    /// Threads with a run active or inputs queued: the work that stops when this host stops.
+    pub fn busy_threads(&self) -> usize {
+        self.inner
+            .runtime
+            .lock()
+            .expect("runtime")
+            .values()
+            .filter(|rt| rt.busy || rt.active_run.is_some() || rt.live_subagents > 0)
+            .count()
+    }
+
     pub fn options(&self) -> &HostOptions {
         &self.inner.opts
     }
@@ -391,6 +453,7 @@ impl Host {
         commands::load_bots(self)?;
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
+        crate::thread_actions::timers::start(self);
         // Providers are probed on demand (first subscription or an explicit refresh), never at
         // startup: a probe runs the provider's CLI, which a host that nobody shows providers to
         // (tests, parity replays) must not do.
@@ -401,17 +464,152 @@ impl Host {
         Ok(())
     }
 
+    /// Admits an engine start, or None once shutdown began (nothing new starts after that).
+    pub(crate) fn admit_start(&self) -> Option<u64> {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return None;
+        }
+        let id = self
+            .inner
+            .start_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.starting.lock().expect("starting").insert(
+            id,
+            StartInFlight {
+                group: None,
+                task: None,
+            },
+        );
+        Some(id)
+    }
+
+    /// The task running an admitted start (aborted if it outlives the shutdown budget).
+    pub(crate) fn start_task(&self, id: u64, task: tokio::task::AbortHandle) {
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.task = Some(task);
+        }
+    }
+
+    /// An admitted start produced an engine in this process group. True when the host is
+    /// shutting down: the caller shuts the engine down instead of handing it on.
+    pub(crate) fn start_produced(&self, id: u64, group: Option<i32>) -> bool {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.group = group;
+        }
+        self.is_shutting_down()
+    }
+
+    /// Registers a started engine and settles its start, unless shutdown began (false: the caller
+    /// shuts it down, then settles the start).
+    pub(crate) fn register_session(
+        &self,
+        thread: &ThreadId,
+        start: u64,
+        pgen: u64,
+        session: Arc<dyn EngineSession>,
+    ) -> bool {
+        let mut sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return false;
+        }
+        sessions.insert(thread.clone(), (pgen, session));
+        self.settle_start(start);
+        true
+    }
+
+    /// An admitted start ended (registered, failed, or its engine was shut down).
+    pub(crate) fn settle_start(&self, id: u64) {
+        if self
+            .inner
+            .starting
+            .lock()
+            .expect("starting")
+            .remove(&id)
+            .is_some()
+        {
+            self.inner.starts_settled.notify_waiters();
+        }
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
-        let sessions: Vec<_> = self
-            .inner
-            .sessions
-            .lock()
-            .expect("sessions")
-            .drain()
-            .collect();
+        let sessions: Vec<_> = {
+            let mut sessions = self.inner.sessions.lock().expect("sessions");
+            self.inner
+                .shutting_down
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            sessions.drain().collect()
+        };
+        // All engines at once, within one budget; a group whose shutdown did not finish in time is
+        // killed (only those: a group that ended cleanly is never signalled again).
+        let mut set = tokio::task::JoinSet::new();
+        let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
         for (_, (_, session)) in sessions {
-            session.shutdown().await;
+            let group = session.process_group_id();
+            let task = set.spawn(async move { session.shutdown().await });
+            pending.insert(task.id(), group);
+        }
+        let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
+        while !pending.is_empty() {
+            match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
+                Ok(Some(Ok((id, ())))) => {
+                    pending.remove(&id);
+                }
+                Ok(Some(Err(err))) => {
+                    pending.remove(&err.id());
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+        set.abort_all();
+        // Starts admitted before the fence end within the same budget: each one shuts its engine
+        // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
+        loop {
+            let settled = self.inner.starts_settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if self.inner.starting.lock().expect("starting").is_empty() {
+                break;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                break;
+            }
+        }
+        let stuck: Vec<StartInFlight> = self
+            .inner
+            .starting
+            .lock()
+            .expect("starting")
+            .drain()
+            .map(|(_, start)| start)
+            .collect();
+        let mut groups: Vec<i32> = pending.into_values().flatten().collect();
+        for start in stuck {
+            if let Some(task) = start.task {
+                task.abort();
+            }
+            groups.extend(start.group);
+        }
+        for group in groups {
+            tracing::warn!(
+                group,
+                "engine did not stop in time; killing its process group"
+            );
+            #[cfg(unix)]
+            if group > 1 {
+                // SAFETY: a negative pid signals that process group; errors are ignored.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+            }
         }
         self.engine_groups_changed();
         for task in self.inner.tasks.lock().expect("tasks").drain(..) {
@@ -496,8 +694,67 @@ impl Host {
     ) -> StoreResult<Appended> {
         // Lane A syncs send-boundary batches (run.started) before append returns.
         let _ = durable;
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
         let appended = self.inner.store.append(id, events)?;
         self.publish(id, &appended);
+        Ok(appended)
+    }
+
+    /// Create a thread and broadcast its first line, under the same per-thread publish order as
+    /// appends (a write that sees the new card cannot broadcast before `thread.created`).
+    pub(crate) fn create(
+        &self,
+        id: &ThreadId,
+        created: goat2_contracts::ThreadCreated,
+    ) -> StoreResult<Appended> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.create(id, created)?;
+        self.publish(id, &appended);
+        Ok(appended)
+    }
+
+    fn publish_order(&self, id: &ThreadId) -> Arc<Mutex<()>> {
+        self.inner
+            .publish_order
+            .lock()
+            .expect("publish order")
+            .entry(id.clone())
+            .or_default()
+            .clone()
+    }
+
+    /// Append and broadcast only if the thread is still at `expected` (the card a decision was
+    /// made on, `crate::store::card_cursor`); `Ok(None)` when another write came first.
+    pub(crate) fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.append_if(id, expected, events)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
+    /// Append events built from the thread's current card, as one step with the read (no other
+    /// write lands between), then broadcast. `Ok(None)` when `build` returns nothing.
+    pub(crate) fn append_decided(
+        &self,
+        id: &ThreadId,
+        mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.append_decided(id, &mut build)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
         Ok(appended)
     }
 

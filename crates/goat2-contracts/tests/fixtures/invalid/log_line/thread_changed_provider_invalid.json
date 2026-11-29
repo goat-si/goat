@@ -1,0 +1,11 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "modelSelection": {
+    "instanceId": "claude",
+    "model": "test"
+  },
+  "providerInstanceId": 42,
+  "seq": 1,
+  "type": "thread.changed",
+  "v": 1
+}

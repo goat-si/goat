@@ -1,0 +1,6 @@
+{
+  "label": "Cloudflare API token",
+  "reason": "wrangler deploy needs it",
+  "placeholder": "token",
+  "delivery": "file"
+}

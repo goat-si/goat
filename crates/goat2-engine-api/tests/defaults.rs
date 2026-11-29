@@ -64,6 +64,7 @@ async fn probe_and_set_config_default_to_unsupported() {
     assert!(factory.capabilities().turns.supports_interrupt);
 
     let settings = TurnSettings {
+        run_id: None,
         model_selection: ModelSelection {
             instance_id: ProviderInstanceId::from("claudeAgent"),
             model: "claude-opus-5-5".into(),

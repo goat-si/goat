@@ -1,0 +1,10 @@
+{
+  "cwd": "/Users/me/Developer/goat",
+  "remoteUrl": "git@github.com:goat-si/goat.git",
+  "repository": {
+    "provider": "github",
+    "nameWithOwner": "goat-si/goat",
+    "url": "https://github.com/goat-si/goat",
+    "sshUrl": "git@github.com:goat-si/goat.git"
+  }
+}

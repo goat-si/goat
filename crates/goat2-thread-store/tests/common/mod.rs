@@ -21,6 +21,7 @@ pub fn created(title: &str, cwd: &str) -> ThreadCreated {
         title: title.into(),
         project_id: Some(ProjectId::new("proj-1")),
         bot_id: None,
+        side_chat_of: None,
         parent: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),
@@ -118,6 +119,7 @@ pub fn answer(run: &str, id: &str, text: &str) -> LogEvent {
 
 pub fn request(id: &str, run: Option<&str>, kind: RequestKind) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        opened_at: None,
         request_id: RequestId::new(id),
         run_id: run.map(RunId::new),
         item_id: None,
@@ -127,6 +129,9 @@ pub fn request(id: &str, run: Option<&str>, kind: RequestKind) -> LogEvent {
         recommended: None,
         context: None,
         item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
     })
 }
 
@@ -180,10 +185,10 @@ pub fn notified(text: &str) -> LogEvent {
 }
 
 pub fn renamed(title: &str) -> LogEvent {
-    LogEvent::ThreadChanged(ThreadChanged {
+    LogEvent::ThreadChanged(Box::new(ThreadChanged {
         title: Some(title.into()),
         ..Default::default()
-    })
+    }))
 }
 
 /// One complete run: input, start, accept, delivered, answer, finish(done).

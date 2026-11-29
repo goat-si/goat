@@ -187,9 +187,16 @@ it at all. A declined continuation is never resent and keeps its declined delive
 request. Pending steers of a run that fails to start join the same hold. A resend request
 must use id `resend:<runId>` and name the active run, or repeat one that is already open (the host
 repeats the store's own request after `run.finished {unknown}`). request.resolved for a resend
-request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them.
+request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them. Other outcomes on a hold (`cancel`, `expired`, `withdrawn`, values from newer builds) close it and discard its inputs; only `resend` requeues. Card counts: `openAsks` = open requests except `resend` and `usage_limit` (a usage limit shows only on the bot's needs-you strip); `openResends` = open `resend` requests, absent when 0. A `request.opened` of kind `secret` must carry `secret`, and no other kind may (refused).
 child.started / child.reported track running children by id. Status: open request -> needs_you;
 active run -> running; queued inputs -> queued; last run failed -> failed; else idle.
+
+The card's `needsYouAt` is the earliest `openedAt` of counted asks and resends; it is absent
+if any counted request has an unknown opening time. `lastActivityAt` is the latest user-source
+`input.accepted`, `run.started`, or `run.finished` time. `latestRunCompletedAt` is the last
+`run.finished` time; restart settlement uses restart time, not crash time. `lastSnoozeWakeAt` is
+host-written through `thread.changed`. Absence on cards and checkpoints cached before C5-2c means
+unknown; consumers use conservative fallbacks.
 
 ## Cursor contract
 
@@ -264,3 +271,11 @@ Max (18 cores, macOS, APFS), 41 lines per thread (19.2 MB of logs), 50 threads l
 | unclean (50 open runs settled: 25 interrupted, 25 unknown) | 236 ms | 50 |
 
 The unclean case is dominated by one F_FULLFSYNC per settled run (send-boundary durability).
+
+## Provider changes before start (G9)
+
+A `thread.changed` may carry `providerInstanceId` only with `modelSelection` and while
+`fold.counters.inputs == 0`, `fold.counters.runs == 0`, and `card.engine_ref` is absent.
+An accepted input counts even while queued. The fold applies the instance to the card;
+replay and checkpoints use the same rule. The host derives the driver from the instance.
+The instance must equal `modelSelection.instanceId` in the same event.

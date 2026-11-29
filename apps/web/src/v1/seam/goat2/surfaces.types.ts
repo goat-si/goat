@@ -21,6 +21,20 @@ export declare const ThreadTitlebarControls: ComponentType<{
   readonly width?: number | undefined;
   readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
 }>;
+/** The thread sidebar's list from v1 (structure/72): Pinned, Priority, the Threads fold, launch groups; v1 two-line rows. */
+export declare const ThreadSidebarList: ComponentType<{
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly activeThreadId: string | null;
+  readonly foldOpen: boolean;
+  readonly onFoldOpenChange: (open: boolean) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onPin: (threadId: string, orderKey: string | null) => void;
+  readonly onUnpin: (threadId: string) => void;
+  readonly onRename: (threadId: string, title: string) => void;
+  /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
+  readonly onMarkRead: (threadId: string) => Promise<boolean>;
+  readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
+}>;
 /** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar
  * row). Render `probe` (invisible) inside a V1Boundary. */
 export declare function useThreadSidebarWidth(input: {
@@ -97,6 +111,9 @@ export interface ModelPickerProps {
   disabled?: boolean;
   /** The host's refusal of the last choice, shown next to the trigger. */
   error?: string | null;
+  /** A started thread's driver (v1 lockedProvider): only its models are offered (gap G9). */
+  lockedProvider?: string | null;
+  lockedContinuationGroupKey?: string | null;
 }
 export declare const ModelPicker: ComponentType<ModelPickerProps>;
 /** Settings > bot: the Model row (board 1QYE-2). onChange null until the bot has a thread. */
@@ -108,25 +125,53 @@ export declare const BotModelSettings: ComponentType<{
   error?: string | null;
 }>;
 
-/** One message row of the v1 timeline, drawn by GOAT 2 until v1 MessagesTimeline is lifted (wp7). */
-export interface V1TimelineMessage {
-  readonly id: string;
-  readonly role: "user" | "assistant" | "system";
-  readonly text: string;
-  readonly streaming: boolean;
-  readonly createdAt: string;
-}
 /**
- * A GOAT 2 thread drawn with v1's timeline (lane F, wp6): the thread's log lines and streaming text become v1 rows;
- * work log, working and fold rows are v1's components, message rows come back through renderMessage.
+ * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1
+ * projected turn items; every row, markdown included, is v1's.
  */
+export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null }>;
+
+/**
+ * The side chat tab (P3-T wp5b, v1 components/sideChat/SideChatSurface.tsx): header with the main thread's title and
+ * status, start over, open as a full thread; starts the side chat (start_thread sideChatOf) when there is none and asks a
+ * pending `/side` question once it exists. renderThread draws the side thread (GOAT 2's thread column).
+ */
+export declare const V1SideChatSurface: ComponentType<{
+  readonly parent: import("@goat2/contracts-rs").ThreadCard;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly renderThread: (threadId: string) => ReactNode;
+  readonly onOpenThread: (threadId: string) => void;
+}>;
+/** v1 ChatHeader's side chat toggle (MessagesSquare icon, "Toggle side chat"). */
+export declare const V1SideChatToggle: ComponentType<{ readonly pressed: boolean; readonly onToggle: () => void; readonly shortcutLabel?: string | null }>;
+/** Side chat entry points on the right-panel seam (seam/goat2/sideChat/sideChatPort.ts). */
+export declare const sideChat: {
+  /** Opens the thread's side chat tab; a non-empty prompt is asked there once the side chat exists (v1 queueSideChatQuestion). */
+  readonly openSideChat: (threadId: string, prompt: string) => void;
+  /** `/side` or `/side <question>` (v1 parseSideChatCommand), else null. */
+  readonly sideChatCommand: (text: string) => { readonly prompt: string } | null;
+  /** v1 composerSideChatIsLocal: `/side …` in a thread that offers a side chat keeps Send instead of Stop while a turn runs. */
+  readonly composerTextIsLocal: (prompt: string, sideChatAvailable: boolean) => boolean;
+  readonly toggleSideChat: (threadId: string) => void;
+  readonly useSideChatOpen: (threadId: string | null) => boolean;
+  /** v1's sideChat.toggle binding (mod+/, not in a focused terminal). */
+  readonly isSideChatToggleShortcut: (event: KeyboardEvent) => boolean;
+  readonly sideChatShortcutLabel: string | null;
+};
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
   streaming: Readonly<Record<string, string>>;
   streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;
-  renderMessage: (message: V1TimelineMessage) => import("react").ReactNode;
   onOpenThread: (threadId: string) => void;
+  /** Rows after the last entry (GOAT 2's outbox). */
+  footer?: import("react").ReactNode;
+  /** Older log pages (v1 TimelineHistoryControl). */
+  history?: { readonly hasOlder: boolean; readonly loading: boolean; readonly onLoadOlder: () => void } | undefined;
+  cwd?: string | undefined;
+  awaitingUser?: "approval" | "input" | null;
+  /** Outbox messages not logged yet, drawn as v1 optimistic user messages. */
+  pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -162,8 +207,80 @@ export declare function useV1RequestDock(input: {
   readonly primary: import("react").ReactNode;
   /** The composer input changed (while a question is active, its typed answer). */
   readonly onInput: (text: string) => void;
-  readonly submit: () => Promise<boolean>;
+  readonly submit: (text?: string) => Promise<boolean>;
   /** Some open request's item is not loaded (it is in an older page). */
   readonly missingItems: boolean;
   readonly error: string | null;
 };
+
+/**
+ * The thread composer from v1 (lane F, gap G5): v1 ChatComposer's frame and footer with v1's attach button (Planned)
+ * and runtime mode control; the GOAT 2 model + effort control and the send/dock action are passed in.
+ */
+export declare const V1ThreadComposer: ComponentType<{
+  readonly input: ReactNode;
+  readonly picker: ReactNode;
+  readonly send: ReactNode;
+  readonly banner?: ReactNode;
+  readonly drawer?: ReactNode;
+  /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. */
+  readonly runtimeMode: string;
+  /** null: the control is shown but disabled. */
+  readonly onRuntimeModeChange: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null;
+  readonly attachments: { readonly title: string };
+}>;
+
+/** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
+/** A bot's answer drawn by v1's ChatMarkdown, as the thread timeline draws an assistant message (gap G8); brings its own [data-v1] boundary. */
+export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
+/** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
+export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
+export declare const V1InboxSidebarRow: ComponentType;
+export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
+/** What the inbox reads from the host (seam goat2/inbox/source.ts); the workspace's InboxBridge publishes it. */
+export declare function setGoat2InboxSource(source: {
+  readonly connected: boolean;
+  readonly waiting: ReadonlyArray<string>;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly threads: Readonly<Record<string, {
+    readonly open: ReadonlyArray<import("@goat2/contracts-rs").RequestOpened & { readonly at?: string }>;
+    readonly items: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
+    readonly caughtUp: boolean;
+  }>>;
+} | null): void;
+/** A resolve_request body the inbox sends (the composer dock's bodies). */
+export type V1InboxResolve = { readonly threadId: string; readonly requestId: string } & (
+  | { readonly outcome: string }
+  | { readonly outcome: "answered"; readonly answers: Record<string, string | string[]> }
+  | { readonly outcome: "decided"; readonly optionId: string }
+);
+/** Installs how the inbox's answers reach the host (resolve_request); returns the uninstall. */
+export declare function installGoat2InboxPort(port: {
+  resolve(body: V1InboxResolve): Promise<{ readonly ok: true } | { readonly ok: false; readonly message: string }>;
+} | null): () => void;
+
+/**
+ * A bot's face from v1's face engine (lane F; owner FACE FINAL): v1's states, hold and eye motion for every bot; the GOAT bot
+ * (main) draws v1's GOAT head, a member its bot-face shape with the same eyes. place ranks the page's one moving face.
+ */
+export declare const V1BotFace: ComponentType<{
+  readonly face: { readonly shape: string; readonly color: string };
+  readonly main: boolean;
+  readonly size: number;
+  readonly place: "rail" | "list" | "header";
+  readonly card: import("@goat2/contracts-rs").ThreadCard | null;
+  readonly workers: ReadonlyArray<import("@goat2/contracts-rs").ThreadCard>;
+  readonly waitingCount: number;
+  readonly reading?: boolean;
+  readonly title?: string;
+}>;
+/** A face in a given state with v1's drawing and motion (face gallery, new-bot preview). */
+export declare const V1BotFaceAt: ComponentType<{
+  readonly shape: string;
+  readonly color: string;
+  readonly main: boolean;
+  readonly size: number;
+  readonly place: "rail" | "list" | "header";
+  readonly state: "idle" | "reading" | "working" | "waiting" | "failed" | "finished" | "sleeping";
+  readonly title?: string | undefined;
+}>;

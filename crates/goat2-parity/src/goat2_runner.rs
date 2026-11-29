@@ -85,11 +85,12 @@ pub fn command_for_step(
                     title: None,
                     bot_id: None,
                     parent: None,
-                    model_selection: ModelSelection {
+                    side_chat_of: None,
+                    model_selection: Some(ModelSelection {
                         instance_id: "codex".into(),
                         model: model.into(),
                         options: None,
-                    },
+                    }),
                     runtime_mode: Some(RuntimeMode::FullAccess),
                     cwd: Some(workspace.into()),
                     text: Some(text.clone()),

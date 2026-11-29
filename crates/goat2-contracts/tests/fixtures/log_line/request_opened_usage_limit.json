@@ -1,0 +1,11 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "itemId": null,
+  "requestId": "example",
+  "runId": null,
+  "seq": 1,
+  "summary": "Codex usage limit reached; resets at 15:00",
+  "type": "request.opened",
+  "v": 1,
+  "kind": "usage_limit"
+}

@@ -73,6 +73,7 @@ pub(crate) struct NewThread {
     pub title: String,
     pub bot_id: Option<BotId>,
     pub parent: Option<ParentRef>,
+    pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
 }
 
@@ -87,7 +88,7 @@ pub(crate) fn create_thread(
         ThreadKind::Bot | ThreadKind::Unknown(_) => FollowUpMode::Followup,
         ThreadKind::Worker | ThreadKind::User => FollowUpMode::Steer,
     };
-    let appended = host.inner.store.create(
+    let appended = host.create(
         &id,
         ThreadCreated {
             kind: t.kind,
@@ -95,11 +96,11 @@ pub(crate) fn create_thread(
             project_id: None,
             bot_id: t.bot_id,
             parent: t.parent,
+            side_chat_of: t.side_chat_of,
             engine: t.engine,
             follow_up_mode,
         },
     )?;
-    host.publish(&id, &appended);
     Ok(appended.card)
 }
 
@@ -195,6 +196,14 @@ fn digest_of(args: &Value) -> Value {
 
 /// Run one command with the dedupe rule.
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
+    // A secret answer is refused before anything keeps it (dedupe cache, logs): lanes E and P2-E
+    // implement delivery (structure/71 I-3). The reply never quotes the answer.
+    if matches!(frame, Command::AnswerSecretRequest { .. }) {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "secret answers are not available yet",
+        ));
+    }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {
         return Err(command_error(Reason::InvalidRequest, "not a command frame"));
     };
@@ -247,11 +256,12 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
-    // A registry search or install can take minutes (index fetch, npm, a download): it runs
-    // without the lock, so other commands are not held behind it.
+    // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
         frame,
-        Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
+        Command::SearchAcpRegistry { .. }
+            | Command::PrepareAcpRegistryAgent { .. }
+            | Command::TerminalOpenTui { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -343,13 +353,34 @@ async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Comma
     })
 }
 
-async fn execute(host: &Host, frame: Command) -> CommandReply {
-    let store = host.inner.store.clone();
-    let thread_value = |id: &ThreadId| CommandValue {
+fn thread_value(id: &ThreadId) -> CommandValue {
+    CommandValue {
         thread_id: Some(id.clone()),
         ..Default::default()
-    };
+    }
+}
+
+async fn execute(host: &Host, frame: Command) -> CommandReply {
+    let store = host.inner.store.clone();
     match frame {
+        Command::TerminalOpenTui {
+            thread_id,
+            cols,
+            rows,
+            ..
+        } => {
+            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
+                return Err(command_error(Reason::InvalidRequest, problem));
+            }
+            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply))
+                .await
+                .map_err(refusal)?;
+            Ok(CommandValue {
+                thread_id: Some(thread_id),
+                terminal: Some(crate::terminal::ws::summary(info)),
+                ..Default::default()
+            })
+        }
         Command::SendInput {
             client_request_id,
             thread_id,
@@ -377,16 +408,65 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             title,
             bot_id,
             parent,
+            side_chat_of,
             model_selection,
             runtime_mode,
             cwd,
             text,
             ..
         } => {
-            let cwd = cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
-            let title = title.unwrap_or_else(|| first_line_title(text.as_deref().unwrap_or("")));
+            let main = match &side_chat_of {
+                Some(id) => {
+                    if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "a side chat must be an independent user thread",
+                        ));
+                    }
+                    let card = store.card(id).ok_or_else(|| {
+                        command_error(Reason::ThreadNotFound, "main thread not found")
+                    })?;
+                    if card.side_chat_of.is_some() {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "a side chat cannot have a side chat (depth 1)",
+                        ));
+                    }
+                    if card.archived_at.is_some() {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "unarchive the main thread before opening a new side chat",
+                        ));
+                    }
+                    Some(card)
+                }
+                None => None,
+            };
+            let title = title.unwrap_or_else(|| match &main {
+                Some(card) => format!("Side chat: {}", card.title),
+                None => first_line_title(text.as_deref().unwrap_or("")),
+            });
+            let cwd = cwd.unwrap_or_else(|| {
+                main.as_ref().map_or_else(
+                    || host.inner.opts.default_cwd.clone(),
+                    |card| card.engine.cwd.clone(),
+                )
+            });
+            let mut engine = match (model_selection, main.as_ref()) {
+                (Some(selection), _) => engine_config(&selection, DEFAULT_RUNTIME_MODE, cwd),
+                (None, Some(card)) => EngineConfig {
+                    cwd,
+                    ..card.engine.clone()
+                },
+                (None, None) => {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "modelSelection is required",
+                    ));
+                }
+            };
             let mut reservation = None;
-            let mut parent_mode = None;
+            let mut parent_mode = main.map(|card| card.engine.runtime_mode);
             let parent_ref = match (kind.clone(), parent) {
                 (ThreadKind::Worker, Some(parent)) => {
                     let parent_card = store
@@ -422,6 +502,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 }
                 _ => None,
             };
+            engine.runtime_mode = start_runtime_mode(runtime_mode, parent_mode.as_ref());
             let card = create_thread(
                 host,
                 None,
@@ -430,11 +511,8 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                     title,
                     bot_id,
                     parent: parent_ref.clone(),
-                    engine: engine_config(
-                        &model_selection,
-                        start_runtime_mode(runtime_mode, parent_mode.as_ref()),
-                        cwd,
-                    ),
+                    side_chat_of,
+                    engine,
                 },
             )
             .map_err(store_error)?;
@@ -517,24 +595,19 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             order_key,
             ..
         } => {
-            let card = host
-                .inner
-                .store
-                .card(&thread_id)
-                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-            if card.pinned_at.is_some() {
-                Ok(thread_value(&thread_id))
-            } else {
-                change(
-                    host,
-                    &thread_id,
-                    ThreadChanged {
-                        pinned_at: Some(Some(crate::util::now_rfc3339())),
-                        pin_order_key: order_key.map(Some),
-                        ..Default::default()
-                    },
-                )
-            }
+            // v1 thread.pin also brings a settled thread back and ends a snooze (P5-T), decided
+            // on the card it commits on (the auto-settle sweep may settle in between).
+            change_on_card(host, &thread_id, |card| {
+                // v1 Orchestrator.ts:2709-2727 refuses thread.pin on an archived thread.
+                if card.archived_at.is_some() {
+                    return Err(format!("Thread {} is archived.", card.id));
+                }
+                Ok(crate::thread_actions::pin_change(
+                    card,
+                    order_key.clone(),
+                    crate::thread_actions::now_ms(),
+                ))
+            })
         }
         Command::UnpinThread { thread_id, .. } => {
             let card = host
@@ -574,14 +647,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             thread_id,
             archived,
             ..
-        } => change(
-            host,
-            &thread_id,
-            ThreadChanged {
-                archived_at: Some(archived.then(crate::util::now_rfc3339)),
-                ..Default::default()
-            },
-        ),
+        } => archive_thread(host, &thread_id, archived),
         Command::RenameThread {
             thread_id, title, ..
         } => change(
@@ -839,9 +905,19 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
-        | Command::MarkRead { .. } => Err(command_error(
+        | Command::MarkRead { .. }
+        | Command::SettleThread { .. }
+        | Command::UnsettleThread { .. }
+        | Command::SnoozeThread { .. }
+        | Command::UnsnoozeThread { .. }
+        | Command::SetAutoSettle { .. } => Err(command_error(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
+        )),
+        // Lanes E and P2-E implement host settings (structure/71 I-2).
+        Command::UpdateSettings { .. } => Err(command_error(
+            Reason::NotAvailable,
+            "host settings are not available yet",
         )),
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame")),
     }
@@ -929,6 +1005,37 @@ async fn accept_url_auth(
         .is_ok()
 }
 
+/// A `thread.changed` decided on the thread's current card and committed only on that card;
+/// decided again on a newer one. `Ok(None)` from `decide` = nothing to write; `Err(message)` refuses
+/// (`not_allowed`).
+// CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
+// [change]).
+#[allow(clippy::result_large_err)]
+fn change_on_card(
+    host: &Host,
+    thread_id: &ThreadId,
+    decide: impl Fn(&ThreadCard) -> Result<Option<ThreadChanged>, String>,
+) -> CommandReply {
+    if host.inner.store.card(thread_id).is_none() {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    }
+    // Decided and appended as one step with the card read (no other write lands between).
+    let mut refused = None;
+    host.append_decided(thread_id, |card| match decide(card) {
+        Ok(Some(changed)) => vec![LogEvent::ThreadChanged(Box::new(changed))],
+        Ok(None) => Vec::new(),
+        Err(refusal) => {
+            refused = Some(refusal);
+            Vec::new()
+        }
+    })
+    .map_err(store_error)?;
+    match refused {
+        Some(refusal) => Err(command_error(Reason::NotAllowed, refusal)),
+        None => Ok(thread_value(thread_id)),
+    }
+}
+
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified into the
 // workspace (agent-client-protocol enables it); the reply type is the contract's, kept as is.
 #[allow(clippy::result_large_err)]
@@ -936,12 +1043,61 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     if host.inner.store.card(thread_id).is_none() {
         return Err(command_error(Reason::ThreadNotFound, "thread not found"));
     }
-    host.append(thread_id, vec![LogEvent::ThreadChanged(changed)])
+    host.append(thread_id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .map_err(store_error)?;
-    Ok(CommandValue {
-        thread_id: Some(thread_id.clone()),
-        ..Default::default()
-    })
+    Ok(thread_value(thread_id))
+}
+
+#[allow(clippy::result_large_err)]
+fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
+    let store = &host.inner.store;
+    let card = store
+        .card(thread_id)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    let set_archived = |id: &ThreadId, at: Option<String>| {
+        change(
+            host,
+            id,
+            ThreadChanged {
+                archived_at: Some(at),
+                ..Default::default()
+            },
+        )
+    };
+    if card.side_chat_of.is_some() {
+        return set_archived(thread_id, archived.then(crate::util::now_rfc3339));
+    }
+    if card.archived_at.is_some() == archived {
+        return Ok(thread_value(thread_id));
+    }
+    let sides = store
+        .cards()
+        .into_iter()
+        .filter(|side| side.side_chat_of.as_ref() == Some(thread_id));
+    if archived {
+        // A direct side-chat archive uses milliseconds, so it cannot share this stamp.
+        // Side chats go first: if a write fails, the parent stays open and a retry runs the whole
+        // cascade again, restamping side chats an earlier failed attempt already archived.
+        let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        for side in sides.filter(|side| side.archived_at.as_deref().is_none_or(cascade_stamp)) {
+            set_archived(&side.id, Some(at.clone()))?;
+        }
+        set_archived(thread_id, Some(at))
+    } else {
+        // Release the cascade's side chats before clearing the timestamp needed to retry it.
+        if let Some(at) = card.archived_at {
+            for side in sides.filter(|side| side.archived_at.as_ref() == Some(&at)) {
+                set_archived(&side.id, None)?;
+            }
+        }
+        set_archived(thread_id, None)
+    }
+}
+
+/// A parent cascade stamps nanoseconds; a direct archive (`now_rfc3339`) stamps milliseconds.
+fn cascade_stamp(at: &str) -> bool {
+    at.split_once('.')
+        .is_some_and(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count() == 9)
 }
 
 async fn queue(host: &Host, thread_id: &ThreadId, edit: QueueEdit) -> CommandReply {
@@ -993,6 +1149,7 @@ fn create_bot(
             title: name.clone(),
             bot_id: Some(bot_id.clone()),
             parent: None,
+            side_chat_of: None,
             engine: engine_config(
                 &model_selection,
                 DEFAULT_RUNTIME_MODE,
@@ -1138,6 +1295,10 @@ impl WsHost for Host {
 
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
+    }
+
+    fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
+        Some(self.inner.terminals.clone())
     }
 }
 

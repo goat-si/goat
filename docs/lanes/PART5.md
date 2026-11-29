@@ -15,6 +15,9 @@ merge lock script, fresh independent review PASS on the exact head, P0/P1 only b
 lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ownerSessionId> "[goat2_<lane> thread
 <id>] ..."` (owner id in `structure/50_lanes.md`).
 
+
+> **Worktree paths (owner rule 2026-11-29):** the `~/Developer/goat2_<name>` paths below are the lanes' branch names only. New lanes get a **GOAT-managed worktree** created at launch (`workspaceStrategy worktree`, base `goat2`, GOAT's worktrees folder on that machine); work in the folder GOAT gives you. See AGENTS.md section 2.
+
 ## Part 5 additions
 - **v1 pin `916b5ccc1b2`.** On `juns-macbook-pro`: `~/Developer/goat_v1_ref`. On `mac-studio` / `macbookpro2`:
   `~/Developer/goat` at that sha (`git -C ~/Developer/goat show 916b5ccc1b2:<path>`). Read with codemode, cite
@@ -156,3 +159,9 @@ Host sub-modules are lane E's skeleton: `projects` (P5-P), `worktree` (P5-W), `t
 ### P5-D parity (lane D continues, `goat2_parity`, juns-macbook-pro)
 - v1 recorded scenarios: start in a worktree, preparation failure Retry, cleanup preview, fork, search; same MCP
   call → same result shape. Deliberate differences in `docs/parity/`.
+
+### C5-1 thread contract provenance (partial)
+
+`workspace` combines `ThreadEnvMode` (`packages/contracts/src/environment.ts:65 @ 916b5ccc1b2`) with `branch` / `worktreePath` (`packages/contracts/src/orchestrationV2.ts:428-429 @ 916b5ccc1b2`) and the Part 5 worktree PRD section 2. The host maintains `engine.cwd = worktreePath ?? root`; expected path/branch checks are later commands (`orchestrationV2.ts:3038-3041 @ 916b5ccc1b2`). `forkedFrom`, settlement and snooze fields retain the v1 names (`orchestrationV2.ts:447,461,464,467-469 @ 916b5ccc1b2`); `titleSource` maps `titleRenamed` to `person` (`orchestrationV2.ts:493,2895 @ 916b5ccc1b2`). The Part 5 thread-actions PRD section 2 and owner decision retain `autoSettleDisabledAt` as a timestamp.
+
+C5-1 remains incomplete until project types, project codegen roots and the requested canonical and negative fixtures are added.

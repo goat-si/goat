@@ -68,6 +68,7 @@ fn selection(model: &str) -> ModelSelection {
 
 fn settings(model: &str, mode: RuntimeMode) -> TurnSettings {
     TurnSettings {
+        run_id: None,
         model_selection: selection(model),
         runtime_mode: mode,
     }

@@ -78,6 +78,26 @@ pub struct SecretRequest {
     pub device: Option<String>,
 }
 
+/// What a `request.opened` of kind `secret` asks for: [SecretRequest] without its request id,
+/// status and machine (the request and its resolution carry those). No value is ever stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestSecret {
+    pub kind: SecretRequestKind,
+    pub label: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivery: Option<SecretDelivery>,
+    /// As [SecretRequest::site_origin].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub site_origin: Option<String>,
+}
+
 /// v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.
 /// Reading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024
 /// UTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.

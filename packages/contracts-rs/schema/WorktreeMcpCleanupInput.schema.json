@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "dryRun": {
+      "type": "boolean"
+    },
+    "host": {
+      "maxLength": 255,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "repo": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    }
+  },
+  "title": "WorktreeMcpCleanupInput",
+  "type": "object"
+}

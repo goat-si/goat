@@ -2,7 +2,7 @@
 // dot and next step, the catalog's sections and actions, the first-run list.
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
-import { addedProviders, catalog, detected, enableBody, nextInstanceId, providerState, rowLine, unchecked } from "./view.ts";
+import { addedProviders, catalog, detected, enableBody, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
@@ -44,6 +44,20 @@ describe("state", () => {
     expect(rowLine(routed)).toBe("Ready · routed through 127.0.0.1:10100");
     expect(providerState({ ...byId(list, "codex"), probe: { ...byId(list, "codex").probe, status: "warning", message: "Checking status…" } }))
       .toMatchObject({ dot: "grey", word: "Checking…" });
+  });
+
+  it("a ready provider shows what its check said, such as an agent with no full-access mode (v1 providerStatus.ts:97-107)", () => {
+    const list = demo();
+    const note = "This agent has no full-access mode. Full access keeps its \"Ask\" mode, and GOAT approves the permission requests the agent sends.";
+    const kimi = byId(list, "acp-kimi-code");
+    const noted = { ...kimi, probe: { ...kimi.probe, status: "ready" as const, auth: { status: "unknown" as const }, message: note } };
+    expect(providerState(noted)).toMatchObject({ word: "Ready" });
+    expect(readyNote(noted)).toBe(note);
+    expect(readyNote({ ...noted, enabled: false })).toBeNull();
+    const { message: _note, ...quiet } = noted.probe;
+    expect(readyNote({ ...noted, probe: quiet })).toBeNull();
+    // Other states carry their message in their own banner or card.
+    expect(readyNote({ ...noted, probe: { ...noted.probe, status: "error" as const } })).toBeNull();
   });
 });
 
@@ -100,3 +114,47 @@ describe("first run and accounts", () => {
   });
 });
 
+
+describe("registry instance ids", () => {
+  const HOST_RULE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/; // goat2-host providers/mod.rs valid_instance_id
+  it("names a new agent after v1's rule and always passes the host's id rule", () => {
+    expect(registryInstanceId(demo(), "qwen-code", "Qwen Code")).toBe("acpRegistry_qwen_code");
+    // Registry ids may hold '.' and run to 128 characters; the instance id never copies them.
+    const long = registryInstanceId(demo(), `dev.example.${"x".repeat(116)}`, "Example Agent v2.1 ".repeat(8));
+    expect(long).toMatch(HOST_RULE);
+    expect(registryInstanceId(demo(), "zh.agent", "通义灵码")).toBe("acpRegistry_zh_agent"); // no latin name: the agent id
+    expect(registryInstanceId(demo(), "日本", "日本")).toBe("acpRegistry_agent");
+  });
+  it("keeps an agent's existing instance and avoids taken ids, ignoring letter case", () => {
+    expect(registryInstanceId(demo(), "kimi-code", "Kimi Code")).toBe("acp-kimi-code");
+    const taken = [...demo(), { ...byId(demo(), "acp-kilo"), instanceId: "ACPREGISTRY_KIRO_CLI", acpAgentId: "other" }];
+    expect(registryInstanceId(taken, "kiro", "Kiro CLI")).toBe("acpRegistry_kiro_cli_2");
+  });
+});
+
+describe("registry instance ids already handed out", () => {
+  it("never hands a reserved id to another agent, and gives the same agent its id again", () => {
+    const reserved = new Map([["kiro", "acpRegistry_kiro_cli"]]);
+    expect(registryInstanceId(demo(), "kiro.fork", "Kiro CLI", reserved)).toBe("acpRegistry_kiro_cli_2");
+    expect(registryInstanceId(demo(), "kiro", "Kiro CLI", reserved)).toBe("acpRegistry_kiro_cli");
+    expect(registryInstanceId(demo(), "kimi-code", "Kimi Code", reserved)).toBe("acp-kimi-code"); // already listed wins
+  });
+});
+
+describe("registry instance ids: superseded reservations", () => {
+  it("never gives an id handed out earlier to another agent, even after its agent moved on to another instance", () => {
+    // kiro was handed acpRegistry_kiro_cli, then re-added onto a listed instance: the map points elsewhere now.
+    const reserved = new Map([["kiro", "kiro-listed"]]);
+    const handedOut = new Set(["acpRegistry_kiro_cli", "kiro-listed"]);
+    expect(registryInstanceId(demo(), "kiro.fork", "Kiro CLI", reserved, handedOut)).toBe("acpRegistry_kiro_cli_2");
+  });
+});
+
+describe("registry instance ids: a held id taken meanwhile", () => {
+  it("drops a held id once the list shows it for another agent", () => {
+    const other = { ...byId(demo(), "acp-kilo"), instanceId: "acpRegistry_kiro_cli", acpAgentId: "someone-else" };
+    const reserved = new Map([["kiro", "acpRegistry_kiro_cli"]]);
+    const handedOut = new Set(["acpRegistry_kiro_cli"]);
+    expect(registryInstanceId([...demo(), other], "kiro", "Kiro CLI", reserved, handedOut)).toBe("acpRegistry_kiro_cli_2");
+  });
+});

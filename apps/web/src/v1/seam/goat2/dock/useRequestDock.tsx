@@ -71,8 +71,11 @@ export interface V1RequestDock {
   readonly primary: ReactNode;
   /** The composer input changed: while a question is active this is its typed answer. */
   readonly onInput: (text: string) => void;
-  /** The person sends. Resolves true when GOAT 2 should still send the draft as a message (an approval was declined). */
-  readonly submit: () => Promise<boolean>;
+  /**
+   * The person sends. Resolves true when GOAT 2 should still send the draft as a message (an approval was declined).
+   * text: the message going out when it is not this composer's draft (the side chat's Send to main thread).
+   */
+  readonly submit: (text?: string) => Promise<boolean>;
   /** Some open request's item is not loaded (it is in an older page). */
   readonly missingItems: boolean;
   readonly error: string | null;
@@ -267,10 +270,10 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     </form>
   ) : null;
 
-  const submit = async () => {
+  const submit = async (text: string = draft) => {
     if (approval) {
       // v1: typing while an approval is open declines it and redirects the agent with the typed text.
-      if (draft.trim().length === 0 || disabled) return false;
+      if (text.trim().length === 0 || disabled) return false;
       return send({ requestId: approval.requestId, outcome: "decline" });
     }
     if (userInput) {

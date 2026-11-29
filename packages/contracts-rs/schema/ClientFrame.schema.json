@@ -124,6 +124,14 @@
       ],
       "type": "string"
     },
+    "GoatBotAlertsKnown": {
+      "enum": [
+        "needs_you",
+        "needs_you_and_results",
+        "off"
+      ],
+      "type": "string"
+    },
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
       "type": "string"
@@ -354,8 +362,15 @@
         "answered",
         "decided",
         "resend",
-        "dropped"
+        "dropped",
+        "expired",
+        "withdrawn",
+        "saved"
       ],
+      "type": "string"
+    },
+    "RunId": {
+      "description": "A run: one batch of inputs sent to the engine until the answer ends.",
       "type": "string"
     },
     "RuntimeModeKnown": {
@@ -367,6 +382,134 @@
       ],
       "type": "string"
     },
+    "SecretReference": {
+      "description": "v1 `SecretReference`: a pointer into a password manager (stage 2), e.g. a 1Password `op://` path.\nReading applies v1's checks (provider slug of at most 64, one-line reference of at most 1024\nUTF-16 units, both trimmed and non-blank); read errors and `Debug` never show the reference.",
+      "properties": {
+        "provider": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "reference"
+      ],
+      "type": "object"
+    },
+    "SecretRequestAnswer": {
+      "description": "v1 `SecretRequestAnswerInput.answer`. A client command: closed, unknown tags and fields are\nrefused. Reading applies v1's checks: `secret`, `username` and reference fields are trimmed\n(JavaScript `trim`) and must not be blank, a password needs a non-space character, a card goes\nthrough [normalize_card_details], a reference provider is a slug (at most 64) and a reference\none line of at most 1024 characters. The JSON Schema states the shape only.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "secret": {
+              "type": "string"
+            },
+            "type": {
+              "const": "save",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "secret"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "authenticatorSetupKey": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "password": {
+              "type": "string"
+            },
+            "type": {
+              "const": "save_login",
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "username",
+            "password"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cvc": {
+              "type": "string"
+            },
+            "expiryMonth": {
+              "type": "string"
+            },
+            "expiryYear": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "number": {
+              "type": "string"
+            },
+            "type": {
+              "const": "save_card",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "number",
+            "expiryMonth",
+            "expiryYear",
+            "cvc",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "decline",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reference": {
+              "$ref": "#/$defs/SecretReference"
+            },
+            "type": {
+              "const": "reference",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reference"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "StartMode": {
       "description": "`start_thread.mode`: whether the starter waits for the thread's result.",
       "enum": [
@@ -374,6 +517,28 @@
         "wait"
       ],
       "type": "string"
+    },
+    "TerminalCursor": {
+      "description": "Where a reader is in a terminal's output. `position` counts bytes of the attach named by `epoch`;\na cursor from another attach makes the host replay from the start with `reset`.",
+      "properties": {
+        "epoch": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "position": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "epoch",
+        "position"
+      ],
+      "type": "object"
     },
     "ThreadCursor": {
       "description": "Position in one thread's `goat.jsonl`.",
@@ -424,6 +589,166 @@
       "required": [
         "type",
         "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start the inbox feed (structure/71 I-1, v1 `DecisionFeed`): the host sends `inbox` with\nevery open item at once and again on each change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_inbox",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start the bot attention feed (structure/71 I-2, v1 channel attention stream): `attention`\nframes carry events whose `sequence` is greater than `afterSequence` (all when absent).\nA sequence never repeats.",
+      "properties": {
+        "afterSequence": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_attention",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Start the settings feed: `settings` at subscribe and after each change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_settings",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to the whole list of live projects in stored order. Sent on subscribe and change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_projects",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to whole live host pressure, disk and admission snapshots on subscribe and change.\nThis feed is never stored; unsubscribe ends it. A queued thread in waitingThreadIds shows\n\"This Mac is busy\" and the pressure reasons.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_host_status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Change host settings; absent fields stay as they are. Answered by `command_result`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "goatBotAlerts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoatBotAlertsKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "update_settings",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The person's answer to a `secret` request (structure/71 I-3). The value is never logged,\nstored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking\nthread without writing it to the log. Answered by `command_result`: ok, or an error whose\n`reason` is a [crate::secret::SecretRequestFailureReason] value when the answer itself failed\n(v1 `secretRequest.ts:53-84`), or one of the generic command reasons every command can return\n(`not_available`, `invalid_request`, `thread_not_found`, `request_not_found`). Until lanes E\nand P2-E deliver answers, the host refuses every answer with `not_available`.",
+      "properties": {
+        "answer": {
+          "$ref": "#/$defs/SecretRequestAnswer"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "answer_secret_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId",
+        "answer"
       ],
       "type": "object"
     },
@@ -1094,6 +1419,246 @@
       "type": "object"
     },
     {
+      "description": "Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`\n(program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "shell": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "terminal_open",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Hand an idle thread's engine session to its interactive CLI in a terminal.\nAnswer: `command_result` with `terminal`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "terminal_open_tui",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and\n`terminal_close` are idempotent by nature; the open commands dedupe their `clientRequestId`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "terminal_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "End a terminal this GOAT owns.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_close",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "terminalId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Stream a terminal's output: the buffer from `after` (the start when absent or from another\nattach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.",
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TerminalCursor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_terminal",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "terminalId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Keys or pasted text, terminal-encoded. No `command_result` (keystrokes are high-rate); a\nfailure comes back as an `error` frame naming the terminal.\nNon-empty, at most [crate::limits::TERMINAL_INPUT_MAX_UTF16] UTF-16 units; clients split\nlonger pastes across frames.\nContains secrets: never log or persist this frame (typed passwords reach the shell here).",
+      "properties": {
+        "data": {
+          "type": "string"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_input",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "terminalId",
+        "data"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The view's size in cells (cols 1..=1000, rows 1..=500). No `command_result`, as\n`terminal_input`.",
+      "properties": {
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "terminalId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "terminal_resize",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "terminalId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "at": {
           "type": "string"
@@ -1187,7 +1752,15 @@
           ]
         },
         "modelSelection": {
-          "$ref": "#/$defs/ModelSelection"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelSelection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Required for ordinary threads. A side chat can inherit its parent's selection."
         },
         "parent": {
           "anyOf": [
@@ -1206,6 +1779,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/RuntimeModeKnown"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sideChatOf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
             },
             {
               "type": "null"
@@ -1233,8 +1816,7 @@
         "type",
         "reqId",
         "clientRequestId",
-        "kind",
-        "modelSelection"
+        "kind"
       ],
       "type": "object"
     },
@@ -1338,6 +1920,144 @@
         "threadId",
         "requestId",
         "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Thread actions are answered by command_result; their effects arrive as thread.changed.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "expectedLatestRunId": {
+          "$ref": "#/$defs/RunId"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "settle_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "unsettle_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "snoozedUntil": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "snooze_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "snoozedUntil"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "unsnooze_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "set_auto_settle",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "enabled"
       ],
       "type": "object"
     },

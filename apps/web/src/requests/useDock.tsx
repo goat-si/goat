@@ -2,7 +2,7 @@
 // The drawer and v1's primary actions render inside a V1Boundary (display: contents), so v1's CSS applies only to them.
 import { useEffect, type ReactNode } from "react";
 import { V1Boundary, useV1RequestDock } from "@v1/surfaces";
-import { useClient, useHost } from "../host/HostProvider.tsx";
+import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import type { RequestOpened, TurnItem } from "../host/wire.ts";
 
 export interface ComposerDock {
@@ -14,8 +14,11 @@ export interface ComposerDock {
   readonly error: string | null;
   /** The composer's onChange: while a question is active the text is its answer. */
   readonly onInput: (text: string) => void;
-  /** Send from the composer: the dock answers first; true when the draft should still go out as a message. */
-  readonly beforeSend: () => Promise<boolean>;
+  /**
+   * Send from the composer: the dock answers first; true when the draft (or text, a message from elsewhere such as the
+   * side chat's Send to main thread) should still go out as a message.
+   */
+  readonly beforeSend: (text?: string) => Promise<boolean>;
 }
 
 export function useComposerDock(input: {
@@ -30,14 +33,14 @@ export function useComposerDock(input: {
   suspended?: boolean;
 }): ComposerDock {
   const client = useClient();
-  const snap = useHost();
+  const connection = useHostSelector((s) => s.connection, Object.is);
   const dock = useV1RequestDock({
     threadId: input.threadId,
     openRequests: input.openRequests,
     requestItems: input.requestItems,
     draft: input.draft,
     setDraft: input.setDraft,
-    disabled: snap.connection !== "open",
+    disabled: connection !== "open",
     suspended: input.suspended === true,
     resolve: async (body) => {
       if (!input.threadId) return "This thread has no host thread yet.";
@@ -63,6 +66,6 @@ export function useComposerDock(input: {
     inputDisabled: dock.inputDisabled,
     error: dock.error,
     onInput: dock.onInput,
-    beforeSend: () => (dock.active ? dock.submit() : Promise.resolve(true)),
+    beforeSend: (text?: string) => (dock.active ? dock.submit(text) : Promise.resolve(true)),
   };
 }

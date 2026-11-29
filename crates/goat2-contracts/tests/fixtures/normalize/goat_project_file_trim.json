@@ -1,0 +1,28 @@
+{
+  "root": "goat_project_file",
+  "input": {
+    "iconPath": " assets/logo.svg ",
+    "worktreeSparseExclude": [
+      " .repos/ "
+    ],
+    "scripts": [
+      {
+        "name": " Build ",
+        "command": "\tmake\n"
+      }
+    ],
+    "unknownKey": true
+  },
+  "output": {
+    "iconPath": "assets/logo.svg",
+    "worktreeSparseExclude": [
+      ".repos/"
+    ],
+    "scripts": [
+      {
+        "name": "Build",
+        "command": "make"
+      }
+    ]
+  }
+}

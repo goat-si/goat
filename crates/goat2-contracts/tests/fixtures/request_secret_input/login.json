@@ -1,0 +1,9 @@
+{
+  "kind": "login",
+  "label": "GitHub sign-in",
+  "reason": "Sign in to open the PR page",
+  "origin": "https://github.com",
+  "timeoutMs": 600000,
+  "clientRequestId": "ask-1",
+  "wait": false
+}
