@@ -28,7 +28,22 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 32] = [
+pub const ROOTS: [&str; 92] = [
+    "MeshCache",
+    "MeshCacheEntry",
+    "ThreadStartMcpInput",
+    "MachineRef",
+    "MachineStatus",
+    "HostSample",
+    "FleetMachine",
+    "FleetSnapshot",
+    "FleetAlert",
+    "FleetSummary",
+    "MeshHello",
+    "HostJsonFile",
+    "ServerOwnerLogLine",
+    "HostEngineGroup",
+    "DirectRoute",
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -43,15 +58,39 @@ pub const ROOTS: [&str; 32] = [
     "Fold",
     "GoatProjectFile",
     "HostFrame",
+    "HostPressureReason",
+    "HostPressure",
+    "HostDiskPressure",
+    "HostAdmission",
+    "HostSettingsFile",
     "LogEvent",
     "LogHeader",
     "LogLine",
+    "McpAppRequestErrorReason",
+    "Project",
+    "ProjectCloneInput",
+    "ProjectCloneResult",
+    "ProjectCreateInput",
+    "ProjectCreateResult",
+    "ProjectDeleteInput",
+    "ProjectListInput",
+    "ProjectListResult",
+    "ProjectReadInput",
+    "ProjectReadResult",
+    "ProjectUpdateInput",
+    "ProjectSearchEntriesInput",
+    "ProjectSearchEntriesResult",
+    "ProjectSearchContentsInput",
+    "ProjectSearchContentsResult",
+    "ProjectEntriesFailure",
     "ProjectsFile",
     "ProviderCapabilities",
     "ProviderProbeResult",
     "ProviderUsageSnapshot",
     "PullRequestDetailTab",
     "PullRequestSummary",
+    "RequestSecretInput",
+    "RequestSecretResult",
     "RightPanelKind",
     "ScreenRunResult",
     "SecretRequest",
@@ -61,6 +100,27 @@ pub const ROOTS: [&str; 32] = [
     "ThreadCard",
     "TurnItem",
     "TurnItemBody",
+    "WorktreesDirectoryStatus",
+    "WorktreeMcpHandoffInput",
+    "WorktreeMcpHandoffResult",
+    "WorktreeMcpSetupScriptStatus",
+    "WorktreeMcpContinuationStatus",
+    "WorktreeMcpStatusResult",
+    "WorktreeMcpFailure",
+    "WorktreeMcpBoundThread",
+    "WorktreeMcpInventoryEntry",
+    "WorktreeMcpInventoryInput",
+    "WorktreeMcpInventoryResult",
+    "WorktreeMcpRemoveInput",
+    "WorktreeMcpRemoveResult",
+    "WorktreeMcpCleanupInput",
+    "WorktreeMcpCleanupEntry",
+    "WorktreeMcpCleanupResult",
+    "ThreadOrganizeInput",
+    "ThreadOrganizeResult",
+    "OrchestratorMcpThreadSearchInput",
+    "OrchestratorMcpThreadSearchMatch",
+    "OrchestratorMcpThreadSearchResult",
 ];
 
 const HEADER: &str =
@@ -126,6 +186,22 @@ pub fn render_typescript() -> Result<Files, String> {
     let dir = unique_temp_dir("ts")?;
     let cfg = ts_config(&dir);
     let result = (|| {
+        export::<MemberRole>(&cfg)?;
+        export::<MeshCache>(&cfg)?;
+        export::<MeshCacheEntry>(&cfg)?;
+        export::<ThreadStartMcpInput>(&cfg)?;
+        export::<MachineRef>(&cfg)?;
+        export::<MachineStatus>(&cfg)?;
+        export::<HostSample>(&cfg)?;
+        export::<FleetMachine>(&cfg)?;
+        export::<FleetSnapshot>(&cfg)?;
+        export::<FleetAlert>(&cfg)?;
+        export::<FleetSummary>(&cfg)?;
+        export::<MeshHello>(&cfg)?;
+        export::<HostJsonFile>(&cfg)?;
+        export::<ServerOwnerLogLine>(&cfg)?;
+        export::<HostEngineGroup>(&cfg)?;
+        export::<DirectRoute>(&cfg)?;
         export::<BotProfile>(&cfg)?;
         export::<CardFile>(&cfg)?;
         export::<ChannelAttentionEvent>(&cfg)?;
@@ -138,8 +214,29 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<ClientFrame>(&cfg)?;
         export::<Fold>(&cfg)?;
         export::<GoatProjectFile>(&cfg)?;
+        export::<HostSettingsFile>(&cfg)?;
+        export::<ProjectSearchEntriesInput>(&cfg)?;
+        export::<ProjectSearchEntriesResult>(&cfg)?;
+        export::<ProjectSearchContentsInput>(&cfg)?;
+        export::<ProjectSearchContentsResult>(&cfg)?;
+        export::<ProjectEntriesFailure>(&cfg)?;
         export::<ProjectsFile>(&cfg)?;
+        export::<Project>(&cfg)?;
+        export::<ProjectCloneInput>(&cfg)?;
+        export::<ProjectCloneResult>(&cfg)?;
+        export::<ProjectCreateInput>(&cfg)?;
+        export::<ProjectCreateResult>(&cfg)?;
+        export::<ProjectDeleteInput>(&cfg)?;
+        export::<ProjectListInput>(&cfg)?;
+        export::<ProjectListResult>(&cfg)?;
+        export::<ProjectReadInput>(&cfg)?;
+        export::<ProjectReadResult>(&cfg)?;
+        export::<ProjectUpdateInput>(&cfg)?;
         export::<HostFrame>(&cfg)?;
+        export::<HostPressureReason>(&cfg)?;
+        export::<HostPressure>(&cfg)?;
+        export::<HostDiskPressure>(&cfg)?;
+        export::<HostAdmission>(&cfg)?;
         export::<LogEvent>(&cfg)?;
         export::<LogHeader>(&cfg)?;
         export::<LogLine>(&cfg)?;
@@ -158,6 +255,35 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SecretRequest>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
+        export::<McpAppRequestErrorReason>(&cfg)?;
+        export::<WorktreesDirectoryStatus>(&cfg)?;
+        export::<WorktreeMcpHandoffInput>(&cfg)?;
+        export::<WorktreeMcpHandoffResult>(&cfg)?;
+        // Preserve previously exported enum names even though the tagged unions no longer use
+        // them directly.
+        export::<ThreadOrganizeAction>(&cfg)?;
+        export::<WorktreeSetupStatus>(&cfg)?;
+        export::<WorktreeContinuationState>(&cfg)?;
+        export::<WorktreeMcpSetupScriptStatus>(&cfg)?;
+        export::<WorktreeMcpContinuationStatus>(&cfg)?;
+        export::<WorktreeMcpStatusResult>(&cfg)?;
+        export::<WorktreeMcpFailure>(&cfg)?;
+        export::<WorktreeMcpBoundThread>(&cfg)?;
+        export::<WorktreeMcpInventoryEntry>(&cfg)?;
+        export::<WorktreeMcpInventoryInput>(&cfg)?;
+        export::<WorktreeMcpInventoryResult>(&cfg)?;
+        export::<WorktreeMcpRemoveInput>(&cfg)?;
+        export::<WorktreeMcpRemoveResult>(&cfg)?;
+        export::<WorktreeMcpCleanupInput>(&cfg)?;
+        export::<WorktreeMcpCleanupEntry>(&cfg)?;
+        export::<WorktreeMcpCleanupResult>(&cfg)?;
+        export::<ThreadOrganizeInput>(&cfg)?;
+        export::<ThreadOrganizeResult>(&cfg)?;
+        export::<OrchestratorMcpThreadSearchInput>(&cfg)?;
+        export::<OrchestratorMcpThreadSearchMatch>(&cfg)?;
+        export::<OrchestratorMcpThreadSearchResult>(&cfg)?;
+        export::<RequestSecretInput>(&cfg)?;
+        export::<RequestSecretResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -185,7 +311,10 @@ pub fn render_limits() -> String {
     let mut out = String::from(HEADER);
     macro_rules! constant {
         ($($name:ident),* $(,)?) => {
-            $(out.push_str(&format!("export const {} = {};\n", stringify!($name), limits::$name));)*
+            $(if stringify!($name) == "MAX_CONCURRENT_RUNS" {
+                out.push_str("/** Upper bound for GOAT2_MAX_RUNS; the host default has no fixed run cap. */\n");
+            }
+            out.push_str(&format!("export const {} = {};\n", stringify!($name), limits::$name));)*
         };
     }
     constant!(
@@ -214,6 +343,9 @@ pub fn render_limits() -> String {
         ENGINE_GROUP_MEMORY_LIMIT_BYTES,
         ENGINE_MEMORY_SAMPLE_SECS,
         ENGINE_MEMORY_WARN_PERCENT,
+        WORKSPACE_FILE_PATH_MAX_UTF16,
+        WORKSPACE_FILE_CONTENTS_MAX_BYTES,
+        WORKSPACE_FILE_VERSION_MAX_BYTES,
     );
     let tags = LogEvent::TYPE_TAGS
         .iter()
@@ -227,23 +359,35 @@ pub fn render_limits() -> String {
 }
 
 /// Bound every `uint64` to `maximum: 2^53-1` and every `int64` to `+/-(2^53-1)`, matching serde_util.
+/// A tighter bound a type declares (`#[schemars(range(..))]`) is kept.
 fn safe_integer(schema: &mut Schema) {
     let Some(obj) = schema.as_object_mut() else {
         return;
     };
+    fn tighten(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str, bound: i128) {
+        let keep = obj.get(key).and_then(|v| {
+            v.as_i64()
+                .map(i128::from)
+                .or_else(|| v.as_u64().map(i128::from))
+                .or_else(|| v.as_f64().map(|f| f as i128))
+        });
+        let tighter = match keep {
+            Some(existing) if key == "maximum" => existing.min(bound),
+            Some(existing) => existing.max(bound),
+            None => bound,
+        };
+        obj.insert(key.into(), serde_json::Value::from(tighter as i64));
+    }
     match obj.get("format").and_then(|f| f.as_str()) {
         Some("uint64") => {
-            obj.insert("maximum".into(), limits::MAX_SAFE_WIRE_INTEGER.into());
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
         }
         Some("uint32") => {
-            obj.insert("maximum".into(), u32::MAX.into());
+            tighten(obj, "maximum", u32::MAX as i128);
         }
         Some("int64") => {
-            obj.insert("maximum".into(), limits::MAX_SAFE_WIRE_INTEGER.into());
-            obj.insert(
-                "minimum".into(),
-                (-(limits::MAX_SAFE_WIRE_INTEGER as i64)).into(),
-            );
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
+            tighten(obj, "minimum", -(limits::MAX_SAFE_WIRE_INTEGER as i128));
         }
         _ => {}
     }
@@ -292,8 +436,44 @@ pub fn render_json_schemas() -> Files {
     schema_file::<ClientFrame>(&mut files, "ClientFrame");
     schema_file::<Fold>(&mut files, "Fold");
     schema_file::<GoatProjectFile>(&mut files, "GoatProjectFile");
+    schema_file::<HostSettingsFile>(&mut files, "HostSettingsFile");
+    schema_file::<ProjectSearchEntriesInput>(&mut files, "ProjectSearchEntriesInput");
+    schema_file::<ProjectSearchEntriesResult>(&mut files, "ProjectSearchEntriesResult");
+    schema_file::<ProjectSearchContentsInput>(&mut files, "ProjectSearchContentsInput");
+    schema_file::<ProjectSearchContentsResult>(&mut files, "ProjectSearchContentsResult");
+    schema_file::<ProjectEntriesFailure>(&mut files, "ProjectEntriesFailure");
     schema_file::<ProjectsFile>(&mut files, "ProjectsFile");
+    schema_file::<Project>(&mut files, "Project");
+    schema_file::<ProjectCloneInput>(&mut files, "ProjectCloneInput");
+    schema_file::<ProjectCloneResult>(&mut files, "ProjectCloneResult");
+    schema_file::<ProjectCreateInput>(&mut files, "ProjectCreateInput");
+    schema_file::<ProjectCreateResult>(&mut files, "ProjectCreateResult");
+    schema_file::<ProjectDeleteInput>(&mut files, "ProjectDeleteInput");
+    schema_file::<ProjectListInput>(&mut files, "ProjectListInput");
+    schema_file::<ProjectListResult>(&mut files, "ProjectListResult");
+    schema_file::<ProjectReadInput>(&mut files, "ProjectReadInput");
+    schema_file::<ProjectReadResult>(&mut files, "ProjectReadResult");
+    schema_file::<ProjectUpdateInput>(&mut files, "ProjectUpdateInput");
     schema_file::<HostFrame>(&mut files, "HostFrame");
+    schema_file::<MeshCache>(&mut files, "MeshCache");
+    schema_file::<MeshCacheEntry>(&mut files, "MeshCacheEntry");
+    schema_file::<ThreadStartMcpInput>(&mut files, "ThreadStartMcpInput");
+    schema_file::<MachineRef>(&mut files, "MachineRef");
+    schema_file::<MachineStatus>(&mut files, "MachineStatus");
+    schema_file::<HostSample>(&mut files, "HostSample");
+    schema_file::<FleetMachine>(&mut files, "FleetMachine");
+    schema_file::<FleetSnapshot>(&mut files, "FleetSnapshot");
+    schema_file::<FleetAlert>(&mut files, "FleetAlert");
+    schema_file::<FleetSummary>(&mut files, "FleetSummary");
+    schema_file::<MeshHello>(&mut files, "MeshHello");
+    schema_file::<HostJsonFile>(&mut files, "HostJsonFile");
+    schema_file::<ServerOwnerLogLine>(&mut files, "ServerOwnerLogLine");
+    schema_file::<HostEngineGroup>(&mut files, "HostEngineGroup");
+    schema_file::<DirectRoute>(&mut files, "DirectRoute");
+    schema_file::<HostPressureReason>(&mut files, "HostPressureReason");
+    schema_file::<HostPressure>(&mut files, "HostPressure");
+    schema_file::<HostDiskPressure>(&mut files, "HostDiskPressure");
+    schema_file::<HostAdmission>(&mut files, "HostAdmission");
     schema_file::<LogEvent>(&mut files, "LogEvent");
     schema_file::<LogHeader>(&mut files, "LogHeader");
     schema_file::<LogLine>(&mut files, "LogLine");
@@ -312,6 +492,33 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SecretRequest>(&mut files, "SecretRequest");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
+    schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");
+    schema_file::<WorktreesDirectoryStatus>(&mut files, "WorktreesDirectoryStatus");
+    schema_file::<WorktreeMcpHandoffInput>(&mut files, "WorktreeMcpHandoffInput");
+    schema_file::<WorktreeMcpHandoffResult>(&mut files, "WorktreeMcpHandoffResult");
+    schema_file::<WorktreeMcpSetupScriptStatus>(&mut files, "WorktreeMcpSetupScriptStatus");
+    schema_file::<WorktreeMcpContinuationStatus>(&mut files, "WorktreeMcpContinuationStatus");
+    schema_file::<WorktreeMcpStatusResult>(&mut files, "WorktreeMcpStatusResult");
+    schema_file::<WorktreeMcpFailure>(&mut files, "WorktreeMcpFailure");
+    schema_file::<WorktreeMcpBoundThread>(&mut files, "WorktreeMcpBoundThread");
+    schema_file::<WorktreeMcpInventoryEntry>(&mut files, "WorktreeMcpInventoryEntry");
+    schema_file::<WorktreeMcpInventoryInput>(&mut files, "WorktreeMcpInventoryInput");
+    schema_file::<WorktreeMcpInventoryResult>(&mut files, "WorktreeMcpInventoryResult");
+    schema_file::<WorktreeMcpRemoveInput>(&mut files, "WorktreeMcpRemoveInput");
+    schema_file::<WorktreeMcpRemoveResult>(&mut files, "WorktreeMcpRemoveResult");
+    schema_file::<WorktreeMcpCleanupInput>(&mut files, "WorktreeMcpCleanupInput");
+    schema_file::<WorktreeMcpCleanupEntry>(&mut files, "WorktreeMcpCleanupEntry");
+    schema_file::<WorktreeMcpCleanupResult>(&mut files, "WorktreeMcpCleanupResult");
+    schema_file::<ThreadOrganizeInput>(&mut files, "ThreadOrganizeInput");
+    schema_file::<ThreadOrganizeResult>(&mut files, "ThreadOrganizeResult");
+    schema_file::<OrchestratorMcpThreadSearchInput>(&mut files, "OrchestratorMcpThreadSearchInput");
+    schema_file::<OrchestratorMcpThreadSearchMatch>(&mut files, "OrchestratorMcpThreadSearchMatch");
+    schema_file::<OrchestratorMcpThreadSearchResult>(
+        &mut files,
+        "OrchestratorMcpThreadSearchResult",
+    );
+    schema_file::<RequestSecretInput>(&mut files, "RequestSecretInput");
+    schema_file::<RequestSecretResult>(&mut files, "RequestSecretResult");
     files
 }
 
@@ -339,10 +546,29 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let mut files = Files::new();
     for root in [
+        "mesh_cache",
+        "mesh_cache_entry",
+        "thread_start_mcp_input",
+        "machine_ref",
+        "direct_route",
+        "host_engine_group",
+        "server_owner_log_line",
+        "machine_status",
+        "host_sample",
+        "fleet_machine",
+        "fleet_snapshot",
+        "fleet_alert",
+        "fleet_summary",
+        "mesh_hello",
+        "host_json_file",
         "log_line",
         "log_header",
         "client_frame",
         "host_frame",
+        "host_pressure_reason",
+        "host_pressure",
+        "host_disk_pressure",
+        "host_admission",
         "provider_capabilities",
         "thread_card",
         "card_file",
@@ -356,6 +582,23 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "server_provider_entry",
         "goat_project_file",
         "projects_file",
+        "project",
+        "project_clone_input",
+        "project_clone_result",
+        "project_create_input",
+        "project_create_result",
+        "project_delete_input",
+        "project_list_input",
+        "project_list_result",
+        "project_read_input",
+        "project_read_result",
+        "project_search_entries_input",
+        "project_search_entries_result",
+        "project_search_contents_input",
+        "project_search_contents_result",
+        "project_entries_failure",
+        "project_update_input",
+        "host_settings_file",
         "agent_cursor_snapshot",
         "diff_scope",
         "engine_diagnosis",
@@ -367,6 +610,30 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "secret_request",
         "secret_request_answer_input",
         "secret_request_failure_reason",
+        "mcp_app_request_error_reason",
+        "worktrees_directory_status",
+        "worktree_mcp_handoff_input",
+        "worktree_mcp_handoff_result",
+        "worktree_mcp_setup_script_status",
+        "worktree_mcp_continuation_status",
+        "worktree_mcp_status_result",
+        "worktree_mcp_failure",
+        "worktree_mcp_bound_thread",
+        "worktree_mcp_inventory_entry",
+        "worktree_mcp_inventory_input",
+        "worktree_mcp_inventory_result",
+        "worktree_mcp_remove_input",
+        "worktree_mcp_remove_result",
+        "worktree_mcp_cleanup_input",
+        "worktree_mcp_cleanup_entry",
+        "worktree_mcp_cleanup_result",
+        "thread_organize_input",
+        "thread_organize_result",
+        "orchestrator_mcp_thread_search_input",
+        "orchestrator_mcp_thread_search_match",
+        "orchestrator_mcp_thread_search_result",
+        "request_secret_input",
+        "request_secret_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

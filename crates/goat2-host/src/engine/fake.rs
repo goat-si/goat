@@ -11,14 +11,15 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    AssistantMessagePhase, EngineDriver, EngineItemLocator, EngineRef, ItemId, MessageId, ThreadId,
-    TurnItem, TurnItemBody, TurnItemStatus,
+    AssistantMessagePhase, EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId,
+    MessageId, ThreadId, TurnItem, TurnItemBody, TurnItemStatus,
 };
 use tokio::sync::mpsc;
 
 use super::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
+    ProgramStatus, RequestAnswer, RunningProgram, SessionSpec, SteerResult, TurnOutcome,
+    TurnSettings, TurnStartResult,
 };
 use crate::util::{new_id, now_rfc3339};
 
@@ -32,6 +33,16 @@ pub struct FakeScript {
     pub start_ms: u64,
     /// Fail every process start with this reason.
     pub fail_start: Option<String>,
+    /// Time `start_turn` takes to answer, whatever the answer (an agent can call GOAT's MCP in
+    /// that window; an accepted turn has already started).
+    pub turn_start_ms: u64,
+    /// Delay before an accepted turn's TurnStarted (0 = at once, before the answer).
+    pub turn_started_ms: u64,
+    /// Send no TurnStarted (a turn that ends before it ever ran).
+    pub skip_turn_started: bool,
+    /// What EngineSession::reports_turn_started answers (false: an engine without TurnStarted,
+    /// whose runs the host publishes when it starts the turn).
+    pub reports_turn_started: bool,
 }
 
 impl Default for FakeScript {
@@ -41,6 +52,10 @@ impl Default for FakeScript {
             turn_ms: 50,
             start_ms: 0,
             fail_start: None,
+            turn_start_ms: 0,
+            turn_started_ms: 0,
+            skip_turn_started: false,
+            reports_turn_started: true,
         }
     }
 }
@@ -58,12 +73,14 @@ pub enum FakeCall {
         thread_id: ThreadId,
         turn_id: String,
         input_ids: Vec<String>,
+        texts: Vec<String>,
         model: String,
     },
     Steer {
         thread_id: ThreadId,
         turn_id: String,
         input_ids: Vec<String>,
+        texts: Vec<String>,
     },
     Interrupt {
         thread_id: ThreadId,
@@ -99,20 +116,41 @@ struct Shared {
     unknown_continuations: bool,
     /// How long start_continuation takes before it answers.
     continuation_delay: Duration,
+    /// When set, interrupt is recorded but the engine does not answer until
+    /// [FakeEngine::release_interrupts] (a Stop the engine has not acknowledged yet).
+    hold_interrupts: bool,
+    held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
     rss: HashMap<ThreadId, u64>,
     pgids: HashMap<ThreadId, i32>,
+    /// What a thread's live session reports from program_status / running_program (defaults
+    /// Unknown / None). A new process start clears both: it runs the current program.
+    program_status: HashMap<ThreadId, ProgramStatus>,
+    running_program: HashMap<ThreadId, RunningProgram>,
+    /// Threads whose session shutdown never finishes (an engine that ignores the stop).
+    hang_shutdown: std::collections::HashSet<ThreadId>,
     /// When set, answer_request fails with an error naming the key (as the Codex driver does).
     fail_answers: bool,
     /// What [EngineFactory::probe] answers; `None` = Unsupported (the trait default).
     probe: Option<Result<goat2_contracts::ProviderProbeResult, EngineError>>,
     /// How long a probe takes.
     probe_delay: Duration,
+    /// While set and not yet opened, probes wait for [ProbeHold::release] after their delay
+    /// ([FakeEngine::hold_probes]).
+    probe_hold: Option<tokio::sync::watch::Receiver<bool>>,
     /// How many probes ran.
     probes: usize,
     /// The provider instances probes and session starts were handed, in order.
     probe_targets: Vec<crate::engine::ProviderTarget>,
+    /// The options each probe through [EngineFactory::probe_instance_with] received, with its
+    /// instance id, in order.
+    probe_options: Vec<(String, crate::engine::ProbeOptions)>,
+    /// Per-instance probe results ([FakeEngine::set_probe_for]); others use `probe`.
+    probe_for: std::collections::HashMap<
+        String,
+        Result<goat2_contracts::ProviderProbeResult, EngineError>,
+    >,
     start_targets: Vec<Option<crate::engine::ProviderTarget>>,
     /// Provider sign-in/install: `None` = Unsupported (the trait defaults).
     setup: Option<goat2_contracts::ProviderSetup>,
@@ -192,6 +230,15 @@ impl FakeEngine {
             .insert(thread_id.clone(), pgid);
     }
 
+    /// Make this thread's session shutdown never finish.
+    pub fn hang_shutdown(&self, thread_id: &ThreadId) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .hang_shutdown
+            .insert(thread_id.clone());
+    }
+
     pub fn set_rss(&self, thread_id: &ThreadId, bytes: u64) {
         self.shared
             .lock()
@@ -200,14 +247,56 @@ impl FakeEngine {
             .insert(thread_id.clone(), bytes);
     }
 
+    /// What this thread's live session answers from program_status until its next process
+    /// start (default Unknown).
+    pub fn set_program_status(&self, thread_id: &ThreadId, status: ProgramStatus) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .program_status
+            .insert(thread_id.clone(), status);
+    }
+
+    /// What this thread's live session answers from running_program until its next process
+    /// start (default None).
+    pub fn set_running_program(&self, thread_id: &ThreadId, program: RunningProgram) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .running_program
+            .insert(thread_id.clone(), program);
+    }
+
     /// What the next probes answer.
     pub fn set_probe(&self, probe: Result<goat2_contracts::ProviderProbeResult, EngineError>) {
         self.shared.lock().expect("fake").probe = Some(probe);
     }
 
+    /// What probing one provider instance answers (two instances listing different models).
+    pub fn set_probe_for(
+        &self,
+        instance_id: &str,
+        probe: Result<goat2_contracts::ProviderProbeResult, EngineError>,
+    ) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .probe_for
+            .insert(instance_id.to_owned(), probe);
+    }
+
     /// Make every probe take `delay`.
     pub fn set_probe_delay(&self, delay: Duration) {
         self.shared.lock().expect("fake").probe_delay = delay;
+    }
+
+    /// Hold every probe from now on until the returned [ProbeHold] is released (each still
+    /// counts in [FakeEngine::probes] when it starts): a test keeps a probe in flight across a
+    /// step without guessing a delay.
+    pub fn hold_probes(&self) -> ProbeHold {
+        let (open, held) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").probe_hold = Some(held);
+        ProbeHold(open)
     }
 
     /// Make start_continuation answer Declined (the engine no longer holds the key).
@@ -225,6 +314,32 @@ impl FakeEngine {
         self.shared.lock().expect("fake").unknown_continuations = unknown;
     }
 
+    /// Hold every later interrupt: the turn keeps running until [FakeEngine::release_interrupts].
+    pub fn hold_interrupts(&self, hold: bool) {
+        self.shared.lock().expect("fake").hold_interrupts = hold;
+    }
+
+    /// Answer the held interrupts of a thread: each turn finishes as interrupted.
+    pub fn release_interrupts(&self, thread_id: &ThreadId) -> usize {
+        let mut shared = self.shared.lock().expect("fake");
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut shared.held_interrupts)
+            .into_iter()
+            .partition(|(t, _)| t == thread_id);
+        shared.held_interrupts = rest;
+        for (thread, turn) in &mine {
+            if shared.active_turn.get(thread).map(String::as_str) == Some(turn.as_str()) {
+                shared.active_turn.remove(thread);
+                if let Some(tx) = shared.senders.get(thread) {
+                    let _ = tx.send(EngineEvent::TurnFinished {
+                        turn_id: turn.clone(),
+                        outcome: TurnOutcome::Interrupted,
+                    });
+                }
+            }
+        }
+        mine.len()
+    }
+
     /// Make start_continuation take `delay` before it answers.
     pub fn set_continuation_delay(&self, delay: Duration) {
         self.shared.lock().expect("fake").continuation_delay = delay;
@@ -238,6 +353,12 @@ impl FakeEngine {
     /// The instances probes were run for, in order.
     pub fn probe_targets(&self) -> Vec<crate::engine::ProviderTarget> {
         self.shared.lock().expect("fake").probe_targets.clone()
+    }
+
+    /// The options each host probe (through [EngineFactory::probe_instance_with]) received, with
+    /// its instance id, in order.
+    pub fn probe_options(&self) -> Vec<(String, crate::engine::ProbeOptions)> {
+        self.shared.lock().expect("fake").probe_options.clone()
     }
 
     /// The instance each session start was handed, in order.
@@ -443,12 +564,17 @@ impl EngineFactory for FakeEngine {
     }
 
     async fn probe(&self) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
-        let (probe, delay) = {
+        let (probe, delay, hold) = {
             let mut shared = self.shared.lock().expect("fake");
             shared.probes += 1;
-            (shared.probe.clone(), shared.probe_delay)
+            (
+                shared.probe.clone(),
+                shared.probe_delay,
+                shared.probe_hold.clone(),
+            )
         };
         tokio::time::sleep(delay).await;
+        wait_for_release(hold).await;
         probe.unwrap_or_else(|| Err(EngineError::Unsupported("probe".into())))
     }
 
@@ -456,12 +582,36 @@ impl EngineFactory for FakeEngine {
         &self,
         target: &crate::engine::ProviderTarget,
     ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+        let own = {
+            let mut shared = self.shared.lock().expect("fake");
+            shared.probe_targets.push(target.clone());
+            shared
+                .probe_for
+                .get(&target.instance_id.to_string())
+                .cloned()
+                .map(|probe| (probe, shared.probe_delay, shared.probe_hold.clone()))
+        };
+        match own {
+            Some((probe, delay, hold)) => {
+                tokio::time::sleep(delay).await;
+                wait_for_release(hold).await;
+                probe
+            }
+            None => self.probe().await,
+        }
+    }
+
+    async fn probe_instance_with(
+        &self,
+        target: &crate::engine::ProviderTarget,
+        options: &crate::engine::ProbeOptions,
+    ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
         self.shared
             .lock()
             .expect("fake")
-            .probe_targets
-            .push(target.clone());
-        self.probe().await
+            .probe_options
+            .push((target.instance_id.to_string(), options.clone()));
+        self.probe_instance(target).await
     }
 
     fn setup(&self) -> goat2_contracts::ProviderSetup {
@@ -596,6 +746,8 @@ impl EngineFactory for FakeEngine {
                 mcp_token: spec.mcp.bearer_token.clone(),
             });
             shared.senders.insert(spec.thread_id.clone(), tx.clone());
+            shared.program_status.remove(&spec.thread_id);
+            shared.running_program.remove(&spec.thread_id);
         }
         Ok(EngineHandle {
             session: Box::new(FakeSession {
@@ -629,7 +781,7 @@ impl EngineSession for FakeSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
-        let (result, script) = {
+        let (result, script, started) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             let result = shared
                 .turn_results
@@ -638,19 +790,49 @@ impl EngineSession for FakeSession {
                 .unwrap_or_else(|| TurnStartResult::Accepted {
                     turn_id: new_id("turn"),
                 });
+            let mut started = None;
             if let TurnStartResult::Accepted { turn_id } = &result {
                 shared.calls.push(FakeCall::Turn {
                     thread_id: self.thread_id.clone(),
                     turn_id: turn_id.clone(),
                     input_ids: ids(&inputs),
+                    texts: inputs.iter().map(|input| input.text.clone()).collect(),
                     model: settings.model_selection.model.clone(),
                 });
                 shared
                     .active_turn
                     .insert(self.thread_id.clone(), turn_id.clone());
+                // Like Codex: the recorded turn is running, so its TurnStarted comes before any
+                // of its items (and possibly before this answer reaches the host).
+                if let Some(run_id) = &settings.run_id {
+                    started = Some(EngineEvent::TurnStarted {
+                        run_id: run_id.clone(),
+                        turn: EngineTurnRef {
+                            driver: shared.driver.clone().unwrap_or(EngineDriver::Codex),
+                            id: turn_id.clone(),
+                        },
+                    });
+                }
             }
-            (result, shared.script.clone())
+            (result, shared.script.clone(), started)
         };
+        if let Some(event) =
+            started.filter(|_| script.reports_turn_started && !script.skip_turn_started)
+        {
+            if script.turn_started_ms == 0 {
+                let _ = self.tx.send(event);
+            } else {
+                let tx = self.tx.clone();
+                let delay = Duration::from_millis(script.turn_started_ms);
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = tx.send(event);
+                });
+            }
+        }
+        if script.turn_start_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(script.turn_start_ms)).await;
+        }
         if let (TurnStartResult::Accepted { turn_id }, true) = (&result, script.auto_finish) {
             let text = inputs
                 .iter()
@@ -740,6 +922,7 @@ impl EngineSession for FakeSession {
             thread_id: self.thread_id.clone(),
             turn_id: turn_id.to_owned(),
             input_ids: ids(&inputs),
+            texts: inputs.into_iter().map(|input| input.text).collect(),
         });
         result
     }
@@ -753,6 +936,12 @@ impl EngineSession for FakeSession {
             });
             let active =
                 shared.active_turn.get(&self.thread_id).map(String::as_str) == Some(turn_id);
+            if active && shared.hold_interrupts {
+                shared
+                    .held_interrupts
+                    .push((self.thread_id.clone(), turn_id.to_owned()));
+                return Ok(());
+            }
             if active {
                 shared.active_turn.remove(&self.thread_id);
             }
@@ -786,6 +975,17 @@ impl EngineSession for FakeSession {
         Ok(())
     }
 
+    fn reports_turn_started(&self) -> bool {
+        // Like Codex by default: an accepted turn with a run id sends TurnStarted (FakeScript
+        // can delay or skip it, or play an engine without it).
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .script
+            .reports_turn_started
+    }
+
     fn process_group_id(&self) -> Option<i32> {
         self.engine
             .shared
@@ -806,12 +1006,56 @@ impl EngineSession for FakeSession {
             .copied()
     }
 
+    fn running_program(&self) -> Option<RunningProgram> {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .running_program
+            .get(&self.thread_id)
+            .cloned()
+    }
+
+    fn program_status(&self) -> ProgramStatus {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .program_status
+            .get(&self.thread_id)
+            .copied()
+            .unwrap_or(ProgramStatus::Unknown)
+    }
+
     async fn shutdown(&self) {
-        let mut shared = self.engine.shared.lock().expect("fake");
-        shared.calls.push(FakeCall::Shutdown {
-            thread_id: self.thread_id.clone(),
-        });
-        shared.senders.remove(&self.thread_id);
-        shared.active_turn.remove(&self.thread_id);
+        let hangs = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            shared.calls.push(FakeCall::Shutdown {
+                thread_id: self.thread_id.clone(),
+            });
+            shared.senders.remove(&self.thread_id);
+            shared.active_turn.remove(&self.thread_id);
+            shared.hang_shutdown.contains(&self.thread_id)
+        };
+        if hangs {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Opens the probes held by [FakeEngine::hold_probes].
+pub struct ProbeHold(tokio::sync::watch::Sender<bool>);
+
+impl ProbeHold {
+    /// Let every held probe (and any later one under this hold) finish.
+    pub fn release(self) {
+        self.0.send_replace(true);
+    }
+}
+
+async fn wait_for_release(hold: Option<tokio::sync::watch::Receiver<bool>>) {
+    if let Some(mut hold) = hold {
+        // A dropped hold also opens: a test that ends early never strands a probe.
+        let _ = hold.wait_for(|open| *open).await;
     }
 }

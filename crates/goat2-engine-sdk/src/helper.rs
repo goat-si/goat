@@ -206,7 +206,8 @@ impl HelperFactory {
 #[async_trait]
 impl EngineFactory for HelperFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
-        let (mut process, client, inbound) = self.spawn(Some(PathBuf::from(&spec.engine.cwd)))?;
+        let (mut process, client, mut inbound) =
+            self.spawn(Some(PathBuf::from(&spec.engine.cwd)))?;
         let pgid = process.pid();
         let params = self.initialize_params(&spec);
         let mut steers = None;
@@ -230,9 +231,15 @@ impl EngineFactory for HelperFactory {
                 }
             },
             Err(error) => {
-                let tail = process.stderr_tail();
+                let sign_in = reported_sign_in(&mut inbound);
                 process.shutdown().await;
-                return Err(start_error(error, &tail));
+                return Err(match (sign_in, start_error(error)) {
+                    (
+                        Some(message),
+                        EngineError::StartFailed(reason) | EngineError::Unavailable(reason),
+                    ) => EngineError::StartFailed(format!("{message}: {reason}")),
+                    (_, error) => error,
+                });
             }
         };
         let (events_tx, events) = mpsc::unbounded_channel();
@@ -311,7 +318,6 @@ impl HelperFactory {
         let answer = client.call("probe", params, PROBE_TIMEOUT).await;
         let _ = client.call("shutdown", json!({}), SHUTDOWN_TIMEOUT).await;
         client.connection.close_input().await;
-        let tail = process.stderr_tail();
         process.shutdown().await;
         match answer {
             Ok(mut value) => {
@@ -347,33 +353,47 @@ impl HelperFactory {
             {
                 Err(EngineError::Unavailable(message))
             }
-            Err(error) => Err(start_error(error, &tail)),
+            Err(error) => Err(start_error(error)),
         }
     }
 }
 
 type Spawned = (ChildProcess, Client, mpsc::UnboundedReceiver<Inbound>);
 
-fn start_error(error: CallError, stderr_tail: &str) -> EngineError {
+/// The helper's own sign-in message (an `auth_required` event, fixed engine text) written before
+/// initialize failed. The reader forwards events in stdout order and resolves the failed call only
+/// after them, so it is already queued. A failed start has no event stream, so the host learns
+/// that sign-in is needed only from the start failure.
+fn reported_sign_in(inbound: &mut mpsc::UnboundedReceiver<Inbound>) -> Option<String> {
+    let mut found = None;
+    while let Ok(message) = inbound.try_recv() {
+        if let Inbound::Record(record) = message
+            && let Some(event) = record.get("event")
+            && event.get("type").and_then(Value::as_str) == Some("auth_required")
+        {
+            let text = event
+                .get("message")
+                .and_then(Value::as_str)
+                .map(|text| text.chars().take(200).collect::<String>())
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| "sign-in required".into());
+            found = Some(text);
+        }
+    }
+    found
+}
+
+fn start_error(error: CallError) -> EngineError {
     match error {
         CallError::Remote(RemoteError { code, message }) => match code.as_deref() {
             Some("unavailable") => EngineError::Unavailable(message),
             _ => EngineError::StartFailed(message),
         },
         CallError::Transport(reason) => {
-            // The helper died before answering: usually Node missing a module or a bad entry path.
-            // Only the last line is kept; stderr can carry prompts or tokens.
-            let last = stderr_tail
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .map(|line| line.chars().take(300).collect::<String>())
-                .unwrap_or_default();
-            EngineError::StartFailed(if last.is_empty() {
-                reason
-            } else {
-                format!("{reason}: {last}")
-            })
+            // The helper died before answering (usually Node missing a module or a bad entry
+            // path). Its stderr is never quoted: it can carry prompts, tokens or launch
+            // environment values no scrub reliably recognises, and the host stores reasons.
+            EngineError::StartFailed(format!("engine helper exited before answering: {reason}"))
         }
         CallError::Timeout(after) => {
             EngineError::StartFailed(format!("engine did not start within {after:?}"))
@@ -781,7 +801,9 @@ impl Translator {
     }
 
     /// Before Exited: every accepted steer the helper never settled is reported Cancelled, so the
-    /// host requeues it (the engine takes it back, e.g. OpenCode 2's resume inbox cleanup).
+    /// host requeues it (the engine takes back what is still in its inbox, e.g. OpenCode 2's
+    /// resume inbox cleanup). A steer delivered just before the helper died, whose steer_updated
+    /// was never written, is reported Cancelled too although the engine read it.
     fn cancel_unread(&self, events: &mpsc::UnboundedSender<EngineEvent>) {
         let Some(steers) = &self.steers else { return };
         let Ok(mut ledger) = steers.lock() else {

@@ -5,6 +5,17 @@
 //!   without spawning it: the agent is a one-file bundle that unpacks about 1 GB per launch)
 //! - `apps/server/src/provider/antigravityAuthSupport.ts:112-144` (labels and settings issues)
 //! - `apps/server/src/provider/AntigravityInstallation.ts:272-308` (resolution order and messages)
+//! - `apps/server/src/provider/AntigravityProvider.ts:428-466` (`applyCheck`: a found runtime
+//!   shows what the sessions showed: ready and signed in with their models, or "Sign in"), with
+//!   the session-fed state of [crate::agents::antigravity_account]
+//! - `apps/server/src/provider/Drivers/AntigravityDriver.ts:827-875` (`refreshModels`): the probe
+//!   itself stays fast and never waits on the runtime; the first time it knows nothing about the
+//!   account it starts this catalog check (one disposable session, bounded) in the background,
+//!   and the host probes the instance again when the check ends. A probe with
+//!   `ProbeOptions::refresh_models` (v1 `refresh_providers {refreshModels: true}`, `ws.ts:2191-2216`)
+//!   starts a new check whatever the earlier one found
+//! - `apps/server/src/provider/AntigravityInstallation.ts:154-226` (managed releases under GOAT 2's
+//!   own data dir)
 
 use std::path::{Path, PathBuf};
 
@@ -14,8 +25,9 @@ use goat2_contracts::{
 
 use super::support::{auth_status, child_environment, resolve_executable, safe_process_cwd};
 use super::{ProbeConfig, checked_at_now, effective_command};
+use crate::agents::antigravity_account::CatalogCheck;
 use crate::engine::AcpEngineFactory;
-use crate::flavor::AuthPolicy;
+use crate::flavor::{AuthPolicy, ObservedAccount};
 
 /// v1 AntigravityProvider.ts:52-54.
 pub const SIGN_IN_MESSAGE: &str = "Sign in with Google to use Antigravity.";
@@ -63,31 +75,396 @@ pub fn antigravity_auth_config_issue(
     }
 }
 
-/// v1 AntigravityInstallation.ts:282-307 (resolve without a managed release).
+/// v1 AntigravityInstallation.ts:282-307 and its `wrapFailure` / `completedRelease` details.
 const CUSTOM_MISSING: &str = "The custom Antigravity executable is missing or not executable, or it needs a localharness_external sibling. The agy CLI does not.";
 const NOT_INSTALLED: &str = "Antigravity ACP runtime is not installed. Install it in this environment's provider settings or set a custom ACP executable path. The Antigravity app, IDE, and CLI are separate installations.";
+const MANAGED_INCOMPLETE: &str = "The managed Antigravity runtime is incomplete. Reinstall it.";
+const UNREADABLE: &str =
+    "Could not read the Antigravity installation. Reinstall it or set a custom executable path.";
+/// v1 AntigravityInstallationRecords.ts:13.
+pub const RELEASE_RECORD: &str = ".install-complete.json";
+/// v1 AntigravityDriver.ts:106-107 (`REFRESH_FAILED`).
+pub const REFRESH_FAILED: &str =
+    "Could not refresh Antigravity models. The previous model list is unchanged.";
+/// v1 AntigravityDriver.ts:846-849.
+pub const REFRESH_TIMED_OUT: &str =
+    "Antigravity model refresh timed out. Try again or check Google sign-in.";
+/// v1 AntigravityProvider.ts:263: the row while its first check runs.
+pub const CHECKING_MESSAGE: &str = "Checking Antigravity availability.";
 
-/// Find the runtime the way v1's `AntigravityInstallation.resolve` does without a managed release:
-/// the custom executable, else the runtime and then `agy` on PATH. Err: v1's resolve detail.
+/// The runtime a probe or session uses (v1 `AntigravityExecutable` without the harness).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRuntime {
+    pub executable: PathBuf,
+    /// Known without starting it only for a managed release (its install record).
+    pub version: Option<String>,
+    pub managed: bool,
+}
+
+/// v1 `managedDirectory` (AntigravityInstallation.ts:154-159): `<baseDir>/tools/antigravity-acp/<platform>-<arch>`,
+/// with Node's platform and architecture names.
+pub fn managed_directory(base_dir: &Path) -> PathBuf {
+    let platform = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        other => other,
+    };
+    base_dir
+        .join("tools")
+        .join("antigravity-acp")
+        .join(format!("{platform}-{arch}"))
+}
+
+fn executable_with_size(path: &Path, bytes: u64) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| {
+        #[cfg(unix)]
+        let runnable = {
+            use std::os::unix::fs::PermissionsExt;
+            m.permissions().mode() & 0o111 != 0
+        };
+        #[cfg(not(unix))]
+        let runnable = true;
+        m.is_file() && m.len() == bytes && runnable
+    })
+}
+
+/// v1 `completedRelease` (AntigravityInstallation.ts:189-226) for the active release named in
+/// `active.json`. None: no managed release is active. The withdrawn-version check of the model
+/// manifest is not carried.
+fn managed_release(managed: &Path) -> Option<Result<ResolvedRuntime, &'static str>> {
+    let active = managed.join("active.json");
+    if !active.exists() {
+        return None;
+    }
+    let read = |path: &Path| -> Option<serde_json::Value> {
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    };
+    let Some(release_id) = read(&active)
+        .and_then(|v| v.get("releaseId")?.as_str().map(str::to_owned))
+        .filter(|id| {
+            id.len() == 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        })
+    else {
+        return Some(Err(UNREADABLE));
+    };
+    let directory = managed.join("versions").join(&release_id);
+    let Some(record) = read(&directory.join(RELEASE_RECORD)) else {
+        return Some(Err(UNREADABLE));
+    };
+    let windows = cfg!(windows);
+    let file = |key: &str| -> Option<(String, u64)> {
+        let entry = record.get(key)?;
+        Some((
+            entry.get("name")?.as_str()?.to_owned(),
+            entry.get("bytes")?.as_u64().filter(|b| *b > 0)?,
+        ))
+    };
+    let version = record
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let complete = || -> Option<ResolvedRuntime> {
+        if record.get("releaseId")?.as_str()? != release_id {
+            return None;
+        }
+        let (name, bytes) = file("executable")?;
+        let harness = record.get("harness").filter(|h| !h.is_null());
+        match harness {
+            None if name != if windows { "agy.exe" } else { "antigravity" } => return None,
+            None => {}
+            Some(_) => {
+                let (harness, harness_bytes) = file("harness")?;
+                if name != crate::agents::antigravity::RUNTIME_PROGRAM
+                    || harness != crate::agents::antigravity::HARNESS_FILE
+                    || !executable_with_size(&directory.join(&harness), harness_bytes)
+                {
+                    return None;
+                }
+            }
+        }
+        let executable = directory.join(&name);
+        executable_with_size(&executable, bytes).then(|| ResolvedRuntime {
+            executable,
+            version: version.map(str::to_owned),
+            managed: true,
+        })
+    };
+    Some(complete().ok_or(MANAGED_INCOMPLETE))
+}
+
+/// v1 `AntigravityInstallation.resolve` (AntigravityInstallation.ts:272-308): the custom
+/// executable; else the active managed release under `managed` (GOAT 2's own data dir, never
+/// another app's); else the runtime and then `agy` on PATH. Err: v1's resolve detail.
+pub fn resolve_antigravity_runtime(
+    custom: Option<&Path>,
+    default_program: &Path,
+    env: &std::collections::BTreeMap<String, String>,
+    managed: Option<&Path>,
+) -> Result<ResolvedRuntime, &'static str> {
+    let external = |executable| ResolvedRuntime {
+        executable,
+        version: None,
+        managed: false,
+    };
+    if let Some(custom) = custom.filter(|c| !c.as_os_str().is_empty()) {
+        return resolve_executable(custom, None, env)
+            .map(external)
+            .ok_or(CUSTOM_MISSING);
+    }
+    if let Some(release) = managed.and_then(managed_release) {
+        return release;
+    }
+    [default_program, Path::new("agy")]
+        .into_iter()
+        .find_map(|candidate| resolve_executable(candidate, None, env))
+        .map(external)
+        .ok_or(NOT_INSTALLED)
+}
+
+/// [resolve_antigravity_runtime] without a managed directory.
 pub fn resolve_antigravity_executable(
     custom: Option<&Path>,
     default_program: &Path,
     env: &std::collections::BTreeMap<String, String>,
 ) -> Result<PathBuf, &'static str> {
-    if let Some(custom) = custom.filter(|c| !c.as_os_str().is_empty()) {
-        return resolve_executable(custom, None, env).ok_or(CUSTOM_MISSING);
-    }
-    [default_program, Path::new("agy")]
-        .into_iter()
-        .find_map(|candidate| resolve_executable(candidate, None, env))
-        .ok_or(NOT_INSTALLED)
+    resolve_antigravity_runtime(custom, default_program, env, None).map(|r| r.executable)
 }
 
-/// v1 `checkAntigravityProvider` (AntigravityProvider.ts:388-475) for a probe with no session
-/// history: auth is `unknown` until a session confirms the account.
+/// v1 `refreshModels` (AntigravityDriver.ts:827-875) on the probe's instance: a disposable
+/// session, eager sign-in with the configured method as every Antigravity runtime does, within
+/// `timeout`. The session's setup reaches the account state through the flavor's
+/// `session_started` hook; a sign-in request (the flavor's `sign_in_required`) ends it at once,
+/// so it never waits on a browser (the accounts wake it). The session is deleted and the agent
+/// stopped.
+async fn check_catalog(
+    factory: AcpEngineFactory,
+    spec: goat2_engine_api::SessionSpec,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    use goat2_engine_api::EngineSession;
+    let signed_out = || {
+        matches!(
+            factory.flavor().observed_account(),
+            Some(ObservedAccount::SignedOut)
+        )
+    };
+    let start = factory.start_inner(spec);
+    tokio::pin!(start);
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    let wake = factory
+        .flavor()
+        .antigravity_accounts()
+        .map(|a| a.signed_out_wake())
+        .unwrap_or_default();
+    loop {
+        // Armed before the check below, so a sign-in request in between is not missed.
+        let signed_out_now = wake.notified();
+        tokio::pin!(signed_out_now);
+        signed_out_now.as_mut().enable();
+        // Dropping the start stops the agent (its process group is killed on drop).
+        if signed_out() {
+            return Ok(());
+        }
+        tokio::select! {
+            started = &mut start => {
+                return match started {
+                    Ok(started) => {
+                        let _ = started
+                            .session
+                            .delete_session(super::PROBE_SESSION_DELETE_TIMEOUT)
+                            .await;
+                        started.session.shutdown().await;
+                        Ok(())
+                    }
+                    Err(_) if signed_out() => Ok(()),
+                    Err(_) => Err(REFRESH_FAILED.to_owned()),
+                };
+            }
+            () = &mut deadline => return Err(REFRESH_TIMED_OUT.to_owned()),
+            () = &mut signed_out_now => {}
+        }
+    }
+}
+
+/// How a probe claims the profile's catalog check.
+#[derive(Clone, Copy)]
+enum Claim {
+    /// Only when it is due ([crate::agents::antigravity_account::AntigravityAccounts::begin_catalog]).
+    Due,
+    /// The person asked to reload the models
+    /// ([crate::agents::antigravity_account::AntigravityAccounts::request_catalog]).
+    Refresh,
+}
+
+/// Start the profile's catalog check in the background when `claim` gets it; when it ends the
+/// host hears the instance changed and probes it again. False: none started (no runtime, or a
+/// refresh queued behind the running check).
+fn start_catalog(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    runtime: &Path,
+    claim: Claim,
+) -> bool {
+    let Some(accounts) = factory.flavor().antigravity_accounts() else {
+        return false;
+    };
+    if tokio::runtime::Handle::try_current().is_err() {
+        return false;
+    }
+    let profile = factory.flavor().account_profile();
+    // No profile (a flavor without a resolved launch): no session runs outside it.
+    if profile.as_os_str().is_empty() {
+        return false;
+    }
+    let Some(claim) = (match claim {
+        Claim::Due => accounts.begin_catalog(&profile),
+        Claim::Refresh => accounts.request_catalog(&profile),
+    }) else {
+        return false;
+    };
+    spawn_catalog_checks(
+        factory.clone(),
+        config.clone(),
+        runtime.to_path_buf(),
+        claim,
+    );
+    true
+}
+
+/// Run the profile's claimed catalog check in the background, then each run a refresh queued
+/// meanwhile ([crate::agents::antigravity_account::AntigravityAccounts::end_catalog]); the host
+/// hears the instance changed after each. The caller holds `claim` and a tokio runtime; once a
+/// sign-in takes the claim over, the loop stops after its current run.
+pub(crate) fn spawn_catalog_checks(
+    factory: AcpEngineFactory,
+    config: ProbeConfig,
+    runtime: PathBuf,
+    claim: crate::agents::antigravity_account::CatalogClaim,
+) {
+    let Some(accounts) = factory.flavor().antigravity_accounts() else {
+        return;
+    };
+    let profile = factory.flavor().account_profile();
+    tokio::spawn(async move {
+        loop {
+            let outcome = catalog_check(&factory, &config, &runtime).await;
+            let again = accounts.end_catalog(&profile, claim, outcome);
+            accounts.notify(&instance_of(&factory, &config));
+            if !again {
+                break;
+            }
+        }
+    });
+}
+
+/// The instance a probe or sign-in is for (the driver's default instance without one).
+pub(crate) fn instance_of(factory: &AcpEngineFactory, config: &ProbeConfig) -> String {
+    config
+        .instance_id
+        .clone()
+        .unwrap_or_else(|| factory.flavor().driver().to_owned())
+}
+
+/// v1 `refreshModels` for the probe's instance with `runtime`: a disposable session in a folder
+/// of the profile's own, reused (v1 makes a scoped temp folder; GOAT 2 keeps probe output in fixed
+/// folders), bounded by v1's 90 seconds (AntigravityDriver.ts:844), which
+/// `GOAT_ANTIGRAVITY_PROBE_TIMEOUT_MS` can raise (v1 resolveProviderProbeTimeoutMs).
+pub(crate) async fn catalog_check(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    runtime: &Path,
+) -> Result<(), String> {
+    let profile = factory.flavor().account_profile();
+    let cwd = profile.join("antigravity-acp").join("catalog-check");
+    if profile.as_os_str().is_empty() || std::fs::create_dir_all(&cwd).is_err() {
+        return Err(REFRESH_FAILED.to_owned());
+    }
+    let mut launch = config.launch.clone().unwrap_or_default();
+    launch.binary = Some(runtime.to_path_buf());
+    let env: std::collections::BTreeMap<String, String> = launch
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .chain(std::env::vars().filter(|(k, _)| k.starts_with("GOAT_ANTIGRAVITY_")))
+        .collect();
+    let timeout = super::support::resolve_provider_probe_timeout(
+        "antigravity",
+        HEALTH_CHECK_TIMEOUT_MS,
+        &env,
+    );
+    let spec = super::probe_spec(&cwd, Some(launch));
+    check_catalog(factory.clone(), spec, timeout).await
+}
+
+/// Why [runtime_and_command] found no runtime.
+pub(crate) enum RuntimeError {
+    /// The flavor could not build its command (v1 "could not complete its local health check").
+    Launch(goat2_engine_api::EngineError),
+    /// v1's resolve detail.
+    Resolve(&'static str),
+}
+
+/// The runtime the probe, the catalog check and the sign-in use, and the flavor's command for it
+/// (the instance launch applied), resolved now with the command's environment.
+pub(crate) fn runtime_and_command(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+) -> Result<(ResolvedRuntime, crate::flavor::LaunchCommand), RuntimeError> {
+    let cwd = config
+        .cwd
+        .clone()
+        .or_else(safe_process_cwd)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let command = effective_command(factory, config, &cwd).map_err(RuntimeError::Launch)?;
+    let env = child_environment([command.env.as_slice()]);
+    let custom = config.launch.as_ref().and_then(|l| l.binary.as_deref());
+    let flavor_program = factory
+        .flavor()
+        .launch(&super::probe_spec(&cwd, None))
+        .map(|c| c.program)
+        .unwrap_or_else(|_| command.program.clone());
+    let runtime = resolve_antigravity_runtime(
+        custom,
+        &flavor_program,
+        &env,
+        config.antigravity_managed.as_deref(),
+    )
+    .map_err(RuntimeError::Resolve)?;
+    Ok((runtime, command))
+}
+
+/// v1 `checkAntigravityProvider` (AntigravityProvider.ts:388-475) and `applyCheck` (:428-466).
+/// The probe itself resolves the runtime and never starts it; what it shows about the account
+/// and models comes from the sessions of this profile (threads, or the catalog check this probe
+/// starts in the background the first time, v1 `refreshModels`): ready with their models, "Sign
+/// in" after a sign-in request, "Checking" while the catalog check runs, its failure after.
 pub fn check_antigravity_provider(
     factory: &AcpEngineFactory,
     config: &ProbeConfig,
+) -> ProviderProbeResult {
+    check_antigravity_provider_with(factory, config, &goat2_engine_api::ProbeOptions::default())
+}
+
+/// [check_antigravity_provider] with the probe's options: with
+/// [goat2_engine_api::ProbeOptions::refresh_models] the probe starts a new catalog check even if
+/// one finished, failed moments ago or found the account signed out (v1 runs `refreshModels` on
+/// each such refresh of an enabled, installed instance, ws.ts:2191-2216 and
+/// AntigravityDriver.ts:827-875), or queues one behind a running check. It still answers at once
+/// with the current row; the check's result reaches the host as any background check's does.
+pub fn check_antigravity_provider_with(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    options: &goat2_engine_api::ProbeOptions,
 ) -> ProviderProbeResult {
     let method = match factory.flavor().auth_policy() {
         AuthPolicy::Eager { method_id } => method_id,
@@ -132,14 +509,9 @@ pub fn check_antigravity_provider(
         // v1: a ProviderSetupError with operation "configure" is not a missing installation.
         return result(true, None, ServerProviderState::Error, issue.into());
     }
-    let cwd = config
-        .cwd
-        .clone()
-        .or_else(safe_process_cwd)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let command = match effective_command(factory, config, &cwd) {
-        Ok(command) => command,
-        Err(error) => {
+    let (runtime, _command) = match runtime_and_command(factory, config) {
+        Ok(found) => found,
+        Err(RuntimeError::Launch(error)) => {
             return result(
                 true,
                 None,
@@ -147,27 +519,72 @@ pub fn check_antigravity_provider(
                 format!("Antigravity could not complete its local health check. {error}"),
             );
         }
+        // v1 isMissingInstallation: a resolve detail matching /not installed|missing|incomplete/.
+        Err(RuntimeError::Resolve(detail)) => {
+            let missing =
+                detail == NOT_INSTALLED || detail == CUSTOM_MISSING || detail == MANAGED_INCOMPLETE;
+            return result(!missing, None, ServerProviderState::Error, detail.into());
+        }
     };
-    let env = child_environment([command.env.as_slice()]);
-    let custom = config.launch.as_ref().and_then(|l| l.binary.as_deref());
-    let flavor_program = factory
-        .flavor()
-        .launch(&super::probe_spec(&cwd, None))
-        .map(|c| c.program)
-        .unwrap_or_else(|_| command.program.clone());
-    match resolve_antigravity_executable(custom, &flavor_program, &env) {
-        // v1 isMissingInstallation: a resolve detail matching /not installed|missing/.
-        Err(detail) => result(false, None, ServerProviderState::Error, detail.into()),
-        Ok(path) => result(
-            true,
-            Some(path.to_string_lossy().into_owned()),
-            ServerProviderState::Warning,
-            if uses_credentials {
-                format!("Antigravity is installed. Connect with {label} to load models.")
-            } else {
-                AUTH_UNCHECKED_MESSAGE.into()
+    let binary_path = Some(runtime.executable.to_string_lossy().into_owned());
+    // v1: a managed release's version is known without starting it.
+    let known_version = runtime.version.clone();
+    if options.refresh_models {
+        start_catalog(factory, config, &runtime.executable, Claim::Refresh);
+    } else if factory.flavor().observed_account().is_none() {
+        start_catalog(factory, config, &runtime.executable, Claim::Due);
+    }
+    let observed = factory.flavor().observed_account();
+    match observed {
+        // v1 onSessionStarted + applyCheck: ready, no message.
+        Some(ObservedAccount::SignedIn { models, version }) => ProviderProbeResult {
+            version: version.or(known_version),
+            models,
+            auth: ServerProviderAuth {
+                auth_type: Some(method.clone()),
+                label: Some(label.into()),
+                ..auth_status(ServerProviderAuthStatus::Authenticated)
             },
-        ),
+            message: None,
+            ..result(true, binary_path, ServerProviderState::Ready, String::new())
+        },
+        // v1 markSignedOut: the method and label only for a credentials method.
+        Some(ObservedAccount::SignedOut) => ProviderProbeResult {
+            version: known_version,
+            auth: ServerProviderAuth {
+                auth_type: uses_credentials.then(|| method.clone()),
+                label: uses_credentials.then(|| label.into()),
+                ..auth_status(ServerProviderAuthStatus::Unauthenticated)
+            },
+            ..result(
+                true,
+                binary_path,
+                ServerProviderState::Warning,
+                if uses_credentials {
+                    format!("Connect with {label} to use Antigravity and load models.")
+                } else {
+                    SIGN_IN_MESSAGE.into()
+                },
+            )
+        },
+        None => {
+            let accounts = factory.flavor().antigravity_accounts();
+            let check = accounts
+                .map(|a| a.catalog(&factory.flavor().account_profile()))
+                .unwrap_or_default();
+            let message = match check {
+                CatalogCheck::Running => CHECKING_MESSAGE.to_owned(),
+                CatalogCheck::Failed { message, .. } => message,
+                CatalogCheck::Idle | CatalogCheck::Done if uses_credentials => {
+                    format!("Antigravity is installed. Connect with {label} to load models.")
+                }
+                CatalogCheck::Idle | CatalogCheck::Done => AUTH_UNCHECKED_MESSAGE.into(),
+            };
+            ProviderProbeResult {
+                version: known_version,
+                ..result(true, binary_path, ServerProviderState::Warning, message)
+            }
+        }
     }
 }
 
@@ -228,5 +645,92 @@ mod tests {
             ),
             Err(CUSTOM_MISSING)
         );
+    }
+
+    #[cfg(unix)]
+    fn executable(path: &Path, body: &[u8]) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// v1 resolve (AntigravityInstallation.ts:272-308) and completedRelease (:189-226): the
+    /// active managed release wins over PATH, with the version from its install record; a record
+    /// that does not match its files is "incomplete"; a custom executable wins over both.
+    #[cfg(unix)]
+    #[test]
+    fn an_active_managed_release_wins_over_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        executable(&bin.join("agy"), b"#!/bin/sh\n");
+        let env = std::collections::BTreeMap::from([(
+            "PATH".to_owned(),
+            bin.to_string_lossy().into_owned(),
+        )]);
+        let managed = managed_directory(dir.path());
+        let program = Path::new("agy_acp_server");
+        let path_only = resolve_antigravity_runtime(None, program, &env, Some(&managed)).unwrap();
+        assert_eq!(
+            (path_only.executable, path_only.managed),
+            (bin.join("agy"), false)
+        );
+
+        let id = "d".repeat(64);
+        let release = managed.join("versions").join(&id);
+        std::fs::create_dir_all(&release).unwrap();
+        executable(&release.join("antigravity"), b"runtime");
+        std::fs::write(
+            managed.join("active.json"),
+            format!("{{\"releaseId\":\"{id}\"}}"),
+        )
+        .unwrap();
+        let record = |bytes: u64| {
+            serde_json::json!({"releaseId": id, "version": "1.5.18", "harness": null,
+                "executable": {"name": "antigravity", "bytes": bytes}})
+            .to_string()
+        };
+        std::fs::write(release.join(RELEASE_RECORD), record(7)).unwrap();
+        let resolved = resolve_antigravity_runtime(None, program, &env, Some(&managed)).unwrap();
+        assert_eq!(resolved.executable, release.join("antigravity"));
+        assert_eq!(resolved.version.as_deref(), Some("1.5.18"));
+        assert!(resolved.managed);
+
+        std::fs::write(release.join(RELEASE_RECORD), record(8)).unwrap();
+        assert_eq!(
+            resolve_antigravity_runtime(None, program, &env, Some(&managed)),
+            Err(MANAGED_INCOMPLETE)
+        );
+        let custom =
+            resolve_antigravity_runtime(Some(&bin.join("agy")), program, &env, Some(&managed));
+        assert_eq!(custom.unwrap().executable, bin.join("agy"));
+    }
+
+    /// The catalog check is bounded: an agent that never answers ends as v1's timeout message
+    /// (on tokio's paused clock; the bound is below the engine's own handshake timeout).
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_catalog_check_that_hangs_times_out() {
+        use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+        use crate::agents::antigravity_auth::AntigravityProfile;
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agy");
+        executable(&agent, b"#!/bin/sh\nexec sleep 30\n");
+        let flavor = Antigravity {
+            launch: Some(AntigravityLaunch {
+                installation: AntigravityInstallation::external(agent.clone()),
+                profile: AntigravityProfile::new(&dir.path().join("profile"), "true".into()),
+                runtime_temp_directory: None,
+                base_env: Some(Default::default()),
+            }),
+            ..Default::default()
+        };
+        let factory = AcpEngineFactory::new(std::sync::Arc::new(flavor));
+        let spec = super::super::probe_spec(dir.path(), None);
+        let started = tokio::time::Instant::now();
+        let timeout = std::time::Duration::from_millis(300);
+        let outcome = check_catalog(factory, spec, timeout).await;
+        assert_eq!(outcome, Err(REFRESH_TIMED_OUT.to_owned()));
+        assert_eq!(started.elapsed(), timeout);
     }
 }

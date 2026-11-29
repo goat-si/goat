@@ -10,16 +10,28 @@ pub mod commands;
 pub mod mcp_ops;
 pub mod sched;
 pub mod settle;
+mod side_chat;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// How long the host waits for all engine sessions together at shutdown before it kills the
+/// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
+pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
+
+/// An engine start admitted before shutdown (see `Inner::starting`).
+struct StartInFlight {
+    /// The engine's process group once the factory produced it.
+    group: Option<i32>,
+    task: Option<tokio::task::AbortHandle>,
+}
+
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
     ENGINE_IDLE_STOP_SECS, ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT,
-    MAX_CHILDREN_PER_BOT, MAX_CONCURRENT_RUNS, MAX_CONCURRENT_STARTS,
+    MAX_CHILDREN_PER_BOT, MAX_CONCURRENT_STARTS,
 };
 use goat2_contracts::{
     BotId, BotProfile, ChildResultStatus, ContentStreamKind, ItemId, LogEvent, NotifyKind,
@@ -42,7 +54,9 @@ pub struct HostOptions {
     pub ui_token: String,
     /// Working folder for bots and threads started without one.
     pub default_cwd: String,
-    pub max_runs: usize,
+    /// A fixed cap on runs at once (GOAT2_MAX_RUNS, tests); None = admission by host pressure
+    /// alone (owner decision 2026-11-29).
+    pub max_runs: Option<usize>,
     pub max_starts: usize,
     pub max_children: usize,
     pub idle_stop: Duration,
@@ -55,6 +69,30 @@ pub struct HostOptions {
     /// How long a background subagent that reported its end keeps its origin turn and the
     /// engine's idle protection while its finished item is still on the way.
     pub subagent_item_grace: Duration,
+    /// How long refresh_providers waits for the probes before it answers with what it has
+    /// (a check still running then shows as timed out).
+    pub refresh_answer_within: Duration,
+    /// How long refresh_providers waits for the providers state when it is busy and no list
+    /// was published yet (default the per-provider probe bound); past it, an error.
+    pub refresh_busy_within: Duration,
+    /// Settle a thread after this long without activity (v1 `sidebarAutoSettleAfterDays`,
+    /// default 7 days, settingsAppearance.ts:37); `None` turns automatic settlement off.
+    pub auto_settle_after: Option<Duration>,
+    /// How often the auto-settle sweep reads the card index (PRD part5/thread-actions.md: hourly
+    /// and at start).
+    pub auto_settle_sweep: Duration,
+    /// How long an agent's GOAT call waits for a starting run's TurnStarted before it is
+    /// refused (engines that report TurnStarted). Calls racing just ahead of the event fit in
+    /// it; a call from an older turn early in a long start guard does not.
+    pub turn_started_hold: Duration,
+    /// Reads this machine for host pressure; None = [crate::pressure::SystemSampler] on the
+    /// data folder's volume and the host's stall recorder.
+    pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
+    pub pressure_settings: crate::pressure::Settings,
+    pub pressure_interval: Duration,
+    /// How long [Host::restart_stale_sessions] waits for each thread's actor to answer; an actor
+    /// still busy in its current message by then counts as not stopped and skips the ask.
+    pub restart_stale_deadline: Duration,
 }
 
 impl HostOptions {
@@ -69,7 +107,7 @@ impl HostOptions {
             host_generation,
             ui_token,
             default_cwd,
-            max_runs: MAX_CONCURRENT_RUNS,
+            max_runs: None,
             max_starts: MAX_CONCURRENT_STARTS,
             max_children: MAX_CHILDREN_PER_BOT,
             idle_stop: Duration::from_secs(ENGINE_IDLE_STOP_SECS),
@@ -79,6 +117,18 @@ impl HostOptions {
             memory_sample: Duration::from_secs(ENGINE_MEMORY_SAMPLE_SECS),
             max_wait: Duration::from_secs(60),
             subagent_item_grace: Duration::from_secs(60),
+            refresh_answer_within: crate::providers::REFRESH_ANSWER_WITHIN,
+            refresh_busy_within: crate::providers::PROBE_DEADLINE,
+            auto_settle_after: Some(Duration::from_millis(
+                (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
+                    * crate::thread_actions::rules::DAY_MS) as u64,
+            )),
+            auto_settle_sweep: Duration::from_secs(60 * 60),
+            turn_started_hold: Duration::from_secs(2),
+            pressure_sampler: None,
+            pressure_settings: crate::pressure::Settings::default(),
+            pressure_interval: crate::pressure::SAMPLE_INTERVAL,
+            restart_stale_deadline: Duration::from_secs(5),
         }
     }
 }
@@ -92,6 +142,9 @@ pub struct Runtime {
     pub process_generation: u64,
     pub session_alive: bool,
     pub active_run: Option<RunId>,
+    /// Engine-native subagents of this session still working (they outlive their turn and keep
+    /// the engine; stopping the host ends them too).
+    pub live_subagents: usize,
     /// A run is active or inputs are queued.
     pub busy: bool,
     /// `thread.report_result` for the active run.
@@ -104,6 +157,48 @@ pub struct Runtime {
     pub run_slot: Option<Arc<sched::RunSlot>>,
     /// A write to the thread's log failed: no further write or run until the host restarts.
     pub fenced: bool,
+    /// A start in flight on an engine that reports TurnStarted: its run is published for the
+    /// agent's GOAT calls only once the engine says the turn GOAT started is running.
+    pub start_gate: Option<StartGate>,
+}
+
+/// The binding of a starting run to the agent's GOAT calls, for engines whose
+/// EngineSession::reports_turn_started is true (E-RACE, owner waiver 2026-11-29). Until the
+/// engine's TurnStarted names this run, a call is held (bounded) instead of being counted for
+/// it: during Codex's start guard an older turn GOAT stopped can still call GOAT with the same
+/// engine-process token.
+#[derive(Debug, Clone)]
+pub struct StartGate {
+    pub run_id: RunId,
+    pub process_generation: u64,
+    pub slot: Arc<sched::RunSlot>,
+    pub state: Arc<tokio::sync::watch::Sender<GateState>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateState {
+    /// The start is in flight and the engine has not said the turn runs.
+    Waiting,
+    /// TurnStarted named this run: it is the active run.
+    Bound,
+    /// The start ended without the turn running (declined, refused, unknown, finished first).
+    Refused,
+}
+
+impl StartGate {
+    pub fn current(&self) -> GateState {
+        *self.state.borrow()
+    }
+}
+
+/// Waiting becomes Refused; a bound gate stays bound. True when it changed.
+fn refuse(state: &mut GateState) -> bool {
+    if *state == GateState::Waiting {
+        *state = GateState::Refused;
+        true
+    } else {
+        false
+    }
 }
 
 /// The link an engine asked the person to open to sign in (`EngineEvent::AuthRequired.url`), kept
@@ -154,13 +249,29 @@ pub type LiveSession = (u64, Arc<dyn EngineSession>);
 
 struct LiveThread {
     tx: broadcast::Sender<ThreadLive>,
-    streaming: Vec<(ItemId, ContentStreamKind, String)>,
+    streaming: Vec<StreamingText>,
+}
+
+/// Text of an unfinished item, with where its item began: the log head and the time of its first
+/// delta (a side chat places it among the parent's messages, side_chat.rs).
+struct StreamingText {
+    item_id: ItemId,
+    kind: ContentStreamKind,
+    text: String,
+    after_seq: u64,
+    at: String,
 }
 
 pub(crate) struct Inner {
     pub opts: HostOptions,
     pub store: Arc<dyn ThreadStore>,
     pub sched: Arc<Scheduler>,
+    pub pressure: Arc<crate::pressure::Monitor>,
+    pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
+    /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
+    fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
+    /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
+    machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
@@ -178,6 +289,16 @@ pub(crate) struct Inner {
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     pub sessions: Mutex<HashMap<ThreadId, LiveSession>>,
+    /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
+    /// after that is shut down instead of registered.
+    pub shutting_down: std::sync::atomic::AtomicBool,
+    /// Engine starts admitted before shutdown that are not registered or discarded yet (also
+    /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
+    /// together with `shutting_down`: shutdown waits for them within its budget and kills the
+    /// process group of any that did not end.
+    starting: Mutex<HashMap<u64, StartInFlight>>,
+    start_seq: std::sync::atomic::AtomicU64,
+    starts_settled: tokio::sync::Notify,
     pub bots: Mutex<Vec<BotProfile>>,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
@@ -185,16 +306,32 @@ pub(crate) struct Inner {
     pub(crate) in_flight: Mutex<HashMap<String, commands::InFlight>>,
     pub command_lock: tokio::sync::Mutex<()>,
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
+    /// Terminals in herdr-core (lane P3-T); connects on first use.
+    pub terminals: Arc<crate::terminal::TerminalService>,
+    /// The agent cursor (lane P3-K): phases owned by the host, coalesced to the `agent_cursor`
+    /// frame of each thread's subscribers.
+    pub cursor: Arc<crate::cursor::CursorHub>,
+    pub cursor_phases: crate::cursor::ScreenCursorPhases,
+    /// Turn checkpoints and the Changes tab's diffs (lane P3-D).
+    pub checkpoints: Arc<crate::checkpoint::CheckpointService>,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
     pub providers: crate::providers::Providers,
+    /// <dataDir>/settings.json (subscribe_settings / update_settings).
+    pub settings: crate::settings::SettingsStore,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
+    /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
+    pub search: OnceLock<Arc<crate::search::SearchIndex>>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
     /// Actor and background tasks, aborted on shutdown so the host (and the store lock) drops.
     tasks: Mutex<Vec<tokio::task::AbortHandle>>,
+    /// Per-thread lock held from a log write until its lines and card are broadcast, so live
+    /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
+    /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
+    publish_order: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same
@@ -273,9 +410,26 @@ impl Host {
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(1024);
         let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        let settings = crate::settings::SettingsStore::open(&opts.data_dir);
+        let terminals = Arc::new(crate::terminal::TerminalService::new(
+            crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
+        ));
+        let cursor = crate::cursor::CursorHub::new();
+        let cursor_phases = cursor.phases();
+        let checkpoints = crate::checkpoint::CheckpointService::new(opts.data_dir.clone());
         let host = Self {
             inner: Arc::new(Inner {
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
+                pressure: Arc::new(crate::pressure::Monitor::new(
+                    opts.pressure_settings.clone(),
+                    std::time::SystemTime::now(),
+                )),
+                pressure_now: tokio::sync::watch::channel(crate::pressure::Snapshot::quiet(
+                    std::time::SystemTime::now(),
+                ))
+                .0,
+                fleet_reading: Mutex::new(None),
+                machine: OnceLock::new(),
                 opts,
                 store,
                 stall,
@@ -290,16 +444,27 @@ impl Host {
                 child_reservations: Mutex::new(HashMap::new()),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
+                shutting_down: std::sync::atomic::AtomicBool::new(false),
+                starting: Mutex::new(HashMap::new()),
+                start_seq: std::sync::atomic::AtomicU64::new(0),
+                starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
                 memory_warned: Mutex::new(HashSet::new()),
+                terminals,
+                cursor,
+                cursor_phases,
+                checkpoints,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
+                settings,
                 acp_registry: OnceLock::new(),
+                search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
+                publish_order: Mutex::new(HashMap::new()),
             }),
         };
         Ok(host)
@@ -377,6 +542,17 @@ impl Host {
         &self.inner.store
     }
 
+    /// Threads with a run active or inputs queued: the work that stops when this host stops.
+    pub fn busy_threads(&self) -> usize {
+        self.inner
+            .runtime
+            .lock()
+            .expect("runtime")
+            .values()
+            .filter(|rt| rt.busy || rt.active_run.is_some() || rt.live_subagents > 0)
+            .count()
+    }
+
     pub fn options(&self) -> &HostOptions {
         &self.inner.opts
     }
@@ -388,9 +564,12 @@ impl Host {
         let started = Instant::now();
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
+        self.spawn_cursor_flusher();
         commands::load_bots(self)?;
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
+        crate::thread_actions::timers::start(self);
+        self.spawn_pressure_monitor();
         // Providers are probed on demand (first subscription or an explicit refresh), never at
         // startup: a probe runs the provider's CLI, which a host that nobody shows providers to
         // (tests, parity replays) must not do.
@@ -401,23 +580,185 @@ impl Host {
         Ok(())
     }
 
+    /// Admits an engine start, or None once shutdown began (nothing new starts after that).
+    pub(crate) fn admit_start(&self) -> Option<u64> {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return None;
+        }
+        let id = self
+            .inner
+            .start_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.starting.lock().expect("starting").insert(
+            id,
+            StartInFlight {
+                group: None,
+                task: None,
+            },
+        );
+        Some(id)
+    }
+
+    /// The task running an admitted start (aborted if it outlives the shutdown budget).
+    pub(crate) fn start_task(&self, id: u64, task: tokio::task::AbortHandle) {
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.task = Some(task);
+        }
+    }
+
+    /// An admitted start produced an engine in this process group. True when the host is
+    /// shutting down: the caller shuts the engine down instead of handing it on.
+    pub(crate) fn start_produced(&self, id: u64, group: Option<i32>) -> bool {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.group = group;
+        }
+        self.is_shutting_down()
+    }
+
+    /// Registers a started engine and settles its start, unless shutdown began (false: the caller
+    /// shuts it down, then settles the start).
+    pub(crate) fn register_session(
+        &self,
+        thread: &ThreadId,
+        start: u64,
+        pgen: u64,
+        session: Arc<dyn EngineSession>,
+    ) -> bool {
+        let mut sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return false;
+        }
+        sessions.insert(thread.clone(), (pgen, session));
+        self.settle_start(start);
+        true
+    }
+
+    /// An admitted start ended (registered, failed, or its engine was shut down).
+    pub(crate) fn settle_start(&self, id: u64) {
+        if self
+            .inner
+            .starting
+            .lock()
+            .expect("starting")
+            .remove(&id)
+            .is_some()
+        {
+            self.inner.starts_settled.notify_waiters();
+        }
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
-        let sessions: Vec<_> = self
-            .inner
-            .sessions
-            .lock()
-            .expect("sessions")
-            .drain()
-            .collect();
+        let sessions: Vec<_> = {
+            let mut sessions = self.inner.sessions.lock().expect("sessions");
+            self.inner
+                .shutting_down
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            sessions.drain().collect()
+        };
+        // All engines at once, within one budget; a group whose shutdown did not finish in time is
+        // killed (only those: a group that ended cleanly is never signalled again).
+        let mut set = tokio::task::JoinSet::new();
+        let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
         for (_, (_, session)) in sessions {
-            session.shutdown().await;
+            let group = session.process_group_id();
+            let task = set.spawn(async move { session.shutdown().await });
+            pending.insert(task.id(), group);
+        }
+        let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
+        while !pending.is_empty() {
+            match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
+                Ok(Some(Ok((id, ())))) => {
+                    pending.remove(&id);
+                }
+                Ok(Some(Err(err))) => {
+                    pending.remove(&err.id());
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+        set.abort_all();
+        // Starts admitted before the fence end within the same budget: each one shuts its engine
+        // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
+        loop {
+            let settled = self.inner.starts_settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if self.inner.starting.lock().expect("starting").is_empty() {
+                break;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                break;
+            }
+        }
+        let stuck: Vec<StartInFlight> = self
+            .inner
+            .starting
+            .lock()
+            .expect("starting")
+            .drain()
+            .map(|(_, start)| start)
+            .collect();
+        let mut groups: Vec<i32> = pending.into_values().flatten().collect();
+        // Aborted starts are waited on below too: a start task holds a Host clone.
+        let mut aborted: Vec<tokio::task::AbortHandle> = Vec::new();
+        for start in stuck {
+            if let Some(task) = start.task {
+                task.abort();
+                aborted.push(task);
+            }
+            groups.extend(start.group);
+        }
+        for group in groups {
+            tracing::warn!(
+                group,
+                "engine did not stop in time; killing its process group"
+            );
+            #[cfg(unix)]
+            if group > 1 {
+                // SAFETY: a negative pid signals that process group; errors are ignored.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+            }
         }
         self.engine_groups_changed();
-        for task in self.inner.tasks.lock().expect("tasks").drain(..) {
+        let tasks: Vec<_> = self.inner.tasks.lock().expect("tasks").drain(..).collect();
+        for task in &tasks {
             task.abort();
         }
+        aborted.extend(tasks);
+        // An aborted task drops its Host clone (and, with the last one, the store lock) only
+        // when the runtime polls it again; the flush below may finish without yielding, so wait
+        // for them (bounded) and a caller can reopen the data folder right after (P3-T: 4 of 722
+        // reopens in the same runtime found the store still locked). A task aborted while it
+        // awaits spawn_blocking reports finished while that blocking closure may still hold the
+        // store until it returns.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while aborted.iter().any(|task| !task.is_finished()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let unfinished = aborted.iter().filter(|task| !task.is_finished()).count();
+        if unfinished > 0 {
+            tracing::warn!(
+                unfinished,
+                "shutdown: aborted tasks still running after 2 s; the store may stay locked"
+            );
+        }
         self.inner.actors.lock().expect("actors").clear();
+        // The search backfill holds the store one thread at a time; stop and join it so it never
+        // keeps the store (and its lock) past this host.
+        if let Some(index) = self.search_index().cloned() {
+            let _ = tokio::task::spawn_blocking(move || index.stop_backfill()).await;
+        }
         let store = self.inner.store.clone();
         let _ = tokio::task::spawn_blocking(move || store.flush()).await;
     }
@@ -440,6 +781,20 @@ impl Host {
             .push(task.abort_handle());
     }
 
+    /// How many tasks were tracked so far (tests: mark before a step that spawns some).
+    #[cfg(test)]
+    pub(crate) fn tracked_tasks(&self) -> usize {
+        self.inner.tasks.lock().expect("tasks").len()
+    }
+
+    /// Whether every task tracked after the first `from` has finished.
+    #[cfg(test)]
+    pub(crate) fn tracked_finished_since(&self, from: usize) -> bool {
+        self.inner.tasks.lock().expect("tasks")[from..]
+            .iter()
+            .all(|task| task.is_finished())
+    }
+
     /// The actor mailbox for a thread, spawning the actor if needed. `None` if the thread is
     /// not in the store.
     pub(crate) fn actor(&self, id: &ThreadId) -> Option<mpsc::UnboundedSender<Msg>> {
@@ -457,6 +812,19 @@ impl Host {
 
     pub(crate) fn send(&self, id: &ThreadId, msg: Msg) -> bool {
         self.actor(id).is_some_and(|tx| tx.send(msg).is_ok())
+    }
+
+    /// Send to a thread's actor only if it is already running (never spawns one).
+    pub(crate) fn send_if_live(&self, id: &ThreadId, msg: Msg) -> bool {
+        let tx = self
+            .inner
+            .actors
+            .lock()
+            .expect("actors")
+            .get(id)
+            .filter(|tx| !tx.is_closed())
+            .cloned();
+        tx.is_some_and(|tx| tx.send(msg).is_ok())
     }
 
     /// Subscribe to the providers list; the first subscription starts the initial probes.
@@ -496,8 +864,67 @@ impl Host {
     ) -> StoreResult<Appended> {
         // Lane A syncs send-boundary batches (run.started) before append returns.
         let _ = durable;
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
         let appended = self.inner.store.append(id, events)?;
         self.publish(id, &appended);
+        Ok(appended)
+    }
+
+    /// Create a thread and broadcast its first line, under the same per-thread publish order as
+    /// appends (a write that sees the new card cannot broadcast before `thread.created`).
+    pub(crate) fn create(
+        &self,
+        id: &ThreadId,
+        created: goat2_contracts::ThreadCreated,
+    ) -> StoreResult<Appended> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.create(id, created)?;
+        self.publish(id, &appended);
+        Ok(appended)
+    }
+
+    fn publish_order(&self, id: &ThreadId) -> Arc<Mutex<()>> {
+        self.inner
+            .publish_order
+            .lock()
+            .expect("publish order")
+            .entry(id.clone())
+            .or_default()
+            .clone()
+    }
+
+    /// Append and broadcast only if the thread is still at `expected` (the card a decision was
+    /// made on, `crate::store::card_cursor`); `Ok(None)` when another write came first.
+    pub(crate) fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.append_if(id, expected, events)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
+    /// Append events built from the thread's current card, as one step with the read (no other
+    /// write lands between), then broadcast. `Ok(None)` when `build` returns nothing.
+    pub(crate) fn append_decided(
+        &self,
+        id: &ThreadId,
+        mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.append_decided(id, &mut build)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
         Ok(appended)
     }
 
@@ -521,11 +948,26 @@ impl Host {
         kind: ContentStreamKind,
         text: &str,
     ) {
+        let started = {
+            let live = self.inner.live.lock().expect("live");
+            live.get(id)
+                .is_some_and(|entry| entry.streaming.iter().any(|s| &s.item_id == item_id))
+        };
+        // Only this thread's actor streams its items, so the item is still new below. Read before
+        // the live lock: the card takes the store's lock.
+        let start = (!started).then(|| {
+            let after_seq = self.inner.store.card(id).map_or(0, |card| card.applied_seq);
+            (after_seq, crate::util::now_rfc3339())
+        });
         let mut live = self.inner.live.lock().expect("live");
         let entry = live.entry(id.clone()).or_insert_with(new_live);
-        let (offset, stream_kind) = match entry.streaming.iter_mut().find(|(i, _, _)| i == item_id)
+        let (offset, stream_kind) = match entry.streaming.iter_mut().find(|s| &s.item_id == item_id)
         {
-            Some((_, first_kind, buf)) => {
+            Some(StreamingText {
+                kind: first_kind,
+                text: buf,
+                ..
+            }) => {
                 if *first_kind != kind {
                     tracing::debug!(
                         ?item_id,
@@ -539,9 +981,14 @@ impl Host {
                 (offset, *first_kind)
             }
             None => {
-                entry
-                    .streaming
-                    .push((item_id.clone(), kind, text.to_owned()));
+                let (after_seq, at) = start.unwrap_or_default();
+                entry.streaming.push(StreamingText {
+                    item_id: item_id.clone(),
+                    kind,
+                    text: text.to_owned(),
+                    after_seq,
+                    at,
+                });
                 (0, kind)
             }
         };
@@ -569,7 +1016,7 @@ impl Host {
     pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
-            entry.streaming.retain(|(i, _, _)| i != item_id);
+            entry.streaming.retain(|s| &s.item_id != item_id);
             let _ = entry.tx.send(ThreadLive::TextDone {
                 item_id: item_id.clone(),
             });
@@ -579,7 +1026,7 @@ impl Host {
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
         let mut live = self.inner.live.lock().expect("live");
         if let Some(entry) = live.get_mut(id) {
-            for (item_id, _, _) in std::mem::take(&mut entry.streaming) {
+            for StreamingText { item_id, .. } in std::mem::take(&mut entry.streaming) {
                 let _ = entry.tx.send(ThreadLive::TextDone { item_id });
             }
         }
@@ -594,10 +1041,10 @@ impl Host {
         let snapshot = entry
             .streaming
             .iter()
-            .map(|(item_id, stream_kind, text)| StreamingItem {
-                stream_kind: *stream_kind,
-                item_id: item_id.clone(),
-                text: text.clone(),
+            .map(|s| StreamingItem {
+                stream_kind: s.kind,
+                item_id: s.item_id.clone(),
+                text: s.text.clone(),
             })
             .collect();
         (entry.tx.subscribe(), snapshot)
@@ -610,6 +1057,84 @@ impl Host {
 
     pub(crate) fn runtime_of(&self, id: &ThreadId) -> Option<Runtime> {
         self.inner.runtime.lock().expect("runtime").get(id).cloned()
+    }
+
+    /// A starting run on an engine that reports TurnStarted: the session is live for this
+    /// process generation, but the run is not the active run for GOAT calls yet.
+    pub(crate) fn open_start_gate(
+        &self,
+        id: &ThreadId,
+        run_id: &RunId,
+        process_generation: u64,
+        slot: Arc<sched::RunSlot>,
+    ) {
+        self.runtime_update(id, |rt| {
+            if let Some(old) = rt.start_gate.take() {
+                old.state.send_if_modified(refuse);
+            }
+            rt.busy = true;
+            rt.session_alive = true;
+            rt.process_generation = process_generation;
+            rt.active_run = None;
+            rt.run_slot = None;
+            rt.start_gate = Some(StartGate {
+                run_id: run_id.clone(),
+                process_generation,
+                slot,
+                state: Arc::new(tokio::sync::watch::channel(GateState::Waiting).0),
+            });
+        });
+    }
+
+    /// The engine said the turn GOAT started for run_id runs: it becomes the active run. Only
+    /// for the waiting gate of this run and process generation; a duplicate or a stray id
+    /// changes nothing.
+    pub(crate) fn bind_start_gate(&self, id: &ThreadId, process_generation: u64, run_id: &RunId) {
+        self.runtime_update(id, |rt| {
+            let Some(gate) = rt.start_gate.clone() else {
+                return;
+            };
+            if gate.run_id != *run_id
+                || gate.process_generation != process_generation
+                || rt.process_generation != process_generation
+                || gate.current() != GateState::Waiting
+            {
+                return;
+            }
+            if rt.active_run.as_ref() != Some(run_id) {
+                rt.report = None;
+                rt.notified.clear();
+                rt.last_answer.clear();
+            }
+            rt.active_run = Some(run_id.clone());
+            rt.run_slot = Some(gate.slot.clone());
+            gate.state.send_replace(GateState::Bound);
+        });
+    }
+
+    /// The start of run_id ended without the turn running: held calls are refused.
+    pub(crate) fn refuse_start_gate(&self, id: &ThreadId, run_id: &RunId) {
+        self.runtime_update(id, |rt| {
+            if rt.start_gate.as_ref().is_some_and(|g| g.run_id == *run_id) {
+                let gate = rt.start_gate.take().expect("checked");
+                gate.state.send_if_modified(refuse);
+            }
+        });
+    }
+
+    /// For a GOAT call that found no active run: when a start is in flight for this process
+    /// generation, wait (at most turn_started_hold) for its TurnStarted or its end.
+    pub(crate) async fn await_start_gate(&self, id: &ThreadId, process_generation: u64) {
+        let gate = self.runtime_of(id).and_then(|rt| rt.start_gate);
+        let Some(gate) = gate.filter(|g| g.process_generation == process_generation) else {
+            return;
+        };
+        let mut rx = gate.state.subscribe();
+        let _ = tokio::time::timeout(
+            self.inner.opts.turn_started_hold,
+            rx.wait_for(|s| *s != GateState::Waiting),
+        )
+        .await;
     }
 
     /// Sign-in links of the open `signin` requests, oldest first (the order they were set in).
@@ -829,6 +1354,18 @@ impl Host {
         self.track(&task);
     }
 
+    /// The agent cursor's frame flusher: sleeps until a held snapshot is due (no timer at rest).
+    fn spawn_cursor_flusher(&self) {
+        let task = tokio::spawn(self.inner.cursor.clone().run());
+        self.track(&task);
+    }
+
+    /// The host-owned agent cursor phases (`screen_run` P3-S and computer use P3-U report host calls,
+    /// points and ends here; the bot's `screen.cursor.*` cell API reads and toggles it).
+    pub fn cursor_phases(&self) -> crate::cursor::ScreenCursorPhases {
+        self.inner.cursor_phases.clone()
+    }
+
     fn spawn_memory_sampler(&self) {
         let host = self.clone();
         let task = tokio::spawn(async move {
@@ -840,6 +1377,190 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+
+    /// Read this machine every pressure interval (v1 HostPressureMonitor: 30 s) and hand the
+    /// level to run admission. The first reading is taken at once; a level only rises after
+    /// the sustain time, so a fresh host admits runs as before.
+    fn spawn_pressure_monitor(&self) {
+        // This machine's id and name for the fleet feed, read once beside the first pressure
+        // reading: the persisted device id (v1 environment-id, made once into the data dir) and
+        // v1's environment label (the probe runs scutil or hostnamectl, up to 5 s). Fleet
+        // subscribers wake when it lands; without an id the fleet feed stays off.
+        let named = self.clone();
+        let data_dir = self.inner.opts.data_dir.clone();
+        let label = tokio::spawn(async move {
+            let read = tokio::task::spawn_blocking(move || {
+                let id = goat2_fleet::identity::device_id(&data_dir, || {
+                    uuid::Uuid::new_v4().to_string()
+                });
+                id.map(|id| goat2_fleet::machine_ref(&id, &goat2_fleet::label::machine_label()))
+            });
+            let machine = match read.await {
+                Ok(Ok(Some(machine))) => Ok(machine),
+                Ok(Ok(None)) => Err("this machine's device id (environment-id in the data folder) is not a valid machine id".to_owned()),
+                Ok(Err(error)) => Err(format!("this machine's device id cannot be read: {error}")),
+                Err(error) => Err(format!("this machine's device id was not read: {error}")),
+            };
+            if let Err(reason) = &machine {
+                tracing::warn!(%reason, "fleet feed off");
+            }
+            let _ = named.inner.machine.set(machine);
+            named.inner.sched.touch();
+        });
+        self.track(&label);
+        let host = self.clone();
+        let sampler: Arc<dyn crate::pressure::Sampler> = match &self.inner.opts.pressure_sampler {
+            Some(sampler) => sampler.clone(),
+            None => Arc::new(crate::pressure::SystemSampler::new(
+                self.inner.opts.data_dir.clone(),
+                Some(self.inner.stall.clone()),
+            )),
+        };
+        let task = tokio::spawn(async move {
+            let interval = host.inner.opts.pressure_interval;
+            let mut tick = tokio::time::interval(interval);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // A reading that hangs (a stuck volume) is given up after 10 s and the level stands;
+            // no new reading starts while it still runs, so stuck readings never pile up on
+            // the blocking pool.
+            let mut stuck: Option<tokio::task::JoinHandle<crate::pressure::Sample>> = None;
+            loop {
+                tick.tick().await;
+                if stuck.as_ref().is_some_and(|read| !read.is_finished()) {
+                    continue;
+                }
+                let sampler = sampler.clone();
+                let mut read = tokio::task::spawn_blocking(move || sampler.sample());
+                match tokio::time::timeout(Duration::from_secs(10), &mut read).await {
+                    Ok(Ok(sample)) => {
+                        stuck = None;
+                        host.pressure_reading(&sample);
+                    }
+                    Ok(Err(_)) => stuck = None,
+                    Err(_) => stuck = Some(read),
+                }
+            }
+        });
+        self.track(&task);
+    }
+
+    /// Feed one reading to the pressure monitor and admission.
+    pub fn pressure_reading(&self, sample: &crate::pressure::Sample) {
+        *self.inner.fleet_reading.lock().expect("fleet reading") = Some(sample.reading());
+        let snapshot = self.inner.pressure.feed(
+            sample,
+            self.inner.opts.pressure_interval,
+            std::time::SystemTime::now(),
+        );
+        let before = self.inner.pressure_now.borrow().level;
+        if snapshot.level != before {
+            if snapshot.level == crate::pressure::Level::Ok {
+                tracing::info!(level = snapshot.level.as_str(), "host pressure cleared");
+            } else {
+                tracing::warn!(
+                    level = snapshot.level.as_str(),
+                    reason = %snapshot.busy_message(),
+                    "host pressure"
+                );
+            }
+            self.inner.stall.note(
+                "pressure",
+                serde_json::json!({
+                    "level": snapshot.level.as_str(),
+                    "reasons": snapshot.reasons.iter().map(|r| r.message.clone()).collect::<Vec<_>>(),
+                }),
+            );
+        }
+        // The reading first: set_level wakes the status feed, which must not pair the new
+        // admission with the old pressure.
+        let level = snapshot.level;
+        self.inner.pressure_now.send_replace(snapshot);
+        self.inner.sched.set_level(level);
+        self.inner.sched.touch();
+    }
+
+    /// This machine's pressure as last read (v1 HostPressure / HostDiskPressure).
+    pub fn pressure(&self) -> crate::pressure::Snapshot {
+        self.inner.pressure_now.borrow().clone()
+    }
+
+    /// Wakes on every pressure reading.
+    pub fn watch_pressure(&self) -> tokio::sync::watch::Receiver<crate::pressure::Snapshot> {
+        self.inner.pressure_now.subscribe()
+    }
+
+    /// Runs at once, runs waiting, and the threads held by pressure (lane C's HostAdmission).
+    pub fn admission(&self) -> sched::Admission {
+        self.inner.sched.admission()
+    }
+
+    /// Would a new run of any thread get its slot right now? Lane SQ's startsRun asks this
+    /// before marking an input as starting the next run (pressure or a full fixed cap make it
+    /// wait instead).
+    pub fn admits_new_run(&self) -> bool {
+        self.inner.sched.admits_new_run()
+    }
+
+    /// Wakes when admission changes or a pressure reading arrives.
+    pub fn watch_admission(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.sched.watch()
+    }
+
+    /// PRD providers P9 (`restart_provider_sessions`): stop every live engine session of
+    /// `instance_id` whose thread is idle (no run, no start in flight) and whose program changed
+    /// since it started ([crate::engine::EngineSession::program_status] Stale), under the idle
+    /// stop's conditions (no open runless request or session sign-in, no running engine
+    /// subagent, no queued engine continuation). Each thread's actor decides on its own state; a
+    /// busy thread is skipped and restarts before its next turn instead. Each actor has
+    /// [HostOptions::restart_stale_deadline] to answer, so one actor stuck in its current
+    /// message cannot hold the answer for every thread: a late answer counts as not stopped,
+    /// and an actor that reads the ask after the deadline leaves its session alone. The next
+    /// turn of a stopped thread starts a new process that resumes the engine thread. Returns how
+    /// many sessions were stopped.
+    pub async fn restart_stale_sessions(&self, instance_id: &str) -> usize {
+        let live: Vec<ThreadId> = self
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions")
+            .keys()
+            .cloned()
+            .collect();
+        // A thread's provider instance is fixed once it has an input, so the card names the
+        // instance its session runs on.
+        let threads = live.into_iter().filter(|id| {
+            self.inner
+                .store
+                .card(id)
+                .is_some_and(|c| c.engine.provider_instance_id.as_str() == instance_id)
+        });
+        let deadline = tokio::time::Instant::now() + self.inner.opts.restart_stale_deadline;
+        let mut asks = tokio::task::JoinSet::new();
+        for id in threads {
+            let (tx, rx) = oneshot::channel();
+            if self.send_if_live(&id, Msg::RestartIfStale(tx)) {
+                // At the deadline the receiver drops, which tells the actor nobody waits.
+                asks.spawn(tokio::time::timeout_at(deadline, rx));
+            }
+        }
+        let (mut stopped, mut timed_out) = (0, 0);
+        while let Some(answer) = asks.join_next().await {
+            match answer {
+                Ok(Ok(Ok(Ok(true)))) => stopped += 1,
+                Ok(Err(_elapsed)) => timed_out += 1,
+                _ => {}
+            }
+        }
+        if timed_out > 0 {
+            tracing::warn!(
+                instance = instance_id,
+                timed_out,
+                stopped,
+                "restarting stale engine sessions: some threads were busy past the deadline and were not stopped"
+            );
+        }
+        stopped
     }
 
     /// Sample every live engine group once (idle-stopped processes have no session).
@@ -903,5 +1624,111 @@ fn new_live() -> LiveThread {
     LiveThread {
         tx: broadcast::channel(1024).0,
         streaming: Vec::new(),
+    }
+}
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    /// Holds a Host clone and drops it slowly, as an aborted actor or flusher still being torn
+    /// down does.
+    struct SlowDrop(#[allow(dead_code)] Host);
+    impl Drop for SlowDrop {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// P3-T: shutdown returned while an aborted task still held a Host clone (and the store
+    /// lock), so reopening the data folder right after could find it locked. Fails on the old
+    /// shutdown (count 2), passes once shutdown waits for its aborted tasks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_returns_after_its_aborted_tasks_dropped_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            stall,
+        )
+        .unwrap();
+        let guard = SlowDrop(host.clone());
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        });
+        host.track(&task);
+        host.shutdown().await;
+        assert_eq!(
+            Arc::strong_count(&host.inner),
+            1,
+            "an aborted task still holds the host"
+        );
+    }
+
+    /// Lane C review on be147f7 (P1): a file read's key reservation and a command's admission are
+    /// one atomic step. A command holding the command lock (admitted, still running) makes the read
+    /// wait and then see its key; reads and saves racing on one key never both get in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_read_reservation_and_a_command_never_both_take_one_key() {
+        use crate::api::WsHost;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        let read = |key: &str| serde_json::json!({"type":"workspace_read_file","clientRequestId":key,"cwd":"/w","relativePath":"a.txt"});
+        // Order 1: a command is admitted and running under the lock; the read waits for it.
+        let held = host.inner.command_lock.lock().await;
+        let waiting = {
+            let host = host.clone();
+            tokio::spawn(async move { host.reserve_read("k1", read("k1")).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !waiting.is_finished(),
+            "the read waits for the running command"
+        );
+        host.inner.dedupe.lock().unwrap().insert(
+            "k1".into(),
+            commands::DedupeEntry {
+                args: Some(serde_json::json!("other")),
+                reply: Ok(Default::default()),
+                rerun: false,
+            },
+        );
+        drop(held);
+        assert_eq!(
+            waiting.await.unwrap().unwrap_err().reason,
+            "idempotency_conflict"
+        );
+        // Both orders at once: a read and a save racing on one key, many times.
+        for i in 0..50 {
+            let key = format!("race-{i}");
+            let save: goat2_contracts::ClientFrame = serde_json::from_value(serde_json::json!({
+                "type":"workspace_write_file","reqId":"r","clientRequestId":key,"cwd":"/w",
+                "relativePath":"a.txt","contents":"x"}))
+            .unwrap();
+            let (h1, h2) = (host.clone(), host.clone());
+            let k = key.clone();
+            let reading = tokio::spawn(async move { h1.reserve_read(&k, read(&k)).await });
+            let saving = tokio::spawn(async move { h2.command(save).await });
+            let read_in = reading.await.unwrap().is_ok();
+            let save_conflict = saving
+                .await
+                .unwrap()
+                .is_err_and(|e| e.reason == "idempotency_conflict");
+            assert!(
+                read_in == save_conflict,
+                "{key}: exactly one of the two got the key"
+            );
+        }
+        host.shutdown().await;
     }
 }

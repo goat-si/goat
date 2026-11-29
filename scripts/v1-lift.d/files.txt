@@ -1,0 +1,25 @@
+# P3-F Files tab tree (docs/lanes/PART3.md P3-F, PRD part3/files.md). v1 @ 916b5ccc1b2, verbatim.
+apps/web/src/components/files/FileBrowserPanel.tsx
+apps/web/src/components/files/FileShortcutsHelp.tsx
+apps/web/src/components/files/fileContentsCopy.ts
+apps/web/src/components/files/filePath.ts
+apps/web/src/components/files/filePathCopyShortcut.ts
+apps/web/src/components/files/fileTreeDragMention.ts
+apps/web/src/components/files/fileTreeExpansion.ts
+apps/web/src/components/files/fileTreePathReconciliation.ts
+apps/web/src/components/files/fileTreeShortcuts.ts
+apps/web/src/components/files/fileViewCommands.ts
+apps/web/src/components/files/loadFileAncestors.ts
+apps/web/src/components/files/useFileTreeActions.ts
+apps/web/src/components/files/useFileTreeKeyboard.ts
+apps/web/src/components/files/sourceEditorContent.ts
+apps/web/src/components/chat/composerMentionDrag.ts
+apps/web/src/hooks/useWorkspaceMutationRefresh.ts
+apps/web/src/pierre-tree-theme.ts
+apps/web/src/filePathCopy.ts
+apps/web/src/diffFileActions.ts
+# v1 unit tests with a GOAT 2 runner (vitest unit).
+apps/web/src/components/files/filePath.test.ts
+apps/web/src/components/files/fileTreeExpansion.test.ts
+apps/web/src/components/files/fileTreePathReconciliation.test.ts
+apps/web/src/diffFileActions.test.ts

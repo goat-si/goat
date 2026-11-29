@@ -18,7 +18,9 @@ use crate::api::{
     CardUpdate, Command, CommandReply, CommandValue, Reason, StreamingItem, ThreadLive, WsHost,
     command_error,
 };
+use crate::providers::ProviderInstance;
 use crate::store::{StoreError, ThreadStore};
+use crate::thread_actions::OrganizeOp;
 use crate::util::new_id;
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (arguments
@@ -27,6 +29,10 @@ use crate::util::new_id;
 pub struct DedupeEntry {
     pub args: Option<Value>,
     pub reply: CommandReply,
+    /// A state-free command (`handoff_take_over`): the key is reserved with its arguments, so
+    /// another command reusing it is a conflict, but an identical repeat runs again instead of
+    /// replaying `reply`.
+    pub rerun: bool,
 }
 
 /// A command running without the command lock: its arguments and, once it answered, its reply.
@@ -73,6 +79,7 @@ pub(crate) struct NewThread {
     pub title: String,
     pub bot_id: Option<BotId>,
     pub parent: Option<ParentRef>,
+    pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
 }
 
@@ -87,7 +94,7 @@ pub(crate) fn create_thread(
         ThreadKind::Bot | ThreadKind::Unknown(_) => FollowUpMode::Followup,
         ThreadKind::Worker | ThreadKind::User => FollowUpMode::Steer,
     };
-    let appended = host.inner.store.create(
+    let appended = host.create(
         &id,
         ThreadCreated {
             kind: t.kind,
@@ -95,11 +102,11 @@ pub(crate) fn create_thread(
             project_id: None,
             bot_id: t.bot_id,
             parent: t.parent,
+            side_chat_of: t.side_chat_of,
             engine: t.engine,
             follow_up_mode,
         },
     )?;
-    host.publish(&id, &appended);
     Ok(appended.card)
 }
 
@@ -161,6 +168,8 @@ fn dedupe_args(frame: &Command) -> Value {
     let args = args_of(frame);
     let secret = match frame {
         Command::ProviderAuthRespond { .. } => true,
+        // A file save (lane P3-F): the cache never keeps the file's contents, only a digest.
+        Command::WorkspaceWriteFile { .. } => true,
         // Environment values are write-only secrets too.
         Command::SetProviderInstance { environment, .. } => {
             environment.iter().any(|e| e.value.is_some())
@@ -195,6 +204,16 @@ fn digest_of(args: &Value) -> Value {
 
 /// Run one command with the dedupe rule.
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
+    // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
+    let arrived = tokio::time::Instant::now();
+    // A secret answer is refused before anything keeps it (dedupe cache, logs): lanes E and P2-E
+    // implement delivery (structure/71 I-3). The reply never quotes the answer.
+    if matches!(frame, Command::AnswerSecretRequest { .. }) {
+        return Err(command_error(
+            Reason::NotAvailable,
+            "secret answers are not available yet",
+        ));
+    }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {
         return Err(command_error(Reason::InvalidRequest, "not a command frame"));
     };
@@ -204,19 +223,26 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             "clientRequestId is empty",
         ));
     }
+    // refresh_providers has its own path: never the command lock (see refresh_command).
+    if matches!(frame, Command::RefreshProviders { .. }) {
+        return refresh_command(host, frame, key, arrived).await;
+    }
     let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
-    if let Some(entry) = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned() {
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+    if let Some(entry) = cached {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
             return Err(command_error(
                 Reason::IdempotencyConflict,
                 "clientRequestId was already used with different arguments",
             ));
         }
-        return entry.reply.map(|mut v| {
-            v.deduped = Some(true);
-            v
-        });
+        if !entry.rerun {
+            return with_saved_path(entry.reply, &frame).map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
     }
     // The same key still running without the lock: its reply, once it has one (it is recorded
     // before the lock was let go, so a repeat never runs the command again).
@@ -247,11 +273,43 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
-    // A registry search or install can take minutes (index fetch, npm, a download): it runs
-    // without the lock, so other commands are not held behind it.
+    // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
+    // arguments for conflict checks, but the reply is never replayed, so each call checks the
+    // request again (a repeat after it closed says so).
+    if let Command::HandoffTakeOver {
+        thread_id,
+        request_id,
+        ..
+    } = &frame
+    {
+        let reply = handoff_take_over(host, thread_id, request_id);
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        // Only a new reservation may evict: an identical repeat never clears the cache, so an
+        // unrelated command's retry still gets its cached reply.
+        if !dedupe.contains_key(&key) {
+            if dedupe.len() >= DEDUPE_KEEP {
+                dedupe.clear();
+            }
+            dedupe.insert(
+                key,
+                DedupeEntry {
+                    args: Some(args),
+                    reply: reply.clone(),
+                    rerun: true,
+                },
+            );
+        }
+        drop(dedupe);
+        drop(guard);
+        return reply;
+    }
+    // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
         frame,
-        Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
+        Command::SearchAcpRegistry { .. }
+            | Command::PrepareAcpRegistryAgent { .. }
+            | Command::TerminalOpenTui { .. }
+            | Command::WorkspaceWriteFile { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -273,7 +331,10 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         key: &key,
         answered,
     };
-    let reply = execute(host, frame).await;
+    // A file save's cached reply keeps no path; a replay rebuilds it from the retry's own arguments
+    // (lane C review on be147f7).
+    let pathless_cache = matches!(frame, Command::WorkspaceWriteFile { .. });
+    let reply = execute(host, frame, arrived).await;
     let _guard = match guard {
         Some(guard) => guard,
         None => host.inner.command_lock.lock().await,
@@ -287,7 +348,141 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             key.clone(),
             DedupeEntry {
                 args: Some(args),
+                reply: if pathless_cache {
+                    without_saved_path(&reply)
+                } else {
+                    reply.clone()
+                },
+                rerun: false,
+            },
+        );
+    }
+    finish.answer(reply.clone());
+    reply
+}
+
+/// A file save's reply without its path, for the dedupe cache.
+#[allow(clippy::result_large_err)]
+fn without_saved_path(reply: &CommandReply) -> CommandReply {
+    reply.clone().map(|mut value| {
+        if let Some(written) = value.workspace_file_written.as_mut() {
+            written.relative_path.clear();
+        }
+        value
+    })
+}
+
+/// A cached file save's reply with its path rebuilt from the retry's arguments (the same arguments,
+/// so the same path); any other reply unchanged.
+#[allow(clippy::result_large_err)]
+fn with_saved_path(reply: CommandReply, frame: &Command) -> CommandReply {
+    let Command::WorkspaceWriteFile { relative_path, .. } = frame else {
+        return reply;
+    };
+    reply.map(|mut value| {
+        if let Some(written) = value.workspace_file_written.as_mut()
+            && written.relative_path.is_empty()
+        {
+            written.relative_path = crate::files::file_io::relative_display(relative_path);
+        }
+        value
+    })
+}
+
+/// Serializes refresh_providers' dedupe check and in-flight registration, so two refreshes with
+/// one clientRequestId never both pass the conflict check (item 3 review r7 P2).
+static REFRESH_ADMISSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+enum RefreshAdmission {
+    Reply(Box<CommandReply>),
+    Wait(tokio::sync::watch::Receiver<Option<CommandReply>>),
+    Run(tokio::sync::watch::Sender<Option<CommandReply>>),
+}
+
+/// refresh_providers with the dedupe rules but never the command lock: a command holding that
+/// lock while it awaits an actor must not push the refresh past its answer bound (item 3 reviews
+/// r3 P1, r5-r7; lane E decision). Its cache and in-flight entries use their own mutexes, so
+/// repeats and conflicts work as for any command; a locked command racing a refresh with the
+/// same clientRequestId can both run (accepted: a refresh is idempotent).
+#[allow(clippy::result_large_err)]
+async fn refresh_command(
+    host: &Host,
+    frame: Command,
+    key: String,
+    arrived: tokio::time::Instant,
+) -> CommandReply {
+    let args = dedupe_args(&frame);
+    let conflict = || {
+        Err(command_error(
+            Reason::IdempotencyConflict,
+            "clientRequestId was already used with different arguments",
+        ))
+    };
+    let admission = {
+        let _admit = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+        let mut in_flight = host.inner.in_flight.lock().expect("in flight");
+        match (cached, in_flight.get(&key)) {
+            (Some(entry), _) if entry.args.as_ref().is_some_and(|a| a != &args) => {
+                RefreshAdmission::Reply(Box::new(conflict()))
+            }
+            (Some(entry), _) if !entry.rerun => {
+                RefreshAdmission::Reply(Box::new(entry.reply.map(|mut v| {
+                    v.deduped = Some(true);
+                    v
+                })))
+            }
+            (_, Some(running)) if running.args != args => {
+                RefreshAdmission::Reply(Box::new(conflict()))
+            }
+            (_, Some(running)) => RefreshAdmission::Wait(running.reply.clone()),
+            _ => {
+                let (answered, reply) = tokio::sync::watch::channel(None);
+                in_flight.insert(
+                    key.clone(),
+                    InFlight {
+                        args: args.clone(),
+                        reply,
+                    },
+                );
+                RefreshAdmission::Run(answered)
+            }
+        }
+    };
+    let answered = match admission {
+        RefreshAdmission::Reply(reply) => return *reply,
+        RefreshAdmission::Wait(mut reply) => {
+            let reply = match reply.wait_for(Option::is_some).await {
+                Ok(reply) => reply.clone().expect("checked"),
+                Err(_) => Err(command_error(
+                    Reason::Internal,
+                    "the command did not answer",
+                )),
+            };
+            return reply.map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
+        RefreshAdmission::Run(answered) => answered,
+    };
+    let mut finish = FinishInFlight {
+        host,
+        key: &key,
+        answered: Some(answered),
+    };
+    let reply = execute(host, frame, arrived).await;
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        if dedupe.len() >= DEDUPE_KEEP {
+            dedupe.clear();
+        }
+        dedupe.insert(
+            key.clone(),
+            DedupeEntry {
+                args: Some(args),
                 reply: reply.clone(),
+                rerun: false,
             },
         );
     }
@@ -343,21 +538,110 @@ async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Comma
     })
 }
 
-async fn execute(host: &Host, frame: Command) -> CommandReply {
-    let store = host.inner.store.clone();
-    let thread_value = |id: &ThreadId| CommandValue {
+fn thread_value(id: &ThreadId) -> CommandValue {
+    CommandValue {
         thread_id: Some(id.clone()),
         ..Default::default()
-    };
+    }
+}
+
+async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> CommandReply {
+    let store = host.inner.store.clone();
     match frame {
+        // Lane P3-F: a Files tab save, on a blocking thread. Only into a workspace a thread here
+        // uses (v1 `knownWorkspaces.assertContains`, KnownWorkspaces.ts: a project, a managed
+        // worktree or a thread's worktree; GOAT 2 has no project registry yet, so a thread's root or
+        // worktree).
+        Command::WorkspaceWriteFile {
+            cwd,
+            relative_path,
+            contents,
+            expected_version,
+            text_format,
+            ..
+        } => {
+            // Every thread's workspace root and worktree; a plain working folder only for a thread a
+            // person started (a bot runs from the host's default folder, often home, and a worker's
+            // folder is an agent's choice: neither may open that folder to saves).
+            let known: Vec<std::path::PathBuf> = store
+                .cards()
+                .into_iter()
+                .flat_map(|card| {
+                    let person = card.kind == goat2_contracts::ThreadKind::User;
+                    let workspace = card
+                        .workspace
+                        .map(|w| std::iter::once(w.root).chain(w.worktree_path));
+                    person
+                        .then_some(card.engine.cwd)
+                        .into_iter()
+                        .chain(workspace.into_iter().flatten())
+                })
+                .filter(|path| !path.is_empty())
+                .map(std::path::PathBuf::from)
+                .collect();
+            let written = tokio::task::spawn_blocking(move || {
+                if !crate::files::file_io::known_workspace(cwd.as_str(), &known) {
+                    return Err(crate::files::file_io::FileFailure::WorkspacePathOutsideRoot);
+                }
+                crate::files::file_io::write(
+                    cwd.as_str(),
+                    &relative_path,
+                    &contents,
+                    expected_version.as_deref(),
+                    text_format.as_ref(),
+                )
+            })
+            .await
+            .map_err(|_| command_error(Reason::Internal, "the file save did not finish"))?;
+            match written {
+                Ok(written) => Ok(CommandValue {
+                    workspace_file_written: Some(written),
+                    ..Default::default()
+                }),
+                Err(failure) => Err(failure.to_command_error()),
+            }
+        }
+        Command::OpenMachine { .. }
+        | Command::SetMachineInterest { .. }
+        | Command::StartThread {
+            machine: Some(_), ..
+        } => Err(command_error(
+            Reason::NotAvailable,
+            "remote machines are not available yet",
+        )),
+        Command::TerminalOpenTui {
+            thread_id,
+            cols,
+            rows,
+            ..
+        } => {
+            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
+                return Err(command_error(Reason::InvalidRequest, problem));
+            }
+            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply))
+                .await
+                .map_err(refusal)?;
+            Ok(CommandValue {
+                thread_id: Some(thread_id),
+                terminal: Some(crate::terminal::ws::summary(info)),
+                ..Default::default()
+            })
+        }
         Command::SendInput {
             client_request_id,
             thread_id,
             text,
             mode,
             attachments,
+            workspace_strategy,
             ..
         } => {
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
             send_input(
                 host,
                 &thread_id,
@@ -377,16 +661,72 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             title,
             bot_id,
             parent,
+            side_chat_of,
             model_selection,
             runtime_mode,
             cwd,
             text,
+            workspace_strategy,
             ..
         } => {
-            let cwd = cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
-            let title = title.unwrap_or_else(|| first_line_title(text.as_deref().unwrap_or("")));
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
+            let main = match &side_chat_of {
+                Some(id) => {
+                    if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "a side chat must be an independent user thread",
+                        ));
+                    }
+                    let card = store.card(id).ok_or_else(|| {
+                        command_error(Reason::ThreadNotFound, "main thread not found")
+                    })?;
+                    if card.side_chat_of.is_some() {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "a side chat cannot have a side chat (depth 1)",
+                        ));
+                    }
+                    if card.archived_at.is_some() {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "unarchive the main thread before opening a new side chat",
+                        ));
+                    }
+                    Some(card)
+                }
+                None => None,
+            };
+            let title = title.unwrap_or_else(|| match &main {
+                Some(card) => format!("Side chat: {}", card.title),
+                None => first_line_title(text.as_deref().unwrap_or("")),
+            });
+            let cwd = cwd.unwrap_or_else(|| {
+                main.as_ref().map_or_else(
+                    || host.inner.opts.default_cwd.clone(),
+                    |card| card.engine.cwd.clone(),
+                )
+            });
+            let mut engine = match (model_selection, main.as_ref()) {
+                (Some(selection), _) => engine_config(&selection, DEFAULT_RUNTIME_MODE, cwd),
+                (None, Some(card)) => EngineConfig {
+                    cwd,
+                    ..card.engine.clone()
+                },
+                (None, None) => {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "modelSelection is required",
+                    ));
+                }
+            };
             let mut reservation = None;
-            let mut parent_mode = None;
+            let mut parent_mode = main.map(|card| card.engine.runtime_mode);
             let parent_ref = match (kind.clone(), parent) {
                 (ThreadKind::Worker, Some(parent)) => {
                     let parent_card = store
@@ -422,6 +762,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 }
                 _ => None,
             };
+            engine.runtime_mode = start_runtime_mode(runtime_mode, parent_mode.as_ref());
             let card = create_thread(
                 host,
                 None,
@@ -430,11 +771,8 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                     title,
                     bot_id,
                     parent: parent_ref.clone(),
-                    engine: engine_config(
-                        &model_selection,
-                        start_runtime_mode(runtime_mode, parent_mode.as_ref()),
-                        cwd,
-                    ),
+                    side_chat_of,
+                    engine,
                 },
             )
             .map_err(store_error)?;
@@ -512,29 +850,55 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..thread_value(&thread_id)
             })
         }
+        // P5-T: the settle / snooze frames (lane C C5-2c, v1 orchestrationV2.ts:2955-2993) run as
+        // thread actions in the thread's actor.
+        Command::SettleThread {
+            thread_id,
+            expected_latest_run_id,
+            ..
+        } => {
+            organize(
+                host,
+                &thread_id,
+                OrganizeOp::Settle {
+                    settled_at: None,
+                    expected_latest_run_id,
+                },
+            )
+            .await
+        }
+        Command::UnsettleThread { thread_id, .. } => {
+            organize(host, &thread_id, OrganizeOp::Unsettle).await
+        }
+        Command::SnoozeThread {
+            thread_id,
+            snoozed_until,
+            ..
+        } => organize(host, &thread_id, OrganizeOp::Snooze { snoozed_until }).await,
+        Command::UnsnoozeThread { thread_id, .. } => {
+            organize(host, &thread_id, OrganizeOp::Unsnooze).await
+        }
+        Command::SetAutoSettle {
+            thread_id, enabled, ..
+        } => organize(host, &thread_id, OrganizeOp::SetAutoSettle { enabled }).await,
         Command::PinThread {
             thread_id,
             order_key,
             ..
         } => {
-            let card = host
-                .inner
-                .store
-                .card(&thread_id)
-                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-            if card.pinned_at.is_some() {
-                Ok(thread_value(&thread_id))
-            } else {
-                change(
-                    host,
-                    &thread_id,
-                    ThreadChanged {
-                        pinned_at: Some(Some(crate::util::now_rfc3339())),
-                        pin_order_key: order_key.map(Some),
-                        ..Default::default()
-                    },
-                )
-            }
+            // v1 thread.pin also brings a settled thread back and ends a snooze (P5-T), decided
+            // on the card it commits on (the auto-settle sweep may settle in between).
+            change_on_card(host, &thread_id, |card| {
+                // v1 Orchestrator.ts:2709-2727 refuses thread.pin on an archived thread.
+                if card.archived_at.is_some() {
+                    return Err(format!("Thread {} is archived.", card.id));
+                }
+                Ok(crate::thread_actions::pin_change(
+                    card,
+                    order_key.clone(),
+                    crate::thread_actions::now_ms(),
+                ))
+            })
         }
         Command::UnpinThread { thread_id, .. } => {
             let card = host
@@ -574,14 +938,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             thread_id,
             archived,
             ..
-        } => change(
-            host,
-            &thread_id,
-            ThreadChanged {
-                archived_at: Some(archived.then(crate::util::now_rfc3339)),
-                ..Default::default()
-            },
-        ),
+        } => archive_thread(host, &thread_id, archived),
         Command::RenameThread {
             thread_id, title, ..
         } => change(
@@ -601,16 +958,38 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             runtime_mode,
             follow_up_mode,
             ..
-        } => change(
-            host,
-            &thread_id,
-            ThreadChanged {
-                model_selection,
-                runtime_mode,
-                follow_up_mode,
-                ..Default::default()
-            },
-        ),
+        } => {
+            let provider_instance_id = match &model_selection {
+                Some(selection) => provider_change(host, &thread_id, selection)?,
+                None => None,
+            };
+            let moving = provider_instance_id
+                .is_some()
+                .then(|| model_selection.clone())
+                .flatten();
+            let reply = change(
+                host,
+                &thread_id,
+                ThreadChanged {
+                    model_selection,
+                    provider_instance_id,
+                    runtime_mode,
+                    follow_up_mode,
+                    ..Default::default()
+                },
+            );
+            match (reply, moving) {
+                // The store refuses a move once the thread has an input or a run: one landed
+                // between the check above and this append. Answer as for a started thread.
+                (Err(err), Some(selection)) => {
+                    match provider_change(host, &thread_id, &selection) {
+                        Err(refusal) => Err(refusal),
+                        Ok(_) => Err(err),
+                    }
+                }
+                (reply, _) => reply,
+            }
+        }
         Command::EditQueued {
             thread_id,
             input_id,
@@ -647,30 +1026,31 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..Default::default()
             })
         }
-        Command::RefreshProviders { instance_id, .. } => {
-            // Probes can take long: they run in a task, never under the command lock; the
-            // subscription carries the new list (wire: refresh answers nothing). A probe always
-            // reads the model list, so `refreshModels` needs no separate path.
+        Command::RefreshProviders {
+            instance_id,
+            refresh_models,
+            ..
+        } => {
+            // Runs off the command lock (refresh_command). The refreshed list is published before the answer,
+            // within REFRESH_ANSWER_WITHIN; a slower check shows as timed out and finishes later.
+            // `refreshModels` reaches every probe this refresh starts (the named instance, or every
+            // listed one), so a driver with a cached catalog reloads it.
+            // A full refresh claims the initial probe once it holds the providers state (inside
+            // refresh_for_command), so a refresh that answers without probing never claims it.
             let only = instance_id.map(|i| i.to_string());
-            if let Some(id) = &only {
-                host.inner
-                    .providers
-                    .check_listed(id)
-                    .map_err(provider_refusal)?;
-            } else {
-                // A full refresh is the initial probe when it comes first: the first
-                // subscription must not probe every CLI again.
-                host.inner.providers.claim_initial_probe();
-            }
-            let probing = host.clone();
-            let task = tokio::spawn(async move {
-                let _ = probing
-                    .inner
-                    .providers
-                    .refresh(&probing, only.as_deref())
-                    .await;
-            });
-            host.track(&task);
+            let options = crate::engine::ProbeOptions::default()
+                .with_refresh_models(refresh_models.unwrap_or(false));
+            host.inner
+                .providers
+                .refresh_for_command(
+                    host,
+                    only.as_deref(),
+                    options,
+                    arrived + host.inner.opts.refresh_answer_within,
+                    arrived + host.inner.opts.refresh_busy_within,
+                )
+                .await
+                .map_err(provider_refusal)?;
             Ok(CommandValue::default())
         }
         Command::SetProviderInstance {
@@ -839,10 +1219,28 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
-        | Command::MarkRead { .. } => Err(command_error(
+        | Command::MarkRead { .. }
+        | Command::RetryThread { .. }
+        | Command::ChangeThreadWorkspace { .. }
+        | Command::HandoffWorktree { .. } => Err(command_error(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )),
+        // structure/71 I-2: absent fields stay; the change is saved before it is published to
+        // subscribe_settings, which carries the new value (the answer has none).
+        Command::UpdateSettings {
+            goat_bot_alerts, ..
+        } => {
+            host.inner
+                .settings
+                .update(|s| {
+                    if let Some(mode) = goat_bot_alerts {
+                        s.goat_bot_alerts = mode.into();
+                    }
+                })
+                .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            Ok(CommandValue::default())
+        }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame")),
     }
 }
@@ -929,6 +1327,46 @@ async fn accept_url_auth(
         .is_ok()
 }
 
+/// A thread action through the thread's actor; the reply names the thread.
+// CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
+// [change]).
+#[allow(clippy::result_large_err)]
+async fn organize(host: &Host, thread_id: &ThreadId, op: OrganizeOp) -> CommandReply {
+    host.organize(thread_id, op).await.map_err(refusal)?;
+    Ok(thread_value(thread_id))
+}
+
+/// A `thread.changed` decided on the thread's current card and committed only on that card;
+/// decided again on a newer one. `Ok(None)` from `decide` = nothing to write; `Err(message)` refuses
+/// (`not_allowed`).
+// CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
+// [change]).
+#[allow(clippy::result_large_err)]
+fn change_on_card(
+    host: &Host,
+    thread_id: &ThreadId,
+    decide: impl Fn(&ThreadCard) -> Result<Option<ThreadChanged>, String>,
+) -> CommandReply {
+    if host.inner.store.card(thread_id).is_none() {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    }
+    // Decided and appended as one step with the card read (no other write lands between).
+    let mut refused = None;
+    host.append_decided(thread_id, |card| match decide(card) {
+        Ok(Some(changed)) => vec![LogEvent::ThreadChanged(Box::new(changed))],
+        Ok(None) => Vec::new(),
+        Err(refusal) => {
+            refused = Some(refusal);
+            Vec::new()
+        }
+    })
+    .map_err(store_error)?;
+    match refused {
+        Some(refusal) => Err(command_error(Reason::NotAllowed, refusal)),
+        None => Ok(thread_value(thread_id)),
+    }
+}
+
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified into the
 // workspace (agent-client-protocol enables it); the reply type is the contract's, kept as is.
 #[allow(clippy::result_large_err)]
@@ -938,10 +1376,175 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     }
     host.append(thread_id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .map_err(store_error)?;
-    Ok(CommandValue {
-        thread_id: Some(thread_id.clone()),
-        ..Default::default()
-    })
+    Ok(thread_value(thread_id))
+}
+
+/// Gap G9 (owner decision following v1 deriveLockedProvider, ChatView.logic.ts:910
+/// @916b5ccc1b2): a model on another provider instance moves the thread to that instance only
+/// before the thread's first input (the store refuses it later too); a started thread keeps its
+/// provider and the change is refused, since its engine starts through
+/// card.engine.providerInstanceId and would run the new model's name on the old driver.
+/// Same-instance model and effort changes stay allowed. Ok(Some(instance)) = write the move.
+#[allow(clippy::result_large_err)]
+fn provider_change(
+    host: &Host,
+    thread_id: &ThreadId,
+    selection: &goat2_contracts::ModelSelection,
+) -> Result<Option<goat2_contracts::ProviderInstanceId>, goat2_contracts::CommandError> {
+    let Some(card) = host.inner.store.card(thread_id) else {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    };
+    let current = card.engine.provider_instance_id.to_string();
+    let wanted = selection.instance_id.to_string();
+    if wanted == current {
+        // G9c: a model another provider lists and this instance does not would run under the
+        // wrong driver too; ids nobody lists (custom models) stay allowed.
+        if let Some(other) = host
+            .inner
+            .providers
+            .model_elsewhere(&current, &selection.model)
+        {
+            let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
+                ("bot", "Create a new bot")
+            } else {
+                ("thread", "Start a new thread")
+            };
+            let (own, theirs) = provider_names(host, &current, &other);
+            return Err(command_error(
+                Reason::InvalidRequest,
+                format!("This {thing} runs on {own}. {replacement} to use {theirs}."),
+            ));
+        }
+        return Ok(None);
+    }
+    let to_instance = host.inner.providers.instance(&wanted);
+    // The store's own condition (lane C, goat2_contracts_g9): no input and no run yet, and no
+    // engine session recorded.
+    let fold = host.inner.store.fold(thread_id);
+    let started = card.engine_ref.is_some()
+        || fold
+            .as_ref()
+            .is_none_or(|f| f.counters.inputs > 0 || f.counters.runs > 0);
+    if !started {
+        return match &to_instance {
+            None => Err(command_error(
+                Reason::InvalidRequest,
+                format!("No provider instance {wanted}."),
+            )),
+            // The same refusal its first start would give (Providers::start_target).
+            Some(instance) if !instance.enabled => Err(command_error(
+                Reason::InvalidRequest,
+                format!("provider {wanted} is turned off in settings"),
+            )),
+            Some(_) => Ok(Some(selection.instance_id.clone())),
+        };
+    }
+    let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
+        ("bot", "Create a new bot")
+    } else {
+        ("thread", "Start a new thread")
+    };
+    let (own, theirs) = provider_names(host, &current, &wanted);
+    let message = format!("This {thing} runs on {own}. {replacement} to use {theirs}.");
+    Err(command_error(Reason::InvalidRequest, message))
+}
+
+/// How the provider lock names two instances: by driver ("Codex", "Claude") when the drivers
+/// differ; two instances of one driver by the name given in Settings > Providers ("Codex
+/// (Account 2)"), else by id, the driver's default instance (id = driver) as just "Codex".
+pub(crate) fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
+    let instance = |id: &str| host.inner.providers.instance(id);
+    let (own_i, other_i) = (instance(own), instance(other));
+    let driver = |i: &Option<ProviderInstance>, id: &str| {
+        i.as_ref()
+            .map_or_else(|| id.to_owned(), |i| i.driver.clone())
+    };
+    let (own_d, other_d) = (driver(&own_i, own), driver(&other_i, other));
+    if own_d != other_d {
+        return (
+            driver_display_name(&own_d).to_owned(),
+            driver_display_name(&other_d).to_owned(),
+        );
+    }
+    let label = |i: &Option<ProviderInstance>, id: &str, d: &str| {
+        let shown = driver_display_name(d);
+        match i.as_ref().and_then(|i| i.display_name.as_deref()) {
+            Some(name) => format!("{shown} ({name})"),
+            None if id == d => shown.to_owned(),
+            None => format!("{shown} ({id})"),
+        }
+    };
+    (label(&own_i, own, &own_d), label(&other_i, other, &other_d))
+}
+
+/// v1 PROVIDER_DISPLAY_NAMES (packages/contracts/src/model.ts:196 @916b5ccc1b2); other kinds
+/// show as their slug.
+pub(crate) fn driver_display_name(driver: &str) -> &str {
+    match driver {
+        "antigravity" => "Antigravity",
+        "codex" => "Codex",
+        "claudeAgent" => "Claude",
+        "cursor" => "Cursor",
+        "grok" => "Grok",
+        "fx" => "fx",
+        "muse" => "Muse Code",
+        "acpRegistry" => "ACP Registry",
+        "pi" => "Pi",
+        "opencode" => "OpenCode",
+        other => other,
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
+    let store = &host.inner.store;
+    let card = store
+        .card(thread_id)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    let set_archived = |id: &ThreadId, at: Option<String>| {
+        change(
+            host,
+            id,
+            ThreadChanged {
+                archived_at: Some(at),
+                ..Default::default()
+            },
+        )
+    };
+    if card.side_chat_of.is_some() {
+        return set_archived(thread_id, archived.then(crate::util::now_rfc3339));
+    }
+    if card.archived_at.is_some() == archived {
+        return Ok(thread_value(thread_id));
+    }
+    let sides = store
+        .cards()
+        .into_iter()
+        .filter(|side| side.side_chat_of.as_ref() == Some(thread_id));
+    if archived {
+        // A direct side-chat archive uses milliseconds, so it cannot share this stamp.
+        // Side chats go first: if a write fails, the parent stays open and a retry runs the whole
+        // cascade again, restamping side chats an earlier failed attempt already archived.
+        let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+        for side in sides.filter(|side| side.archived_at.as_deref().is_none_or(cascade_stamp)) {
+            set_archived(&side.id, Some(at.clone()))?;
+        }
+        set_archived(thread_id, Some(at))
+    } else {
+        // Release the cascade's side chats before clearing the timestamp needed to retry it.
+        if let Some(at) = card.archived_at {
+            for side in sides.filter(|side| side.archived_at.as_ref() == Some(&at)) {
+                set_archived(&side.id, None)?;
+            }
+        }
+        set_archived(thread_id, None)
+    }
+}
+
+/// A parent cascade stamps nanoseconds; a direct archive (`now_rfc3339`) stamps milliseconds.
+fn cascade_stamp(at: &str) -> bool {
+    at.split_once('.')
+        .is_some_and(|(_, fraction)| fraction.bytes().take_while(u8::is_ascii_digit).count() == 9)
 }
 
 async fn queue(host: &Host, thread_id: &ThreadId, edit: QueueEdit) -> CommandReply {
@@ -993,6 +1596,7 @@ fn create_bot(
             title: name.clone(),
             bot_id: Some(bot_id.clone()),
             parent: None,
+            side_chat_of: None,
             engine: engine_config(
                 &model_selection,
                 DEFAULT_RUNTIME_MODE,
@@ -1094,6 +1698,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
     for (key, thread_id, input_id) in found {
         dedupe.entry(key).or_insert(DedupeEntry {
             args: None,
+            rerun: false,
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id),
                 input_id: Some(input_id),
@@ -1107,6 +1712,66 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
 impl WsHost for Host {
     fn ui_token(&self) -> String {
         self.inner.opts.ui_token.clone()
+    }
+    fn files_internal_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
+    /// Lane P3-F reads (`workspace_read_file`, `workspace_asset_url`): the key is reserved with a
+    /// keyed digest of the arguments, as `handoff_take_over` reserves its key, and an identical
+    /// repeat runs again; nothing of the answer is cached. Admitted under the command lock (and the
+    /// refresh admission lock), as every command is: a command holding the lock has either cached
+    /// its key or registered it in flight before a read can look, so the two never both run on one
+    /// key (lane C review on be147f7).
+    #[allow(clippy::result_large_err)]
+    async fn reserve_read(
+        &self,
+        client_request_id: &str,
+        args: Value,
+    ) -> Result<(), crate::api::CommandError> {
+        if client_request_id.is_empty() {
+            return Err(command_error(
+                Reason::InvalidRequest,
+                "clientRequestId is empty",
+            ));
+        }
+        let args = digest_of(&args);
+        let _admission = self.inner.command_lock.lock().await;
+        let _refresh = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+        let conflict = || {
+            Err(command_error(
+                Reason::IdempotencyConflict,
+                "clientRequestId was already used with different arguments",
+            ))
+        };
+        if self
+            .inner
+            .in_flight
+            .lock()
+            .expect("in flight")
+            .get(client_request_id)
+            .is_some_and(|running| running.args != args)
+        {
+            return conflict();
+        }
+        let mut dedupe = self.inner.dedupe.lock().expect("dedupe");
+        match dedupe.get(client_request_id) {
+            Some(entry) if entry.rerun && entry.args.as_ref() == Some(&args) => Ok(()),
+            Some(_) => conflict(),
+            None => {
+                if dedupe.len() >= DEDUPE_KEEP {
+                    dedupe.clear();
+                }
+                dedupe.insert(
+                    client_request_id.to_owned(),
+                    DedupeEntry {
+                        args: Some(args),
+                        reply: Ok(CommandValue::default()),
+                        rerun: true,
+                    },
+                );
+                Ok(())
+            }
+        }
     }
 
     fn store(&self) -> Arc<dyn ThreadStore> {
@@ -1136,14 +1801,170 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn watch_settings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
+        Some(self.inner.settings.watch())
+    }
+
+    fn host_status(&self) -> Option<crate::api::HostStatusValue> {
+        let (pressure, disk) = self.pressure().to_contract();
+        let admission = self.admission();
+        Some(crate::api::HostStatusValue {
+            pressure,
+            disk,
+            admission: goat2_contracts::HostAdmission {
+                running: u32::try_from(admission.running).unwrap_or(u32::MAX),
+                waiting: u32::try_from(admission.waiting).unwrap_or(u32::MAX),
+                // The contract lists at most 1000; waiting stays the true count.
+                waiting_thread_ids: admission.held_by_pressure.into_iter().take(1000).collect(),
+                max_runs: admission
+                    .max_runs
+                    .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
+            },
+        })
+    }
+
+    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.watch_admission())
+    }
+
+    fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        let machine = match self.inner.machine.get()? {
+            Ok(machine) => machine.clone(),
+            Err(reason) => return Some(Err(reason.clone())),
+        };
+        let status = crate::api::WsHost::host_status(self)?;
+        let reading = self
+            .inner
+            .fleet_reading
+            .lock()
+            .expect("fleet reading")
+            .clone();
+        let sample = reading.and_then(|reading| {
+            goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
+        });
+        Some(Ok(goat2_fleet::this_device(
+            machine,
+            &crate::server::version(),
+            sample,
+        )))
+    }
+
+    fn current_providers(&self) -> crate::providers::ProviderList {
+        self.inner.providers.current()
+    }
+
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
     }
+
+    fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
+        Some(self.inner.terminals.clone())
+    }
+
+    fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
+        Some(self.inner.checkpoints.clone())
+    }
+
+    fn cards_caught_up(&self) {
+        // The search backfill of an incomplete index waits for the first cards frame (owner
+        // 2026-11-29); started once.
+        if let Some(index) = self.search_index() {
+            index.start_backfill(
+                Arc::downgrade(self.store()),
+                Arc::new(crate::search::LoadPressure),
+            );
+        }
+    }
+    fn watch_cursor(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (
+        Vec<goat2_contracts::AgentCursorSnapshot>,
+        tokio::sync::mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
+    ) {
+        self.inner.cursor.subscribe(thread_id)
+    }
+}
+
+/// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over
+/// itself goes to the lane that owns the tab (P3-B) or desktop (P3-U), which this host build does
+/// not have yet.
+#[allow(clippy::result_large_err)]
+fn handoff_take_over(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+    request_id: &goat2_contracts::RequestId,
+) -> CommandReply {
+    let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
+        command_error(
+            Reason::ThreadNotFound,
+            format!("thread {thread_id} not found"),
+        )
+    })?;
+    let request = fold
+        .open_requests
+        .iter()
+        .find(|q| q.request_id == *request_id)
+        .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
+    if request.kind != goat2_contracts::RequestKind::Handoff {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "only a handoff request can be taken over",
+        ));
+    }
+    Err(command_error(
+        Reason::NotAvailable,
+        "taking over an agent's screen is not available in this host build yet",
+    ))
 }
 
 #[cfg(test)]
 mod dedupe_tests {
     use super::*;
+
+    /// Lane C review on be147f7: a save's cached reply holds no path; a replay rebuilds it from the
+    /// retry's arguments.
+    #[test]
+    fn a_cached_save_reply_keeps_no_path_and_a_replay_rebuilds_it() {
+        let reply: CommandReply = Ok(CommandValue {
+            workspace_file_written: Some(goat2_contracts::workspace_files::WorkspaceFileWritten {
+                relative_path: "notes/PATH-SENTINEL.md".into(),
+                version: Some("sha256:x".into()),
+            }),
+            ..Default::default()
+        });
+        let cached = without_saved_path(&reply);
+        assert!(!format!("{cached:?}").contains("PATH-SENTINEL"));
+        let retry: Command =
+            serde_json::from_value(serde_json::json!({"type":"workspace_write_file",
+            "reqId":"r","clientRequestId":"k","cwd":"/w","relativePath":"notes/./PATH-SENTINEL.md",
+            "contents":"x"}))
+            .unwrap();
+        let replayed = with_saved_path(cached, &retry).unwrap();
+        assert_eq!(
+            replayed.workspace_file_written.unwrap().relative_path,
+            "notes/PATH-SENTINEL.md"
+        );
+    }
+
+    /// Lane C review on 887b576: a file save's dedupe entry keeps a digest, never the contents.
+    #[test]
+    fn a_file_save_is_kept_only_as_a_keyed_digest() {
+        let save = |contents: &str| -> Command {
+            serde_json::from_value(
+                serde_json::json!({"type":"workspace_write_file","reqId":"r",
+                "clientRequestId":"k","cwd":"/w","relativePath":"a.txt","contents":contents}),
+            )
+            .unwrap()
+        };
+        let kept = dedupe_args(&save("CONTENTS-SENTINEL-1"));
+        assert!(kept.is_string(), "{kept}");
+        assert!(!kept.to_string().contains("CONTENTS-SENTINEL-1"));
+        assert_eq!(kept, dedupe_args(&save("CONTENTS-SENTINEL-1")));
+        assert_ne!(kept, dedupe_args(&save("CONTENTS-SENTINEL-2")));
+    }
 
     fn respond(secret: &str) -> Command {
         Command::ProviderAuthRespond {

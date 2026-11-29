@@ -33,3 +33,20 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | `crates/goat2-engine-acp` | Rust | ACP driver on Zed `agent-client-protocol` + registry (Grok, fx, Antigravity, registry agents) | P2-B | real: `a12d6c5`; host registers grok/fx/antigravity `86dab7e`; registry agents not yet registered in host |
 | `crates/goat2-acp-mcp-bridge` | Rust (lib + bin) | v1 `goat acp-mcp-bridge`: stdio MCP <-> GOAT HTTP MCP for agents without HTTP MCP; deps tokio/reqwest/serde_json only, no goat2-* deps; credential via env `GOAT_ACP_MCP_AUTHORIZATION`, never argv | P2-B | real: `a12d6c5` |
 | `apps/engine-helper` | Node/TS | One helper process per thread wrapping the Node-only SDKs; protocol `apps/engine-helper/PROTOCOL.md` | P2-S | on `goat2_engine_sdk` |
+
+
+## Added 2026-11-29
+
+| Piece | Lang | What | Lane |
+|---|---|---|---|
+| `crates/goat2-host/src/worktree/` | Rust | runs the `git` program (no libgit2); owns the managed folder `<data dir>/worktrees` (override `worktreesDirectory`); create/remove/list, start-from-origin fetch, preparation log, setup script, preflight; card wiring after C5 | P5-W |
+| `crates/goat2-host/src/terminal/` | Rust | terminals in herdr-core `hc` (bundled pinned `hc`, labels `goat2.thread` / `goat2.data`; touches only its own labelled terminals) | P3-T |
+| `packages/agent-cursor` | TS | one cursor spec (`cursorSpec.json`, theme `goat.default`), goat-cu cursor-motion port (vendored MIT source), v1 cursor ordering on `AgentCursorSnapshot`; no runtime deps | P3-K |
+
+| `apps/web/src/notifications/` | TS | thread notification coordinator over cards, prefs, dock badge; no notification for the thread being viewed (71 I-11) | P5-N |
+| `apps/desktop/src/preview/` | TS | built-in browser manager (tab life, input, CDP control session); per-thread tab list interim in web localStorage until lane C's BrowserSurface/SpaceState + host tab list | P3-B |
+| `crates/goat2-host/src/files/` | Rust | workspace folder listings (v1 WorkspaceEntries.list port), git ignore answers in-process (ignore crate + git index reader, no git process), watches only folders a Files tab has open (one OS watch per folder, zero at start, notify behind WatchBackend) | P3-F |
+| `crates/goat2-host/src/checkpoint/` | Rust | runs git; refs `refs/goat/checkpoints/<base64url thread>/turn/<n>`; baseline before each run, durable turn reservation before run.finished, seal + file lists at run end; cache `threads/<id>/checkpoints/index.json` rebuildable from refs | P3-D |
+| `crates/goat2-fleet/` | Rust | this-device measurement (libc load/CPU/memory/disk reads moved unchanged from goat2-host pressure.rs; host keeps the pressure classification) and HostSample / FleetSnapshot / FleetSummary (256 B) building; host serves `subscribe_fleet` from it. MachineRef = persisted random device id in the data dir (v1 environment-id), hostname is display only; R-D maps Pen node ids to it | R-E |
+| `pen/` | Go (own go.mod) | Pen 2 node + relay + contract, lifted from v1 Pen, built into `goat2-pen`; the host talks to it only over its control socket. Names: `goat2-pen`, `GOAT2_PEN_*`, `~/.goat2/pen` (Dev: `~/.goat2-dev/pen`, `si.goat.goat2.dev.pen`); v1 Pen untouched | R-D |
+| `crates/goat2-control/` | Rust | control record: openraft 0.10 state machine (bot owner leases + fencing, placement attempts + desired state, schedule fire receipts, inbox index ids/order only, home_node_id + lineage), log/state-machine stores (`~/.goat2/control` later), RaftNetworkV2 over a `ControlTransport` trait (host passes goat2-mesh `goat2.raft` later) | R-I |

@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "ProjectContentMatch": {
+      "properties": {
+        "lineContent": {
+          "type": "string"
+        },
+        "lineNumber": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "matchRanges": {
+          "items": {
+            "$ref": "#/$defs/ProjectContentMatchRange"
+          },
+          "type": "array"
+        },
+        "path": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "lineNumber",
+        "lineContent",
+        "matchRanges"
+      ],
+      "type": "object"
+    },
+    "ProjectContentMatchRange": {
+      "properties": {
+        "end": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "matches": {
+      "items": {
+        "$ref": "#/$defs/ProjectContentMatch"
+      },
+      "type": "array"
+    },
+    "regexFallbackError": {
+      "type": "string"
+    },
+    "truncated": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "matches",
+    "truncated"
+  ],
+  "title": "ProjectSearchContentsResult",
+  "type": "object"
+}

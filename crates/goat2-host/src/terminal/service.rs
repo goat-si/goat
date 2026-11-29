@@ -1,0 +1,1291 @@
+//! The host's terminals: open, list, attach, write, resize and close herdr-core terminals for threads.
+//!
+//! Ownership (owner rule 2026-11-29): GOAT lists, attaches, writes and closes only terminals labelled
+//! `goat2.data=<this host's data dir>` and `goat2.thread=<thread id>`. A terminal without them (a
+//! person's own `hc` terminals, GOAT v1's) or with another data dir is refused before anything is sent.
+//! Operations name terminals by their core address (`t7`), which the core never reuses, so a check and
+//! the operation after it always mean the same terminal. A terminal that loses GOAT's labels while
+//! attached is detached at once: the host follows the core's label events.
+//!
+//! Performance: one core attach per terminal however many UI views watch it, one reader task per attach
+//! and one event task per connection (no timers), output appended to one bounded buffer and fanned out
+//! by a broadcast channel; a subscriber that falls behind re-reads from the buffer by position instead
+//! of growing a queue. Credit goes back to the core only after output is in the buffer, so the core
+//! bounds what is in flight.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::sync::{broadcast, mpsc};
+
+use super::client::{HcClient, HcError, StreamEvent};
+use super::frame;
+use super::history::{
+    BoundedHistory, DEFAULT_HISTORY_BYTE_LIMIT, DEFAULT_HISTORY_LINE_LIMIT, HistoryRead,
+};
+use super::paths;
+
+pub const LABEL_THREAD: &str = "goat2.thread";
+pub const LABEL_DATA: &str = "goat2.data";
+pub(crate) const LABEL_ROLE: &str = "goat2.role";
+const TUI_ROLE: &str = "tui";
+/// A terminal UI's shown arguments after its program (JSON array of strings): the resume
+/// subcommand or flag and the session id. The CLI's real arguments never reach hc.
+const LABEL_TUI_ARGS: &str = "goat2.tui_args";
+
+/// Return credit to the core once this much output is buffered.
+const CREDIT_BATCH: usize = 64 << 10;
+/// Scrollback lines the core paints first when the host attaches (the drawer's restored history).
+const ATTACH_HISTORY_LINES: u64 = 5_000;
+const LIVE_EVENTS: usize = 256;
+/// Ended terminals whose last output stays readable.
+const KEEP_ENDED: usize = 32;
+
+#[derive(Debug, Clone)]
+pub struct TerminalConfig {
+    /// This host's data dir; its display form is the `goat2.data` label.
+    pub data_dir: PathBuf,
+    /// herdr-core's client socket.
+    pub socket: PathBuf,
+    /// The `hc` program that starts a stopped core; `None` = never start one.
+    pub hc_program: Option<PathBuf>,
+    pub history_lines: usize,
+    pub history_bytes: usize,
+}
+
+impl TerminalConfig {
+    /// herdr-core's rules for the socket, GOAT 2's for the program (bundled first, then PATH).
+    pub fn from_env(data_dir: PathBuf) -> Self {
+        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        #[cfg(unix)]
+        let uid = unsafe { libc::getuid() };
+        #[cfg(not(unix))]
+        let uid = 0;
+        let exe = std::env::current_exe().ok();
+        Self {
+            data_dir,
+            socket: paths::core_socket(&paths::ProcessEnv, &home, uid),
+            hc_program: paths::hc_program(&paths::ProcessEnv, exe.as_deref()),
+            history_lines: DEFAULT_HISTORY_LINE_LIMIT,
+            history_bytes: DEFAULT_HISTORY_BYTE_LIMIT,
+        }
+    }
+}
+
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
+pub enum TerminalError {
+    #[error("terminal {0} does not belong to this GOAT")]
+    NotOwned(String),
+    #[error("terminal {0} is not attached")]
+    NotAttached(String),
+    #[error("terminal {0} has ended")]
+    Ended(String),
+    #[error("{0:?} is not a terminal address (t7)")]
+    BadAddress(String),
+    /// The folder to open a terminal in cannot be used (v1's message).
+    #[error("{0}")]
+    Cwd(String),
+    #[error("clientRequestId was already used with different arguments")]
+    IdempotencyConflict,
+    #[error("could not {0} the session's terminal hand-off")]
+    Tui(&'static str),
+    #[error(transparent)]
+    Core(#[from] HcError),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalInfo {
+    /// herdr-core's address (`t7`), never reused by that core.
+    pub address: String,
+    pub thread_id: String,
+    pub cwd: String,
+    pub argv: Vec<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub live: bool,
+    pub title: String,
+    /// Why the program ended or is pending (herdr-core `reason`), when it did.
+    pub reason: Option<String>,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TerminalEvent {
+    /// Output bytes at positions `start..end` of this attach's buffer.
+    Output {
+        start: u64,
+        end: u64,
+        data: Arc<Vec<u8>>,
+    },
+    Resized {
+        cols: u16,
+        rows: u16,
+    },
+    /// The attach ended: the core's reason (`exited`, `killed`, ...), `core_disconnected`, or
+    /// `not_owned` when the terminal lost GOAT's labels.
+    Exited {
+        reason: Value,
+    },
+    /// After `Exited` with `signaled`: the core started the kept terminal's new shell; subscribe again.
+    Restarted,
+    /// The core finished the terminal (herdr-core `finished` event, also for a kept terminal whose
+    /// new shell never came): its final reason.
+    Finished {
+        reason: Value,
+    },
+}
+
+/// Where a reader is: positions count bytes of one attach's buffer, so they mean nothing in another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalCursor {
+    pub epoch: u64,
+    pub position: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalRead {
+    /// The attach the positions belong to.
+    pub epoch: u64,
+    /// The cursor came from another attach (the host reattached after a disconnect or restart):
+    /// drop what you show and draw `read` from scratch.
+    pub reset: bool,
+    pub read: HistoryRead,
+}
+
+pub struct Subscription {
+    pub read: TerminalRead,
+    /// Set when the attach already ended; the buffer stays readable.
+    pub exited: Option<Value>,
+    /// Live events after `read`. On `Lagged`, continue with [`TerminalService::read`] from your cursor.
+    pub events: broadcast::Receiver<TerminalEvent>,
+    /// The attach itself: read its buffer by position even after it left the registry (revoked,
+    /// replaced by a newer attach), so a stream never mixes two attaches.
+    pub attach: AttachHandle,
+}
+
+/// One attach, held by a stream.
+#[derive(Clone)]
+pub struct AttachHandle(Arc<Attached>);
+
+impl AttachHandle {
+    pub fn epoch(&self) -> u64 {
+        self.0.epoch
+    }
+
+    /// This attach's buffer from `position` (its retained start when `None`).
+    pub fn read(&self, position: Option<u64>, max_bytes: usize) -> HistoryRead {
+        let state = self.0.state.lock().expect("terminal state");
+        state
+            .history
+            .read(position, max_bytes, state.exited.is_some())
+    }
+
+    pub fn exited(&self) -> Option<Value> {
+        self.0.exited()
+    }
+
+    /// The core reported this terminal's new shell (also when that came before this attach ended).
+    pub fn restart_seen(&self) -> bool {
+        self.0.restart_seen.load(Ordering::Acquire)
+    }
+
+    /// [`Self::restart_seen`], cleared: each `restarted` from the core is acted on once.
+    pub fn take_restart_seen(&self) -> bool {
+        self.0.restart_seen.swap(false, Ordering::AcqRel)
+    }
+}
+
+struct AttachedState {
+    history: BoundedHistory,
+    exited: Option<Value>,
+    size: (u16, u16),
+}
+
+struct Attached {
+    epoch: u64,
+    channel: u32,
+    client: HcClient,
+    revoked: AtomicBool,
+    /// Set once the attach passed its second ownership check; until then nothing reads or writes it.
+    ready: AtomicBool,
+    /// herdr-core said `restarted` for this terminal while this attach was current.
+    restart_seen: AtomicBool,
+    state: Mutex<AttachedState>,
+    events: broadcast::Sender<TerminalEvent>,
+}
+
+impl Attached {
+    fn exited(&self) -> Option<Value> {
+        self.state.lock().expect("terminal state").exited.clone()
+    }
+
+    fn read(&self, from: Option<TerminalCursor>, max_bytes: usize) -> TerminalRead {
+        let state = self.state.lock().expect("terminal state");
+        self.read_locked(&state, from, max_bytes)
+    }
+
+    fn read_locked(
+        &self,
+        state: &AttachedState,
+        from: Option<TerminalCursor>,
+        max_bytes: usize,
+    ) -> TerminalRead {
+        let reset = from.is_some_and(|c| c.epoch != self.epoch);
+        let position = from.filter(|c| c.epoch == self.epoch).map(|c| c.position);
+        TerminalRead {
+            epoch: self.epoch,
+            reset,
+            read: state
+                .history
+                .read(position, max_bytes, state.exited.is_some()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Registry {
+    attached: HashMap<String, Arc<Attached>>,
+    /// Ended attaches, oldest first, kept readable up to [`KEEP_ENDED`].
+    ended: VecDeque<String>,
+}
+
+impl Registry {
+    /// A person closed the terminal: its buffered history goes with it once the open streams (which
+    /// hold their own handle, and get the kill's `Exited`) end; a new subscribe or read finds nothing.
+    fn forget(&mut self, address: &str) {
+        self.attached.remove(address);
+        self.ended.retain(|a| a != address);
+    }
+
+    fn revoke(&mut self, address: &str) {
+        if let Some(attached) = self.attached.remove(address) {
+            attached.revoked.store(true, Ordering::Release);
+            let reason = json!({"reason": "not_owned"});
+            {
+                let mut state = attached.state.lock().expect("terminal state");
+                if state.exited.is_none() {
+                    state.exited = Some(reason.clone());
+                }
+            }
+            let _ = attached.events.send(TerminalEvent::Exited { reason });
+            let (client, channel) = (attached.client.clone(), attached.channel);
+            tokio::spawn(async move {
+                let _ = client.send_frame(channel, frame::CLOSE, &[]).await;
+            });
+        }
+    }
+
+    fn ended(&mut self, address: &str, attached: &Arc<Attached>) {
+        if !self
+            .attached
+            .get(address)
+            .is_some_and(|a| Arc::ptr_eq(a, attached))
+        {
+            return;
+        }
+        self.ended.retain(|a| a != address);
+        self.ended.push_back(address.to_string());
+        while self.ended.len() > KEEP_ENDED {
+            if let Some(old) = self.ended.pop_front()
+                && self
+                    .attached
+                    .get(&old)
+                    .is_some_and(|a| a.exited().is_some())
+            {
+                self.attached.remove(&old);
+            }
+        }
+    }
+}
+
+/// What owns a terminal: shared by the service and its tasks.
+#[derive(Clone)]
+struct Owner {
+    data_label: Arc<str>,
+}
+
+impl Owner {
+    fn thread_of_labels(&self, labels: Option<&Value>) -> Option<String> {
+        let labels = labels?;
+        if labels.get(LABEL_DATA).and_then(Value::as_str) != Some(&*self.data_label) {
+            return None;
+        }
+        labels
+            .get(LABEL_THREAD)
+            .and_then(Value::as_str)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string)
+    }
+
+    fn info(&self, record: &Value) -> Option<TerminalInfo> {
+        let thread_id = self.thread_of_labels(record.get("labels"))?;
+        let str_of = |k: &str| {
+            record
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let u16_of = |k: &str| {
+            record
+                .get(k)
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(u16::MAX.into()) as u16
+        };
+        let mut argv: Vec<String> = record
+            .get("argv")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|arg| arg.as_str().map(str::to_owned))
+            .collect();
+        if tui_record(record)
+            && argv
+                .get(1)
+                .is_some_and(|arg| arg == super::tui::LAUNCH_FLAG)
+        {
+            // [launcher, --terminal-tui, program]: show the program and its display arguments.
+            argv.drain(..2);
+            argv.truncate(1);
+            argv.extend(
+                record["labels"][LABEL_TUI_ARGS]
+                    .as_str()
+                    .and_then(|args| serde_json::from_str::<Vec<String>>(args).ok())
+                    .unwrap_or_default(),
+            );
+        }
+        Some(TerminalInfo {
+            address: str_of("address"),
+            thread_id,
+            cwd: str_of("cwd"),
+            argv,
+            cols: u16_of("cols"),
+            rows: u16_of("rows"),
+            live: record.get("state").and_then(Value::as_str) == Some("live"),
+            title: str_of("title"),
+            reason: record
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            exit_code: record
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .and_then(|c| i32::try_from(c).ok()),
+            signal: record
+                .get("signal")
+                .and_then(Value::as_i64)
+                .and_then(|c| i32::try_from(c).ok()),
+        })
+    }
+}
+
+fn tui_record(record: &Value) -> bool {
+    record["labels"][LABEL_ROLE].as_str() == Some(TUI_ROLE)
+}
+
+/// After `t` and a first digit 1-9, core ids count in these 30 symbols (herdr-core
+/// `terminals.rs` `SYMBOLS`, `id_shaped`): `t1`..`t9`, `t10`..`t9z`, `t100`, ...
+const ID_SYMBOLS: &[u8] = b"0123456789bcdfghjkmnpqrstvwxyz";
+
+/// `t7`, or `machine/t7` for a terminal on a machine the core added. Names are refused: the core lets a
+/// later terminal take a name, so only an id pins one terminal.
+pub(crate) fn check_address(address: &str) -> Result<(), TerminalError> {
+    let (machine, local) = match address.split_once('/') {
+        None => (None, address),
+        Some((machine, local)) => (Some(machine), local),
+    };
+    let machine_ok = machine.is_none_or(|m| {
+        !m.is_empty()
+            && m.len() <= 32
+            && m.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+            })
+    });
+    let id_ok = local.strip_prefix('t').is_some_and(|rest| {
+        rest.starts_with(|c: char| matches!(c, '1'..='9'))
+            && rest.bytes().all(|b| ID_SYMBOLS.contains(&b))
+    });
+    if machine_ok && id_ok {
+        Ok(())
+    } else {
+        Err(TerminalError::BadAddress(address.to_string()))
+    }
+}
+
+pub struct TerminalService {
+    config: TerminalConfig,
+    owner: Owner,
+    connection: tokio::sync::Mutex<Option<HcClient>>,
+    registry: Arc<Mutex<Registry>>,
+    attaching: Arc<tokio::sync::Mutex<()>>,
+    next_epoch: Arc<AtomicU64>,
+    /// Recent `open_once` results by clientRequestId, with their arguments (oldest first).
+    opens: Mutex<VecDeque<OpenRecord>>,
+    /// Bumped when one of this host's terminals may have finished (a `finished` event, a
+    /// `missed` snapshot or a lost core connection). Threads held by a terminal UI re-check then.
+    finished: Arc<tokio::sync::watch::Sender<u64>>,
+    /// The `--terminal-tui` launcher; None = this goat2-host executable.
+    launcher: Option<PathBuf>,
+}
+
+/// One `open_once` request: clientRequestId, its arguments, the answer once it is in.
+type OpenRecord = (
+    String,
+    String,
+    Arc<tokio::sync::OnceCell<Result<TerminalInfo, TerminalError>>>,
+);
+
+#[derive(Default)]
+struct OpenOptions {
+    argv: Vec<String>,
+    labels: BTreeMap<String, String>,
+    env: BTreeMap<String, String>,
+}
+
+impl TerminalService {
+    pub fn new(config: TerminalConfig) -> Self {
+        #[cfg(unix)]
+        super::tui::sweep_stale_relays();
+        let data_label: Arc<str> = config.data_dir.display().to_string().into();
+        // Epochs differ across host starts, so a cursor from before a restart reads as a reset.
+        let base = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |d| d.as_micros() as u64);
+        Self {
+            config,
+            owner: Owner { data_label },
+            connection: tokio::sync::Mutex::new(None),
+            registry: Arc::default(),
+            attaching: Arc::default(),
+            next_epoch: Arc::new(AtomicU64::new(base)),
+            opens: Mutex::default(),
+            finished: Arc::new(tokio::sync::watch::channel(0).0),
+            launcher: None,
+        }
+    }
+
+    /// Tests run the real goat2-host binary as the launcher (their own executable is the test
+    /// harness).
+    #[cfg(test)]
+    pub(crate) fn set_launcher(&mut self, launcher: PathBuf) {
+        self.launcher = Some(launcher);
+    }
+
+    /// Changes after this call whenever one of this host's terminals may have finished.
+    pub(crate) fn watch_finished(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.finished.subscribe()
+    }
+
+    async fn client(&self) -> Result<HcClient, HcError> {
+        let mut connection = self.connection.lock().await;
+        if let Some(client) = connection.as_ref().filter(|c| !c.is_closed()) {
+            return Ok(client.clone());
+        }
+        let client = match HcClient::connect(&self.config.socket).await {
+            Ok((client, _)) => client,
+            Err(HcError::Unavailable(first)) => {
+                let Some(program) = &self.config.hc_program else {
+                    return Err(HcError::Unavailable(format!(
+                        "{first}; no hc program to start it"
+                    )));
+                };
+                start_core(program).await?;
+                HcClient::connect(&self.config.socket).await?.0
+            }
+            Err(e) => return Err(e),
+        };
+        // Follow label changes before anything is attached on this connection.
+        let reply = client
+            .call(
+                "events.subscribe",
+                json!({"labels": {LABEL_DATA: &*self.owner.data_label}}),
+            )
+            .await?;
+        let channel = reply
+            .get("channel")
+            .and_then(Value::as_u64)
+            .and_then(|c| u32::try_from(c).ok())
+            .ok_or_else(|| {
+                HcError::Protocol(format!("events.subscribe without a channel: {reply}"))
+            })?;
+        tokio::spawn(watch_labels(
+            client.open_stream(channel),
+            channel,
+            client.downgrade(),
+            self.owner.clone(),
+            Arc::downgrade(&self.registry),
+            Arc::clone(&self.finished),
+        ));
+        *connection = Some(client.clone());
+        Ok(client)
+    }
+
+    async fn owned_record(
+        &self,
+        client: &HcClient,
+        address: &str,
+    ) -> Result<TerminalInfo, TerminalError> {
+        check_address(address)?;
+        let record = client
+            .call("terminal.get", json!({"terminal": address}))
+            .await?;
+        match self.owner.info(&record) {
+            Some(info) if info.address == address => Ok(info),
+            _ => Err(TerminalError::NotOwned(address.to_string())),
+        }
+    }
+
+    /// Starts a terminal for a thread (the machine's shell when `argv` is empty) and attaches to it.
+    pub async fn open(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        argv: Vec<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<TerminalInfo, TerminalError> {
+        self.open_with(
+            thread_id,
+            cwd,
+            (cols, rows),
+            OpenOptions {
+                argv,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    async fn open_with(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        (cols, rows): (u16, u16),
+        mut options: OpenOptions,
+    ) -> Result<TerminalInfo, TerminalError> {
+        options.labels.extend([
+            (LABEL_THREAD.to_owned(), thread_id.to_owned()),
+            (LABEL_DATA.to_owned(), self.owner.data_label.to_string()),
+        ]);
+        let client = self.client().await?;
+        let record = client
+            .call(
+                "terminal.run",
+                json!({
+                    "argv": options.argv,
+                    "cwd": cwd,
+                    "labels": options.labels,
+                    "env": options.env,
+                    "size": {"cols": cols, "rows": rows},
+                    "no_parent": true,
+                }),
+            )
+            .await?;
+        let info = self.owner.info(&record).ok_or_else(|| {
+            TerminalError::Core(HcError::Protocol("terminal.run lost GOAT's labels".into()))
+        })?;
+        // The terminal exists now. An attach that fails for a passing reason (the core still
+        // spawning it) leaves it to the first subscribe; only a terminal that is no longer ours fails.
+        match self.attach(&info.address, cols, rows).await {
+            Err(e @ TerminalError::NotOwned(_)) => Err(e),
+            Ok(_) | Err(_) => Ok(info),
+        }
+    }
+
+    fn tui_marker(&self, thread_id: &str) -> PathBuf {
+        self.config
+            .data_dir
+            .join("threads")
+            .join(thread_id)
+            .join(".terminal-tui")
+    }
+
+    /// Serialized by the thread actor with engine admission. The marker survives a host restart
+    /// and keeps admission fenced if hc's daemon is down while its holder still runs the CLI.
+    pub(crate) async fn tui_holds(&self, thread_id: &str) -> Result<bool, TerminalError> {
+        let marker = self.tui_marker(thread_id);
+        if !tokio::fs::try_exists(&marker)
+            .await
+            .map_err(|_| TerminalError::Tui("check"))?
+        {
+            return Ok(false);
+        }
+        let client = self.client().await?;
+        let result = client.call(
+            "terminal.list",
+            json!({"labels": {LABEL_THREAD: thread_id, LABEL_DATA: &*self.owner.data_label, LABEL_ROLE: TUI_ROLE}}),
+        ).await?;
+        let terminals = result["terminals"]
+            .as_array()
+            .ok_or(TerminalError::Tui("check"))?;
+        if terminals.iter().any(|record| {
+            tui_record(record)
+                && record["state"].as_str() == Some("live")
+                && self.owner.thread_of_labels(record.get("labels")).as_deref() == Some(thread_id)
+        }) {
+            return Ok(true);
+        }
+        tokio::fs::remove_file(&marker)
+            .await
+            .map_err(|_| TerminalError::Tui("release"))?;
+        Ok(false)
+    }
+
+    /// Called only from the thread actor, after the idle engine has shut down.
+    pub(crate) async fn open_tui(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        size: (u16, u16),
+        launch: crate::engine::TerminalLaunch,
+    ) -> Result<TerminalInfo, TerminalError> {
+        #[cfg(not(unix))]
+        {
+            let _ = (thread_id, cwd, size, launch);
+            Err(TerminalError::Tui("start"))
+        }
+        #[cfg(unix)]
+        {
+            use super::tui::{LAUNCH_FLAG, LAUNCH_SOCKET, Relay};
+            let host = match &self.launcher {
+                Some(launcher) => launcher.clone(),
+                None => std::env::current_exe().map_err(|_| TerminalError::Tui("start"))?,
+            };
+            // hc persists and lists argv: the CLI's arguments go through the relay only.
+            let argv = [
+                host.into_os_string(),
+                LAUNCH_FLAG.into(),
+                launch.program.into_os_string(),
+            ]
+            .into_iter()
+            .map(|arg| arg.into_string().map_err(|_| TerminalError::Tui("start")))
+            .collect::<Result<_, _>>()?;
+            let shown = serde_json::to_string(&launch.display_args)
+                .map_err(|_| TerminalError::Tui("start"))?;
+            self.client().await?;
+            let relay = Relay::bind().map_err(|_| TerminalError::Tui("start"))?;
+            let options = OpenOptions {
+                argv,
+                labels: [
+                    (LABEL_ROLE.to_owned(), TUI_ROLE.to_owned()),
+                    (LABEL_TUI_ARGS.to_owned(), shown),
+                ]
+                .into(),
+                env: [(
+                    LAUNCH_SOCKET.to_owned(),
+                    relay.socket.to_string_lossy().into_owned(),
+                )]
+                .into(),
+            };
+            // Always establish the fence before asking hc to spawn. If delivery is uncertain,
+            // the next admission confirms the terminal state with hc before releasing the fence.
+            tokio::fs::File::create_new(self.tui_marker(thread_id))
+                .await
+                .map_err(|_| TerminalError::Tui("reserve"))?;
+            let (info, ()) =
+                tokio::try_join!(self.open_with(thread_id, cwd, size, options), async {
+                    relay
+                        .send(launch.args, launch.env)
+                        .await
+                        .map_err(|_| TerminalError::Tui("start"))
+                })?;
+            Ok(info)
+        }
+    }
+
+    /// [`Self::open`] once per `client_request_id`: a repeat with the same arguments gets the first
+    /// result (and `true`: deduped), with other arguments [`TerminalError::IdempotencyConflict`].
+    pub async fn open_once(
+        &self,
+        client_request_id: &str,
+        thread_id: &str,
+        cwd: &str,
+        argv: Vec<String>,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(TerminalInfo, bool), TerminalError> {
+        let args = serde_json::to_string(&json!([thread_id, cwd, argv, cols, rows])).expect("json");
+        // One cell per request: a repeat waits for the first open, other requests run alongside.
+        let mut repeat = true;
+        let cell = {
+            let mut opens = self.opens.lock().expect("opens");
+            match opens.iter().find(|(k, _, _)| k == client_request_id) {
+                Some((_, first_args, _)) if *first_args != args => {
+                    return Err(TerminalError::IdempotencyConflict);
+                }
+                Some((_, _, cell)) => cell.clone(),
+                None => {
+                    repeat = false;
+                    if opens.len() >= 256 {
+                        opens.pop_front();
+                    }
+                    let cell = Arc::new(tokio::sync::OnceCell::new());
+                    opens.push_back((client_request_id.to_string(), args, cell.clone()));
+                    cell
+                }
+            }
+        };
+        let result = cell
+            .get_or_init(|| async {
+                check_cwd(cwd).await?;
+                self.open(thread_id, cwd, argv, cols, rows).await
+            })
+            .await
+            .clone();
+        result.map(|info| (info, repeat))
+    }
+
+    /// This host's terminals for a thread, live and finished.
+    pub async fn list(&self, thread_id: &str) -> Result<Vec<TerminalInfo>, TerminalError> {
+        let client = self.client().await?;
+        let result = client
+            .call(
+                "terminal.list",
+                json!({"all": true, "labels": {LABEL_THREAD: thread_id, LABEL_DATA: &*self.owner.data_label}}),
+            )
+            .await?;
+        // The core filters by labels; check again so a core that does not still never hands out others.
+        Ok(result
+            .get("terminals")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|r| self.owner.info(r))
+            .filter(|t| t.thread_id == thread_id)
+            .collect())
+    }
+
+    fn registered(&self, address: &str) -> Option<Arc<Attached>> {
+        self.registry
+            .lock()
+            .expect("registry")
+            .attached
+            .get(address)
+            .filter(|a| a.ready.load(Ordering::Acquire))
+            .cloned()
+    }
+
+    /// The attach for a terminal: the live one, else a new one (new epoch). An ended attach is reused
+    /// only while the core says the terminal is not live; its buffer stays readable.
+    async fn attach(
+        &self,
+        address: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Arc<Attached>, TerminalError> {
+        check_address(address)?;
+        let client = self.client().await?;
+        // Ownership is checked on every subscribe, not only on the first attach.
+        let info = match self.owned_record(&client, address).await {
+            Ok(info) => Some(info),
+            Err(TerminalError::Core(HcError::Rpc { kind, .. })) if kind == "not_found" => None,
+            Err(e) => {
+                if matches!(e, TerminalError::NotOwned(_)) {
+                    self.registry.lock().expect("registry").revoke(address);
+                }
+                return Err(e);
+            }
+        };
+        if let Some(found) = self.registered(address) {
+            // The core can close a stream while the terminal lives on (a kept terminal whose program
+            // was lost gets a new shell; a remote relay that cannot resume; a lost connection): attach
+            // again whenever the core says the terminal is live.
+            let live = info.as_ref().is_some_and(|i| i.live);
+            if found.exited().is_none() || !live {
+                return Ok(found);
+            }
+        }
+        if info.is_none() {
+            return Err(TerminalError::Core(HcError::Rpc {
+                kind: "not_found".into(),
+                message: format!("no terminal {address}"),
+                hint: None,
+            }));
+        }
+        // The attach runs in its own task so a cancelled caller never strands a core channel.
+        let task = tokio::spawn(attach_task(AttachTask {
+            client,
+            address: address.to_string(),
+            cols,
+            rows,
+            owner: self.owner.clone(),
+            registry: self.registry.clone(),
+            attaching: self.attaching.clone(),
+            epoch: self.next_epoch.fetch_add(1, Ordering::Relaxed),
+            history_lines: self.config.history_lines,
+            history_bytes: self.config.history_bytes,
+        }));
+        task.await
+            .map_err(|e| TerminalError::Core(HcError::Protocol(format!("attach task: {e}"))))?
+    }
+
+    /// Attaches if needed, then the buffered output from `from` (the retained start when `None` or when
+    /// the cursor belongs to another attach, up to `max_bytes`) and the live events after it, taken
+    /// together so nothing is missed or repeated.
+    pub async fn subscribe(
+        &self,
+        address: &str,
+        from: Option<TerminalCursor>,
+        max_bytes: usize,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Subscription, TerminalError> {
+        let attached = self.attach(address, cols, rows).await?;
+        let state = attached.state.lock().expect("terminal state");
+        Ok(Subscription {
+            read: attached.read_locked(&state, from, max_bytes),
+            exited: state.exited.clone(),
+            events: attached.events.subscribe(),
+            attach: AttachHandle(attached.clone()),
+        })
+    }
+
+    /// The core's record of a terminal this host owns.
+    pub async fn record(&self, address: &str) -> Result<TerminalInfo, TerminalError> {
+        let client = self.client().await?;
+        self.owned_record(&client, address).await
+    }
+
+    /// More buffered output from a cursor (after a lagged subscription, or a large replay).
+    pub fn read(
+        &self,
+        address: &str,
+        from: Option<TerminalCursor>,
+        max_bytes: usize,
+    ) -> Result<TerminalRead, TerminalError> {
+        let attached = self
+            .registered(address)
+            .ok_or_else(|| TerminalError::NotAttached(address.to_string()))?;
+        Ok(attached.read(from, max_bytes))
+    }
+
+    fn live(&self, address: &str) -> Result<Arc<Attached>, TerminalError> {
+        let attached = self
+            .registered(address)
+            .filter(|a| !a.revoked.load(Ordering::Acquire))
+            .ok_or_else(|| TerminalError::NotAttached(address.to_string()))?;
+        if attached.exited().is_some() {
+            return Err(TerminalError::Ended(address.to_string()));
+        }
+        Ok(attached)
+    }
+
+    /// Keys or pasted text (terminal-encoded bytes) for an attached terminal.
+    pub async fn write(&self, address: &str, bytes: &[u8]) -> Result<(), TerminalError> {
+        let attached = self.live(address)?;
+        attached.client.send_input(attached.channel, bytes).await?;
+        Ok(())
+    }
+
+    pub async fn resize(&self, address: &str, cols: u16, rows: u16) -> Result<(), TerminalError> {
+        let attached = self.live(address)?;
+        {
+            let mut state = attached.state.lock().expect("terminal state");
+            if state.size == (cols, rows) {
+                return Ok(());
+            }
+            state.size = (cols, rows);
+        }
+        attached
+            .client
+            .send_frame(
+                attached.channel,
+                frame::RESIZE,
+                &frame::resize_payload(cols, rows),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// A person closed a terminal this host owns: ends its program, then removes its record and
+    /// history from the core (`terminal.rm`, hc 0.1.22) and drops this host's buffer of it, as the
+    /// lifted close dialog says ("stops the running process and clears its history"). Any other
+    /// terminal is refused before anything is sent. A terminal that ended on its own stays readable
+    /// until a person closes it.
+    pub async fn close(&self, address: &str) -> Result<(), TerminalError> {
+        let client = self.client().await?;
+        let info = match self.owned_record(&client, address).await {
+            Ok(info) => info,
+            // Already removed (a resent close, or another view closed it first): nothing is left to end.
+            Err(TerminalError::Core(HcError::Rpc { kind, .. })) if kind == "not_found" => {
+                self.registry.lock().expect("registry").forget(address);
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        if info.live {
+            // herdr-core has no conditional kill: a relabel between this check and the kill (same
+            // terminal, ids are never reused) is still killed. Narrow, and only the person relabelling
+            // a GOAT terminal at that instant can hit it.
+            match client
+                .call("terminal.kill", json!({"terminal": info.address}))
+                .await
+            {
+                Ok(_) => {}
+                // Removed since the lookup (a concurrent close, or a resend arriving mid-close):
+                // nothing is left to end or remove.
+                Err(HcError::Rpc { kind, .. }) if kind == "not_found" => {
+                    self.registry
+                        .lock()
+                        .expect("registry")
+                        .forget(&info.address);
+                    return Ok(());
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        match client
+            .call("terminal.rm", json!({"terminal": info.address}))
+            .await
+        {
+            Ok(_) => {}
+            // Already removed (another view closed it first).
+            Err(HcError::Rpc { kind, .. }) if kind == "not_found" => {}
+            Err(e) => return Err(e.into()),
+        }
+        self.registry
+            .lock()
+            .expect("registry")
+            .forget(&info.address);
+        Ok(())
+    }
+
+    /// Ends every live terminal of a thread (the thread was deleted).
+    pub async fn close_thread(&self, thread_id: &str) -> Result<(), TerminalError> {
+        for terminal in self.list(thread_id).await? {
+            if terminal.live {
+                self.close(&terminal.address).await?;
+            }
+        }
+        Ok(())
+    }
+}
+
+struct AttachTask {
+    client: HcClient,
+    address: String,
+    cols: u16,
+    rows: u16,
+    owner: Owner,
+    registry: Arc<Mutex<Registry>>,
+    attaching: Arc<tokio::sync::Mutex<()>>,
+    epoch: u64,
+    history_lines: usize,
+    history_bytes: usize,
+}
+
+async fn attach_task(t: AttachTask) -> Result<Arc<Attached>, TerminalError> {
+    let _one_at_a_time = t.attaching.lock().await;
+    if let Some(found) = t
+        .registry
+        .lock()
+        .expect("registry")
+        .attached
+        .get(&t.address)
+        && found.exited().is_none()
+    {
+        return Ok(found.clone());
+    }
+    // resize_notifications: the core tells this viewer the grid others set, so `resize` knows the real size.
+    let reply = match t
+        .client
+        .call(
+            "terminal.attach",
+            json!({"terminal": t.address, "cols": t.cols, "rows": t.rows, "history": ATTACH_HISTORY_LINES,
+                "resize_notifications": true}),
+        )
+        .await
+    {
+        Ok(reply) => reply,
+        // A kept terminal between its lost program and the new shell ("retry after the restarted
+        // event"): the ended attach and its last output stand until the core says `restarted`.
+        Err(HcError::Rpc { kind, .. })
+            if kind == "unavailable"
+                && let Some(ended) = t.registry.lock().expect("registry").attached.get(&t.address).cloned() =>
+        {
+            return Ok(ended);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let channel = reply
+        .get("channel")
+        .and_then(Value::as_u64)
+        .and_then(|c| u32::try_from(c).ok())
+        .ok_or_else(|| HcError::Protocol(format!("attach reply without a channel: {reply}")))?;
+    let stream = t.client.open_stream(channel);
+    let attached = Arc::new(Attached {
+        epoch: t.epoch,
+        channel,
+        client: t.client.clone(),
+        revoked: AtomicBool::new(false),
+        ready: AtomicBool::new(false),
+        restart_seen: AtomicBool::new(false),
+        state: Mutex::new(AttachedState {
+            history: BoundedHistory::new(t.history_lines, t.history_bytes),
+            exited: None,
+            size: (t.cols, t.rows),
+        }),
+        events: broadcast::channel(LIVE_EVENTS).0,
+    });
+    {
+        let mut registry = t.registry.lock().expect("registry");
+        registry.ended.retain(|a| a != &t.address);
+        registry
+            .attached
+            .insert(t.address.clone(), attached.clone());
+    }
+    tokio::spawn(pump(
+        t.address.clone(),
+        Arc::downgrade(&attached),
+        stream,
+        Arc::downgrade(&t.registry),
+    ));
+    // Labels may have changed between the check and the attach; events cover changes from here on.
+    let still_owned = match t
+        .client
+        .call("terminal.get", json!({"terminal": t.address}))
+        .await
+    {
+        Ok(record) => t.owner.info(&record).is_some(),
+        Err(_) => false,
+    };
+    if !still_owned {
+        t.registry.lock().expect("registry").revoke(&t.address);
+        return Err(TerminalError::NotOwned(t.address));
+    }
+    // A revoke that ran meanwhile set `revoked`; `live()` checks it too.
+    attached.ready.store(true, Ordering::Release);
+    Ok(attached)
+}
+
+async fn pump(
+    address: String,
+    attached: Weak<Attached>,
+    mut stream: mpsc::UnboundedReceiver<StreamEvent>,
+    registry: Weak<Mutex<Registry>>,
+) {
+    let mut credit = 0usize;
+    while let Some(event) = stream.recv().await {
+        let Some(attached) = attached.upgrade() else {
+            return;
+        };
+        match event {
+            StreamEvent::Data(bytes) => {
+                let n = bytes.len();
+                {
+                    let mut state = attached.state.lock().expect("terminal state");
+                    // Checked under the lock `revoke` takes, so no output follows its `Exited`.
+                    if state.exited.is_some() {
+                        continue;
+                    }
+                    let start = state.history.position();
+                    state.history.append(&bytes);
+                    let end = state.history.position();
+                    let _ = attached.events.send(TerminalEvent::Output {
+                        start,
+                        end,
+                        data: Arc::new(bytes),
+                    });
+                }
+                credit += n;
+                if credit >= CREDIT_BATCH {
+                    let _ = attached
+                        .client
+                        .send_frame(
+                            attached.channel,
+                            frame::CREDIT,
+                            &u32::try_from(credit).unwrap_or(u32::MAX).to_le_bytes(),
+                        )
+                        .await;
+                    credit = 0;
+                }
+            }
+            StreamEvent::Resize { cols, rows } => {
+                attached.state.lock().expect("terminal state").size = (cols, rows);
+                let _ = attached.events.send(TerminalEvent::Resized { cols, rows });
+            }
+            StreamEvent::Closed(reason) => {
+                {
+                    let mut state = attached.state.lock().expect("terminal state");
+                    if state.exited.is_none() {
+                        state.exited = Some(reason.clone());
+                        let _ = attached.events.send(TerminalEvent::Exited { reason });
+                    }
+                }
+                if let Some(registry) = registry.upgrade() {
+                    registry
+                        .lock()
+                        .expect("registry")
+                        .ended(&address, &attached);
+                }
+                return;
+            }
+        }
+    }
+}
+
+/// Detaches any terminal that stops carrying this host's labels (herdr-core `labels` events; a
+/// `missed` snapshot is checked the same way).
+async fn watch_labels(
+    mut stream: mpsc::UnboundedReceiver<StreamEvent>,
+    channel: u32,
+    client: super::client::WeakHcClient,
+    owner: Owner,
+    registry: Weak<Mutex<Registry>>,
+    finished: Arc<tokio::sync::watch::Sender<u64>>,
+) {
+    let bump = || finished.send_modify(|n| *n = n.wrapping_add(1));
+    let mut pending = Vec::new();
+    let mut credit = 0usize;
+    while let Some(event) = stream.recv().await {
+        let StreamEvent::Data(bytes) = event else {
+            if matches!(event, StreamEvent::Closed(_)) {
+                bump();
+                return;
+            }
+            continue;
+        };
+        // The event stream is credit-limited like an attach: return what was read.
+        credit += bytes.len();
+        if credit >= CREDIT_BATCH {
+            let Some(client) = client.upgrade() else {
+                return;
+            };
+            let _ = client
+                .send_frame(
+                    channel,
+                    frame::CREDIT,
+                    &u32::try_from(credit).unwrap_or(u32::MAX).to_le_bytes(),
+                )
+                .await;
+            credit = 0;
+        }
+        pending.extend_from_slice(&bytes);
+        while let Some(newline) = pending.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = pending.drain(..=newline).collect();
+            let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            let Some(registry) = registry.upgrade() else {
+                return;
+            };
+            let params = &message["params"];
+            match message["method"].as_str() {
+                Some("event") if params["type"] == "labels" => {
+                    if let Some(address) = params["terminal"].as_str()
+                        && owner
+                            .thread_of_labels(params["data"].get("labels"))
+                            .is_none()
+                    {
+                        registry.lock().expect("registry").revoke(address);
+                    }
+                }
+                Some("event") if params["type"] == "restarted" => {
+                    let ended = params["terminal"].as_str().and_then(|address| {
+                        registry
+                            .lock()
+                            .expect("registry")
+                            .attached
+                            .get(address)
+                            .cloned()
+                    });
+                    // Remembered on the attach: the stream may see it before or after the close.
+                    if let Some(ended) = ended {
+                        ended.restart_seen.store(true, Ordering::Release);
+                        let _ = ended.events.send(TerminalEvent::Restarted);
+                    }
+                }
+                Some("event") if params["type"] == "finished" => {
+                    bump();
+                    let attached = params["terminal"].as_str().and_then(|address| {
+                        registry
+                            .lock()
+                            .expect("registry")
+                            .attached
+                            .get(address)
+                            .cloned()
+                    });
+                    if let Some(attached) = attached {
+                        let _ = attached.events.send(TerminalEvent::Finished {
+                            reason: params["data"].clone(),
+                        });
+                    }
+                }
+                Some("missed") => {
+                    bump();
+                    let owned: Vec<&str> = params["terminals"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|r| owner.info(r).is_some())
+                        .filter_map(|r| r["address"].as_str())
+                        .collect();
+                    let mut registry = registry.lock().expect("registry");
+                    let gone: Vec<String> = registry
+                        .attached
+                        .iter()
+                        .filter(|(a, att)| att.exited().is_none() && !owned.contains(&a.as_str()))
+                        .map(|(a, _)| a.clone())
+                        .collect();
+                    for address in gone {
+                        registry.revoke(&address);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// v1 Manager.ts:1401-1413 (assertValidCwd): the folder must exist and be a directory, with v1's
+/// messages (contracts terminal.ts:415-417, 426-428, 438-440). Symlinks are followed, like stat.
+async fn check_cwd(cwd: &str) -> Result<(), TerminalError> {
+    match tokio::fs::metadata(cwd).await {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(TerminalError::Cwd(format!(
+            "Terminal cwd is not a directory: {cwd}"
+        ))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(TerminalError::Cwd(format!(
+            "Terminal folder does not exist: {cwd}. Restore the folder at this path before retrying."
+        ))),
+        Err(_) => Err(TerminalError::Cwd(format!(
+            "Failed to access terminal cwd: {cwd}"
+        ))),
+    }
+}
+
+/// Starts this machine's core with `hc server start` (it loads the login environment itself).
+async fn start_core(program: &std::path::Path) -> Result<(), HcError> {
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(["server", "start"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(20), command.output())
+        .await
+        .map_err(|_| {
+            HcError::Unavailable(format!(
+                "{} server start did not finish in 20 s",
+                program.display()
+            ))
+        })?
+        .map_err(|e| HcError::Unavailable(format!("{}: {e}", program.display())))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(HcError::Unavailable(format!(
+            "{} server start failed ({}): {}",
+            program.display(),
+            output.status,
+            stderr.trim()
+        )));
+    }
+    Ok(())
+}

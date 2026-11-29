@@ -1,0 +1,53 @@
+{
+  "diff": {
+    "files": [
+      {
+        "additions": 3,
+        "changeType": "change",
+        "deletions": 1,
+        "path": "src/a.rs",
+        "previousPath": null
+      },
+      {
+        "additions": 0,
+        "changeType": "rename-pure",
+        "deletions": 0,
+        "path": "src/new.rs",
+        "previousPath": "src/old.rs"
+      }
+    ],
+    "from": "1111111111111111111111111111111111111111",
+    "runId": "example",
+    "scope": "turn",
+    "state": "ready",
+    "to": "2222222222222222222222222222222222222222",
+    "totals": {
+      "additions": 3,
+      "count": 2,
+      "deletions": 1
+    },
+    "turn": 1,
+    "turns": [
+      {
+        "capturedAt": "2026-11-29T00:00:00Z",
+        "runId": null,
+        "status": "ready",
+        "turn": 0
+      },
+      {
+        "capturedAt": "2026-11-29T00:01:00Z",
+        "files": {
+          "additions": 3,
+          "count": 2,
+          "deletions": 1
+        },
+        "runId": "example",
+        "status": "ready",
+        "turn": 1
+      }
+    ]
+  },
+  "reqId": "example",
+  "threadId": "example",
+  "type": "vcs_diff"
+}

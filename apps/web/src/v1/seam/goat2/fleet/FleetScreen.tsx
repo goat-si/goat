@@ -1,0 +1,355 @@
+// GOAT 2 Fleet screen (lane R-E, Paper M7 "Fleet — graph on top · Table tab", file 01M8J7ND26Y5SZHT62RK4X71JG): the
+// header, Table | Analysis tabs, v1's FleetGraph (lifted verbatim, apps/web/src/components/fleet/FleetGraph.tsx
+// @916b5ccc1b2) with the graph legend, and the Machines table; the Machines sidebar beside it. Style values are the
+// board's (docs/PAPER.md: values from the export). Data is the host's fleet feed through fleetAdapter.ts: one pass
+// over machines with the host's counters, nothing per thread.
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import type { FleetSnapshot as Goat2FleetSnapshot, HostSample } from "@goat2/contracts-rs";
+import type { FleetMachine } from "@goat/client-runtime/state/fleet";
+import { FleetGraph } from "../../../components/fleet/FleetGraph";
+import { FleetConnectionIcon } from "../../../components/fleet/FleetConnectionGlyph";
+import { fleetConnectionLegend } from "../../../components/fleet/fleetConnection";
+import { createGoat2FleetAdapter, type Goat2FleetView } from "./fleetAdapter";
+import { FleetAnalysis } from "./FleetAnalysis";
+
+export type FleetTab = "table" | "analysis";
+
+const FONT = '"SF Pro", system-ui, sans-serif';
+const INK = "#0D0D0D";
+const MUTED = "#5D5D5D";
+const FAINT = "#8F8F8F";
+const text = (size: number, line: number, color: string, weight?: number): CSSProperties => ({
+  boxSizing: "border-box", color, fontFamily: FONT, fontSize: size, lineHeight: `${line}px`,
+  ...(weight === undefined ? {} : { fontWeight: weight, fontVariationSettings: `"wght" ${weight}` }),
+});
+
+/**
+ * Status dots. Inside the Fleet panel (table) machine health keeps the board's / v1's telemetry colours; anything that
+ * asks for the person (an update to run) is GOAT's needs-you blue (owner 2026-11-30).
+ */
+const NEEDS_YOU = "#0169CC";
+const DOT = { online: "#34C759", off: "#BDBDBD", update: NEEDS_YOU, waiting: "#BDBDBD" } as const;
+
+function dotOf(view: Goat2FleetView, id: string, live: boolean): string {
+  const state = view.records.get(id)?.status.state;
+  if (!live) return DOT.waiting;
+  if (state === "online") return DOT.online;
+  // Anything that asks for the person is needs-you blue (owner 2026-11-30), here as in the sidebar.
+  if (state === "update_needed" || state === "blocked") return DOT.update;
+  return DOT.off;
+}
+
+/** The sidebar is outside the Fleet panel, so the blue-only rule applies there: blue for needs-you, grey when away, none when fine. */
+function sidebarDotOf(view: Goat2FleetView, id: string, live: boolean): string | null {
+  const state = view.records.get(id)?.status.state;
+  if (!live) return DOT.waiting;
+  if (state === "online") return null;
+  if (state === "update_needed" || state === "blocked") return NEEDS_YOU;
+  return DOT.off;
+}
+
+function LaptopGlyph({ size, color = INK }: { readonly size: number; readonly color?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0, display: "inline-block" }}>
+      <path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5V16H4z" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2 18.5h20" fill="none" stroke={color} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** "11 running", "Switched off", ... the second line of a machine everywhere (board copy). */
+function machineLine(view: Goat2FleetView, machine: FleetMachine, live: boolean): string {
+  const state = view.records.get(machine.id)?.status.state;
+  if (view.refused) return "Last known";
+  if (!live) return "Reconnecting…";
+  if (state === "goat_off") return "Switched off";
+  if (state === "offline") return "Offline";
+  if (state === "update_needed") return "Update available";
+  if (state === "blocked") return "Needs attention";
+  return `${machine.running} running`;
+}
+
+/** The header line: "1 online · 2 running · 1 need you" (board: online · reconnecting · off · running · need you). */
+function summaryLine(view: Goat2FleetView, live: boolean): string {
+  let online = 0, reconnecting = 0, off = 0;
+  for (const machine of view.snapshot.machines) {
+    const state = view.records.get(machine.id)?.status.state;
+    if (!live) { if (!view.refused) reconnecting += 1; }
+    else if (state === "online") online += 1;
+    else if (state === "goat_off" || state === "offline") off += 1;
+  }
+  const parts = [`${online} online`];
+  if (reconnecting > 0) parts.push(`${reconnecting} reconnecting`);
+  if (off > 0) parts.push(`${off} off`);
+  parts.push(`${view.snapshot.totals.running} running`);
+  if (view.snapshot.totals.attention > 0) parts.push(`${view.snapshot.totals.attention} need you`);
+  return parts.join(" · ");
+}
+
+const percent = (used: number, total: number) => (total > 0 ? Math.min(100, Math.max(0, Math.round((used / total) * 100))) : null);
+/** v1 FLEET_HEAT load reads per core; the bar shows it as a share of one core per core (100% = 1.0). */
+const loadPercent = (sample: HostSample) => (sample.loadPerCore === null ? null : Math.min(100, Math.round(sample.loadPerCore * 100)));
+
+function Bar({ value, dim }: { readonly value: number | null; readonly dim: boolean }) {
+  return (
+    <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 8, width: "100%", opacity: dim ? 0.55 : 1 }}>
+      <div style={{ backgroundColor: "#EEEEEE", borderRadius: 999, boxSizing: "border-box", flex: "1 1 0%", height: 4, minWidth: 0, overflow: "clip" }}>
+        <div style={{ backgroundColor: INK, boxSizing: "border-box", height: 4, width: `${value ?? 0}%` }} />
+      </div>
+      <div style={{ ...text(12, 17, MUTED), flexShrink: 0, textAlign: "right", width: 30 }}>{value === null ? "—" : `${value}%`}</div>
+    </div>
+  );
+}
+
+const GRID: CSSProperties = { alignItems: "center", boxSizing: "border-box", display: "grid", gap: 14, gridTemplateColumns: "200px 64px 1fr 1fr 1fr 168px", paddingInline: 14 };
+
+function MachinesTable(props: {
+  readonly view: Goat2FleetView; readonly live: boolean;
+  readonly selected: string | null; readonly onSelect: (id: string) => void; readonly onOpenSettings: () => void;
+}) {
+  const { view, live } = props;
+  return (
+    <section aria-label="Machines" style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, height: 24, justifyContent: "space-between" }}>
+        <div style={text(13, 18, INK, 600)}>Machines</div>
+        <div style={text(12, 17, FAINT)}>Each machine reports on its own; rows update as they answer</div>
+      </div>
+      <div role="table" style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexDirection: "column", minHeight: 0, overflow: "clip" }}>
+        <div role="row" style={{ ...GRID, backgroundColor: "#FAFAFA", borderBottom: "1px solid #F0F0F0", paddingBlock: 8 }}>
+          {["Machine", "Running", "Load (1 min)", "Memory", "Disk"].map((label) => <div key={label} role="columnheader" style={text(12, 16, FAINT)}>{label}</div>)}
+          <div role="columnheader" aria-label="Actions" />
+        </div>
+        {view.snapshot.machines.map((machine) => {
+          const sample = view.samples.get(machine.id);
+          const answering = machine.answering && live;
+          return (
+            <div key={machine.id} role="row" aria-current={props.selected === machine.id || undefined} tabIndex={0}
+              onClick={() => props.onSelect(machine.id)}
+              onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); props.onSelect(machine.id); } }}
+              style={{ ...GRID, borderBottom: "1px solid #F0F0F0", paddingBlock: 10, cursor: "pointer", backgroundColor: props.selected === machine.id ? "#FAFAFA" : undefined }}>
+              <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10, minWidth: 0 }}>
+                <div style={{ backgroundColor: dotOf(view, machine.id, live), borderRadius: 999, flexShrink: 0, height: 7, width: 7 }} />
+                <LaptopGlyph size={15} />
+                <div style={{ ...text(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{machine.label}</div>
+              </div>
+              {/* A last-known count (disconnected or refused) is dimmed like the row's bars. */}
+              <div role="cell" data-fleet-running="" style={{ ...text(13, 18, INK), opacity: answering ? 1 : 0.55 }}>{machine.answering ? machine.running : "—"}</div>
+              {sample === undefined
+                ? <><div role="cell" style={text(12, 16, FAINT)}>{machineLine(view, machine, live)}</div><div role="cell" /><div role="cell" /></>
+                : <>
+                  <div role="cell"><Bar value={loadPercent(sample)} dim={!answering} /></div>
+                  <div role="cell"><Bar value={percent(sample.memoryUsedBytes, sample.memoryTotalBytes)} dim={!answering} /></div>
+                  <div role="cell"><Bar value={percent(sample.disk.totalBytes - sample.disk.availableBytes, sample.disk.totalBytes)} dim={!answering} /></div>
+                </>}
+              <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10, justifyContent: "end" }}>
+                <button type="button" onClick={(event) => { event.stopPropagation(); props.onOpenSettings(); }}
+                  style={{ all: "unset", cursor: "pointer", borderRadius: 6, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", boxSizing: "border-box", paddingBlock: 4, paddingInline: 8, whiteSpace: "nowrap", ...text(12, 16, MUTED) }}>
+                  Settings…
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+const LEGEND_DOT: CSSProperties = { borderRadius: 4, boxSizing: "border-box", flexShrink: 0, height: 8, width: 8 };
+
+function GraphCard(props: { readonly view: Goat2FleetView; readonly selected: string | null; readonly onSelect: (id: string) => void }) {
+  const { view } = props;
+  const connectionLegend = fleetConnectionLegend(view.connections.values());
+  const legend = (dot: CSSProperties, label: string) => (
+    <div key={label} style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6 }}>
+      <div style={{ ...LEGEND_DOT, ...dot }} />
+      <div style={{ ...text(12, 16, MUTED), whiteSpace: "pre" }}>{label}</div>
+    </div>
+  );
+  return (
+    <section aria-label="Fleet graph" className="@container/fleet-graph" style={{ backgroundColor: "#FFFFFF", borderRadius: 14, boxShadow: "#ECECEC 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, overflow: "clip" }}>
+      <FleetGraph snapshot={view.snapshot} connections={view.connections} currentMachineId={view.currentMachineId}
+        selectedMachineId={props.selected} onSelectMachine={props.onSelect} heat={view.heat} />
+      <div style={{ alignItems: "center", backgroundColor: "#FAFAFA", boxShadow: "#ECECEC 0px 1px 0px inset", boxSizing: "border-box", display: "flex", flexWrap: "wrap", gap: 14, paddingBlock: 10, paddingInline: 16 }}>
+        {legend({ backgroundColor: "#2F80ED" }, "Running")}
+        {/* Needs you is GOAT's needs-you blue in Fleet too (owner 2026-11-30); the board's orange is replaced. */}
+        {legend({ backgroundColor: "#0169CC" }, "Needs you")}
+        {legend({ boxShadow: "#8F8F8F 0px 0px 0px 1.5px inset" }, "Reported")}
+        {connectionLegend.length > 0 ? <div style={{ backgroundColor: "#E2E2E2", flexShrink: 0, height: 12, width: 1 }} /> : null}
+        {connectionLegend.map((entry) => (
+          <div key={entry.label} style={{ alignItems: "center", display: "flex", flexShrink: 0, gap: 6 }}>
+            <FleetConnectionIcon state={entry.state} />
+            <div style={{ ...text(12, 16, MUTED), whiteSpace: "pre" }}>{entry.label}</div>
+          </div>
+        ))}
+        <div style={{ ...text(12, 16, FAINT), marginLeft: "auto" }}>Click a machine to filter</div>
+      </div>
+    </section>
+  );
+}
+
+function Tabs(props: { readonly tab: FleetTab; readonly onTab: (tab: FleetTab) => void; readonly analysis: boolean }) {
+  const tab = (id: FleetTab, label: string, enabled: boolean) => {
+    const active = props.tab === id;
+    return (
+      <button key={id} id={`fleet-tab-${id}`} type="button" role="tab" aria-selected={active} aria-disabled={!enabled || undefined} disabled={!enabled}
+        aria-controls={enabled ? `fleet-${id}-panel` : undefined}
+        title={enabled ? undefined : "Analysis comes with the next Fleet update"}
+        onClick={() => props.onTab(id)}
+        style={{ all: "unset", cursor: enabled ? "pointer" : "default", borderRadius: 6, boxSizing: "border-box", paddingBlock: 4, paddingInline: 10,
+          ...(active ? { backgroundColor: "#FFFFFF", boxShadow: "#0000000F 0px 1px 2px" } : {}),
+          ...text(12, 17, active ? INK : MUTED, 500), opacity: enabled ? 1 : 0.5 }}>
+        {label}
+      </button>
+    );
+  };
+  return (
+    <div role="tablist" aria-label="Fleet view" style={{ backgroundColor: "#F3F3F3", borderRadius: 8, boxSizing: "border-box", display: "flex", padding: 2 }}>
+      {tab("table", "Table", true)}
+      {tab("analysis", "Analysis", props.analysis)}
+    </div>
+  );
+}
+
+export interface FleetScreenProps {
+  readonly snapshot: Goat2FleetSnapshot | null;
+  /** The host refused the feed (its reason), or null. */
+  readonly unavailable: string | null;
+  /** The connection to this host is open; otherwise the last snapshot shows as last known. */
+  readonly live: boolean;
+  readonly tab: FleetTab;
+  readonly onTab: (tab: FleetTab) => void;
+  readonly selectedMachineId: string | null;
+  readonly onSelectMachine: (machineId: string | null) => void;
+  readonly onOpenSettings: () => void;
+}
+
+/** One adapter per mounted screen, so heat hysteresis and the cached view follow the screen's life. */
+export function useGoat2FleetView(snapshot: Goat2FleetSnapshot | null, live: boolean, refused = false): Goat2FleetView | null {
+  const [adapt] = useState(() => createGoat2FleetAdapter());
+  return useMemo(() => (snapshot === null ? null : adapt(snapshot, live, refused)), [adapt, snapshot, live, refused]);
+}
+
+function Message({ children }: { readonly children: ReactNode }) {
+  return <div role="status" style={{ ...text(13, 18, MUTED), paddingBlock: 24 }}>{children}</div>;
+}
+
+export function FleetScreen(props: FleetScreenProps) {
+  // A refusal after a snapshot (the host turned the feed off) shows its reason, and the machines read as last known,
+  // as while disconnected: the old numbers are never shown as live.
+  const live = props.live && props.unavailable === null;
+  const view = useGoat2FleetView(props.snapshot, props.live, props.unavailable !== null);
+  const toggle = (id: string) => props.onSelectMachine(props.selectedMachineId === id ? null : id);
+  if (props.tab === "analysis" && view !== null) {
+    return (
+      <div data-fleet-screen="" style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflow: "hidden" }}>
+        <FleetAnalysis view={view} live={live} unavailable={props.unavailable} tabs={<Tabs tab={props.tab} onTab={props.onTab} analysis />} />
+      </div>
+    );
+  }
+  return (
+    <div data-fleet-screen="" style={{ boxSizing: "border-box", flex: "1 1 0%", minHeight: 0, overflowY: "auto", paddingBottom: 24, paddingInline: 40, paddingTop: 28 }}>
+      <div style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 22, maxWidth: 760 }}>
+        <div style={{ alignItems: "end", boxSizing: "border-box", display: "flex", gap: 12 }}>
+          <div style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 4 }}>
+            <h1 style={{ ...text(20, 26, INK, 600), margin: 0 }}>Fleet</h1>
+            <div role="status" style={text(13, 18, MUTED)}>
+              {view === null
+                ? (props.unavailable ?? (props.live ? "Reading this machine…" : "Not connected to GOAT host."))
+                : props.unavailable === null ? summaryLine(view, live) : `Last known · ${props.unavailable}`}
+            </div>
+          </div>
+          <Tabs tab={props.tab} onTab={props.onTab} analysis />
+        </div>
+        {view === null
+          ? props.unavailable !== null ? <Message>{props.unavailable}</Message> : null
+          : <>
+            <div role="tabpanel" id="fleet-table-panel" aria-labelledby="fleet-tab-table" style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+              <GraphCard view={view} selected={props.selectedMachineId} onSelect={toggle} />
+              <MachinesTable view={view} live={live} selected={props.selectedMachineId} onSelect={toggle} onOpenSettings={props.onOpenSettings} />
+            </div>
+          </>}
+      </div>
+    </div>
+  );
+}
+
+export interface FleetSidebarProps {
+  readonly snapshot: Goat2FleetSnapshot | null;
+  readonly live: boolean;
+  /** The host refused the feed after a snapshot: machines read as last known. */
+  readonly unavailable?: string | null;
+  readonly selectedMachineId: string | null;
+  readonly onSelectMachine: (machineId: string | null) => void;
+  readonly onOpenSettings: () => void;
+}
+
+/** Paper M7 sidebar: search, Overview with the need-you count, This Mac, Your machines, Cloud, Machine settings…. */
+export function FleetSidebar(props: FleetSidebarProps) {
+  const view = useGoat2FleetView(props.snapshot, props.live, (props.unavailable ?? null) !== null);
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const machines = (view?.snapshot.machines ?? []).filter((m) => q === "" || m.label.toLowerCase().includes(q));
+  const current = machines.filter((m) => m.id === view?.currentMachineId);
+  const others = machines.filter((m) => m.id !== view?.currentMachineId);
+  const attention = view?.snapshot.totals.attention ?? 0;
+  const group = (label: string) => (
+    <div style={{ boxSizing: "border-box", paddingBottom: 4, paddingInline: 8, paddingTop: 12 }}><div style={text(12, 16, FAINT, 500)}>{label}</div></div>
+  );
+  const row = (machine: FleetMachine, line: string) => (
+    <button key={machine.id} type="button" aria-pressed={props.selectedMachineId === machine.id} onClick={() => props.onSelectMachine(machine.id)}
+      style={{ all: "unset", cursor: "pointer", alignItems: "center", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 48, paddingInline: 8,
+        backgroundColor: props.selectedMachineId === machine.id ? "#ECECEC" : undefined }}>
+      <div style={{ alignItems: "center", backgroundColor: "#FFFFFF", borderRadius: 8, boxShadow: "#E6E6E6 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, height: 30, justifyContent: "center", position: "relative", width: 30 }}>
+        <LaptopGlyph size={16} />
+        {(() => {
+          // A refused feed reads as last known here too (grey), as in the table.
+          const dot = view ? sidebarDotOf(view, machine.id, props.live && !view.refused) : DOT.waiting;
+          return dot === null ? null : <div style={{ backgroundColor: dot, border: "2px solid #F7F7F7", borderRadius: 999, bottom: -2, boxSizing: "border-box", height: 10, position: "absolute", right: -2, width: 10 }} />;
+        })()}
+      </div>
+      <div style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 1, minWidth: 0 }}>
+        <div style={{ ...text(13, 18, INK, 500), overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{machine.label}</div>
+        <div style={{ ...text(12, 16, MUTED), whiteSpace: "pre" }}>{line}</div>
+      </div>
+    </button>
+  );
+  return (
+    <nav aria-label="Machines" style={{ backgroundColor: "#F7F7F7", borderRight: "1px solid #ECECEC", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", paddingBottom: 10, paddingInline: 8, paddingTop: 6, width: 256 }}>
+      <label style={{ alignItems: "center", backgroundColor: "#EDEDED", borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 8, height: 34, paddingInline: 10 }}>
+        <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
+          <circle cx="11" cy="11" r="7" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="m20 20-3.5-3.5" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search machines" aria-label="Search machines"
+          style={{ all: "unset", flex: "1 1 0%", minWidth: 0, ...text(13, 18, INK) }} />
+      </label>
+      <div style={{ boxSizing: "border-box", display: "flex", flex: "1 1 0%", flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
+        <button type="button" aria-pressed={props.selectedMachineId === null} onClick={() => props.onSelectMachine(null)}
+          style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: props.selectedMachineId === null ? "#ECECEC" : undefined, borderRadius: 8, boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 36, marginTop: 8, paddingInline: 8 }}>
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
+            <path d="M3 12h3l3-7 4 14 3-7h5" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <div style={{ ...text(13, 18, INK, 500), flex: "1 1 0%" }}>Overview</div>
+          {attention > 0 ? <div style={text(12, 17, NEEDS_YOU, 600)}>{attention}</div> : null}
+        </button>
+        {current.length > 0 ? <>{group("This Mac")}{current.map((m) => row(m, `This Mac · ${machineLine(view!, m, props.live)}`))}</> : null}
+        {others.length > 0 ? <>{group("Your machines")}{others.map((m) => row(m, machineLine(view!, m, props.live)))}</> : null}
+        {group("Cloud")}
+        <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 10, height: 40, paddingInline: 8 }}>
+          <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
+            <path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z" fill="none" stroke={FAINT} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <div style={text(12, 16, FAINT)}>Cloud machines · coming soon</div>
+        </div>
+      </div>
+      <button type="button" onClick={props.onOpenSettings}
+        style={{ all: "unset", cursor: "pointer", alignItems: "center", backgroundColor: "#FFFFFF", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: 34, justifyContent: "center" }}>
+        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}>
+          <path d="M12 5v14M5 12h14" fill="none" stroke={INK} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <div style={text(13, 18, INK, 500)}>Machine settings…</div>
+      </button>
+    </nav>
+  );
+}

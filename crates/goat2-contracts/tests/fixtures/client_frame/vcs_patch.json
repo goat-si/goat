@@ -1,0 +1,13 @@
+{
+  "from": "1111111111111111111111111111111111111111",
+  "ignoreWhitespace": false,
+  "paths": [
+    "src/a.rs",
+    "src/old.rs",
+    "src/new.rs"
+  ],
+  "reqId": "example",
+  "threadId": "example",
+  "to": "2222222222222222222222222222222222222222",
+  "type": "vcs_patch"
+}

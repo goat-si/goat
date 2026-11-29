@@ -1,0 +1,19 @@
+{
+  "root": "mesh_hello",
+  "input": {
+    "protocolVersion": 1,
+    "minProtocolVersion": 1,
+    "capabilities": [
+      "fleet"
+    ],
+    "hostVersion": "1"
+  },
+  "output": {
+    "protocolVersion": 1,
+    "minProtocolVersion": 1,
+    "capabilities": [
+      "fleet"
+    ],
+    "hostVersion": "1"
+  }
+}

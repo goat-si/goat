@@ -1,0 +1,351 @@
+// Ports of GOAT v1 apps/desktop/src/preview/Manager.test.ts @ 916b5ccc1b2 screenshot, frame-capture and artifact
+// cases (v1 line in brackets; still images stand in for v1's recordings where v1 drove frame capture through
+// startRecording, which is slice 2b) plus the GOAT 2 capture rules of plan 2a: masked before any pixel, refused
+// without a control session, re-verified right before capturePage, one capture per tab at a time.
+import assert from "node:assert/strict";
+import { describe, it, mock } from "node:test";
+import { installPreviewIpc, type PreviewIpcEvent } from "./ipc.ts";
+import { createPreviewManager } from "./Manager.ts";
+import type { PreviewPort } from "./previewPort.ts";
+import {
+  makeArtifactPort,
+  makeCaptureGuest,
+  makeFakeCdp,
+  pngImage,
+  TOP_FRAME,
+} from "../test-fixtures/captureTestkit.ts";
+import { calls, flush, makeTestHostWebContents } from "../test-fixtures/previewTestkit.ts";
+
+/** Real timers (capture retries wait 120 ms), a fixed clock for the artifact names. */
+const makeManager = () => {
+  const logs: string[] = [];
+  let fromId: (id: number) => unknown = () => null;
+  const port: PreviewPort = {
+    fromId: (id) => fromId(id) as Electron.WebContents | null,
+    platform: "darwin",
+    now: () => Date.UTC(2026, 10, 29, 12),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    log: (line) => logs.push(line),
+  };
+  const artifacts = makeArtifactPort();
+  const manager = createPreviewManager(port, { artifacts });
+  return {
+    manager,
+    artifacts,
+    logs,
+    setFromId: (next: (id: number) => unknown) => {
+      fromId = next;
+    },
+  };
+};
+
+const register = async (
+  kit: ReturnType<typeof makeManager>,
+  tabId: string,
+  guest: ReturnType<typeof makeCaptureGuest>,
+) => {
+  await kit.manager.createTab(tabId);
+  await kit.manager.registerWebview(tabId, guest.wc.id);
+  // registerWebview opens the control session in the background (v1 restoreControlSession).
+  await flush();
+  assert.ok(kit.manager.controlSession(guest.wc.id), "control session attached");
+};
+
+const mainWindow = (setBackgroundThrottling = mock.fn((_enabled: boolean) => undefined)) => {
+  let close: (() => void) | undefined;
+  const window = {
+    isDestroyed: () => false,
+    once: mock.fn((event: string, listener: () => void) => {
+      if (event === "closed") close = listener;
+    }),
+    webContents: { setBackgroundThrottling },
+  };
+  return { window: window as unknown as Electron.BrowserWindow, setBackgroundThrottling, close: () => close?.() };
+};
+
+describe("PreviewManager screenshots", () => {
+  // v1 :1236.
+  it("preserves both screenshots of the same site in the same millisecond", async () => {
+    const kit = makeManager();
+    const firstPng = Buffer.from("first-preview-png");
+    const secondPng = Buffer.from("second-preview-png");
+    const images = [firstPng, firstPng, secondPng, secondPng];
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(images.shift()!) });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_1", guest);
+    const first = await kit.manager.captureScreenshot("tab_1");
+    const second = await kit.manager.captureScreenshot("tab_1");
+
+    assert.equal(first.createdAt, second.createdAt);
+    assert.notEqual(first.id, second.id);
+    assert.notEqual(first.path, second.path);
+    assert.match(first.id, /^browser-screenshot-example-com-[a-z0-9]+-[0-9a-f]{8}$/);
+    assert.match(second.id, /^browser-screenshot-example-com-[a-z0-9]+-[0-9a-f]{8}$/);
+    assert.equal(first.path, `/tmp/t3/dev/browser-artifacts/${first.id}.png`);
+    assert.deepEqual(calls(kit.artifacts.writeFile), [
+      [first.path, firstPng],
+      [second.path, secondPng],
+    ]);
+    assert.deepEqual(first, { ...first, tabId: "tab_1", mimeType: "image/png", sizeBytes: firstPng.byteLength });
+  });
+
+  // v1 :200-203 / :361-394: a cold guest may reject capturePage; each capture gets three tries.
+  it("retries a rejected capturePage and keeps the masks until the pixels are taken", async () => {
+    const kit = makeManager();
+    const png = Buffer.from("png");
+    let calls_ = 0;
+    const guest = makeCaptureGuest({
+      capturePage: async () => {
+        calls_ += 1;
+        if (calls_ <= 2) throw new Error("UnknownVizError");
+        return pngImage(png);
+      },
+    });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_1", guest);
+    const artifact = await kit.manager.captureScreenshot("tab_1");
+    // Warmup: two rejections and a success; then the capture that is kept.
+    assert.equal(guest.wc.capturePage.mock.callCount(), 4);
+    assert.equal(artifact.sizeBytes, png.byteLength);
+    // The masks were verified once more after the paint check, and taken off only after the capture.
+    const methods = guest.cdp.helperCalls.map((call) => call.method);
+    // Verified when masked, again right before the pixels and once more after them.
+    assert.equal(methods.filter((method) => method === "verify").length, 3);
+    assert.equal(methods.at(-1), "cleanup");
+  });
+
+  // v1 :1696.
+  it("discards a screenshot that resolves after its guest is replaced", async () => {
+    const kit = makeManager();
+    const pending = Promise.withResolvers<ReturnType<typeof pngImage>>();
+    const first = makeCaptureGuest({ id: 42, capturePage: () => pending.promise });
+    const replacement = makeCaptureGuest({ id: 43, capturePage: async () => pngImage(Buffer.from("new")) });
+    let current: unknown = first.wc;
+    kit.setFromId(() => current);
+    await register(kit, "tab_1", first);
+    const capture = kit.manager.captureScreenshot("tab_1");
+    while (first.wc.capturePage.mock.callCount() === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+    current = replacement.wc;
+    await kit.manager.registerWebview("tab_1", 43);
+    pending.resolve(pngImage(Buffer.from("stale-png")));
+    await assert.rejects(capture, (error: unknown) => (error as { _tag?: string })._tag === "PreviewWebContentsNotFoundError");
+    assert.equal(first.wc.capturePage.mock.callCount(), 1);
+    assert.equal(kit.artifacts.writeFile.mock.callCount(), 0);
+    // The masks came off the replaced guest's page anyway.
+    assert.equal(first.cdp.helperCalls.at(-1)?.method, "cleanup");
+  });
+
+  it("refuses a screenshot without a control session and takes no pixels", async () => {
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("png")) });
+    kit.setFromId(() => guest.wc);
+    await kit.manager.createTab("tab_1");
+    // DevTools open: no control session can attach (ControlSession.ts), so nothing can be masked.
+    Object.assign(guest.wc, { isDevToolsOpened: () => true });
+    await kit.manager.registerWebview("tab_1", 42);
+    await flush();
+    assert.equal(kit.manager.controlSession(42), undefined);
+    await assert.rejects(kit.manager.captureScreenshot("tab_1"), (error: unknown) => {
+      assert.equal((error as { _tag?: string })._tag, "PreviewCaptureRedactionError");
+      assert.equal((error as { reason?: string }).reason, "no-control-session");
+      return true;
+    });
+    assert.equal(guest.wc.capturePage.mock.callCount(), 0);
+    assert.equal(kit.manager.screencast.activeTabs().length, 0);
+  });
+
+  it("refuses when a mask fails its last check and writes nothing", async () => {
+    const kit = makeManager();
+    const cdp = makeFakeCdp({
+      frames: [{ ...TOP_FRAME, verify: [{ ok: true, forced: 0, failures: 0 }, { ok: false, forced: 1, failures: 1 }] }],
+    });
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("png")), cdp });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_1", guest);
+    await assert.rejects(kit.manager.captureScreenshot("tab_1"), (error: unknown) => (error as { reason?: string }).reason === "verification-mismatch");
+    // Only the discarded warmup ran; the kept capture never did.
+    assert.equal(guest.wc.capturePage.mock.callCount(), 1);
+    assert.equal(kit.artifacts.writeFile.mock.callCount(), 0);
+    assert.equal(cdp.helperCalls.at(-1)?.method, "cleanup");
+  });
+
+  it("removes the masks and restores throttling when the capture throws", async () => {
+    const kit = makeManager();
+    const window = mainWindow();
+    const guest = makeCaptureGuest({
+      capturePage: async () => {
+        throw new Error("Current display surface not available for capture");
+      },
+    });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_1", guest);
+    kit.manager.setMainWindow(window.window);
+    await assert.rejects(kit.manager.captureScreenshot("tab_1"), (error: unknown) => (error as { operation?: string }).operation === "captureScreenshot.capturePage");
+    assert.equal(guest.wc.capturePage.mock.callCount(), 6);
+    assert.equal(guest.cdp.helperCalls.at(-1)?.method, "cleanup");
+    assert.deepEqual(guest.cdp.autoAttachCalls().at(-1), { autoAttach: false, sessionId: undefined });
+    assert.equal(guest.cdp.listenerCount(), 1, "only the control session still listens");
+    assert.deepEqual(calls(guest.wc.setBackgroundThrottling), [[false], [true]]);
+    assert.deepEqual(calls(window.setBackgroundThrottling), [[false], [true]]);
+  });
+
+  it("runs one capture of a tab at a time", async () => {
+    const kit = makeManager();
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("png")) });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_1", guest);
+    await Promise.all([kit.manager.captureScreenshot("tab_1"), kit.manager.captureScreenshot("tab_1")]);
+    // The second capture's masks (auto-attach on) start only after the first one's are gone (auto-attach off).
+    assert.deepEqual(
+      guest.cdp.autoAttachCalls().map((call) => call.autoAttach),
+      [true, false, true, false],
+    );
+    const methods = guest.cdp.helperCalls.map((call) => call.method);
+    assert.ok(methods.indexOf("cleanup") < methods.lastIndexOf("collect"));
+  });
+
+  it("answers the IPC call with v1's encoded failure", async () => {
+    const kit = makeManager();
+    const host = makeTestHostWebContents();
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("png")), host });
+    kit.setFromId(() => guest.wc);
+    await kit.manager.createTab("tab_1");
+    Object.assign(guest.wc, { isDevToolsOpened: () => true });
+    await kit.manager.registerWebview("tab_1", 42);
+    const handlers = new Map<string, (event: PreviewIpcEvent, payload: unknown) => unknown>();
+    const sender = { isDestroyed: () => false, mainFrame: {} };
+    kit.manager.setMainWindow({ isDestroyed: () => false, once: () => undefined, webContents: Object.assign(sender, { setBackgroundThrottling: () => undefined }) } as never);
+    installPreviewIpc({
+      ipcMain: { handle: (channel, listener) => handlers.set(channel, listener), removeHandler: () => undefined },
+      manager: kit.manager,
+      isTrustedAppFrame: () => true,
+    });
+    const event = { sender, senderFrame: sender.mainFrame } as unknown as PreviewIpcEvent;
+    const failure = await handlers.get("desktop:preview-capture-screenshot")!(event, { tabId: "tab_1" });
+    assert.deepEqual(failure, { _tag: "PreviewCaptureFailure", reason: "redaction-refused", stage: "screenshot" });
+    const missing = await handlers.get("desktop:preview-capture-screenshot")!(event, { tabId: "tab_none" });
+    assert.deepEqual(missing, { _tag: "PreviewCaptureFailure", reason: "renderer-unavailable", stage: "screenshot" });
+    await assert.rejects(
+      Promise.resolve().then(() => handlers.get("desktop:preview-reveal-artifact")!(event, { path: " /x" })),
+      /path must be a trimmed/,
+    );
+  });
+});
+
+describe("PreviewManager frame capture", () => {
+  // v1 :1271 (still images for v1's recordings).
+  it("keeps every captured guest unthrottled until its frame capture stops", async () => {
+    const kit = makeManager();
+    const window = mainWindow();
+    const host = makeTestHostWebContents();
+    const first = makeCaptureGuest({ id: 41, host, capturePage: async () => pngImage(Buffer.from("a")) });
+    const second = makeCaptureGuest({ id: 42, host, capturePage: async () => pngImage(Buffer.from("b")) });
+    const byId = new Map<number, unknown>([[41, first.wc], [42, second.wc]]);
+    kit.setFromId((id) => byId.get(id) ?? null);
+    await kit.manager.createTab("tab_capture_throttling_1");
+    await kit.manager.createTab("tab_capture_throttling_2");
+    await kit.manager.registerWebview("tab_capture_throttling_1", 41);
+    await kit.manager.registerWebview("tab_capture_throttling_2", 42);
+    kit.manager.setMainWindow(window.window);
+    const one = Symbol("one");
+    const two = Symbol("two");
+    await kit.manager.screencast.startFrameCapture("tab_capture_throttling_1", one);
+    await kit.manager.screencast.startFrameCapture("tab_capture_throttling_2", two);
+    assert.deepEqual(calls(window.setBackgroundThrottling), [[false]]);
+    assert.deepEqual(calls(first.wc.setBackgroundThrottling), [[false]]);
+    assert.deepEqual(calls(second.wc.setBackgroundThrottling), [[false]]);
+
+    await kit.manager.screencast.stopFrameCapture("tab_capture_throttling_1", one);
+    assert.deepEqual(calls(window.setBackgroundThrottling), [[false]]);
+    assert.deepEqual(calls(first.wc.setBackgroundThrottling), [[false], [true]]);
+    assert.deepEqual(calls(second.wc.setBackgroundThrottling), [[false]]);
+
+    await kit.manager.screencast.stopFrameCapture("tab_capture_throttling_2", two);
+    assert.deepEqual(calls(window.setBackgroundThrottling), [[false], [true]]);
+    assert.deepEqual(calls(second.wc.setBackgroundThrottling), [[false], [true]]);
+  });
+
+  // v1 :1319.
+  it("does not commit failed starts and retries throttle restoration", async () => {
+    const kit = makeManager();
+    const setBackgroundThrottling = mock.fn((_enabled: boolean) => undefined);
+    const window = mainWindow(setBackgroundThrottling);
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
+    kit.setFromId(() => guest.wc);
+    await kit.manager.createTab("tab_capture_throttling_failure");
+    await kit.manager.registerWebview("tab_capture_throttling_failure", 42);
+    kit.manager.setMainWindow(window.window);
+    const consumer = Symbol("still-image");
+
+    setBackgroundThrottling.mock.mockImplementationOnce(() => {
+      throw new Error("start throttling update failed");
+    });
+    await assert.rejects(kit.manager.screencast.startFrameCapture("tab_capture_throttling_failure", consumer));
+    await kit.manager.screencast.startFrameCapture("tab_capture_throttling_failure", consumer);
+    assert.deepEqual(calls(setBackgroundThrottling), [[false], [false]]);
+
+    setBackgroundThrottling.mock.mockImplementationOnce(() => {
+      throw new Error("stop throttling update failed");
+    }, 2);
+    await kit.manager.screencast.stopFrameCapture("tab_capture_throttling_failure", consumer);
+    assert.deepEqual(calls(setBackgroundThrottling), [[false], [false], [true], [true]]);
+
+    await kit.manager.screencast.startFrameCapture("tab_capture_throttling_failure", consumer);
+    await kit.manager.screencast.stopFrameCapture("tab_capture_throttling_failure", consumer);
+    assert.deepEqual(calls(setBackgroundThrottling), [[false], [false], [true], [true], [false], [true]]);
+  });
+
+  // v1 :1476.
+  it("refuses frame capture once the main window has closed", async () => {
+    const kit = makeManager();
+    const window = mainWindow();
+    const guest = makeCaptureGuest({ capturePage: async () => pngImage(Buffer.from("a")) });
+    kit.setFromId(() => guest.wc);
+    await kit.manager.createTab("tab_window_close_race");
+    await kit.manager.registerWebview("tab_window_close_race", 42);
+    kit.manager.setMainWindow(window.window);
+    window.close();
+    await assert.rejects(kit.manager.screencast.startFrameCapture("tab_window_close_race", Symbol("still")), (error: unknown) => {
+      assert.equal((error as { _tag?: string })._tag, "PreviewMainWindowClosedError");
+      assert.equal((error as { tabId?: string }).tabId, "tab_window_close_race");
+      return true;
+    });
+    const replacement = mainWindow();
+    kit.manager.setMainWindow(replacement.window);
+    await kit.manager.screencast.startFrameCapture("tab_window_close_race", Symbol("still"));
+  });
+});
+
+describe("PreviewManager artifacts", () => {
+  // v1 :2631.
+  it("reveals only files inside the configured browser artifact directory", async () => {
+    const kit = makeManager();
+    await kit.manager.revealArtifact("/tmp/t3/dev/browser-artifacts/browser-screenshot-test.png");
+    assert.deepEqual(calls(kit.artifacts.showItemInFolder), [["/tmp/t3/dev/browser-artifacts/browser-screenshot-test.png"]]);
+    await assert.rejects(kit.manager.revealArtifact("/tmp/t3/dev/settings.json"), (error: unknown) => {
+      assert.deepEqual(
+        { ...(error as object), message: undefined },
+        {
+          _tag: "PreviewArtifactPathOutsideDirectoryError",
+          name: "PreviewArtifactPathOutsideDirectoryError",
+          artifactPath: "/tmp/t3/dev/settings.json",
+          artifactDirectory: "/tmp/t3/dev/browser-artifacts",
+          message: undefined,
+        },
+      );
+      assert.equal("cause" in (error as object), false);
+      return true;
+    });
+    await assert.rejects(kit.manager.copyArtifactToClipboard("/tmp/t3/dev/browser-artifacts/../settings.json"));
+    assert.equal(kit.artifacts.writeClipboardPng.mock.callCount(), 0);
+  });
+
+  it("copies an artifact's PNG to the clipboard and refuses an empty image", async () => {
+    const kit = makeManager();
+    await kit.manager.copyArtifactToClipboard("/tmp/t3/dev/browser-artifacts/a.png");
+    assert.deepEqual(calls(kit.artifacts.writeClipboardPng), [[Uint8Array.from(Buffer.from("png"))]]);
+    kit.artifacts.loadImage.mock.mockImplementationOnce(() => ({ isEmpty: () => true, toPNG: () => Buffer.alloc(0) }));
+    await assert.rejects(kit.manager.copyArtifactToClipboard("/tmp/t3/dev/browser-artifacts/b.png"), (error: unknown) => (error as { _tag?: string })._tag === "PreviewArtifactImageLoadError");
+  });
+});

@@ -30,8 +30,22 @@ export function v1Aliases(webRoot: string): Plugin {
         include: [
           "@legendapp/list/react",
           "zustand/traditional",
+          "zustand/react/shallow",
           "use-sync-external-store/shim",
           "use-sync-external-store/shim/with-selector",
+          // P3-D Changes tab: found mid-run on a cold cache, they reloaded the page under the browser tests.
+          "@pierre/diffs",
+          "@pierre/diffs/react",
+          "@pierre/diffs/worker",
+          "@pierre/diffs/utils/getFiletypeFromFileName",
+          "@pierre/diffs/utils/parsePatchFiles",
+          "effect/reactivity/Atom",
+          "@base-ui/react/field",
+          "@base-ui/react/switch",
+          "@base-ui/react/toggle-group",
+          // P3-D line comments: the legacy context parser pulls these into the browser tests on a cold cache.
+          "remark-parse",
+          "unified",
         ],
       },
     }),

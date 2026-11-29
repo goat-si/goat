@@ -15,7 +15,7 @@ The owner updates it after every merge into `goat2` that changes a boundary.
 |---|---|
 | [00_map.md](00_map.md) | Every top-level folder, crate and package: purpose, owner lane, state |
 | [10_processes.md](10_processes.md) | Processes, ports, data dirs, start/stop |
-| [20_data.md](20_data.md) | On-disk layout and the 14 log events |
+| [20_data.md](20_data.md) | On-disk layout and the 15 log events |
 | [30_wire.md](30_wire.md) | Host ↔ UI frames, MCP, engine protocols |
 | [40_deps.md](40_deps.md) | Allowed dependencies between crates/packages |
 | [50_lanes.md](50_lanes.md) | Lanes, branches, worktrees, GOAT threads |
@@ -25,4 +25,4 @@ The owner updates it after every merge into `goat2` that changes a boundary.
 | [72_thread_sidebar.md](72_thread_sidebar.md) | Thread-mode sidebar: Pinned + Priority, dispatched threads fold under their parent, finished work in a collapsed Threads fold |
 | [90_gaps.md](90_gaps.md) | Known gaps between this structure and the code |
 
-Last synced: goat2 `387cb19` + owner decisions 2026-11-28 ~21:40 KST.
+Last synced: stamp corrected 2026-11-29 ~18:12 KST on `bd31a7fd518` (15 log events; stale gap rows 4-5). Not a full re-audit of every structure file. Previous full pass was `387cb19` + owner decisions 2026-11-28 ~21:40 KST.

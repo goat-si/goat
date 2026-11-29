@@ -1,0 +1,8 @@
+{
+  "cwd": "/repo",
+  "query": " hi ",
+  "limit": 10,
+  "caseSensitive": false,
+  "wholeWord": false,
+  "useRegex": false
+}

@@ -1,0 +1,122 @@
+{
+  "$defs": {
+    "HostEngineGroup": {
+      "additionalProperties": true,
+      "properties": {
+        "identity": {
+          "type": "string"
+        },
+        "pgid": {
+          "format": "int32",
+          "maximum": 2147483647,
+          "minimum": -2147483648,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pgid",
+        "identity"
+      ],
+      "type": "object"
+    },
+    "HostOwner": {
+      "anyOf": [
+        {
+          "enum": [
+            "app",
+            "service"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "Disk-only token-bearing record. Never put this on a wire frame.",
+  "properties": {
+    "dataDir": {
+      "default": "",
+      "type": "string"
+    },
+    "engineGroups": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/HostEngineGroup"
+      },
+      "type": "array"
+    },
+    "generation": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "identity": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "instance": {
+      "default": "",
+      "type": "string"
+    },
+    "owner": {
+      "$ref": "#/$defs/HostOwner",
+      "default": "app"
+    },
+    "ownerId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "pgid": {
+      "format": "int32",
+      "maximum": 2147483647,
+      "minimum": -2147483648,
+      "type": "integer"
+    },
+    "pid": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "port": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "startedAtMs": {
+      "default": 0,
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "token": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "version": {
+      "default": "",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pid",
+    "pgid",
+    "port",
+    "generation"
+  ],
+  "title": "HostJsonFile",
+  "type": "object"
+}

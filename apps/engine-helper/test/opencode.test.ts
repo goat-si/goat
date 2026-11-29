@@ -57,9 +57,11 @@ test("OpenCode steering, interrupt, permission reply and submission failure", as
   fake.reset(); const h = harness(); const session = await opencodeEngine.start(params, h.host);
   const started = await session.startTurn(input("hold"), settings); assert.equal(started.status, "accepted");
   if (started.status !== "accepted") throw new Error("not accepted");
-  await until(() => fake.calls.some((c) => c.method === "prompt"));
-  await until(() => h.events.length > 0 || fake.calls.some((c) => c.method === "prompt"));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  // startTurn returned after promptAsync, which queued the fake's admission events on an earlier
+  // immediate; sendEvent resolves once the session has routed everything queued before it.
+  assert.ok(fake.calls.some((c) => c.method === "prompt"));
+  await new Promise((resolve) => setImmediate(resolve));
+  await fake.sendEvent("server.heartbeat", {});
   assert.equal((await session.steer(started.turnId, input("hold again"))).status, "accepted");
   await session.interrupt(started.turnId);
   await until(() => h.events.some((e) => e.type === "turn_finished"));

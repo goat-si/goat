@@ -53,3 +53,95 @@ export function effortStepFraction(index: number, stepCount: number): number {
   return stepCount > 1 ? index / (stepCount - 1) : 0;
 }
 
+
+type OptionSelection = { readonly id: string; readonly value: string | boolean };
+
+/**
+ * v1 withImplicitFastModeDefault (packages/shared/src/model.ts @916b5ccc1b2): a model with a fastMode switch counts as
+ * Fast off unless the selection says otherwise (Cursor reports fastMode true as its default), so the persisted
+ * selection matches what the picker shows.
+ */
+export function withImplicitFastModeDefault(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+  options: ReadonlyArray<OptionSelection> | null | undefined,
+): ReadonlyArray<OptionSelection> | undefined {
+  if (options?.some((o) => o.id === "fastMode")) return options ?? undefined;
+  if (!descriptors.some((d) => d.type === "boolean" && d.id === "fastMode")) return options ?? undefined;
+  return [...(options ?? []), { id: "fastMode", value: false }];
+}
+
+/** The descriptors with the selection's values as their current values (v1 getProviderOptionDescriptors with selections). */
+export function descriptorsWithSelection(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+  options: ReadonlyArray<OptionSelection> | null | undefined,
+): ProviderOptionDescriptor[] {
+  return descriptors.map((d) => {
+    const v = options?.find((o) => o.id === d.id)?.value;
+    if (d.type === "boolean") return typeof v === "boolean" ? { ...d, currentValue: v } : d;
+    const chosen = typeof v === "string" && d.options.some((o) => o.id === v) ? v : d.currentValue ?? d.options.find((o) => o.isDefault)?.id;
+    return chosen === undefined ? d : { ...d, currentValue: chosen };
+  });
+}
+
+const currentSelectValue = (d: SelectDescriptor) => d.currentValue ?? d.options.find((o) => o.isDefault)?.id;
+
+/**
+ * v1 buildTraitsTriggerDisplay (packages/client-runtime/src/modelTraits.ts:107-188 @916b5ccc1b2), label only, on
+ * descriptors that already carry the selection (descriptorsWithSelection): the reasoning step with the speed after it
+ * ("Low Fast"), a Fast / Ultrafast service tier or a fastMode switch as the speed, "Normal" when only a speed option
+ * exists and it is off. Ultrathink prompt control is not offered in GOAT 2's composer, so it is left out.
+ */
+export function traitsTriggerLabel(descriptors: ReadonlyArray<ProviderOptionDescriptor>): string {
+  let fastModeFallbackLabel: string | null = null;
+  let speedLabel: string | null = null;
+  let reasoningLabelIndex = -1;
+  const labels: string[] = [];
+  for (const descriptor of descriptors) {
+    if (descriptor.id === "fastMode" && descriptor.type === "boolean") {
+      speedLabel = descriptor.currentValue === true ? "Fast" : null;
+      fastModeFallbackLabel = speedLabel ?? "Normal";
+      continue;
+    }
+    if (descriptor.id === "ultracode" && descriptor.type === "boolean") {
+      if (descriptor.currentValue === true) labels.push(descriptor.label);
+      continue;
+    }
+    if (descriptor.id === "serviceTier" && descriptor.type === "select") {
+      const currentValue = currentSelectValue(descriptor);
+      const fastTier = descriptor.options.find(({ label }) => label === "Fast");
+      const ultrafastTier = descriptor.options.find(({ label }) => label === "Ultrafast");
+      if (((fastTier || ultrafastTier) && currentValue === "default") || (fastTier && currentValue === fastTier.id) || (ultrafastTier && currentValue === ultrafastTier.id)) {
+        speedLabel = ultrafastTier && currentValue === ultrafastTier.id ? "Ultrafast" : fastTier && currentValue === fastTier.id ? "Fast" : null;
+        fastModeFallbackLabel = descriptor.options.find(({ id }) => id === currentValue)?.label ?? "Normal";
+        continue;
+      }
+    }
+    const label = descriptor.type === "boolean"
+      ? `${descriptor.label} ${descriptor.currentValue === true ? "On" : "Off"}`
+      : descriptor.options.find((o) => o.id === currentSelectValue(descriptor))?.label ?? (descriptor.id === "thinking" ? descriptor.label : null);
+    if (typeof label === "string" && label.length > 0) {
+      if (reasoningLabelIndex === -1 && isReasoningSelect(descriptor)) reasoningLabelIndex = labels.length;
+      labels.push(label);
+    }
+  }
+  if (labels.length === 0 && fastModeFallbackLabel !== null) return fastModeFallbackLabel;
+  if (speedLabel) {
+    if (reasoningLabelIndex >= 0) labels[reasoningLabelIndex] = `${labels[reasoningLabelIndex]} ${speedLabel}`;
+    else labels.push(speedLabel);
+  }
+  return labels.join(" \u00b7 ");
+}
+
+/**
+ * GOAT 2 delta on v1 (owner decision 2026-11-29, recorded in docs/PROVENANCE.md): the composer chip's label is v1's
+ * traitsTriggerLabel without Codex's cyberAccessProgram while it is on its default (Standard), so a Codex chip reads
+ * "Low Fast" where v1 reads "Low Fast · Standard". Only the label changes: the popover still shows Cyber Access and
+ * turns still send the program.
+ */
+export function composerTraitsLabel(descriptors: ReadonlyArray<ProviderOptionDescriptor>): string {
+  return traitsTriggerLabel(descriptors.filter((d) => {
+    if (d.id !== "cyberAccessProgram" || d.type !== "select") return true;
+    const value = currentSelectValue(d);
+    return !(value === "standard" || d.options.find((o) => o.id === value)?.isDefault === true);
+  }));
+}

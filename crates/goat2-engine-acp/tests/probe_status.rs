@@ -120,7 +120,13 @@ async fn registry_agent_ready_with_live_models() {
     assert!(result.installed);
     assert_eq!(result.version.as_deref(), Some("1.0.0"));
     assert_eq!(result.binary_path.as_deref(), Some(MOCK));
-    assert_eq!(result.message, None);
+    // The mock's modes (Ask, Architect, Code) have none that runs without asking.
+    assert_eq!(
+        result.message.as_deref(),
+        Some(
+            "This agent has no full-access mode. Full access keeps its \"Ask\" mode, and GOAT approves the permission requests the agent sends."
+        )
+    );
     assert_eq!(result.auth.status, ServerProviderAuthStatus::Unknown);
     assert_eq!(result.auth.can_logout, Some(true));
     let slugs: Vec<&str> = result.models.iter().map(|m| m.slug.as_str()).collect();
@@ -953,6 +959,22 @@ async fn fx_status_rules() {
     assert_eq!(ready.models[0].name, "Default (fx-1)");
     assert_eq!(descriptor_ids(&ready, "fx-2"), ["effort"]);
 
+    // Full access (owner decision): fx without a full-access mode runs it in `ask` and says so.
+    assert_eq!(
+        ready.message.as_deref(),
+        Some(
+            "fx reports no full-access mode. Full access runs it in its \"ask\" mode, and GOAT approves the permission requests fx sends."
+        )
+    );
+    let full = fx_with(
+        dir.path(),
+        r#"{"auth":"oauth","model":"fx-1","modes":[{"id":"ask"},{"id":"full-access"}]}"#,
+        r#"{"ids":["fx-1"]}"#,
+    )
+    .await;
+    assert_eq!(full.status, ServerProviderState::Ready, "{full:?}");
+    assert_eq!(full.message, None);
+
     let signed_out = fx_with(dir.path(), r#"{"auth":"missing"}"#, r#"{"ids":[]}"#).await;
     assert_eq!(signed_out.status, ServerProviderState::Error);
     assert_eq!(
@@ -1084,4 +1106,32 @@ async fn probe_is_the_engine_factory_method() {
         result.message.as_deref(),
         Some("Grok is disabled in GOAT settings.")
     );
+}
+
+/// Owner decision for full access: an agent whose reported modes have none that runs without
+/// asking shows a note on its entry; one with a yolo-style mode shows none.
+#[tokio::test]
+async fn registry_agent_without_a_full_access_mode_is_noted() {
+    let dir = tempfile::tempdir().unwrap();
+    let edits = r#"[{"id":"default","name":"Default"},{"id":"acceptEdits","name":"Accept Edits"}]"#;
+    let noted = probe(
+        registry_factory(MOCK, &[], &[("GOAT_ACP_MODES", edits)], false),
+        config(dir.path()),
+    )
+    .await;
+    assert_eq!(noted.status, ServerProviderState::Ready, "{noted:?}");
+    assert_eq!(
+        noted.message.as_deref(),
+        Some(
+            "This agent has no full-access mode. Full access runs it in its \"Accept Edits\" mode, and GOAT approves the permission requests the agent sends."
+        )
+    );
+    let yolo = r#"[{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO"}]"#;
+    let full = probe(
+        registry_factory(MOCK, &[], &[("GOAT_ACP_MODES", yolo)], false),
+        config(dir.path()),
+    )
+    .await;
+    assert_eq!(full.status, ServerProviderState::Ready, "{full:?}");
+    assert_eq!(full.message, None);
 }

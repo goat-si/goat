@@ -126,6 +126,38 @@ impl Launch {
             std::env::var_os("PATH")
         }
     }
+
+    /// The environment the child gets, as `spawn` builds it now: the inherited variables that
+    /// are not removed (none when everything is), then `env_set` over them. Variables that are
+    /// not UTF-8 are left out.
+    pub fn child_environment(&self) -> Vec<(String, String)> {
+        let mut vars: Vec<(String, String)> = Vec::new();
+        if !self.env_remove_prefixes.iter().any(String::is_empty) {
+            for (name, value) in std::env::vars_os() {
+                let (Ok(name), Ok(value)) = (name.into_string(), value.into_string()) else {
+                    continue;
+                };
+                let removed = self
+                    .env_remove_prefixes
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix.as_str()))
+                    || self
+                        .env_remove
+                        .iter()
+                        .any(|r| r.as_os_str() == name.as_str());
+                if !removed {
+                    vars.push((name, value));
+                }
+            }
+        }
+        for (name, value) in &self.env_set {
+            if let (Some(name), Some(value)) = (name.to_str(), value.to_str()) {
+                vars.retain(|(n, _)| n != name);
+                vars.push((name.to_owned(), value.to_owned()));
+            }
+        }
+        vars
+    }
 }
 
 /// Names only: `env_set` carries credentials (`XAI_API_KEY`, Gemini keys), as round 7 part 5a.6
@@ -392,6 +424,17 @@ impl ChildProcess {
         self.stdout.take()
     }
 
+    /// Wait for the child (the group leader) to exit; its group may still hold members, which
+    /// [Self::shutdown] or Drop end.
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        if let Some(status) = self.reaped {
+            return Ok(status);
+        }
+        let status = self.child.wait().await?;
+        self.reaped = Some(status);
+        Ok(status)
+    }
+
     /// Wait, at most `limit`, until the agent's stderr is closed (it exited), so an error built
     /// next includes its last words.
     pub async fn wait_stderr_closed(&self, limit: Duration) {
@@ -654,6 +697,32 @@ mod tests {
             .unwrap();
         assert_eq!(line.trim_end(), "[][/tmp/parity]");
         child.shutdown().await;
+    }
+
+    /// P2-B fix round 3: the environment a sign-in run checks is the one the child gets.
+    #[test]
+    fn the_child_environment_is_the_inherited_one_with_removals_and_settings() {
+        let host_path = std::env::var("PATH").expect("tests run with a PATH");
+        let mut launch = Launch::new("/bin/sh");
+        launch.env_set = vec![("MOCK_API_KEY".into(), "set-value".into())];
+        let env = launch.child_environment();
+        assert!(env.contains(&("PATH".to_owned(), host_path.clone())));
+        assert!(env.contains(&("MOCK_API_KEY".to_owned(), "set-value".to_owned())));
+        launch.remove_env(["PATH".to_owned()]);
+        launch.env_set.push(("MOCK_API_KEY".into(), "newer".into()));
+        let env = launch.child_environment();
+        assert!(!env.iter().any(|(n, _)| n == "PATH"));
+        assert_eq!(
+            env.iter()
+                .filter(|(n, _)| n == "MOCK_API_KEY")
+                .collect::<Vec<_>>(),
+            [&("MOCK_API_KEY".to_owned(), "newer".to_owned())]
+        );
+        launch.remove_env([REMOVE_INHERITED.to_owned()]);
+        assert_eq!(
+            launch.child_environment(),
+            [("MOCK_API_KEY".to_owned(), "newer".to_owned())]
+        );
     }
 
     /// Once the leader is reaped and its group is empty, the pgid can be given to an unrelated

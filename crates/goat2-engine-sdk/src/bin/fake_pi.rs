@@ -43,6 +43,8 @@ fn main() {
     let mut pending = false;
     let mut pending_prompt = None::<Value>;
     let mut pending_compact = None::<Value>;
+    // A start prompt whose reply is held until the next steer arrives.
+    let mut held_start = None::<(Value, String)>;
     let mut reject_abort = false;
     let mut structured = false;
     let mut batch = false;
@@ -63,6 +65,12 @@ fn main() {
         let kind = request["type"].as_str().unwrap_or("");
         match kind {
             "get_state" => {
+                if std::env::var("FAKE_PI_STATE_ERROR").is_ok() {
+                    emit(
+                        json!({"type":"response","id":request["id"],"command":"get_state","success":false,"error":"state unavailable: Bearer sk-proj-SECRET123"}),
+                    );
+                    continue;
+                }
                 if recover_compaction == 4 {
                     emit(json!({"type":"agent_start"}));
                 }
@@ -169,6 +177,25 @@ fn main() {
                 }
             }
             "prompt" if active && request["streamingBehavior"] == "steer" => {
+                if let Some((start, mode)) = held_start.take() {
+                    if mode == "hold-start-reject" {
+                        // The start is rejected after the steer was sent, then the steer is acked.
+                        emit(
+                            json!({"type":"response","id":start["id"],"command":"prompt","success":false,"error":"start refused"}),
+                        );
+                        response(&request, json!({"disposition":"queued"}));
+                        active = false;
+                    } else {
+                        // The steer is queued before the start prompt's own user message.
+                        response(&request, json!({"disposition":"queued"}));
+                        emit(json!({"type":"agent_start"}));
+                        emit(
+                            json!({"type":"message_start","message":{"role":"user","content":[]}}),
+                        );
+                        response(&start, json!({}));
+                    }
+                    continue;
+                }
                 if request["message"] == "crash-steer" {
                     std::process::exit(23);
                 }
@@ -184,6 +211,10 @@ fn main() {
                 {
                     emit(
                         json!({"type":"response","id":request["id"],"command":"prompt","success":false,"error":"invalid steer images"}),
+                    );
+                } else if request["message"] == "decline-secret" {
+                    emit(
+                        json!({"type":"response","id":request["id"],"command":"prompt","success":false,"error":"refused: Bearer sk-proj-SECRET123"}),
                     );
                 } else if request["message"] == "decline-steer" {
                     emit(
@@ -210,6 +241,12 @@ fn main() {
                     session = "/tmp/fake-pi-other.jsonl".into();
                     response(&request, json!({}));
                     finish("changed", false);
+                    continue;
+                }
+                if text == "reject-secret" {
+                    emit(
+                        json!({"type":"response","id":request["id"],"command":"prompt","success":false,"error":"401 Incorrect API key provided: sk-proj-SECRET123"}),
+                    );
                     continue;
                 }
                 if text == "crash" {
@@ -272,6 +309,11 @@ fn main() {
                     );
                     continue;
                 }
+                if text == "hold-start-reject" || text == "hold-start-user" {
+                    active = true;
+                    held_start = Some((request.clone(), text.to_owned()));
+                    continue;
+                }
                 if text == "adopt-prompt" || text == "adopt-gated" {
                     if request["streamingBehavior"] != "steer" {
                         response(&request, json!({"badBehavior":true}));
@@ -295,6 +337,10 @@ fn main() {
                 active = true;
                 emit(json!({"type":"agent_start"}));
                 emit(json!({"type":"turn_start"}));
+                // Pi opens every run with the prompt's own user message.
+                let user = json!({"role":"user","content":[{"type":"text","text":text}]});
+                emit(json!({"type":"message_start","message":user}));
+                emit(json!({"type":"message_end","message":user}));
                 match text {
                     text if text.starts_with("inspect-attachments") => {
                         finish(
@@ -464,6 +510,16 @@ fn main() {
                                 == Some("1")
                             && std::env::var("GOAT_PI_PROFILE").ok().as_deref() == Some("omo");
                         finish(if good { "omo-ok" } else { "omo-invalid" }, false);
+                        active = false;
+                    }
+                    "inspect-mode" => {
+                        finish(
+                            &format!(
+                                "mode: {}",
+                                std::env::var("GOAT_PI_RUNTIME_MODE").unwrap_or_default()
+                            ),
+                            false,
+                        );
                         active = false;
                     }
                     "inspect-config" => {

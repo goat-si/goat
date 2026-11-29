@@ -1,0 +1,1 @@
+{"type":"command_result","reqId":"r","ok":true,"value":{"listRefs":{"refs":[{"name":"main","current":true,"isDefault":true}],"isRepo":true,"hasPrimaryRemote":false,"nextCursor":null,"totalCount":1}}}

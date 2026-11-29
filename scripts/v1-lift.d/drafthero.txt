@@ -1,0 +1,8 @@
+# owner new-thread brief part 1 (2026-11-29): v1 draft hero
+apps/web/src/components/chat/DraftHeroHeadline.tsx
+apps/web/src/components/chat/DraftHeroProjectHeading.tsx
+apps/web/src/components/chat/DraftProjectName.tsx
+apps/web/src/hooks/useOrderWhileOpen.ts
+apps/web/src/components/ProjectPinButton.tsx
+apps/web/src/lib/chatThreadActions.ts
+apps/web/src/components/CommandPaletteLookups.ts

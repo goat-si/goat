@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "BotId": {
+      "description": "A bot. Each bot owns one `bot` thread.",
+      "type": "string"
+    },
+    "DecisionDock": {
+      "description": "Destination of an inbox item in the thread's needs-you dock.",
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "requestId"
+      ],
+      "type": "object"
+    },
     "DecisionEscalation": {
       "description": "v1 `DecisionItem.escalation`: set once the parent agent handed the item to the person.",
       "properties": {
@@ -157,6 +177,28 @@
       ],
       "type": "string"
     },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
     "ProviderRequestKind": {
       "anyOf": [
         {
@@ -177,6 +219,26 @@
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
+    },
+    "RequestKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "approval",
+            "question",
+            "signin",
+            "resend",
+            "decision",
+            "secret",
+            "handoff",
+            "usage_limit"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
@@ -283,11 +345,36 @@
         "null"
       ]
     },
+    "botId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "context": {
       "type": "string"
     },
+    "counted": {
+      "default": false,
+      "description": "True when listed and routed to the person; older rows default to false.",
+      "type": "boolean"
+    },
     "createdAt": {
       "type": "string"
+    },
+    "dock": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DecisionDock"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "escalation": {
       "anyOf": [
@@ -313,6 +400,21 @@
     },
     "id": {
       "type": "string"
+    },
+    "kind": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RequestKind"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Request kind for a projected pending request."
+    },
+    "machine": {
+      "$ref": "#/$defs/MachineRef",
+      "description": "Wire-only origin of a forwarded request; absent means this host."
     },
     "options": {
       "items": {

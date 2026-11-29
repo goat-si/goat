@@ -1,0 +1,8 @@
+{
+  "machine": {
+    "nodeId": "node-1",
+    "name": "Mac"
+  },
+  "state": "online",
+  "unexpected": true
+}

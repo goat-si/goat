@@ -40,6 +40,19 @@ describe("hostProviderPort + fake host", () => {
     expect(r.providers.find((e) => e.instanceId === "codex")!.probe.version).toBe("0.168.0");
   });
 
+  // v1 apps/server/src/ws.ts:2164-2170 (916b5ccc1b2): the picker's modelCatalogOnly refresh never reaches a driver's
+  // refreshModels; only an explicit refreshModels (Settings' Refresh) reloads model catalogs.
+  it("a picker refresh (modelCatalogOnly) sends no refreshModels; a Settings refresh (refreshModels) does", async () => {
+    const { port, fake } = setup();
+    await tick(5);
+    const refreshes = () => fake.received.filter((f) => (f as { type?: string }).type === "refresh_providers") as Array<Record<string, unknown>>;
+    await port.call("server.refreshProviders", { modelCatalogOnly: true });
+    expect(refreshes().at(-1)).toMatchObject({ type: "refresh_providers" });
+    expect(refreshes().at(-1)).not.toHaveProperty("refreshModels");
+    await port.call("server.refreshProviders", { instanceId: "antigravity", refreshModels: true });
+    expect(refreshes().at(-1)).toMatchObject({ type: "refresh_providers", instanceId: "antigravity", refreshModels: true });
+  });
+
   it("searches and prepares registry agents, then adds one as an instance", async () => {
     const { port, fake } = setup();
     await tick(5);
@@ -212,5 +225,20 @@ describe("hostProviderPort: refresh correlation and cleanup (reviews 1 and 2)", 
     await expect(search).rejects.toThrow("The provider connection was closed.");
     await expect(port.call("server.refreshProviders", {})).rejects.toThrow("The provider connection was closed.");
     await tick(5); // the host's late results land on a disposed port without effect
+  });
+});
+
+describe("fake host: an instance keeps its driver and agent (lane E's host rule)", () => {
+  it("refuses a change of driver or registry agent on an existing instance and saves nothing", async () => {
+    const { port } = setup();
+    await tick(5);
+    await expect(port.call("goat2.setProviderInstance", { instanceId: "acp-kimi-code", driver: "acpRegistry", acpAgentId: "kiro", enabled: true }))
+      .rejects.toThrow("acp-kimi-code already runs agent kimi-code; it cannot become kiro");
+    await expect(port.call("goat2.setProviderInstance", { instanceId: "grok", driver: "codex", enabled: true }))
+      .rejects.toThrow("grok uses driver grok; it cannot change to codex");
+    const r = await port.call("server.refreshProviders", {}) as { providers: ServerProviderEntry[] };
+    expect(r.providers.find((e) => e.instanceId === "acp-kimi-code")).toMatchObject({ driver: "acpRegistry", acpAgentId: "kimi-code" });
+    // The same agent still updates (switching a registry agent off keeps it).
+    await port.call("goat2.setProviderInstance", { instanceId: "acp-kimi-code", driver: "acpRegistry", acpAgentId: "kimi-code", enabled: false, displayName: "Kimi Code" });
   });
 });

@@ -22,6 +22,12 @@ const project = (lines: LogLine[], streaming: Record<string, string> = {}) => pr
 const kinds = (p: ReturnType<typeof project>) => p.visibleTurnItems.map((r) => r.item.type + ":" + r.sourceItemId);
 
 describe("projectGoat2Thread", () => {
+  it("renders a future item as a generic notice", () => {
+    const future = { ...item("t", "r1", "new", at(2), { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("../../../../host/wire.ts").TurnItem;
+    const p = project([started(1, "r1", []), line(2, at(2), { type: "item.completed", runId: "r1", engineLocator: null, item: future })]);
+    expect(p.undecodable).toEqual([]);
+    expect(p.visibleTurnItems[0]?.item).toMatchObject({ type: "system_notice", message: "Future action" });
+  });
   it("keeps one quiet line per ask: waiting, then the answer; a runless ask too", () => {
     const opened = (seq: number, requestId: string, runId: string | null, summary: string): LogLine =>
       line(seq, at(seq), { type: "request.opened", requestId, runId, itemId: null, kind: "decision", summary,

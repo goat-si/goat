@@ -2,7 +2,7 @@
 
 Scope: local and routed agent-facing thread send, wait, watch, unwatch, watch_list and report_result, with status/read only where they affect those tools. This is a source-level behavioral inventory, not a runtime certification; traces below are proposed semantic projections, not verbatim v1 events.
 
-Pinned v1: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (`goat-si/goat` origin/dev, 2026-11-28), read from `/tmp/goat-v1-916b5cc`.
+Pinned v1: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (`goat-si/goat` origin/dev, 2026-11-28), read from a read-only export of that commit.
 
 ## Rules
 

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use goat2_contracts::{
     ApprovalDecision, ApprovalOption, ChatAttachment, EngineDriver, ModelSelection,
-    ProviderCapabilities, RuntimeMode, TurnItemStatus, UserInputQuestion,
+    ProviderCapabilities, RuntimeMode, ServerProviderModel, TurnItemStatus, UserInputQuestion,
 };
 use goat2_engine_api::{EngineError, SessionSpec};
 use serde_json::{Map, Value};
@@ -220,6 +220,9 @@ pub struct ModeContext<'a> {
     pub config_options: &'a [Value],
     /// The first mode write since the session was opened, loaded or resumed.
     pub first_write: bool,
+    /// The mode the session reported before GOAT's full-access write, while the session is still
+    /// in the mode that write set; None otherwise (no such write, or the agent changed mode since).
+    pub before_full_access: Option<&'a str>,
 }
 
 /// v1 `AcpSessionRuntime.setMode` (AcpSessionRuntime.ts:2068-2098): nothing when the mode is
@@ -804,6 +807,44 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn settles_prompt_on_cancel(&self) -> bool {
         false
     }
+    /// A session opened (`session/new`, or `resumed` by load/resume) with `setup` (its config
+    /// options as the session holds them) on an agent that reported `agent_version`. v1 Antigravity
+    /// `onSessionStarted` (AntigravityProvider.ts:499-560).
+    fn session_started(&self, _setup: &SessionSetup, _resumed: bool, _agent_version: Option<&str>) {
+    }
+    /// A live session's config options changed (`config_option_update`). v1 Antigravity
+    /// `onConfigOptionsUpdated` (AntigravityProvider.ts:574-597).
+    fn config_options_updated(&self, _options: &[Value]) {}
+    /// The agent asked the person to sign in. v1 Antigravity `onAuthRequired`
+    /// (AntigravityProvider.ts:687-698, 760).
+    fn sign_in_required(&self) {}
+    /// What this flavor's sessions showed about the account since the factory was built, for a
+    /// probe that does not start the agent itself. None: nothing seen (or not tracked).
+    fn observed_account(&self) -> Option<ObservedAccount> {
+        None
+    }
+    /// Antigravity: the account state its sessions and catalog checks share, for the probe.
+    fn antigravity_accounts(
+        &self,
+    ) -> Option<crate::agents::antigravity_account::AntigravityAccounts> {
+        None
+    }
+    /// The profile folder whose account [Self::observed_account] describes (empty: none).
+    fn account_profile(&self) -> PathBuf {
+        PathBuf::new()
+    }
+}
+
+/// What sessions showed about a provider account (v1 Antigravity's session-fed draft).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ObservedAccount {
+    /// A session opened: signed in, with the models it listed and the agent's version.
+    SignedIn {
+        models: Vec<ServerProviderModel>,
+        version: Option<String>,
+    },
+    /// A session asked for sign-in.
+    SignedOut,
 }
 
 /// v1 default approval options: what the request's option kinds allow, plus cancel.

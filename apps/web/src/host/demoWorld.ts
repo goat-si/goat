@@ -3,6 +3,7 @@
 // Release Notes hex/goat, Browser Hand cloud/moss, Standup shield/slate, Scout pebble/dusk).
 import { blankCard, item, line, type FakeThread, type FakeWorld } from "./fakeHost.ts";
 import type { BotProfile, LogLine, ThreadCard } from "./wire.ts";
+import type { Project } from "@goat2/contracts-rs";
 
 /** The boards' clock: 28 Nov 2026, 3:41 PM local. */
 export const DEMO_NOW = new Date(2026, 10, 28, 15, 41, 0);
@@ -33,13 +34,13 @@ function botThread(botId: string, title: string, o: Partial<ThreadCard>, events:
 
 export function demoWorld(): FakeWorld {
   const bots: BotProfile[] = [
-    { botId: "main", name: "GOAT", purpose: "Runs your other bots and answers you", face: { shape: "round", color: "zinc", goat: true }, role: "main", sessionThreadId: "t-main", defaultModelSelection: MODEL },
-    { botId: "reviewer", name: "Reviewer", purpose: "Reviews PRs when they open", face: { shape: "squircle", color: "ember", goat: true }, role: "member", sessionThreadId: "t-reviewer", defaultModelSelection: MODEL },
-    { botId: "browser", name: "Browser Hand", purpose: "Does things in your browser", face: { shape: "cloud", color: "moss", goat: true }, role: "member", sessionThreadId: "t-browser", defaultModelSelection: MODEL },
-    { botId: "ci", name: "CI Watch", purpose: "Keeps main green", face: { shape: "bean", color: "clay", goat: true }, role: "member", sessionThreadId: "t-ci", defaultModelSelection: MODEL },
-    { botId: "release", name: "Release Notes", purpose: "Drafts release notes", face: { shape: "hex", color: "goat", goat: true }, role: "member", sessionThreadId: "t-release", defaultModelSelection: MODEL },
-    { botId: "standup", name: "Standup", purpose: "Posts the morning standup", face: { shape: "shield", color: "slate", goat: true }, role: "member", sessionThreadId: "t-standup", defaultModelSelection: MODEL },
-    { botId: "scout", name: "Scout", purpose: "Watches new issues", face: { shape: "pebble", color: "dusk", goat: true }, role: "member", sessionThreadId: "t-scout", defaultModelSelection: MODEL },
+    { botId: "main", name: "GOAT", purpose: "Runs your other bots and answers you", face: { shape: "round", color: "zinc", goat: false }, role: "main", sessionThreadId: "t-main", defaultModelSelection: MODEL },
+    { botId: "reviewer", name: "Reviewer", purpose: "Reviews PRs when they open", face: { shape: "squircle", color: "ember", goat: false }, role: "member", sessionThreadId: "t-reviewer", defaultModelSelection: MODEL },
+    { botId: "browser", name: "Browser Hand", purpose: "Does things in your browser", face: { shape: "cloud", color: "moss", goat: false }, role: "member", sessionThreadId: "t-browser", defaultModelSelection: MODEL },
+    { botId: "ci", name: "CI Watch", purpose: "Keeps main green", face: { shape: "bean", color: "clay", goat: false }, role: "member", sessionThreadId: "t-ci", defaultModelSelection: MODEL },
+    { botId: "release", name: "Release Notes", purpose: "Drafts release notes", face: { shape: "hex", color: "goat", goat: false }, role: "member", sessionThreadId: "t-release", defaultModelSelection: MODEL },
+    { botId: "standup", name: "Standup", purpose: "Posts the morning standup", face: { shape: "shield", color: "slate", goat: false }, role: "member", sessionThreadId: "t-standup", defaultModelSelection: MODEL },
+    { botId: "scout", name: "Scout", purpose: "Watches new issues", face: { shape: "pebble", color: "dusk", goat: false }, role: "member", sessionThreadId: "t-scout", defaultModelSelection: MODEL },
   ];
   const R = "t-reviewer";
   const threads: Record<string, FakeThread> = {};
@@ -157,5 +158,77 @@ export function withInterruptedRun(w: FakeWorld): FakeWorld {
   const n = t.lines.length;
   t.lines.push(line(n + 1, at(15, 40, 51), { type: "run.finished", runId: "run-b2", outcome: "interrupted", reason: "The host restarted before the run finished." }));
   t.card = { ...t.card, status: "idle" };
+  return w;
+}
+
+/** Verification scene "v1-toolcalls" (P3-R): the billing thread's finished turn explores with Codex-shaped reads and a
+ * search (commandActions) in place of the demo's stand-in "Explored" tool row, so v1's "Explored" summary and the
+ * tool-call visibility modes are checked end to end (e2e/toolcalls.spec.ts). Not a Paper board. */
+export function withExploredReads(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const B = "t-billing";
+  const read = (path: string) => ({ type: "command_execution", input: "cat " + path, exitCode: 0, outputOmitted: true,
+    commandActions: [{ type: "read", command: "cat " + path, name: path, path }] });
+  const items = [
+    { id: "b1-r1", body: read("src/Sidebar.tsx") },
+    { id: "b1-r2", body: read("src/SidebarRow.tsx") },
+    { id: "b1-s1", body: { type: "command_execution", input: "rg useThreadKey", exitCode: 0, outputOmitted: true,
+      commandActions: [{ type: "search", command: "rg useThreadKey", query: "useThreadKey" }] } },
+  ];
+  const standIn = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-1");
+  const reads = items.map(({ id, body }, i) => line(0, at(15, 31, i * 10), { type: "item.completed", runId: "run-b1", engineLocator: null,
+    item: item(B, "run-b1", id, at(15, 31, i * 10), body as never) }));
+  t.lines.splice(standIn, 1, ...reads);
+  t.lines = t.lines.map((l, i) => ({ ...l, seq: i + 1 }));
+  return w;
+}
+
+/** Verification scene "v1-minimap" (P3-R): the billing thread gets two more finished turns before its running one, so
+ * v1's timeline minimap (shown from 2 user messages, timelineMinimapGeometry.ts:2) is checked end to end
+ * (e2e/minimap.spec.ts). Not a Paper board. */
+export function withMinimapTurns(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const B = "t-billing";
+  const runB2 = t.lines.findIndex((l) => l.type === "run.started" && l.runId === "run-b2");
+  const turns = [
+    { n: 2, ask: "Also check the thread list on narrow windows.", say: "Narrow windows reuse the same keyed rows, so they no longer flicker either." },
+    { n: 3, ask: "Can you add a test for the keyed rows?", say: "Added a sidebar test that switches threads twenty times and checks no row remounts." },
+  ];
+  const extra = turns.flatMap(({ n, ask, say }, i) => {
+    const runId = "run-m" + n; const t0 = at(15, 35 + i * 2);
+    return [
+      line(0, t0, userIn("in-m" + n, ask)),
+      line(0, t0, { type: "run.started", runId, inputIds: ["in-m" + n], generation: 1, engineRef: null }),
+      line(0, at(15, 36 + i * 2), { type: "item.completed", runId, engineLocator: null,
+        item: item(B, runId, "m" + n + "-a", at(15, 36 + i * 2), { type: "assistant_message", messageId: "m" + n + "-a", text: say, streaming: false }) }),
+      line(0, at(15, 36 + i * 2), { type: "run.finished", runId, outcome: "completed" }),
+    ];
+  });
+  t.lines.splice(runB2, 0, ...extra);
+  t.lines = t.lines.map((l, i) => ({ ...l, seq: i + 1 }));
+  return w;
+}
+
+/** P3-T project scripts (not Paper boards): the demo threads' projects as the host serves them, web-dashboard with two v1
+ * project scripts and api-server with none (withProjectScripts), or the projects feed refused as goat2-host refuses it
+ * until lane P5-P's projects module lands (withRefusedProjects; ws/mod.rs not_available). Used by
+ * seam/goat2/terminal/projectScripts.browser.test.tsx; no scene serves them yet (the control mounts with P3-W's ≡). */
+export function withProjectScripts(w: FakeWorld): FakeWorld {
+  const project = (id: string, title: string, scripts: Project["scripts"]): Project => ({
+    id, title, workspaceRoot: `~/Developer/${id}`, defaultModelSelection: null, scripts,
+    createdAt: at(9, 0), updatedAt: at(9, 0), deletedAt: null,
+  });
+  w.projects = [
+    project("web-dashboard", "web-dashboard", [
+      { id: "dev", name: "Dev server", command: "pnpm dev", icon: "play", runOnWorktreeCreate: false },
+      { id: "test", name: "Test", command: "pnpm test", icon: "test", runOnWorktreeCreate: false },
+    ]),
+    project("api-server", "api-server", []),
+  ];
+  return w;
+}
+
+export function withRefusedProjects(w: FakeWorld): FakeWorld {
+  w.projectsRefused = "this feed is not available yet";
   return w;
 }

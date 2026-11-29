@@ -3,10 +3,15 @@
 // (crates/goat2-contracts subscribe.rs) and implements the commands per structure/30_wire.md. It never
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
+import type { Project } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
+import { FakeTerminals } from "./fakeTerminals.ts";
+import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
+import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
-  BotProfile, ClientFrame, CommandResult, CommandValue, HostFrame, LogLine, ThreadCard, TurnItem,
+  BotProfile, ClientFrame, CommandResult, CommandValue, HostFrame, HostSettings, LogLine, ThreadCard, TurnItem,
 } from "./wire.ts";
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
@@ -18,6 +23,13 @@ export interface FakeWorld {
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
   providers?: FakeProviders;
+  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served; none when absent. */
+  projects?: Project[];
+  /** subscribe_projects refused like goat2-host before lane P5-P's projects module (ws/mod.rs not_available). */
+  projectsRefused?: string;
+  /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
+   * for a folder outside a repository. */
+  refs?: Record<string, FakeRepo>;
 }
 export interface FakeOptions {
   /** "never": the socket stays connecting (send-first scenes). */
@@ -26,10 +38,18 @@ export interface FakeOptions {
   latency?: number;
   /** Delay between demo run steps, ms. */
   runStepMs?: number;
+  /** Delay between an idle send's input.accepted (startsRun) and its run.started, ms: the engine start window the real
+   * host has (permit + process start). 0 starts in the same tick. */
+  startDelayMs?: number;
   now?: () => string;
 }
 
 let cardSeqCounter = 1000;
+/** goat2-host's refusal while the session's TUI is open (core/actor.rs check_tui_free). */
+const TUI_HOLDS = "This session is open in the terminal. Close it or send from there.";
+/** Where the demo machine's CLIs live: goat2-host lists a TUI terminal's program by the absolute path it resolved
+ * (terminal/service.rs info: hc's [launcher, --terminal-tui, program] shown as program + display args). */
+export const FAKE_TUI_PROGRAMS = { codex: "/opt/homebrew/bin/codex", claudeAgent: "/opt/homebrew/bin/claude" } as const;
 
 type AuthResponse = Extract<ClientFrame, { type: "provider_auth_respond" }>["response"];
 /** Credentials values and terminal data are secrets: keep the shape, never the values. */
@@ -41,7 +61,10 @@ export function redactAuthResponse(r: AuthResponse): AuthResponse {
 
 /** A client frame as the test log keeps it: secrets replaced, the shape kept. */
 export function redactFrame(frame: ClientFrame): ClientFrame {
+  if (frame.type === "terminal_input") return { ...frame, data: "<redacted>" };
   if (frame.type === "provider_auth_respond") return { ...frame, response: redactAuthResponse(frame.response) };
+  // A secret answer keeps only its kind (save, save_login, save_card, decline, reference).
+  if (frame.type === "answer_secret_request") return { ...frame, answer: { type: frame.answer.type } as typeof frame.answer };
   if (frame.type === "set_provider_instance") {
     // Environment values are secrets and config values can be home paths: names only.
     const out = { ...frame };
@@ -63,14 +86,37 @@ export function item(threadId: string, runId: string, id: string, at: string, bo
   } as TurnItem;
 }
 
+/**
+ * A parent archive's cascade stamp: nanosecond precision, as goat2-host (`SecondsFormat::Nanos`). The clock's stamp is
+ * first written with milliseconds, so a stamp without them still differs from a direct archive's.
+ */
+function cascadeStamp(at: string): string {
+  return new Date(at).toISOString().replace(/\.(\d{3})Z$/, ".$1000000Z");
+}
+
 export class FakeHost implements Transport {
   state: ConnectionState = "connecting";
+  /** Tests only: when set, mark_read is refused with this error code. */
+  refuseMarkRead: string | null = null;
   private frameCbs = new Set<(f: HostFrame) => void>();
   private stateCbs = new Set<(s: ConnectionState) => void>();
   private cardSubs = new Set<string>();
   private threadSubs = new Map<string, string>(); // subId -> threadId
   private providerSubs = new Map<string, () => void>(); // subId -> stop
-  private results = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
+  private settingsSubs = new Set<string>();
+  private projectSubs = new Set<string>();
+  private hostStatusSubs = new Set<string>();
+  private fleetSubs = new Set<string>();
+  private settings: HostSettings = { goatBotAlerts: "needs_you" };
+  readonly terminals = new FakeTerminals({
+    schedule: (run) => this.schedule(run),
+    deliver: (frame) => this.deliver(frame),
+  });
+  // rerun: a state-free command (handoff_take_over) reserves its key for conflict checks but is never replayed.
+  private results = new Map<string, { args: string; result: Omit<CommandResult, "reqId">; rerun?: boolean }>();
+  private terminalOpens = new Map<string, { args: string; result: Omit<CommandResult, "reqId"> }>();
+  /** P3-T TUI hand-off: the TUI terminal holding each thread's session (released when it ends or is closed). */
+  private tuiTerminals = new Map<string, string>();
   private readonly opts: Required<FakeOptions>;
   private closed = false;
   readonly world: FakeWorld;
@@ -79,25 +125,46 @@ export class FakeHost implements Transport {
 
   constructor(world: FakeWorld, opts: FakeOptions = {}) {
     this.world = world;
-    this.opts = { connect: "open", latency: 0, runStepMs: 400, now: () => new Date().toISOString(), ...opts };
+    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...opts };
     if (this.opts.connect === "open") setTimeout(() => this.setState("open"), 0);
+    if (typeof window !== "undefined") (window as unknown as { __goat2FakeHost?: FakeHost }).__goat2FakeHost = this; // e2e reaches the demo host
+  }
+
+  /** Turn the fleet feed off as goat2-host does when this machine's device id becomes unusable (e2e/fleet.spec.ts). */
+  refuseFleet(reason: string) {
+    for (const subId of this.fleetSubs) this.emit({ type: "error", subId, code: "not_available", message: reason });
+    this.fleetSubs.clear();
   }
 
   // ------------------------------------------------------------ Transport
   onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
   onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
-  close() { this.closed = true; this.setState("closed"); }
+  close() { this.closed = true; this.drop(); }
   /** Tests: drop the connection (frames in flight are lost). */
-  drop() { this.cardSubs.clear(); this.threadSubs.clear(); this.setState("closed"); }
+  drop() {
+    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.terminals.resetConnection();
+    this.setState("closed");
+  }
   reconnect() { this.setState("open"); }
+  /** Tests: the thread's native engine session (the real host sets it when the engine starts a session). */
+  setEngineRef(threadId: string, engineRef: ThreadCard["engineRef"]) {
+    const t = this.world.threads[threadId];
+    if (!t) throw new Error(`No fake thread ${threadId}`);
+    this.touch(t, { engineRef });
+  }
   private setState(s: ConnectionState) {
     this.state = s;
     for (const cb of this.stateCbs) cb(s);
   }
   private emit(f: HostFrame) {
     if (this.closed || this.state !== "open") return;
-    const deliver = () => { if (this.state === "open") for (const cb of this.frameCbs) cb(f); };
-    if (this.opts.latency > 0) setTimeout(deliver, this.opts.latency); else queueMicrotask(deliver);
+    this.schedule(() => this.deliver(f));
+  }
+  private deliver(f: HostFrame) {
+    if (!this.closed && this.state === "open") for (const cb of this.frameCbs) cb(f);
+  }
+  private schedule(run: () => void) {
+    if (this.opts.latency > 0) setTimeout(run, this.opts.latency); else queueMicrotask(run);
   }
 
   send(frame: ClientFrame) {
@@ -129,8 +196,54 @@ export class FakeHost implements Transport {
       case "unsubscribe":
         this.cardSubs.delete(frame.subId);
         this.threadSubs.delete(frame.subId);
+        this.terminals.unsubscribe(frame.subId);
         this.providerSubs.get(frame.subId)?.();
         this.providerSubs.delete(frame.subId);
+        this.settingsSubs.delete(frame.subId);
+        this.projectSubs.delete(frame.subId);
+        this.hostStatusSubs.delete(frame.subId);
+        this.fleetSubs.delete(frame.subId);
+        return;
+      // The demo host has no inbox items or bot attention events; settings are served from memory.
+      case "subscribe_inbox":
+        this.emit({ type: "inbox", subId: frame.subId, items: [] });
+        return;
+      case "subscribe_attention":
+        this.emit({ type: "attention", subId: frame.subId, events: [] });
+        return;
+      case "subscribe_settings":
+        this.settingsSubs.add(frame.subId);
+        this.emit({ type: "settings", subId: frame.subId, settings: this.settings });
+        return;
+      case "subscribe_host_status": {
+        this.hostStatusSubs.add(frame.subId);
+        const since = this.opts.now();
+        this.emit({ type: "host_status", subId: frame.subId,
+          pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
+          disk: { level: "ok", since, availableBytes: 0, totalBytes: 0 },
+          admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null } });
+        return;
+      }
+      case "subscribe_fleet": {
+        this.fleetSubs.add(frame.subId);
+        // This device as goat2-host serves it (lane R-E): online, its version, one HostSample.
+        const since = this.opts.now();
+        this.emit({ type: "fleet", subId: frame.subId, snapshot: { machines: [
+          { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online", version: "0.0.0+demo" },
+            sample: { cpuPercent: 23, memoryUsedBytes: 9 * 2 ** 30, memoryTotalBytes: 16 * 2 ** 30, loadPerCore: 0.31,
+              disk: { level: "ok", since, availableBytes: 412 * 2 ** 30, totalBytes: 994 * 2 ** 30 }, maxThreads: null, heavySlots: 0,
+              pressure: { level: "ok", since, reasons: [], loadPerCore: 0.31, eventLoopDelayMs: null },
+              admission: { running: 2, waiting: 0, waitingThreadIds: [], maxRuns: null } } },
+        ] } });
+        return;
+      }
+      case "subscribe_projects":
+        if (this.world.projectsRefused !== undefined) {
+          this.emit({ type: "error", subId: frame.subId, code: "not_available", message: this.world.projectsRefused });
+          return;
+        }
+        this.projectSubs.add(frame.subId);
+        this.emit({ type: "projects", subId: frame.subId, projects: this.world.projects ?? [] });
         return;
       case "read_page": {
         const t = this.world.threads[frame.threadId];
@@ -139,6 +252,15 @@ export class FakeHost implements Transport {
         this.emit({ type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: page, hasMore: older.length > page.length });
         return;
       }
+      // The demo host has no git folders: the Changes tab shows its "not a git repository" state.
+      case "vcs_diff":
+        this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: {
+          scope: frame.scope, state: "not_repository", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [],
+          message: "The demo host has no git folders." } });
+        return;
+      case "vcs_patch":
+        this.emit({ type: "error", reqId: frame.reqId, code: "not_repository", message: "The demo host has no git folders." });
+        return;
       case "subscribe_providers": {
         // Provider scenes serve fakeProviders.ts; a world without one has no provider instances (empty state).
         const subId = frame.subId;
@@ -147,6 +269,20 @@ export class FakeHost implements Transport {
         else emitList([]);
         return;
       }
+      case "subscribe_terminal":
+        this.terminals.subscribe(frame);
+        return;
+      case "subscribe_workspace": {
+        // The demo tree never changes, so a watch only confirms which folders exist.
+        const directories = frame.directories.filter(demoFolderExists);
+        const failed = frame.directories.filter((d) => !demoFolderExists(d));
+        this.emit({ type: "workspace_watching", subId: frame.subId, directories, ...(failed.length > 0 ? { failed } : {}) });
+        return;
+      }
+      case "terminal_resize":
+      case "terminal_input":
+        this.terminals.input(frame);
+        return;
       case "resync_item":
       case "pong":
         return;
@@ -157,19 +293,42 @@ export class FakeHost implements Transport {
 
   // ------------------------------------------------------------ commands
   private command(frame: Extract<ClientFrame, { reqId: string; clientRequestId: string }>) {
+    if (frame.type === "terminal_open") {
+      this.openTerminal(frame);
+      return;
+    }
+    // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
+    if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "list_refs") {
+      this.emit({ ...this.run(frame), reqId: frame.reqId });
+      return;
+    }
+    if (frame.type === "workspace_list_entries") {
+      const listing = demoListing(frame.directoryPath);
+      this.emit({
+        ...(listing ? this.ok({ workspaceListing: listing }) : this.unavailable("directory_list_failed", "not_found", "No such folder in the demo workspace.")),
+        reqId: frame.reqId,
+      } as CommandResult);
+      return;
+    }
+    // File reads and saves (P3-F slice 3): the demo host has no file contents yet; refused before
+    // the dedupe cache so it never keeps a path or a file's contents.
+    if (frame.type === "workspace_read_file" || frame.type === "workspace_write_file" || frame.type === "workspace_asset_url") {
+      this.emit({ ...this.fail("not_available", "Files cannot be opened in the demo host yet."), reqId: frame.reqId });
+      return;
+    }
     // Commands that carry secrets or paths are refused before the dedupe cache, so the cache never
     // keeps their arguments (and a reused request id gets the refusal, not a conflict). A set_provider_instance
     // without config or environment carries only id, driver, name and agent: the provider scenes serve it.
     const carriesValues = frame.type === "set_provider_instance"
       && (Object.keys(frame.config ?? {}).length > 0 || (frame.environment ?? []).length > 0);
-    if (frame.type === "provider_auth_respond" || carriesValues) {
+    if (frame.type === "provider_auth_respond" || frame.type === "answer_secret_request" || carriesValues) {
       this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
       return;
     }
     const { reqId, clientRequestId, ...args } = frame;
     const key = JSON.stringify(args);
     const seen = this.results.get(clientRequestId);
-    if (seen) {
+    if (seen && (seen.args !== key || !seen.rerun)) {
       if (seen.args !== key) {
         this.emit({ type: "command_result", reqId, ok: false, error: { code: "conflict", reason: "idempotency_conflict", message: "This request id was already used for a different command.", retryable: false } });
       } else {
@@ -177,26 +336,119 @@ export class FakeHost implements Transport {
       }
       return;
     }
+    // A take over is state-free and repeatable, like the real host: its key is reserved with its
+    // arguments (another command reusing it conflicts) but every call is answered afresh.
+    if (frame.type === "handoff_take_over") {
+      const result = this.run(frame);
+      if (!seen) this.results.set(clientRequestId, { args: key, result, rerun: true });
+      this.emit({ ...result, reqId } as CommandResult);
+      return;
+    }
     const result = this.run(frame);
     this.results.set(clientRequestId, { args: key, result });
     this.emit({ ...result, reqId } as CommandResult);
   }
 
+  private openTerminal(frame: Extract<ClientFrame, { type: "terminal_open" }>) {
+    const { reqId, clientRequestId, threadId, cols, rows, shell } = frame;
+    const thread = this.world.threads[threadId];
+    if (!clientRequestId || !cols || !rows) {
+      const message = clientRequestId ? "cols and rows must be at least 1" : "clientRequestId is empty";
+      this.emit({ ...this.fail("invalid_request", message), reqId });
+      return;
+    }
+    if (!thread) {
+      this.emit({ ...this.fail("thread_not_found", "No such thread."), reqId });
+      return;
+    }
+    const cwd = frame.cwd ?? thread.card.engine.cwd;
+    const args = JSON.stringify([threadId, cwd, shell ?? [], cols, rows]);
+    const seen = this.terminalOpens.get(clientRequestId);
+    if (seen) {
+      if (seen.args === args) this.emit({ ...this.ok({ ...seen.result.value, deduped: true }), reqId });
+      else this.emit({ type: "command_result", reqId, ok: false, error: {
+        code: "conflict", reason: "idempotency_conflict",
+        message: "This request id was already used for a different terminal open.", retryable: false,
+      } });
+      return;
+    }
+    if (this.terminalOpens.size >= 256) this.terminalOpens.delete(this.terminalOpens.keys().next().value!);
+    const result = this.ok({ threadId, terminal: this.terminals.open(frame, cwd) });
+    this.terminalOpens.set(clientRequestId, { args, result });
+    this.emit({ ...result, reqId });
+  }
+
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
-  private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request", message: string): Omit<CommandResult, "reqId"> {
-    const code = reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : "not_found" as const;
+
+  /** Like goat2-host (core/actor.rs check_tui_free): the thread's session is held while its TUI terminal runs. */
+  private tuiHolds(threadId: string): boolean {
+    const terminalId = this.tuiTerminals.get(threadId);
+    if (terminalId === undefined) return false;
+    if (this.terminals.live(terminalId)) return true;
+    this.tuiTerminals.delete(threadId);
+    return false;
+  }
+
+  /** terminal_open_tui with goat2-host's refusals in its order and words (commands.rs grid check, actor.rs open_tui). */
+  private openTui(frame: Extract<ClientFrame, { type: "terminal_open_tui" }>): Omit<CommandResult, "reqId"> {
+    if (!frame.cols || !frame.rows) return this.fail("invalid_request", "cols and rows must be at least 1");
+    const t = this.world.threads[frame.threadId];
+    if (!t) return this.fail("thread_not_found", "No such thread.");
+    if (this.activeRun(t) || this.queued(t).length || this.openRequestIds(t).size) {
+      return this.fail("not_allowed", "Wait for the current run and queued or background work to finish before opening the session in the terminal.");
+    }
+    if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
+    const native = t.card.engineRef;
+    if (!native) return this.fail("not_allowed", "Send a message in this thread to create an engine session first.");
+    if (native.driver !== "codex" && native.driver !== "claudeAgent") return this.fail("not_available", "This engine has no terminal UI to resume");
+    // The summary as goat2-host lists it: argv[0] the program's absolute path, then the display arguments ("resume <id>"
+    // for Codex, "--resume <id>" for Claude; tui_tests.rs), and hc's title, empty until the program sets one
+    // (herdr-core v0.1.22 terminals.rs creates the record with an empty title; only an OSC title changes it).
+    const shell = [FAKE_TUI_PROGRAMS[native.driver], native.driver === "codex" ? "resume" : "--resume", native.id];
+    const terminal = this.terminals.open({ threadId: t.card.id, cols: frame.cols, rows: frame.rows, shell }, t.card.engine.cwd, {
+      title: "", banner: `GOAT demo terminal UI: ${shell.join(" ")}\r\n`,
+    });
+    this.tuiTerminals.set(t.card.id, terminal.terminalId);
+    return this.ok({ threadId: t.card.id, terminal });
+  }
+  private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request" | "not_allowed" | "stale_run" | "not_available", message: string): Omit<CommandResult, "reqId"> {
+    const code = reason === "not_available" ? "unavailable" as const : reason === "stale_run" ? "conflict" as const : reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : reason === "not_allowed" ? "permission_denied" as const : "not_found" as const;
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
-  private run(frame: Extract<ClientFrame, { reqId: string; clientRequestId: string }>): Omit<CommandResult, "reqId"> {
+  private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" | "workspace_list_entries" | "workspace_read_file" | "workspace_write_file" | "workspace_asset_url" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      case "open_machine":
+      case "set_machine_interest":
+        return frame.machine.nodeId === "demo-local"
+          ? this.ok()
+          : this.fail("not_available", "This machine is not available in the demo.");
+      case "terminal_open_tui":
+        return this.openTui(frame);
+      case "terminal_list":
+        return this.ok({ threadId: frame.threadId, terminals: this.terminals.list(frame.threadId) });
+      case "terminal_close":
+        return this.terminals.close(frame.terminalId) ? this.ok({ accepted: true })
+          : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
+      case "list_refs": {
+        const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, ...input } = frame;
+        if (!frame.cwd.startsWith("/")) return this.fail("invalid_request", "cwd must be an absolute path");
+        return this.ok({ listRefs: listFakeRefs(this.world.refs?.[frame.cwd], input) });
+      }
       case "send_input": {
+        if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
         const inputId = `in-${frame.clientRequestId}`;
-        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments } : {}) });
-        if (!this.activeRun(t)) this.startDemoRun(t, [inputId]);
+        // As the host: with no active run and nothing older waiting the input is admitted to start the next run
+        // (startsRun); a person's input runs alone, so behind a run or a start in flight it waits in the queue.
+        const startsRun = !this.activeRun(t) && !this.starts.has(t.card.id) && this.queued(t).length === 0;
+        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}), ...(startsRun ? { startsRun: true as const } : {}) });
+        if (startsRun) this.admitStart(t, inputId);
+        // A send releases a held queue (host: Stop hold): the oldest waiting input runs first.
+        else if (!this.activeRun(t) && !this.starts.has(t.card.id)) this.startDemoRun(t, [this.queued(t)[0]!]);
         else this.touch(t, {});
         return this.ok({ threadId: t.card.id, inputId });
       }
@@ -206,7 +458,7 @@ export class FakeHost implements Transport {
         const open = this.openRequestIds(t);
         if (!open.has(frame.requestId)) return this.fail("request_not_found", "That request is no longer open.");
         // Check the answer against the waiting item's choices, as the engine would.
-        const waiting = t.lines.flatMap((l) => (l.type === "item.completed" && (l.item.type === "approval_request" || l.item.type === "user_input_request") && l.item.requestId === frame.requestId ? [l.item] : []))[0];
+        const waiting = t.lines.flatMap((l) => (l.type === "item.completed" && isKnownTurnItem(l.item) && (l.item.type === "approval_request" || l.item.type === "user_input_request") && l.item.requestId === frame.requestId ? [l.item] : []))[0];
         if (waiting?.type === "approval_request") {
           const offered = waiting.options?.map((o) => o.decision) ?? ["accept", "decline"];
           if (!offered.includes(frame.outcome as never)) return this.fail("invalid_request", "That choice was not offered.");
@@ -227,12 +479,22 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const run = this.activeRun(t);
         if (run) this.append(t, { type: "run.finished", runId: run, outcome: "interrupted", reason: "Stopped" });
-        this.touch(t, { status: "idle" });
+        // A Stop inside the start window: the start does not happen, the inputs wait (host: input.changed startsRun false).
+        const pending = this.starts.get(t.card.id);
+        if (pending) {
+          clearTimeout(pending.timer);
+          this.starts.delete(t.card.id);
+          for (const id of pending.inputIds) this.append(t, { type: "input.changed", inputId: id, startsRun: false });
+        }
+        // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
+        this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
         return this.ok({ threadId: t.card.id });
       }
       case "resume_queue": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
+        // goat2-host keeps the queue held while the session's TUI runs (core/actor.rs ResumeQueue: check_tui_free).
+        if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
         const q = this.queued(t);
         if (!this.activeRun(t) && q.length) this.startDemoRun(t, [q[0]!]);
         return this.ok({ threadId: t.card.id });
@@ -257,8 +519,12 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const q = this.queued(t);
-        if (frame.inputIds.length !== q.length || frame.inputIds.some((id) => !q.includes(id))) return this.fail("not_queued", "The queue changed; reload it.");
-        frame.inputIds.forEach((id, position) => { if (q[position] !== id) this.append(t, { type: "input.changed", inputId: id, position }); });
+        // As the host (actor.rs Reorder): screens list only waiting inputs, so an input starting the next run that the
+        // reorder does not name keeps its place at the front.
+        const starting = (this.starts.get(t.card.id)?.inputIds ?? []).filter((id) => q.includes(id) && !frame.inputIds.includes(id));
+        const order = [...starting, ...frame.inputIds];
+        if (order.length !== q.length || order.some((id) => !q.includes(id))) return this.fail("not_queued", "The queue changed; reload it.");
+        order.forEach((id, position) => { if (q[position] !== id) this.append(t, { type: "input.changed", inputId: id, position }); });
         this.touch(t, {});
         return this.ok({ threadId: t.card.id });
       }
@@ -266,7 +532,7 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         this.append(t, { type: "thread.changed", ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}), ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
-        this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}) } });
+        this.touch(t, { engine: { ...t.card.engine, ...(frame.modelSelection ? { modelSelection: frame.modelSelection } : {}), ...(frame.runtimeMode ? { runtimeMode: frame.runtimeMode } : {}) }, ...(frame.followUpMode ? { followUpMode: frame.followUpMode } : {}) });
         return this.ok({ threadId: t.card.id });
       }
       case "rename_thread":
@@ -274,7 +540,52 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         if (frame.type === "rename_thread") { this.append(t, { type: "thread.changed", title: frame.title }); this.touch(t, { title: frame.title }); }
-        else { const archivedAt = frame.archived ? now : null; this.append(t, { type: "thread.changed", archivedAt }); this.touch(t, { archivedAt }); }
+        else {
+          // As the host (commands.rs archive_thread): a side chat archives alone; a main thread's archive takes its live
+          // side chats with the same stamp, and unarchiving releases only those.
+          // Like the host, a cascade stamps nanoseconds and a direct archive milliseconds, so a side chat archived on
+          // its own in the same millisecond as its main thread is never taken for part of the cascade.
+          const setArchived = (x: FakeThread, archivedAt: string | null) => { this.append(x, { type: "thread.changed", archivedAt }); this.touch(x, { archivedAt }); };
+          if (t.card.sideChatOf) setArchived(t, frame.archived ? now : null);
+          else if ((t.card.archivedAt !== null) !== frame.archived) {
+            const sides = Object.values(this.world.threads).filter((x) => x.card.sideChatOf === t.card.id);
+            const was = t.card.archivedAt;
+            const cascade = cascadeStamp(now);
+            // Side chats first, in the host's order (where a failure part way leaves the main thread open for a retry;
+            // the demo host never fails part way).
+            for (const side of sides) {
+              if (frame.archived && side.card.archivedAt === null) setArchived(side, cascade);
+              if (!frame.archived && was !== null && side.card.archivedAt === was) setArchived(side, null);
+            }
+            setArchived(t, frame.archived ? cascade : null);
+          }
+        }
+        return this.ok({ threadId: t.card.id });
+      }
+      case "settle_thread":
+      case "unsettle_thread":
+      case "snooze_thread":
+      case "unsnooze_thread":
+      case "set_auto_settle": {
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (frame.type === "settle_thread" && frame.expectedLatestRunId) {
+          const last = [...t.lines].reverse().find((line) => line.type === "run.started");
+          if (!last || last.runId !== frame.expectedLatestRunId) return this.fail("stale_run", "The thread received another run before settlement.");
+        }
+        const patch = frame.type === "settle_thread" ? { settledAt: now }
+          : frame.type === "unsettle_thread" ? { settledAt: null }
+          : frame.type === "snooze_thread" ? { snoozedUntil: frame.snoozedUntil }
+          : frame.type === "unsnooze_thread" ? { snoozedUntil: null, ...(t.card.snoozedUntil ? { lastSnoozeWakeAt: now } : {}) }
+          : { autoSettleDisabledAt: frame.enabled ? null : now };
+        this.append(t, { type: "thread.changed", ...patch });
+        const next = { ...t.card };
+        if ("settledAt" in patch) { if (patch.settledAt) next.settledAt = patch.settledAt; else delete next.settledAt; }
+        if ("snoozedUntil" in patch) { if (patch.snoozedUntil) next.snoozedUntil = patch.snoozedUntil; else delete next.snoozedUntil; }
+        if ("autoSettleDisabledAt" in patch) { if (patch.autoSettleDisabledAt) next.autoSettleDisabledAt = patch.autoSettleDisabledAt; else delete next.autoSettleDisabledAt; }
+        if ("lastSnoozeWakeAt" in patch && patch.lastSnoozeWakeAt) next.lastSnoozeWakeAt = patch.lastSnoozeWakeAt;
+        t.card = next;
+        this.touch(t, {});
         return this.ok({ threadId: t.card.id });
       }
       case "pin_thread":
@@ -285,9 +596,10 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const card = t.card;
-        let patch: { pinnedAt?: string | null; pinOrderKey?: string | null } | null = null;
+        let patch: { pinnedAt?: string | null; pinOrderKey?: string | null; snoozedUntil?: string | null; lastSnoozeWakeAt?: string } | null = null;
         if (frame.type === "pin_thread") {
           if (!card.pinnedAt) patch = frame.orderKey ? { pinnedAt: now, pinOrderKey: frame.orderKey } : { pinnedAt: now };
+          if (card.snoozedUntil) patch = { ...patch, snoozedUntil: null, lastSnoozeWakeAt: now };
         } else if (frame.type === "unpin_thread") {
           if (card.pinnedAt || card.pinOrderKey) patch = { pinnedAt: null, pinOrderKey: null };
         } else {
@@ -299,17 +611,29 @@ export class FakeHost implements Transport {
           const next: ThreadCard = { ...card };
           if ("pinnedAt" in patch) { if (patch.pinnedAt) next.pinnedAt = patch.pinnedAt; else delete next.pinnedAt; }
           if ("pinOrderKey" in patch) { if (patch.pinOrderKey) next.pinOrderKey = patch.pinOrderKey; else delete next.pinOrderKey; }
+          if ("snoozedUntil" in patch) { if (patch.snoozedUntil) next.snoozedUntil = patch.snoozedUntil; else delete next.snoozedUntil; }
+          if (patch.lastSnoozeWakeAt) next.lastSnoozeWakeAt = patch.lastSnoozeWakeAt;
           t.card = next;
           this.touch(t, {});
         }
         return this.ok({ threadId: t.card.id });
       }
       case "start_thread": {
+        if (frame.machine && frame.machine.nodeId !== "demo-local") return this.fail("not_available", "This machine is not available in the demo.");
+        if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
         const id = `t-${frame.clientRequestId}`;
-        const card = blankCard(id, frame.kind, frame.title ?? "New thread", now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: frame.modelSelection.model, cwd: frame.cwd ?? "~" });
+        const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;
+        if (frame.sideChatOf && !main) return this.fail("thread_not_found", "No such main thread.");
+        if (main && (main.sideChatOf || frame.kind !== "user" || frame.parent || frame.botId)) return this.fail("not_allowed", "A side chat must be an independent user thread beside a main thread.");
+        if (main?.archivedAt) return this.fail("not_allowed", "Unarchive the main thread before opening a new side chat.");
+        const modelSelection = frame.modelSelection ?? main?.engine.modelSelection;
+        if (!modelSelection) return this.fail("invalid_request", "modelSelection is required");
+        const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? main?.engine.cwd ?? "~" });
+        if (main) card.sideChatOf = main.id;
+        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode };
         const t: FakeThread = { card, lines: [] };
         this.world.threads[id] = t;
-        this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: null, botId: card.botId, parent: card.parent, engine: card.engine, followUpMode: card.followUpMode });
+        this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: null, botId: card.botId, parent: card.parent, ...(main ? { sideChatOf: main.id } : {}), engine: card.engine, followUpMode: card.followUpMode });
         if (frame.text) {
           const inputId = `in-${frame.clientRequestId}`;
           this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text, clientRequestId: frame.clientRequestId });
@@ -371,7 +695,38 @@ export class FakeHost implements Transport {
         if (!outcome) return this.unavailable("fake_host_unsupported", "unavailable", `The demo host does not serve ${frame.type}.`);
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
+      case "update_settings": {
+        if (frame.goatBotAlerts) this.settings = { ...this.settings, goatBotAlerts: frame.goatBotAlerts };
+        for (const subId of this.settingsSubs) this.emit({ type: "settings", subId, settings: this.settings });
+        return this.ok({});
+      }
+      case "answer_secret_request":
+        // Refused in command() before the dedupe cache; never reached.
+        return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
+      case "retry_thread":
+        return this.unavailable("not_available", "unavailable", "retry_thread is not available in the demo host.");
+      case "change_thread_workspace":
+      case "handoff_worktree":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      // P3-R serves these in the real host (html-render and McpApp rows); the demo host does not.
+      case "create_asset_url":
+      case "mcp_app_request":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      case "handoff_take_over":
+      {
+        // Checked like the real host (thread, open request, kind), then not available until a screen
+        // owner (P3-B tab, P3-U desktop) takes it.
+        const t = this.world.threads[frame.threadId];
+        if (!t) return this.fail("thread_not_found", "No such thread.");
+        if (!this.openRequestIds(t).has(frame.requestId)) return this.fail("request_not_found", "That request is no longer open.");
+        const opened = t.lines.find((l) => l.type === "request.opened" && l.requestId === frame.requestId);
+        if (opened?.type === "request.opened" && opened.kind !== "handoff") return this.fail("invalid_request", "Only a handoff request can be taken over.");
+        return this.unavailable("not_available", "unavailable", "Taking over an agent's screen is not available in the demo host.");
+      }
       case "mark_read":
+        // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
+        if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;
+        return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
       case "list_bot_notes":
       case "write_bot_notes":
         // Not simulated: the demo host says so instead of pretending the command worked.
@@ -426,8 +781,26 @@ export class FakeHost implements Transport {
     }
     return q;
   }
+  /** Idle sends waiting out the start window, per thread. */
+  private starts = new Map<string, { inputIds: string[]; timer: ReturnType<typeof setTimeout> }>();
+  private admitStart(t: FakeThread, inputId: string) {
+    const delay = this.opts.startDelayMs ?? 0;
+    if (delay <= 0) { this.startDemoRun(t, [inputId]); return; }
+    const entry = { inputIds: [inputId], timer: setTimeout(() => {
+      if (this.starts.get(t.card.id) !== entry) return;
+      this.starts.delete(t.card.id);
+      // Only what is still waiting (another command may have started or cancelled it).
+      const still = entry.inputIds.filter((id) => this.queued(t).includes(id));
+      if (still.length && !this.activeRun(t)) this.startDemoRun(t, still);
+    }, delay) };
+    this.starts.set(t.card.id, entry);
+    this.touch(t, { status: "queued" });
+  }
   /** A demo run: honest about having no engine. */
   private startDemoRun(t: FakeThread, inputIds: string[]) {
+    // Any run start consumes a pending delayed start of this thread.
+    const pending = this.starts.get(t.card.id);
+    if (pending) { clearTimeout(pending.timer); this.starts.delete(t.card.id); }
     const runId = `run-${t.lines.length + 1}-${t.card.id}`;
     this.append(t, { type: "run.started", runId, inputIds, generation: 1, engineRef: null });
     this.touch(t, { status: "running" });
@@ -437,7 +810,7 @@ export class FakeHost implements Transport {
       this.append(t, { type: "item.completed", runId, item: item(t.card.id, runId, `it-${runId}`, at, { type: "assistant_message", messageId: `m-${runId}`, text: "Demo host: no engine is connected here, so nothing ran.", streaming: false }), engineLocator: null });
       this.append(t, { type: "run.finished", runId, outcome: "completed" });
       const q = this.queued(t);
-      this.touch(t, { status: "idle", latestAnswerExcerpt: "Demo host: no engine is connected here, so nothing ran." });
+      this.touch(t, { status: "idle", latestAnswerExcerpt: "Demo host: no engine is connected here, so nothing ran.", latestRunCompletedAt: at, latestRunOutcome: "completed" });
       if (q.length) this.startDemoRun(t, [q[0]!]);
     }, this.opts.runStepMs);
   }

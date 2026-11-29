@@ -1,0 +1,50 @@
+# P3-T: Ghostty rendering, assets, and drawer helpers from the pinned GOAT v1 tree.
+dir:apps/web/src/terminal/ghostty
+# P3-T large paste adaptation (owner decision 2026-11-29, docs/PROVENANCE.md); surface.ts also the TUI hand-off grid lookup.
+adapted:apps/web/src/terminal/ghostty/core.ts 18cb6334b4fb6f2f0140638c2001fedc118a99fc86d93267a635cfa33703080a
+adapted:apps/web/src/terminal/ghostty/surface.ts 4079a6de334e8ed24e398d9c1c1235037351fe6240da01b0f900952c5708842e
+adapted:apps/web/src/terminal/ghostty/surface.test.ts aa7e90bed5f4d428a909b00ad22097920d5945f29bcf8ae9279c0559f0678a1d
+apps/web/src/terminal/ghostty/core.test.ts
+apps/web/src/terminal/ghostty/keyCodes.test.ts
+apps/web/src/terminal/ghostty/renderer.test.ts
+apps/web/src/terminal/ghostty/renderer.browser.test.ts
+apps/web/src/terminal/ghostty/runtimeAbi.test.ts
+apps/web/src/terminal/ghostty/surfaceLinks.test.ts
+apps/web/src/components/terminalDrawerLayout.ts
+apps/web/src/components/terminal/closingTerminals.ts
+apps/web/src/components/terminal/closingTerminals.test.ts
+apps/web/src/components/terminal/terminalFontOptions.ts
+apps/web/src/components/terminal/terminalThemeColors.ts
+apps/web/src/components/terminal/terminalViewportUtils.ts
+apps/web/src/components/terminal/useTerminalLinkValidation.ts
+
+# Pure dependencies and the pinned fixtures used by the key and ABI tests.
+apps/web/src/appearanceFonts.ts
+apps/web/src/lib/selectionActions.ts
+apps/web/src/rpc/atomRegistry.ts
+apps/web/src/terminal-links.ts
+packages/client-runtime/src/state/terminalOutput.ts
+packages/client-runtime/src/state/terminalSession.ts
+native/libghostty-vt/LICENSE
+native/libghostty-vt/VERSION
+native/libghostty-vt/include/ghostty/vt/key/event.h
+
+# P3-T wp3: the real drawer, state, shortcuts, and unit tests.
+apps/web/src/components/ThreadTerminalDrawer.tsx
+apps/web/src/components/ThreadTerminalDrawer.test.ts
+apps/web/src/components/chat/ChatTerminalDrawers.tsx
+apps/web/src/terminalUiStateStore.ts
+apps/web/src/terminalUiStateStore.test.ts
+apps/web/src/state/terminalSessions.ts
+apps/web/src/state/terminalSessions.test.ts
+apps/web/src/lib/terminalFocus.ts
+apps/web/src/lib/terminalCloseConfirm.ts
+apps/web/src/lib/terminalCloseConfirm.test.ts
+apps/web/src/lib/terminalCloseShortcut.ts
+apps/web/src/lib/terminalCloseShortcut.test.ts
+apps/web/src/lib/revealThreadTerminal.ts
+packages/client-runtime/src/state/terminalSession.test.ts
+apps/web/src/components/ui/panel-tab-close-button.tsx
+apps/web/src/lib/previewFocus.ts
+apps/web/src/panelAnimations.ts
+apps/web/src/contextMenuFallback.ts

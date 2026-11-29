@@ -23,8 +23,8 @@ mod syncgroup;
 
 pub use error::{Result, StoreError};
 pub use store::{
-    Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, Page, Problem, Repaired,
-    Settled, Snapshot, StartupReport, StartupTimings, Store, StoreOptions, ThreadRead,
+    Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, LOCK_WAIT, Page, Problem,
+    Repaired, Settled, Snapshot, StartupReport, StartupTimings, Store, StoreOptions, ThreadRead,
     ThreadUpdate,
 };
 

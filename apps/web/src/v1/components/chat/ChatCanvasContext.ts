@@ -1,2 +1,18 @@
-// Bridge: v1 apps/web/src/components/chat/ChatCanvasContext.ts is replaced by the GOAT 2 seam (docs/PROVENANCE.md bridge table).
-export * from "../../seam/components/chat/ChatCanvasContext.ts";
+import { createContext, useContext } from "react";
+import type { ChatCanvasPreview, resolveChatCanvasLayout } from "./chatCanvasLayout";
+import type { PreviewMiniPlayerObstacles } from "../preview/previewMiniPlayerLayout";
+
+export const ChatCanvasContext = createContext<{
+  container: { width: number; height: number };
+  narrowestWidth?: number | undefined;
+  lane: { padding: number; minChatWidth: number };
+  layout: ReturnType<typeof resolveChatCanvasLayout>;
+  previewKey: string | null;
+  reportPreview: (preview: ChatCanvasPreview) => void;
+  clearPreview: (key: string) => void;
+  registerTimeline: (element: HTMLElement | null) => void;
+  reportDetailsCard: (card: PreviewMiniPlayerObstacles["detailsCard"]) => void;
+  detailsCardTopInset: number;
+} | null>(null);
+
+export const useChatCanvas = () => useContext(ChatCanvasContext);

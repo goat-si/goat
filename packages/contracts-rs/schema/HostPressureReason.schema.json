@@ -1,0 +1,57 @@
+{
+  "$defs": {
+    "HostPressureReasonLevel": {
+      "anyOf": [
+        {
+          "enum": [
+            "elevated",
+            "critical"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "HostPressureSignal": {
+      "anyOf": [
+        {
+          "enum": [
+            "load",
+            "cpu",
+            "memory",
+            "disk",
+            "event_loop"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "level": {
+      "$ref": "#/$defs/HostPressureReasonLevel"
+    },
+    "message": {
+      "maxLength": 500,
+      "minLength": 1,
+      "pattern": "^[^\\r\\n\\u0085\\u2028\\u2029]*\\S[^\\r\\n\\u0085\\u2028\\u2029]*$",
+      "type": "string"
+    },
+    "signal": {
+      "$ref": "#/$defs/HostPressureSignal"
+    }
+  },
+  "required": [
+    "signal",
+    "level",
+    "message"
+  ],
+  "title": "HostPressureReason",
+  "type": "object"
+}

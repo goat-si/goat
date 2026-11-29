@@ -1,9 +1,23 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
-import { apply, botRows, emptyState, emptyThread, type HostState } from "./store.ts";
+import { apply, botRows, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
-import type { ClientFrame, CommandBody, CommandResult, HostFrame, InputModeKnown, LogLine } from "./wire.ts";
+import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, DiffList, DiffPatch, FrameOf, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame, ThreadCard } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
+import type { CommandError, FleetSnapshot, Project, VcsListRefsResult } from "@goat2/contracts-rs";
+
+/** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
+export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
+/**
+ * The fleet (subscribe_fleet, lane R-E): the host's last whole snapshot, kept while the connection is down (stale
+ * until the next snapshot replaces it, never cleared), or the host's refusal. Null snapshot only before the first one.
+ */
+export type FleetFeed = { readonly snapshot: FleetSnapshot | null; readonly unavailable: string | null };
+/** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
+export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsResult } | { readonly ok: false; readonly error: CommandError };
+
+type VcsAnswer = FrameOf<HostFrame, "vcs_diff" | "vcs_patch" | "error">;
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
@@ -14,6 +28,28 @@ export interface CacheStorage {
   save(snapshot: CacheSnapshot): void;
 }
 const CACHE_LINES = 60;
+
+/** What changed in the cards since a card watcher last ran (HostClient.watchCards): the ids of cards the host changed or
+ * removed one by one, or all = true when anything else moved (a reset, a full sync, the bots, the connection or the
+ * catch-up state), after which the reader looks at everything again. */
+export interface CardChanges {
+  readonly all: boolean;
+  readonly ids: ReadonlySet<string>;
+}
+/** At most one card-watcher wake per this many ms (owner 2026-11-30: background wakes are coalesced, so a thread
+ * streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
+export const CARD_WATCH_INTERVAL_MS = 250;
+/** Card frames are published together at most this often while no animation frame runs (a hidden window). */
+export const CARD_PUBLISH_MS = 16;
+interface CardWatcher {
+  readonly cb: (changes: CardChanges) => void;
+  readonly intervalMs: number;
+  all: boolean;
+  ids: Set<string>;
+  scheduled: boolean;
+  last: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
 
 export const localStorageCache = (key = "goat2.cards.v1"): CacheStorage => ({
   load() { try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch { return null; } },
@@ -35,6 +71,33 @@ export const newId = () => `${Date.now().toString(36)}-${(++seq).toString(36)}-$
 
 /** How many closed threads keep their transcript in memory (perf budget, PRD perf). */
 export const CLOSED_THREADS_KEPT = 5;
+/** Tool output (command_output / file_change_output deltas) wakes the UI at most this often (PRD part3 toolcalls 6.6). */
+export const TOOL_OUTPUT_BATCH_MS = 100;
+
+type TerminalGrid = { cols: number; rows: number };
+type TerminalWatch = {
+  terminalId: string;
+  grid: TerminalGrid;
+  after?: TerminalCursor;
+  subId: string | null;
+  receive: (frame: TerminalFrame) => void;
+};
+
+export type WorkspaceWatchFrame = Extract<HostFrame, { type: "workspace_watching" | "workspace_changed" | "error" }>;
+type WorkspaceWatch = {
+  cwd: string;
+  directories: string[];
+  subId: string | null;
+  receive: (frame: WorkspaceWatchFrame) => void;
+};
+/** contracts limits::WORKSPACE_WATCH_DIRS_MAX: folders one subscription may watch (the nearest the root are kept). */
+export const WORKSPACE_WATCH_DIRS_MAX = 1024;
+function capWatch(directories: readonly string[]): string[] {
+  const unique = [...new Set(directories)];
+  if (unique.length <= WORKSPACE_WATCH_DIRS_MAX) return unique.sort();
+  const depth = (path: string) => (path === "" ? 0 : path.split("/").length);
+  return unique.sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : 1)).slice(0, WORKSPACE_WATCH_DIRS_MAX).sort();
+}
 
 export class HostClient {
   private transport: Transport;
@@ -44,11 +107,30 @@ export class HostClient {
   private closedThreads: string[] = [];
   private watched = new Map<string, number>();
   private pending = new Map<string, (r: CommandResult) => void>();
+  /** vcs_diff / vcs_patch reads in flight (lane P3-D), by reqId: answered by their frame or an error naming it. */
+  private vcsPending = new Map<string, { resolve: (frame: VcsAnswer) => void; reject: (error: Error) => void }>();
   private subCounter = 0;
+  private terminalWatches = new Set<TerminalWatch>();
+  private terminalSubs = new Map<string, TerminalWatch>();
+  private terminalInput = new Map<string, { tail: Promise<void>; pendingUnits: number; overflowed?: boolean }>();
+  /** Files tab folder watches (subscribe_workspace, lane P3-F): resubscribed with their latest set on reconnect. */
+  private workspaceWatches = new Set<WorkspaceWatch>();
+  private workspaceSubs = new Map<string, WorkspaceWatch>();
   private providerWatchers = new Set<(providers: ServerProviderEntry[]) => void>();
   private providersSubId: string | null = null;
   private providerRefusalWatchers = new Set<(message: string) => void>();
   private lastProviders: ServerProviderEntry[] | null = null;
+  private projectWatchers = new Set<(feed: ProjectsFeed) => void>();
+  private projectsSubId: string | null = null;
+  private lastProjects: ProjectsFeed | null = null;
+  private fleetWatchers = new Set<(feed: FleetFeed) => void>();
+  private fleetSubId: string | null = null;
+  private lastFleet: FleetFeed | null = null;
+  /** Host settings feed (subscribe_settings): watchers, the live subscription, and its last answer or refusal. */
+  private settingsWatchers = new Set<(settings: HostSettings | null) => void>();
+  private settingsSubId: string | null = null;
+  /** The host's settings, or null while unknown or refused (a host without the settings feed). */
+  private lastSettings: HostSettings | null = null;
   readonly outbox: Outbox;
   private readonly cache: CacheStorage | null;
   commandTimeoutMs = 15000;
@@ -84,28 +166,145 @@ export class HostClient {
     if (transport.state === "open") this.onState("open");
   }
 
-  getSnapshot = () => this.snapshot;
+  // Cards (owner 2026-11-30, perf.md #14 / P5-N): card_changed / card_removed go into a private draft map, copied once on
+  // its first write and then changed in place, and the snapshot is rebuilt at most once per animation frame (or
+  // CARD_PUBLISH_MS while no frame runs), and at once before any other frame or read. A 10,000-card reset is one copy
+  // instead of 10,000, and a card that did not change keeps its object, so its row does not re-render. The resume cursor
+  // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
+  // its own lock), so following the newest card could skip an older one for good across a reconnect.
+  private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string> } | null = null;
+  private cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
+  private cardPublishFrame: number | null = null;
+  private writeCard(id: string, card: ThreadCard | null) {
+    const d = (this.cardDraft ??= { cards: { ...this.snapshot.state.cards }, ids: new Set() });
+    if (card) d.cards[id] = card;
+    else delete d.cards[id];
+    d.ids.add(id);
+    // Card watchers wake from the host frames themselves (see watchCards: no animation frame while hidden); they read
+    // through getSnapshot, which publishes the draft first. The publish below then does not wake them again.
+    for (const w of this.cardWatchers) {
+      if (!w.all) w.ids.add(id);
+      this.wakeCardWatcher(w);
+    }
+    if (this.cardPublishTimer !== null) return;
+    this.cardPublishTimer = setTimeout(() => this.publishCards(), CARD_PUBLISH_MS);
+    // In an animation frame the listeners hear the cards in that same frame (not one frame later).
+    if (typeof requestAnimationFrame === "function") this.cardPublishFrame = requestAnimationFrame(() => { this.publishCards(); this.notifyNow(); });
+  }
+  private publishCards() {
+    if (this.cardPublishTimer !== null) { clearTimeout(this.cardPublishTimer); this.cardPublishTimer = null; }
+    if (this.cardPublishFrame !== null) {
+      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(this.cardPublishFrame);
+      this.cardPublishFrame = null;
+    }
+    const d = this.cardDraft;
+    if (!d) return;
+    this.cardDraft = null;
+    const s = this.snapshot.state;
+    this.cardChangeIds = d.ids;
+    try {
+      this.setState({ ...s, cards: d.cards });
+    } finally {
+      this.cardChangeIds = undefined;
+    }
+  }
+
+  getSnapshot = () => {
+    if (this.cardDraft) this.publishCards();
+    return this.snapshot;
+  };
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
+  /** Watches the cards, woken from the host frames themselves (a microtask), never from an animation frame: Chromium
+   * runs no animation frames for a hidden or covered window, and the readers that must act while the app is in the
+   * background (P5-N notifications and the dock badge, S19) would otherwise hear nothing until the person comes back.
+   * Wakes are coalesced: the first change after a quiet spell wakes the watcher at once, later ones at most once per
+   * intervalMs (one timer), each with what changed since the last wake, so a reader can look at those cards only. Thread
+   * lines (a streamed answer) never wake it unless the host also changed the thread's card. */
+  watchCards = (cb: (changes: CardChanges) => void, opts: { intervalMs?: number } = {}) => {
+    const w: CardWatcher = { cb, intervalMs: opts.intervalMs ?? CARD_WATCH_INTERVAL_MS, all: true, ids: new Set(), scheduled: false, last: -Infinity, timer: null };
+    this.cardWatchers.add(w);
+    this.wakeCardWatcher(w); // a first look at everything
+    return () => {
+      this.cardWatchers.delete(w);
+      if (w.timer !== null) clearTimeout(w.timer);
+    };
+  };
+  private cardWatchers = new Set<CardWatcher>();
+  /** Set while a card draft is published: its cards already woke the card watchers (writeCard). */
+  private cardChangeIds: Set<string> | undefined;
+  private wakeCardWatcher(w: CardWatcher) {
+    if (w.scheduled) return;
+    w.scheduled = true;
+    const run = () => {
+      w.scheduled = false;
+      w.timer = null;
+      if (!this.cardWatchers.has(w)) return;
+      w.last = Date.now();
+      const changes: CardChanges = { all: w.all, ids: w.ids };
+      w.all = false;
+      w.ids = new Set();
+      w.cb(changes);
+    };
+    // Never longer than one interval: a wall clock stepped back after the last wake must not hold the wake (review P3 on
+    // e7053fc).
+    const wait = Math.min(w.intervalMs, w.last + w.intervalMs - Date.now());
+    if (wait <= 0) queueMicrotask(run);
+    else w.timer = setTimeout(run, wait);
+  }
 
   private notifyScheduled = false;
+  private toolOutputTimer: ReturnType<typeof setTimeout> | null = null;
   private set(patch: Partial<HostSnapshot>) {
+    const before = this.snapshot;
     this.snapshot = { ...this.snapshot, ...patch };
+    if (this.cardWatchers.size > 0) {
+      const a = before.state;
+      const b = this.snapshot.state;
+      const cards = a.cards !== b.cards;
+      const other =
+        a.bots !== b.bots || a.cardsCaughtUp !== b.cardsCaughtUp || a.cardsSubId !== b.cardsSubId || a.cardsResets !== b.cardsResets ||
+        before.connection !== this.snapshot.connection || before.fromCache !== this.snapshot.fromCache;
+      if ((cards || other) && !(cards && !other && this.cardChangeIds !== undefined)) {
+        for (const w of this.cardWatchers) {
+          w.all = true;
+          this.wakeCardWatcher(w);
+        }
+      }
+    }
     // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
     // getSnapshot always returns the latest state; only the listeners wait. Without requestAnimationFrame (tests),
     // listeners run at once.
     if (typeof requestAnimationFrame !== "function") { this.notify(); return; }
     if (this.notifyScheduled) return;
     this.notifyScheduled = true;
-    requestAnimationFrame(() => { this.notifyScheduled = false; this.notify(); });
+    requestAnimationFrame(() => this.notifyNow());
+  }
+  /** Run a scheduled notify now (an animation frame that just published cards); the scheduled one then does nothing. */
+  private notifyNow() {
+    if (!this.notifyScheduled) return;
+    this.notifyScheduled = false;
+    this.notify();
   }
   private notify() {
+    // Listeners now see every tool-output delta received so far: a pending batch has nothing left to deliver.
+    if (this.toolOutputTimer !== null) { clearTimeout(this.toolOutputTimer); this.toolOutputTimer = null; }
     for (const cb of this.listeners) cb();
+  }
+  /**
+   * A tool-output delta (HostState.toolOutput): listeners wake at most once per TOOL_OUTPUT_BATCH_MS (PRD part3
+   * toolcalls.md 6.6: tool output refreshes at most 10 times a second), or sooner with any other change.
+   */
+  private setToolOutput(state: HostState) {
+    this.snapshot = { ...this.snapshot, state };
+    if (this.notifyScheduled || this.toolOutputTimer !== null) return;
+    this.toolOutputTimer = setTimeout(() => { this.toolOutputTimer = null; this.notify(); }, TOOL_OUTPUT_BATCH_MS);
   }
   private setState(state: HostState) { this.set({ state }); }
 
   private send(frame: ClientFrame) { this.transport.send(frame); }
 
   private onState(s: ConnectionState) {
+    if (this.cardDraft) this.publishCards();
     this.set({ connection: s });
     if (s === "open") {
       const cardsSubId = `cards-${++this.subCounter}`;
@@ -125,26 +324,127 @@ export class HostClient {
         if (this.watched.has(t.threadId) && t.subId) this.send({ type: "subscribe_thread", subId: t.subId, threadId: t.threadId, after: t.cursor });
       }
       if (this.providerWatchers.size > 0) this.subscribeProviders();
+      if (this.projectWatchers.size > 0) this.subscribeProjects();
+      if (this.fleetWatchers.size > 0) this.subscribeFleet();
+      if (this.settingsWatchers.size > 0) this.subscribeSettings();
+      for (const watch of this.terminalWatches) this.subscribeTerminal(watch);
+      for (const watch of this.workspaceWatches) this.subscribeWorkspace(watch);
     } else if (s === "closed") {
+      this.terminalSubs.clear();
+      this.workspaceSubs.clear();
+      for (const watch of this.workspaceWatches) watch.subId = null;
+      this.terminalInput.clear();
       this.outbox.onDisconnect();
       for (const [reqId, resolve] of this.pending) {
         resolve({ type: "command_result", reqId, ok: false, error: { code: "unknown_outcome", reason: "disconnected", message: "Lost the connection to the host before it answered.", retryable: true } });
       }
       this.pending.clear();
+      for (const { reject } of this.vcsPending.values()) reject(new Error("Lost the connection to the host before it answered."));
+      this.vcsPending.clear();
     }
   }
 
   private onFrame(frame: HostFrame) {
+    if ((frame.type === "card_changed" || frame.type === "card_removed") && frame.subId === this.snapshot.state.cardsSubId) {
+      const full = this.fullSync !== null && this.fullSync.subId === frame.subId ? this.fullSync : null;
+      if (frame.type === "card_removed") { this.writeCard(frame.threadId, null); return; }
+      const prev = (this.cardDraft?.cards ?? this.snapshot.state.cards)[frame.card.id];
+      if (full) full.cards.add(frame.card.id);
+      // A no-cursor catch-up replaces cached cards whatever their cardSeq (see fullSync); otherwise an older seq loses.
+      else if (prev && prev.cardSeq > frame.card.cardSeq) return;
+      this.writeCard(frame.card.id, frame.card);
+      return;
+    }
+    // Every other frame sees the cards before it.
+    if (this.cardDraft) this.publishCards();
+    this.applyFrame(frame);
+  }
+
+  private applyFrame(frame: HostFrame) {
+    if (frame.type === "vcs_diff" || frame.type === "vcs_patch" || (frame.type === "error" && frame.reqId !== undefined && this.vcsPending.has(frame.reqId))) {
+      const reqId = frame.reqId!;
+      const waiter = this.vcsPending.get(reqId);
+      if (!waiter) return;
+      this.vcsPending.delete(reqId);
+      if (frame.type === "error") waiter.reject(new Error(frame.message || frame.code));
+      else waiter.resolve(frame);
+      return;
+    }
+    if (frame.type === "workspace_watching" || frame.type === "workspace_changed" || (frame.type === "error" && frame.subId !== undefined && this.workspaceSubs.has(frame.subId))) {
+      const watch = frame.subId === undefined ? undefined : this.workspaceSubs.get(frame.subId);
+      watch?.receive(frame);
+      return;
+    }
+    if (frame.type === "error" && frame.code === "terminal_error" && frame.subId === undefined && frame.reqId === undefined) {
+      const separator = frame.message.indexOf(":");
+      if (separator <= 0) return;
+      const terminalId = frame.message.slice(0, separator);
+      const detail = frame.message.slice(separator);
+      const affected = [...this.terminalSubs.values()].filter((watch) => watch.terminalId === terminalId);
+      for (const watch of affected) watch.receive(frame);
+      if (detail === TERMINAL_INPUT_OVERFLOW) {
+        // The notice above is the one message: a paste it cut short ends without a second one.
+        const queued = this.terminalInput.get(terminalId);
+        if (queued) queued.overflowed = true;
+        this.terminalInput.delete(terminalId);
+        // Recover from the last output cursor and latest size without asking the user to reopen the drawer.
+        for (const watch of affected) {
+          if (this.terminalWatches.has(watch)) this.subscribeTerminal(watch);
+        }
+      }
+      return;
+    }
+    if (frame.type === "terminal_output" || frame.type === "terminal_exited" || (frame.type === "error" && frame.subId !== undefined && this.terminalSubs.has(frame.subId))) {
+      const watch = frame.subId === undefined ? undefined : this.terminalSubs.get(frame.subId);
+      if (!watch || ("terminalId" in frame && frame.terminalId !== watch.terminalId)) return;
+      if (frame.type === "terminal_output") watch.after = frame.cursor;
+      watch.receive(frame);
+      return;
+    }
     // A host without the providers module refuses the subscription (error {subId, code: not_available}): tell the
     // provider screens so they say so instead of loading forever.
     if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.providersSubId) {
       for (const cb of this.providerRefusalWatchers) cb(frame.message || frame.code);
       return;
     }
+    // A host that does not serve settings yet refuses the feed (error {subId, code: not_available}): watchers get null and
+    // keep their own value.
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.settingsSubId) {
+      this.lastSettings = null;
+      for (const cb of this.settingsWatchers) cb(null);
+      return;
+    }
+    if (frame.type === "settings") {
+      if (frame.subId !== this.settingsSubId) return; // a stale subscription's settings
+      this.lastSettings = frame.settings;
+      for (const cb of this.settingsWatchers) cb(frame.settings);
+      return;
+    }
     if (frame.type === "providers") {
       if (frame.subId !== this.providersSubId) return; // a stale subscription's list
       this.lastProviders = frame.providers;
       for (const cb of this.providerWatchers) cb(frame.providers);
+      return;
+    }
+    // Projects (C5-2c subscribe_projects): a host whose projects module has not landed refuses with not_available; the
+    // views then show v1's no-project state with the reason instead of waiting.
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.projectsSubId) {
+      this.publishProjects({ projects: [], unavailable: frame.message || frame.code });
+      return;
+    }
+    if (frame.type === "projects") {
+      if (frame.subId !== this.projectsSubId) return; // a stale subscription's list
+      this.publishProjects({ projects: frame.projects, unavailable: null });
+      return;
+    }
+    // Fleet (lane R-E): one whole snapshot per change, batched by the host; a refusal keeps the last snapshot shown.
+    if (frame.type === "error" && frame.subId !== undefined && frame.subId === this.fleetSubId) {
+      this.publishFleet({ snapshot: this.lastFleet?.snapshot ?? null, unavailable: frame.message || frame.code });
+      return;
+    }
+    if (frame.type === "fleet") {
+      if (frame.subId !== this.fleetSubId) return; // a stale subscription's snapshot
+      this.publishFleet({ snapshot: frame.snapshot, unavailable: null });
       return;
     }
     if (frame.type === "command_result") {
@@ -157,8 +457,12 @@ export class HostClient {
       this.set({ fromCache: false });
     }
     if (this.applyFullSync(frame)) return;
+    const toolOutput = isToolOutputFrame(this.snapshot.state, frame);
     const { state, outgoing } = apply(this.snapshot.state, frame);
-    if (state !== this.snapshot.state) this.setState(state);
+    if (state !== this.snapshot.state) {
+      if (toolOutput) this.setToolOutput(state);
+      else this.setState(state);
+    }
     for (const f of outgoing) this.send(f);
     if (frame.type === "thread_event" && frame.line.type === "input.accepted") {
       this.outbox.onAccepted(new Set([(frame.line as Extract<LogLine, { type: "input.accepted" }>).clientRequestId]));
@@ -177,10 +481,7 @@ export class HostClient {
     if (!full || !("subId" in frame) || frame.subId !== full.subId) return false;
     const s = this.snapshot.state;
     switch (frame.type) {
-      case "card_changed":
-        full.cards.add(frame.card.id);
-        this.setState({ ...s, cards: { ...s.cards, [frame.card.id]: frame.card } });
-        return true;
+      // card_changed is applied (and recorded in full.cards) by onFrame's card draft.
       case "bot_changed":
         full.bots.add(frame.bot.botId);
         return false;
@@ -210,6 +511,7 @@ export class HostClient {
   }
 
   resolveTarget = (t: OutboxTarget): string | null => {
+    if (this.cardDraft) this.publishCards();
     if (t.threadId) return t.threadId;
     if (t.botId) {
       const bot = this.snapshot.state.bots[t.botId];
@@ -275,11 +577,13 @@ export class HostClient {
       // Closed threads keep their lines (reopening is instant) for the CLOSED_THREADS_KEPT most recently closed only.
       this.closedThreads = [...this.closedThreads.filter((id) => id !== threadId), threadId];
       const threads = { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } };
+      // A closed thread receives no more output; reopening resubscribes and the host resends live text from offset 0.
+      let state = dropToolOutput(this.snapshot.state, threadId);
       while (this.closedThreads.length > CLOSED_THREADS_KEPT) {
         const evicted = this.closedThreads.shift()!;
-        if (!this.watched.has(evicted)) delete threads[evicted];
+        if (!this.watched.has(evicted)) { delete threads[evicted]; state = dropToolOutput(state, evicted); }
       }
-      this.setState({ ...this.snapshot.state, threads });
+      this.setState({ ...state, threads });
     };
   }
 
@@ -291,6 +595,165 @@ export class HostClient {
     const reqId = newId();
     this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, pageReqId: reqId } } });
     this.send({ type: "read_page", reqId, threadId, before, limit });
+  }
+
+  /** A thread's Changes tab list for one scope, without patches (lane P3-D, `vcs_diff`). */
+  async vcsDiff(input: Omit<FrameOf<ClientFrame, "vcs_diff">, "type" | "reqId">): Promise<DiffList> {
+    const frame = await this.vcsRequest({ type: "vcs_diff", reqId: newId(), ...input });
+    if (frame.type !== "vcs_diff") throw new Error("The host answered with the wrong frame.");
+    return frame.diff;
+  }
+
+  /** The patch of some files between two commits a `vcs_diff` answer named (lane P3-D, `vcs_patch`). */
+  async vcsPatch(input: Omit<FrameOf<ClientFrame, "vcs_patch">, "type" | "reqId">): Promise<DiffPatch> {
+    const frame = await this.vcsRequest({ type: "vcs_patch", reqId: newId(), ...input });
+    if (frame.type !== "vcs_patch") throw new Error("The host answered with the wrong frame.");
+    return frame.patch;
+  }
+
+  private vcsRequest(frame: FrameOf<ClientFrame, "vcs_diff" | "vcs_patch">): Promise<VcsAnswer> {
+    if (this.snapshot.connection !== "open") return Promise.reject(new Error("Not connected to the host."));
+    return new Promise((resolve, reject) => {
+      this.vcsPending.set(frame.reqId, { resolve, reject });
+      this.send(frame);
+    });
+  }
+
+  terminalOpen(input: Omit<CommandBody<"terminal_open">, "type">) {
+    return this.command({ type: "terminal_open", ...input });
+  }
+
+  /** P3-T TUI hand-off: the thread's native session in its own CLI (`codex resume` / `claude --resume`), as a GOAT
+   * terminal of the thread. The host refuses while a run or queued work is active, without a native session, for other
+   * engines and while that session's TUI is already open; while the TUI is open it refuses the thread's sends. */
+  terminalOpenTui(input: Omit<CommandBody<"terminal_open_tui">, "type">) {
+    return this.command({ type: "terminal_open_tui", ...input });
+  }
+
+  /** One folder of a workspace (lane P3-F; v1 projects.listEntries with directoryPath). */
+  workspaceListEntries(cwd: string, directoryPath: string) {
+    return this.command({ type: "workspace_list_entries", cwd, directoryPath });
+  }
+
+  /** Watches exactly `directories` of `cwd` (subscribe_workspace): `receive` gets workspace_watching once the host
+   * watches new folders (read them again), workspace_changed when listings may differ, and refusals. `update` replaces
+   * the set; `close` drops every watch. After a reconnect the latest set is watched again. */
+  watchWorkspace(cwd: string, directories: readonly string[], receive: WorkspaceWatch["receive"]) {
+    const watch: WorkspaceWatch = { cwd, directories: capWatch(directories), receive, subId: null };
+    this.workspaceWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribeWorkspace(watch);
+    return {
+      update: (next: readonly string[]) => {
+        watch.directories = capWatch(next);
+        if (watch.subId !== null && this.snapshot.connection === "open") {
+          this.send({ type: "subscribe_workspace", subId: watch.subId, cwd: watch.cwd, directories: watch.directories });
+        }
+      },
+      close: () => {
+        if (!this.workspaceWatches.delete(watch) || watch.subId === null) return;
+        if (this.workspaceSubs.delete(watch.subId) && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: watch.subId });
+      },
+    };
+  }
+
+  private subscribeWorkspace(watch: WorkspaceWatch) {
+    const subId = `workspace-${++this.subCounter}`;
+    watch.subId = subId;
+    this.workspaceSubs.set(subId, watch);
+    this.send({ type: "subscribe_workspace", subId, cwd: watch.cwd, directories: watch.directories });
+  }
+
+  terminalList(threadId: string) {
+    return this.command({ type: "terminal_list", threadId });
+  }
+
+  /** A folder's git branches and remote-tracking refs (list_refs, lane R-REF): v1 VcsListRefsInput fields in
+   * (cwd, query, cursor, limit, refKind, includeMatchingRemoteRefs, refresh), v1 VcsListRefsResult out. A folder outside
+   * any repository answers isRepo: false. Every call reads the repository again. */
+  async listRefs(input: Omit<CommandBody<"list_refs">, "type">): Promise<ListRefsAnswer> {
+    const result = await this.command({ type: "list_refs", ...input });
+    if (result.ok && result.value?.listRefs) return { ok: true, value: result.value.listRefs };
+    return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered list_refs without refs.", retryable: false } };
+  }
+
+  async terminalClose(terminalId: string) {
+    const result = await this.command({ type: "terminal_close", terminalId });
+    if (result.ok) this.terminalInput.delete(terminalId);
+    return result;
+  }
+
+  watchTerminal(terminalId: string, grid: TerminalGrid, receive: TerminalWatch["receive"]): () => void {
+    const watch: TerminalWatch = { terminalId, grid, receive, subId: null };
+    this.terminalWatches.add(watch);
+    if (this.snapshot.connection === "open") this.subscribeTerminal(watch);
+    return () => {
+      if (!this.terminalWatches.delete(watch) || watch.subId === null) return;
+      if (this.terminalSubs.delete(watch.subId)) this.send({ type: "unsubscribe", subId: watch.subId });
+    };
+  }
+
+  private subscribeTerminal(watch: TerminalWatch) {
+    if (watch.subId !== null && this.terminalSubs.delete(watch.subId)) {
+      this.send({ type: "unsubscribe", subId: watch.subId });
+    }
+    const subId = `terminal-${++this.subCounter}`;
+    watch.subId = subId;
+    this.terminalSubs.set(subId, watch);
+    const { terminalId, after, grid } = watch;
+    this.send({ type: "subscribe_terminal", subId, terminalId, ...(after ? { after } : {}), ...grid });
+  }
+
+  resizeTerminal(terminalId: string, grid: TerminalGrid) {
+    for (const watch of this.terminalWatches) {
+      if (watch.terminalId === terminalId) watch.grid = grid;
+    }
+    this.requireTerminalConnection();
+    this.send({ type: "terminal_resize", terminalId, ...grid });
+  }
+
+  private requireTerminalConnection() {
+    if (this.snapshot.connection !== "open") throw new Error("Not connected to the host.");
+  }
+
+  async writeTerminal(terminalId: string, data: string) {
+    if (data.length === 0) return;
+    this.requireTerminalConnection();
+    const queued = this.terminalInput.get(terminalId);
+    const chunkUnits = 32 * 1024;
+    if (!queued && data.length <= chunkUnits) {
+      this.send({ type: "terminal_input", terminalId, data });
+      return;
+    }
+    const queue = queued ?? { tail: Promise.resolve(), pendingUnits: 0 };
+    if (queue.pendingUnits + data.length > 16 * 1024 * 1024) {
+      throw new Error("Too much terminal input is queued.");
+    }
+    this.terminalInput.set(terminalId, queue);
+    queue.pendingUnits += data.length;
+    const sent = queue.tail.then(async () => {
+      let chunks = 0;
+      for (let start = 0; start < data.length;) {
+        if (this.terminalInput.get(terminalId) !== queue) {
+          if (queue.overflowed) return;
+          throw new Error("Terminal input was interrupted.");
+        }
+        let end = Math.min(start + chunkUnits, data.length);
+        // Carry a high surrogate into the next frame so UTF-8 encoding preserves the character.
+        if (end < data.length && data.charCodeAt(end - 1) >= 0xd800 && data.charCodeAt(end - 1) <= 0xdbff) end--;
+        this.send({ type: "terminal_input", terminalId, data: data.slice(start, end) });
+        start = end;
+        if (++chunks % 8 === 0 && start < data.length) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      }
+    });
+    queue.tail = sent.catch(() => { /* Each caller receives its own error. Later writes stay ordered. */ });
+    try {
+      await sent;
+    } finally {
+      queue.pendingUnits -= data.length;
+      if (queue.pendingUnits === 0 && this.terminalInput.get(terminalId) === queue) this.terminalInput.delete(terminalId);
+    }
   }
 
   /** The host's provider list (providers frame): the latest list now, if any, and every change; resubscribes on reconnect. */
@@ -314,6 +777,71 @@ export class HostClient {
   private subscribeProviders() {
     this.providersSubId = `providers-${++this.subCounter}`;
     this.send({ type: "subscribe_providers", subId: this.providersSubId });
+  }
+
+  /** The host's projects; the latest feed is replayed to a new watcher. */
+  watchProjects(cb: (feed: ProjectsFeed) => void): () => void {
+    this.projectWatchers.add(cb);
+    if (this.projectWatchers.size === 1 && this.snapshot.connection === "open") this.subscribeProjects();
+    else if (this.lastProjects) cb(this.lastProjects);
+    return () => {
+      this.projectWatchers.delete(cb);
+      if (this.projectWatchers.size > 0) return;
+      if (this.projectsSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.projectsSubId });
+      this.projectsSubId = null;
+    };
+  }
+  private subscribeProjects() {
+    this.projectsSubId = `projects-${++this.subCounter}`;
+    this.send({ type: "subscribe_projects", subId: this.projectsSubId });
+  }
+  private publishProjects(feed: ProjectsFeed) {
+    this.lastProjects = feed;
+    for (const cb of this.projectWatchers) cb(feed);
+  }
+
+  /**
+   * The fleet; the latest feed is replayed to a new watcher. One subscription however many views watch; it is renewed
+   * only on reconnect (never on focus or visibility), and the last snapshot stays shown meanwhile.
+   */
+  watchFleet(cb: (feed: FleetFeed) => void): () => void {
+    this.fleetWatchers.add(cb);
+    if (this.fleetWatchers.size === 1 && this.fleetSubId === null && this.snapshot.connection === "open") this.subscribeFleet();
+    if (this.lastFleet) cb(this.lastFleet);
+    return () => {
+      this.fleetWatchers.delete(cb);
+      if (this.fleetWatchers.size > 0) return;
+      if (this.fleetSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.fleetSubId });
+      this.fleetSubId = null;
+    };
+  }
+  private subscribeFleet() {
+    this.fleetSubId = `fleet-${++this.subCounter}`;
+    this.send({ type: "subscribe_fleet", subId: this.fleetSubId });
+  }
+  private publishFleet(feed: FleetFeed) {
+    this.lastFleet = feed;
+    for (const cb of this.fleetWatchers) cb(feed);
+  }
+
+  /** The host's settings (settings frame): the latest now, if any, then every change; null while unknown or when the host
+   * refuses the feed (the caller keeps its own value then). The last value stays while disconnected; resubscribes on
+   * reconnect. */
+  watchSettings(cb: (settings: HostSettings | null) => void): () => void {
+    this.settingsWatchers.add(cb);
+    if (this.settingsWatchers.size === 1 && this.snapshot.connection === "open") this.subscribeSettings();
+    else cb(this.lastSettings);
+    return () => {
+      this.settingsWatchers.delete(cb);
+      if (this.settingsWatchers.size > 0) return;
+      if (this.settingsSubId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: this.settingsSubId });
+      this.settingsSubId = null;
+      this.lastSettings = null;
+    };
+  }
+  private subscribeSettings() {
+    this.settingsSubId = `settings-${++this.subCounter}`;
+    this.send({ type: "subscribe_settings", subId: this.settingsSubId });
   }
 
   /** A provider command (docs/part2/provider-wire.md); resolves with its command_result like command(). */

@@ -84,6 +84,16 @@
 //!   creates the file, `logout` removes it, and `session/new` counts an existing file as signed in.
 //! - `GOAT_ACP_AUTH_ENV_VAR=<name>` (GOAT 2): `session/new` counts a non-empty variable `<name>`
 //!   as signed in (an env_var sign-in method's key).
+//! - `GOAT_ACP_AUTH_NEEDS_ENV=<name>` (GOAT 2): `authenticate` fails as Qwen Code 0.29.0 does
+//!   without its key (-32603 "Internal error", the reason in `data.details`, echoing
+//!   `OPENAI_BASE_URL` as its baseUrl) unless the variable `<name>` is set and non-empty.
+//! - `GOAT_ACP_AUTH_STDERR=<lines>` (GOAT 2): print these lines on stderr when `authenticate`
+//!   arrives (Cline 3.0.76's device-code login prints its link there).
+//! - `GOAT_ACP_AUTH_HOLD_FIFO=<path>` (GOAT 2): then answer `authenticate` only once the named
+//!   pipe was written and closed (the person finished in the browser).
+//! - `GOAT_ACP_FAIL_ECHOING=<method>` (GOAT 2): that request (`initialize`, `logout`, ...) fails
+//!   with -32603 "Internal error" and `data.details` echoing `OPENAI_BASE_URL` (or the variable
+//!   `GOAT_ACP_FAIL_ECHO_VAR` names); with `GOAT_ACP_FAIL_ECHO_ENCODED=1` percent-encoded.
 //! - `GOAT_ACP_SESSION_MODELS=<json>`: `models` of the `session/new` answer (ACP session models).
 //! - `GOAT_ACP_NO_MODEL_OPTION=1`: no model select among the config options.
 //! - `GOAT_ACP_MODEL_VALUES=<a,b,..>` (GOAT 2): the model select's values, the first current at
@@ -93,6 +103,10 @@
 //! - `GOAT_ACP_THOUGHT_LEVEL=1`: a `thought_level` option whose levels depend on the current model.
 //! - `GOAT_ACP_LATE_MODELS=1`: answer `session/new` without config options, then send them in a
 //!   `config_option_update`.
+//! - `GOAT_ACP_MODES=<json>` (GOAT 2): the reported `availableModes` (`[{"id","name"}]`), the first
+//!   current at start (default `ask`, `architect`, `code`).
+//! - `GOAT_ACP_MODE_OPTION=1` (GOAT 2): the modes are also a `category: "mode"` select option
+//!   `permission_mode`; `session/set_config_option` on it changes the mode.
 //! - `GOAT_ACP_MOCK_CLI=1`: behave as a provider CLI for `--version` (`GOAT_ACP_MOCK_CLI_VERSION`,
 //!   default `mock-cli 1.2.3`; exit `GOAT_ACP_MOCK_CLI_VERSION_EXIT`), `models`
 //!   (`GOAT_ACP_MOCK_CLI_MODELS`; `GOAT_ACP_MOCK_CLI_MODELS_2` from the second call, counted in
@@ -214,6 +228,13 @@ impl Agent {
     fn model_options(&self) -> Value {
         let model = self.model.lock().unwrap().clone();
         let mut options = Vec::new();
+        if flag("GOAT_ACP_MODE_OPTION") {
+            options.push(json!({
+                "id": "permission_mode", "name": "Mode", "category": "mode", "type": "select",
+                "currentValue": *self.mode.lock().unwrap(),
+                "options": mock_modes().iter().map(|m| json!({"value": m["id"], "name": m["name"]})).collect::<Vec<_>>()
+            }));
+        }
         if !flag("GOAT_ACP_NO_MODEL_OPTION") {
             let values: Vec<Value> = model_values()
                 .iter()
@@ -245,12 +266,21 @@ impl Agent {
     }
 
     fn modes(&self) -> Value {
-        json!({"currentModeId": *self.mode.lock().unwrap(), "availableModes": [
-            {"id": "ask", "name": "Ask", "description": "Request permission before making any changes"},
-            {"id": "architect", "name": "Architect"},
-            {"id": "code", "name": "Code"}
-        ]})
+        json!({"currentModeId": *self.mode.lock().unwrap(), "availableModes": mock_modes()})
     }
+}
+
+/// `GOAT_ACP_MODES`, or the default Ask / Architect / Code.
+fn mock_modes() -> Vec<Value> {
+    env("GOAT_ACP_MODES")
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+        .unwrap_or_else(|| {
+            vec![
+                json!({"id": "ask", "name": "Ask", "description": "Request permission before making any changes"}),
+                json!({"id": "architect", "name": "Architect"}),
+                json!({"id": "code", "name": "Code"}),
+            ]
+        })
 }
 
 /// Signed in by `authenticate` on this process, a saved sign-in, or the env_var method's key.
@@ -273,6 +303,27 @@ fn log_inbound(message: &Value) {
 }
 
 fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
+    if env("GOAT_ACP_FAIL_ECHOING").as_deref() == Some(method.as_str()) {
+        let name = env("GOAT_ACP_FAIL_ECHO_VAR").unwrap_or_else(|| "OPENAI_BASE_URL".into());
+        let mut base_url = env(&name).unwrap_or_default();
+        if flag("GOAT_ACP_FAIL_ECHO_ENCODED") {
+            base_url = base_url
+                .bytes()
+                .map(|b| {
+                    if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                        (b as char).to_string()
+                    } else {
+                        format!("%{b:02X}")
+                    }
+                })
+                .collect();
+        }
+        agent.write(json!({"jsonrpc": "2.0", "id": id, "error": {
+            "code": -32603, "message": "Internal error",
+            "data": {"details": format!("bad baseUrl {base_url}")}
+        }}));
+        return;
+    }
     if antigravity_fx::handle_request(&agent, &id, &method, &params) {
         return;
     }
@@ -324,12 +375,26 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
                 .get("methodId")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            if let Some(lines) = env("GOAT_ACP_AUTH_STDERR") {
+                eprintln!("{lines}");
+            }
+            if let Some(fifo) = env("GOAT_ACP_AUTH_HOLD_FIFO") {
+                let _ = std::fs::read(fifo);
+            }
+            let missing = env("GOAT_ACP_AUTH_NEEDS_ENV").filter(|name| env(name).is_none());
             if wanted.as_deref().is_some_and(|w| w != got) {
                 agent.error(
                     &id,
                     -32602,
                     &format!("Unknown mock authentication method: {got}"),
                 );
+            } else if let Some(name) = missing {
+                let base_url = env("OPENAI_BASE_URL").unwrap_or_else(|| "(default)".into());
+                agent.write(json!({"jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32603,
+                    "message": "Internal error",
+                    "data": {"details": format!("Missing API key for openai auth. Current model: 'coder-model', baseUrl: '{base_url}'. Provide an API key via settings (security.auth.apiKey), or set the environment variable '{name}'.")}
+                }}));
             } else {
                 agent.authenticated.store(true, Ordering::SeqCst);
                 if let Some(path) = env("GOAT_ACP_AUTH_STATE_PATH") {
@@ -435,6 +500,11 @@ fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
                 && let Some(value) = params.get("value").and_then(Value::as_str)
             {
                 *agent.model.lock().unwrap() = value.to_owned();
+            }
+            if params.get("configId").and_then(Value::as_str) == Some("permission_mode")
+                && let Some(value) = params.get("value").and_then(Value::as_str)
+            {
+                *agent.mode.lock().unwrap() = value.to_owned();
             }
             if flag("GOAT_ACP_SET_CONFIG_BARE") {
                 agent.respond(&id, json!({}));
@@ -1013,6 +1083,9 @@ fn main() {
     }
     // `grok inspect --json` (GOAT 2): the skill catalog for the prompt rewrite.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if antigravity_fx::login(&args) {
+        return;
+    }
     if args == ["inspect", "--json"] {
         println!(
             "{}",
@@ -1028,7 +1101,13 @@ fn main() {
         cancelled: Mutex::new(HashMap::new()),
         running: Mutex::new(HashMap::new()),
         model: Mutex::new(model_values().remove(0)),
-        mode: Mutex::new("ask".into()),
+        mode: Mutex::new(
+            mock_modes()
+                .first()
+                .and_then(|m| m["id"].as_str())
+                .unwrap_or("ask")
+                .to_owned(),
+        ),
     });
     if let Some(line) = env("GOAT_ACP_STDERR_LINE") {
         eprintln!("{line}");

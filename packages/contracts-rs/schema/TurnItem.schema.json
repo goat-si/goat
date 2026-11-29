@@ -503,6 +503,24 @@
         }
       ]
     },
+    "PreparationFailureReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "fetch",
+            "add",
+            "setup_script",
+            "disk_space",
+            "branch_conflict",
+            "invalid_input"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "ProviderFailure": {
       "description": "v1 `OrchestrationV2ProviderFailure`. Producers redact credentials before construction.",
       "properties": {
@@ -643,6 +661,42 @@
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
+    },
+    "TurnItemBodyUnknown": {
+      "additionalProperties": true,
+      "description": "Unrecognised item tag and its uninterpreted JSON fields.",
+      "properties": {
+        "type": {
+          "not": {
+            "enum": [
+              "user_message",
+              "assistant_message",
+              "reasoning",
+              "proposed_plan",
+              "todo_list",
+              "user_input_request",
+              "approval_request",
+              "file_change",
+              "command_execution",
+              "web_search",
+              "file_search",
+              "checkpoint",
+              "thread_created",
+              "dynamic_tool",
+              "compaction",
+              "system_notice",
+              "error",
+              "subagent",
+              "workspace_preparation"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
     },
     "TurnItemStatus": {
       "anyOf": [
@@ -785,8 +839,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "A finished item, as `item.completed` stores it and the chat renderer draws it.",
-  "oneOf": [
+  "anyOf": [
     {
       "properties": {
         "attachments": {
@@ -1455,8 +1508,52 @@
         "prompt"
       ],
       "type": "object"
+    },
+    {
+      "description": "A redacted rendered preparation log, bounded in UTF-16 units like v1.",
+      "properties": {
+        "canRetry": {
+          "description": "False only for invalid input; a retry does not send a new message.",
+          "type": "boolean"
+        },
+        "error": {
+          "maxLength": 2000,
+          "type": "string"
+        },
+        "log": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "description": "Rust also enforces at most 40 lines of 300 UTF-16 units each; JSON Schema counts Unicode code points.",
+              "maxLength": 6000,
+              "type": "string"
+            }
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/PreparationFailureReason"
+        },
+        "type": {
+          "const": "workspace_preparation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "error",
+        "canRetry",
+        "log"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/TurnItemBodyUnknown",
+      "description": "An item from a newer host, preserved as the same JSON value within GOAT 2's wire\nnumber rules (safe integers and f64 decimals); key order may change.\nRetained for replay, never admitted on append."
     }
   ],
+  "description": "A finished item, as `item.completed` stores it and the chat renderer draws it.",
   "properties": {
     "completedAt": {
       "type": [

@@ -45,11 +45,14 @@ function setup() {
   fixture.reset();
   process.env.GOAT2_ENGINE_HELPER_SDK_MUSE = fixturePath;
   const events: EngineEvent[] = [];
-  const host = { emit: (event: EngineEvent) => events.push(event), fail: (reason: string) => { throw new Error(reason); }, log: () => {}, now: () => "2026-01-01T00:00:00Z" };
-  const wait = async (predicate: (event: EngineEvent) => boolean) => {
-    for (let n = 0; n < 100; n++) { const found = events.find(predicate); if (found) return found; await new Promise((resolve) => setTimeout(resolve, 5)); }
-    throw new Error("Expected Muse event did not arrive");
-  };
+  // Waiters are checked on every emitted event; the timer only turns a missing event into a failure.
+  const waiters = new Set<() => void>();
+  const host = { emit: (event: EngineEvent) => { events.push(event); for (const check of [...waiters]) check(); }, fail: (reason: string) => { throw new Error(reason); }, log: () => {}, now: () => "2026-01-01T00:00:00Z" };
+  const wait = (predicate: (event: EngineEvent) => boolean) => new Promise<EngineEvent>((resolve, reject) => {
+    const timer = setTimeout(() => { waiters.delete(check); reject(new Error("Expected Muse event did not arrive")); }, 5_000);
+    const check = () => { const found = events.find(predicate); if (found) { clearTimeout(timer); waiters.delete(check); resolve(found); } };
+    waiters.add(check); check();
+  });
   return { host, events, wait };
 }
 
@@ -210,8 +213,10 @@ test("configured bearer is redacted even across streaming chunks", async () => {
 });
 
 test("child approval after turn is runless and answer closes it", async () => {
-  const h = setup(); const session = await museEngine.start(init, h.host);
-  await session.startTurn(input("hello"), settings);
+  // Under approval-required: under full access GOAT accepts child approvals itself (runtime-mode.test.ts).
+  const asking = { ...init, runtimeMode: "approval-required" as const };
+  const h = setup(); const session = await museEngine.start(asking, h.host);
+  await session.startTurn(input("hello"), { ...settings, runtimeMode: asking.runtimeMode });
   await new Promise(resolve => setImmediate(resolve));
   fixture.sendNotification("approval/requested", { sessionId: session.engineRef, turnId: "old-child", subagentOrigin: { subagentId: "child" }, approvalId: "a", currentRequirementId: { approvalId: "a", sourceIndex: 0 }, availableChoices: [{ choiceId: "yes", decision: "approved", scope: "once" }] });
   const opened = h.events.find(e => e.type === "session_request_opened");
@@ -264,7 +269,10 @@ test("session failure withdraws a held wake", async () => {
   const session = await museEngine.start(init, { emit: e => events.push(e), fail: reason => failures.push(reason), log: () => {}, now: () => "2026-01-01T00:00:00Z" });
   fixture.sendNotification("turn/started", { sessionId: session.engineRef, turnId: "wake" });
   fixture.sendNotification("view/gap", { sessionId: session.engineRef });
-  assert.ok(events.some(e => e.type === "continuation_withdrawn" && e.key === "wake"));
+  // The offer key is a GOAT handle: withdrawn under the key it was offered with, never Muse's turn ID.
+  const offer = events.find(e => e.type === "continuation_requested");
+  assert.ok(offer && offer.type === "continuation_requested" && !offer.key.includes("wake"));
+  assert.ok(events.some(e => e.type === "continuation_withdrawn" && e.key === offer.key));
   assert.equal(failures.length, 1);
   assert.equal((await session.startContinuation!("wake", input("wake"), settings)).status, "declined");
 });
@@ -285,3 +293,22 @@ test("Muse streams reasoning and command output on completed item ids", async ()
     }
   } finally { await session.shutdown(); }
 });
+
+// Clear Muse failures reach the app as a short safe message (never Muse's raw text).
+for (const [name, message, kind, pattern, auth] of [
+  ["expired key", "Your API key has expired (sk-SECRET123)", "provider_error", /sign-in required/, true],
+  ["billing", "HTTP 402 Payment Required: insufficient credits for sk-SECRET123", "provider_error", /billing or credits/, false],
+  ["model not found", "The model SECRET123-model does not exist", "provider_error", /model was not found/, false],
+] as const) {
+  test(`Muse ${name} failure is classified without raw SDK text`, async () => {
+    const h = setup(); const session = await museEngine.start(init, h.host);
+    await session.startTurn(input(`turn-fail:${message}`), settings);
+    const end = await h.wait((e) => e.type === "turn_finished");
+    assert.ok(end.type === "turn_finished" && end.outcome.type === "failed" && pattern.test(end.outcome.reason), JSON.stringify(end));
+    const failure = h.events.find((e) => e.type === "item_completed" && e.item.type === "error");
+    assert.ok(failure?.type === "item_completed" && failure.item.type === "error" && failure.item.failure.class === kind && pattern.test(failure.item.failure.message), JSON.stringify(failure));
+    assert.equal(h.events.some((e) => e.type === "auth_required"), auth);
+    assert.doesNotMatch(JSON.stringify(h.events), /SECRET123/);
+    await session.shutdown();
+  });
+}

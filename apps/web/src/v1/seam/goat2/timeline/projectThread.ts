@@ -10,9 +10,11 @@
 // item becomes the in-progress v1 item of its stream kind, at the end, the way v1's server folds deltas into its
 // projection: assistant_text -> assistant_message, reasoning_text / reasoning_summary_text -> reasoning, plan_text ->
 // proposed_plan. command_output / file_change_output are not drawn here: v1 shows live output only in the expanded
-// item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on.
+// item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
+// host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
 import { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
@@ -54,6 +56,7 @@ function base(threadId: string, id: string, runId: string | null, at: string, st
 }
 
 function fromTurnItem(item: TurnItem): Encoded {
+  if (!isKnownTurnItem(item)) return { ...item, nodeId: null, type: "system_notice", message: item.title ?? `Item: ${item.type}` } as unknown as Encoded;
   return { ...item, nodeId: null } as unknown as Encoded;
 }
 
@@ -189,7 +192,7 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
       case "item.completed": {
         const item = line.item;
         // Inputs are shown from input.accepted / run.started; an engine echo of the same message is not a second row.
-        if (item.type === "user_message") {
+        if (isKnownTurnItem(item) && item.type === "user_message") {
           if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
           echoed.add(item.messageId);
         }

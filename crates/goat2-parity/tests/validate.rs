@@ -8,7 +8,12 @@ static ID: AtomicUsize = AtomicUsize::new(0);
 struct Fixture(PathBuf);
 impl Fixture {
     fn new() -> Self {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios/simple_turn");
+        Self::of("simple_turn")
+    }
+    fn of(name: &str) -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join(name);
         let out = std::env::temp_dir().join(format!(
             "goat2-validate-{}-{}",
             std::process::id(),
@@ -32,6 +37,12 @@ impl Fixture {
     }
     fn fails(&self) {
         assert!(LoadedScenario::load(&self.0).is_err());
+    }
+    fn fails_with(&self, message: &str) {
+        let Err(error) = LoadedScenario::load(&self.0) else {
+            panic!("validation passed, expected: {message}");
+        };
+        assert!(error.contains(message), "{error}");
     }
 }
 impl Drop for Fixture {
@@ -326,4 +337,180 @@ fn input_creating_mcp_calls_declare_their_input_alias() {
             .push(mcp("task.create", &input));
     });
     f.fails();
+}
+
+#[test]
+fn unsupported_steps_are_worker_or_bot_starts_of_thread_scenarios_on_v1_only() {
+    // side_chat_create_guards lists its worker and bot side chat starts for v1.
+    let f = Fixture::of("side_chat_create_guards");
+    LoadedScenario::load(&f.0).unwrap();
+    // The reviewer's case: a user start v1 can drive, listed and with its expected event removed.
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| {
+        v["targets"]["v1"]["unsupportedSteps"]["start_side_of_missing"] = "hidden".into();
+        v["targets"]["v1"]["expect"]["threads"]
+            .as_object_mut()
+            .unwrap()
+            .remove("side_of_missing");
+    });
+    f.fails_with("unsupported step start_side_of_missing is not a worker or bot start");
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| v["targets"]["v1"]["unsupportedSteps"]["archive_main"] = "hidden".into());
+    f.fails_with("unsupported step archive_main is not a worker or bot start");
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| v["targets"]["v1"]["unsupportedSteps"]["nope"] = "x".into());
+    f.fails_with("unknown unsupported step nope");
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| v["targets"]["v1"]["unsupportedSteps"]["start_bot_side"] = " ".into());
+    f.fails_with("unsupported step start_bot_side needs a reason");
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(|v| {
+        v["targets"]["goat2"]["unsupportedSteps"] = serde_json::json!({"start_bot_side": "x"})
+    });
+    f.fails_with("goat2: unsupportedSteps is read only by the v1 runner");
+    // The replay and MCP drivers never read it, so a scenario with streams may not carry it.
+    let f = Fixture::new();
+    f.edit(|v| {
+        let s = v["steps"][0]["id"].as_str().unwrap().to_owned();
+        v["targets"]["v1"]["unsupportedSteps"] = serde_json::json!({ s: "no v1 command" });
+    });
+    f.fails_with("unsupportedSteps needs a scenario without streams");
+    // An expectation may not hold a refusal of a step its runner skips.
+    let refusal = |v: &mut serde_json::Value| {
+        v["targets"]["v1"]["expect"]["threads"]["worker_side"] = serde_json::json!([
+            {"id": "refused", "kind": "command.refused", "thread": "worker_side", "command": "start_worker_side", "code": "c"}
+        ]);
+    };
+    let f = Fixture::of("side_chat_create_guards");
+    f.edit(refusal);
+    f.fails_with("v1: expectation names unsupported step start_worker_side");
+    f.edit(|v| {
+        v["targets"]["v1"]["unsupportedSteps"]
+            .as_object_mut()
+            .unwrap()
+            .remove("start_worker_side");
+    });
+    LoadedScenario::load(&f.0).unwrap();
+}
+
+/// One edit of a scenario's JSON.
+type Edit = Box<dyn Fn(&mut serde_json::Value)>;
+
+/// The terminal steps and terminal.refused expectations (terminal_frame_bounds): each loader rule
+/// refuses a scenario that breaks it, and the committed scenario loads.
+#[test]
+fn terminal_steps_and_refusals_are_checked() {
+    const T: &str = "terminal_frame_bounds";
+    LoadedScenario::load(&Fixture::of(T).0).unwrap();
+    let cases: Vec<(&str, Edit)> = vec![
+        (
+            "input_empty: thread main is not started by an earlier step",
+            Box::new(|v| {
+                let start = v["steps"].as_array_mut().unwrap().remove(0);
+                v["steps"].as_array_mut().unwrap().push(start);
+            }),
+        ),
+        (
+            "input_empty: terminal must be a core id such as t1",
+            Box::new(|v| v["steps"][1]["terminal"] = "main-shell".into()),
+        ),
+        (
+            "input_empty: terminal must be a core id such as t1",
+            Box::new(|v| v["steps"][1]["terminal"] = "t0".into()),
+        ),
+        (
+            "input_over: repeat must be at least 1",
+            Box::new(|v| v["steps"][2]["repeat"] = 0.into()),
+        ),
+        (
+            "input_over: data is longer than 1048576 UTF-16 units",
+            Box::new(|v| v["steps"][2]["repeat"] = 1_048_577.into()),
+        ),
+        (
+            "input_not_text: malformed names unknown field cols",
+            Box::new(|v| v["steps"][6]["malformed"] = serde_json::json!({"cols": "80"})),
+        ),
+        (
+            "input_not_text: malformed data is a value the field can hold",
+            Box::new(|v| v["steps"][6]["malformed"] = serde_json::json!({"data": "text"})),
+        ),
+        (
+            "resize_cols_text: malformed cols is a value the field can hold",
+            Box::new(|v| v["steps"][11]["malformed"] = serde_json::json!({"cols": 5})),
+        ),
+        // An integer outside u16 is a decode failure to GOAT 2 but a bound to v1.
+        (
+            "resize_cols_text: malformed cols is a value the field can hold",
+            Box::new(|v| v["steps"][11]["malformed"] = serde_json::json!({"cols": 70000})),
+        ),
+        (
+            "open_at_bound_missing_folder: cwd must be a relative path under the run's workspace",
+            Box::new(|v| v["steps"][18]["cwd"] = "/tmp/elsewhere".into()),
+        ),
+        (
+            "open_at_bound_missing_folder: cwd must be a relative path under the run's workspace",
+            Box::new(|v| v["steps"][18]["cwd"] = "../outside".into()),
+        ),
+        (
+            "unknown field cwd",
+            Box::new(|v| v["steps"][1]["cwd"] = "x".into()),
+        ),
+        (
+            "terminal steps go with start steps only, not archive_main",
+            Box::new(|v| {
+                v["steps"].as_array_mut().unwrap().push(
+                    serde_json::json!({"do": "archive", "id": "archive_main", "thread": "main", "archived": true}),
+                )
+            }),
+        ),
+        (
+            "f1: input_typo is not a terminal step",
+            Box::new(|v| v["expect"]["threads"]["main"][0]["step"] = "input_typo".into()),
+        ),
+        (
+            "f1: start_main is not a terminal step",
+            Box::new(|v| v["expect"]["threads"]["main"][0]["step"] = "start_main".into()),
+        ),
+        (
+            "f1: input_empty runs in thread main",
+            Box::new(|v| {
+                v["threads"]["other"] = serde_json::json!({"kind": "user"});
+                let mut event = v["expect"]["threads"]["main"]
+                    .as_array_mut()
+                    .unwrap()
+                    .remove(0);
+                event["thread"] = "other".into();
+                v["expect"]["threads"]["other"] = serde_json::json!([event]);
+            }),
+        ),
+        (
+            "f1: an expectation names its refusal",
+            Box::new(|v| v["expect"]["threads"]["main"][0]["code"] = "other".into()),
+        ),
+        (
+            "f1: terminal differs from the one input_empty names",
+            Box::new(|v| v["expect"]["threads"]["main"][0]["terminal"] = "t2".into()),
+        ),
+        (
+            "f18: terminal differs from the one open_at_bound_missing_folder names",
+            Box::new(|v| v["expect"]["threads"]["main"][17]["terminal"] = "t1".into()),
+        ),
+    ];
+    for (want, change) in cases {
+        let f = Fixture::of(T);
+        f.edit(|v| change(v));
+        f.fails_with(want);
+    }
+    // A scenario with a recording cannot hold terminal steps (the v1 terminal driver has none).
+    let f = Fixture::of(T);
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios/simple_turn");
+    fs::copy(
+        src.join("transcripts/codex.ndjson"),
+        f.0.join("transcripts/codex.ndjson"),
+    )
+    .unwrap();
+    let simple: serde_json::Value =
+        serde_json::from_slice(&fs::read(src.join("scenario.json")).unwrap()).unwrap();
+    f.edit(|v| v["streams"] = simple["streams"].clone());
+    f.fails_with("terminal steps need a scenario without streams");
 }

@@ -1,0 +1,50 @@
+{
+  "$defs": {
+    "GitRefName": {
+      "minLength": 1,
+      "pattern": "[^\\u0009-\\u000d\\u0020]",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "attached": {
+      "type": "boolean"
+    },
+    "branch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GitRefName"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "defaultStartFromOrigin": {
+      "type": "boolean"
+    },
+    "projectWorkspaceRoot": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "worktreePath": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "attached",
+    "worktreePath",
+    "branch",
+    "projectWorkspaceRoot",
+    "defaultStartFromOrigin"
+  ],
+  "title": "WorktreeMcpStatusResult",
+  "type": "object"
+}

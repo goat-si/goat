@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Lift GOAT v1 files into apps/web/src/v1/ byte-for-byte and inventory their imports (devlog 070, Revision A/A2).
+"""Lift GOAT v1 files into apps/web/src/v1/ and inventory their imports (devlog 070, Revision A/A2).
 
-  scripts/v1-lift.py            copy the lift lists in scripts/v1-lift.d/*.txt (refuses to overwrite a changed lifted file), write the inventory,
-                                the alias map and the mirrored bridge re-export files
-  scripts/v1-lift.py --check    fail if a lifted file differs from v1, or an import is unresolved / unclassified
+  scripts/v1-lift.py            copy verbatim lifts and preserve recorded adaptations in scripts/v1-lift.d/*.txt,
+                                write the inventory, alias map and mirrored bridge re-export files
+  scripts/v1-lift.py --check    fail if a lifted file differs from v1 or its recorded adaptation, or an import is unresolved
 
 Source: ~/Developer/goat at V1_REF (read with git show). Layout: apps/web/src/v1/<v1 repo path>.
 Every import of a lifted file is classified LIFT (target lifted), BRIDGE (seam module apps/web/src/v1/seam/<v1 path>,
@@ -35,8 +35,9 @@ LIFT_D = os.path.join(ROOT, "scripts/v1-lift.d")
 def read_lists():
     """Lift lists live in scripts/v1-lift.d/*.txt, one file per owning lane (timeline.txt = lane F,
     providers.txt = goat2_providers_ui). One v1 path per line; "dir:<path>" lifts a whole directory,
-    "pkg:@goat/<pkg>/<subpath>" lifts a package export; "#" starts a comment."""
-    files, dirs, pkgs = [], [], set()
+    "pkg:@goat/<pkg>/<subpath>" lifts a package export; "adapted:<path> <sha256>"
+    verifies a checked-in adaptation instead of copying it; "#" starts a comment."""
+    files, dirs, pkgs, adapted = [], [], set(), {}
     for name in sorted(os.listdir(LIFT_D)):
         if not name.endswith(".txt"): continue
         for line in open(os.path.join(LIFT_D, name)):
@@ -44,10 +45,14 @@ def read_lists():
             if not line: continue
             if line.startswith("dir:"): dirs.append(line[4:].strip())
             elif line.startswith("pkg:"): pkgs.add(line[4:].strip())
+            elif line.startswith("adapted:"):
+                path, digest = line.removeprefix("adapted:").split()
+                files.append(path)
+                adapted[path] = digest
             else: files.append(line)
-    return files, dirs, pkgs
+    return files, dirs, pkgs, adapted
 
-LIFT, LIFT_DIRS, LIFT_PKG = read_lists()
+LIFT, LIFT_DIRS, LIFT_PKG, ADAPTED = read_lists()
 
 def mirror(p):
     """v1 apps/web/src/<X> -> <X>; v1 packages/... -> packages/... (layout shared with goat2_providers_ui)."""
@@ -73,6 +78,21 @@ def show(p):
     return data
 
 FILES = set(git("ls-tree", "-r", "--name-only", V1_REF).split())
+
+def lift_source(path):
+    if path not in ADAPTED:
+        return show(path)
+    if path not in FILES:
+        sys.exit(f"v1-lift: adapted source missing at {V1_REF}: {path}")
+    dest = os.path.join(OUT, mirror(path))
+    if not os.path.isfile(dest):
+        sys.exit(f"v1-lift: adapted file missing: {dest}")
+    with open(dest, "rb") as f:
+        data = f.read()
+    if hashlib.sha256(data).hexdigest() != ADAPTED[path]:
+        sys.exit(f"v1-lift: adapted file differs from recorded SHA-256: {path}")
+    return data
+
 def pkg_exports(pkg):
     meta = json.loads(show(f"packages/{pkg}/package.json"))
     return meta.get("exports", {})
@@ -91,9 +111,18 @@ def resolve_pkg(spec):
     return os.path.normpath(f"packages/{name}/{ent}")
 
 def resolve_local(base, spec):
+    spec = spec.partition("?")[0]  # Vite asset queries select a transform, not a different source file.
     cand = "apps/web/src/" + spec[2:] if spec.startswith("~/") else os.path.normpath(os.path.join(os.path.dirname(base), spec))
     for ext in ["", ".ts", ".tsx", "/index.ts", "/index.tsx"]:
         if cand + ext in FILES: return cand + ext
+    return None
+
+def resolve_seam(base, spec):
+    """An owner-approved adaptation may import a GOAT 2 seam module that has no v1 file at the mirrored path.
+    It resolves as a bridge, so the generated re-export carries it like any other."""
+    cand = "apps/web/src/" + spec[2:] if spec.startswith("~/") else os.path.normpath(os.path.join(os.path.dirname(base), spec))
+    for ext in [".ts", ".tsx"]:
+        if cand + ext not in FILES and os.path.isfile(os.path.join(SEAM, mirror(cand + ext))): return cand + ext
     return None
 
 # Side-effect imports (import "x";) count too: TypeScript does not resolve them, so only this scan catches a missing one.
@@ -109,13 +138,14 @@ AUTO_LIFT = [r"^packages/shared/src/[^/]+\.ts$", r"^packages/client-runtime/src/
              # bot-work and source-control logic the model picker reaches (modelTraits -> threadExecution -> state/models)
              r"^packages/client-runtime/src/goatBot/[^/]+\.ts$",
              r"^packages/source-control-[a-z-]+/src/(shared/)?[^/]+\.ts$"]
-AUTO_DENY = [r"/state/", r"Store\.ts$", r"environment", r"^packages/contracts/", r"\.(test|testkit|browser\.test)\.tsx?$"]
+# goatBot/index.ts is a barrel over the whole bot runtime; lifted files that import it get the seam barrel (face modules only).
+AUTO_DENY = [r"/state/", r"Store\.ts$", r"environment", r"^packages/contracts/", r"\.(test|testkit|browser\.test)\.tsx?$", r"^packages/client-runtime/src/goatBot/index\.ts$"]
 def auto_lift(p):
     return any(re.search(a, p) for a in AUTO_LIFT) and not any(re.search(d, p) for d in AUTO_DENY)
 
 def lift_set():
     s = set(LIFT)
-    # "dir:" lifts carry runtime files only: v1 tests import v1's runner (vite-plus/test) and are not GOAT 2 tests.
+    # "dir:" lifts carry runtime files only. Tests that have a GOAT 2 runner are listed explicitly.
     for d in LIFT_DIRS: s |= {f for f in FILES if f.startswith(d + "/") and not re.search(r"\.(test|browser\.test)\.tsx?$", f)}
     for spec in LIFT_PKG:
         p = resolve_pkg(spec)
@@ -135,7 +165,7 @@ def expand(lifted):
         changed = False
         for f in sorted(lifted):
             if not f.endswith((".ts", ".tsx")): continue
-            text = show(f).decode(errors="replace")
+            text = lift_source(f).decode(errors="replace")
             for m in IMPORT_RE.finditer(text):
                 spec = m.group(1) or m.group(2) or m.group(3) or m.group(4)
                 tgt = None
@@ -150,22 +180,25 @@ def main(check):
     rows, aliases, bridges, problems = [], {}, {}, []
     externals = {}
     for f in sorted(lifted):
-        src = show(f)
+        src = lift_source(f)
         dest = os.path.join(OUT, mirror(f))
-        if check:
-            if not os.path.exists(dest) or open(dest, "rb").read() != src:
-                problems.append(f"lifted file differs from v1: {f}")
-        else:
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            stale_bridge = os.path.exists(dest) and open(dest, "rb").read().startswith(b"// Bridge: v1 ")
-            if os.path.exists(dest) and not stale_bridge and open(dest, "rb").read() != src and "--force" not in sys.argv:
-                sys.exit(f"v1-lift: {f} was changed locally; lifted files stay byte-identical (use --force to re-copy)")
-            open(dest, "wb").write(src)
-        text = src.decode(errors="replace")
+        if f not in ADAPTED:  # Adaptations have already been checked and must never be overwritten.
+            if check:
+                if not os.path.exists(dest) or open(dest, "rb").read() != src:
+                    problems.append(f"lifted file differs from v1: {f}")
+            else:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                stale_bridge = os.path.exists(dest) and open(dest, "rb").read().startswith(b"// Bridge: v1 ")
+                if os.path.exists(dest) and not stale_bridge and open(dest, "rb").read() != src and "--force" not in sys.argv:
+                    sys.exit(f"v1-lift: {f} was changed locally; lifted files stay byte-identical (use --force to re-copy)")
+                open(dest, "wb").write(src)
+        if not f.endswith((".ts", ".tsx", ".css")): continue
+        text = src.decode()
         for m in IMPORT_RE.finditer(text):
             spec = m.group(1) or m.group(2) or m.group(3) or m.group(4)
             if spec.startswith("~/") or spec.startswith("."):
                 tgt = resolve_local(f, spec) if not spec.endswith(".css") else os.path.normpath(os.path.join(os.path.dirname(f), spec))
+                if tgt is None and f in ADAPTED: tgt = resolve_seam(f, spec)
                 if tgt is None: problems.append(f"unresolved {spec} in {f}"); continue
                 kind = "LIFT" if tgt in lifted else "BRIDGE"
                 if kind == "BRIDGE": bridges.setdefault(tgt, set()).add(f)

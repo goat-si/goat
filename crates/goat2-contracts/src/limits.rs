@@ -11,6 +11,9 @@
 /// the log is never migrated.
 /// New values of persisted closed enums, including `RequestKind` and `RequestOutcome`, are
 /// additive under the no-downgrade rule: an older build must not read data written by a newer one.
+/// Step 3h-2 adds `RequestKind` `secret` / `usage_limit`, `RequestOutcome` `expired` / `withdrawn` /
+/// `saved`
+/// and the open enums `RequestOrigin`, `GoatBotAlerts` and `ChannelAttentionKind`, under that rule.
 pub const LOG_FORMAT_VERSION: u32 = 1;
 
 /// Bot instructions limit in characters (Unicode scalar values), checked by serde and by the JSON
@@ -41,7 +44,7 @@ pub const CHILD_SUMMARY_MAX_BYTES: usize = 8 * 1024;
 /// Item bodies above this many UTF-8 bytes go to `blobs/<itemId>.txt`.
 pub const BLOB_THRESHOLD_BYTES: usize = 64 * 1024;
 
-/// Concurrent runs across the host.
+/// Upper bound for the GOAT2_MAX_RUNS override; the host default has no fixed run cap.
 pub const MAX_CONCURRENT_RUNS: usize = 4;
 /// Concurrent agent process starts.
 pub const MAX_CONCURRENT_STARTS: usize = 2;
@@ -60,6 +63,32 @@ pub const CHILD_WAKE_COALESCE_MS: u64 = 500;
 pub const REPLAY_MAX_EVENTS: usize = 128;
 /// Subscribers further behind than this many bytes get a checkpoint snapshot.
 pub const REPLAY_MAX_BYTES: usize = 1024 * 1024;
+/// Largest client WebSocket message (and frame) the host accepts. Client frames carry text only;
+/// attachment bytes travel as blob references, so this bounds a pasted prompt.
+pub const WS_MAX_CLIENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+/// Terminal grid bounds for `terminal_open`, `subscribe_terminal` and `terminal_resize`
+/// (v1 `packages/contracts/src/terminal.ts:164-169` @916b5ccc1b2).
+pub const TERMINAL_COLS_MAX: u16 = 1000;
+pub const TERMINAL_ROWS_MAX: u16 = 500;
+/// `terminal_input.data`: non-empty and at most this many UTF-16 code units, as v1's
+/// `Schema.isMaxLength(65_536)` on a JavaScript string (`terminal.ts:230`).
+pub const TERMINAL_INPUT_MAX_UTF16: usize = 65_536;
+/// `subscribe_workspace.directories`: open folders one Files tab may watch at once (lane P3-F).
+/// Each costs one OS watch (inotify, FSEvents path, ReadDirectoryChangesW handle).
+pub const WORKSPACE_WATCH_DIRS_MAX: usize = 1024;
+/// `workspace_read_file` / `workspace_write_file` / `workspace_asset_url` `relativePath`: at most
+/// this many UTF-16 code units (v1 `PROJECT_READ_FILE_PATH_MAX_LENGTH` and
+/// `PROJECT_WRITE_FILE_PATH_MAX_LENGTH`, project.ts:22-23 @916b5ccc1b2).
+pub const WORKSPACE_FILE_PATH_MAX_UTF16: usize = 512;
+/// Most UTF-8 bytes of file text one frame carries (lane P3-F): `workspace_write_file.contents`, a
+/// read's returned `contents` and a read range's `length`; also v1's whole-file read cap
+/// (`PROJECT_READ_FILE_MAX_BYTES`, WorkspaceFileSystem.ts:70). Worst case on the wire every byte is
+/// a control character JSON writes as six bytes (`\u0001`): 6 MiB plus the frame envelope stays
+/// under [WS_MAX_CLIENT_MESSAGE_BYTES] (8 MiB), for a write frame and a read answer alike. Larger
+/// files are read in pages (`range` / `nextOffset`).
+pub const WORKSPACE_FILE_CONTENTS_MAX_BYTES: usize = 1024 * 1024;
+/// A file `version` (and `expectedVersion`): opaque, at most this many bytes.
+pub const WORKSPACE_FILE_VERSION_MAX_BYTES: usize = 128;
 /// UI connection ping interval.
 pub const PING_INTERVAL_SECS: u64 = 30;
 /// Agent commands run under `nice -n` this value.

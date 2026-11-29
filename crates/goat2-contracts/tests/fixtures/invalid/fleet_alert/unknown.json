@@ -1,0 +1,12 @@
+{
+  "kind": "connection",
+  "tone": "warning",
+  "machine": {
+    "nodeId": "node-1",
+    "name": "Mac"
+  },
+  "key": "node-1:connection",
+  "label": "Mac",
+  "detail": "Disconnected",
+  "unexpected": true
+}

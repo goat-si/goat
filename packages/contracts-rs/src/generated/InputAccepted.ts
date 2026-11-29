@@ -16,4 +16,13 @@ mode: InputMode, text: string, attachments?: Array<ChatAttachment>,
  * Idempotency key, kept so the host dedupes across restarts. Host-generated for child and
  * system inputs.
  */
-clientRequestId: string, };
+clientRequestId: string,
+/**
+ * The host admitted this input to start the thread's next run right away: no active run
+ * (or the active run already has a Stop sent and only waits for the engine's answer), no
+ * Stop hold, no resend hold, no collect window, and run admission open. A UI shows it as
+ * the start of the next run, never as a queued message. Withdrawn by `input.changed`
+ * `startsRun: false` when that start does not happen now; confirmed by the `run.started`
+ * that carries it. Omitted when false (lines written before it read as false = queued).
+ */
+startsRun?: true, };

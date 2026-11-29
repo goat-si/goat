@@ -2,7 +2,7 @@
 
 This spec describes process-loss reconciliation, queued inputs, unread steering, child results, provider continuity, and late writes in the pinned GOAT v1 source. Statuses below are v1 projection statuses unless a semantic trace explicitly says otherwise; scenarios are proposed comparisons, not tests run in this investigation.
 
-Pinned v1: `goat-si/goat` commit `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export `/tmp/goat-v1-916b5cc`).
+Pinned v1: `goat-si/goat` commit `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export of that commit).
 
 ## Rules
 

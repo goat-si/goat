@@ -30,6 +30,13 @@ const codexModel = (slug: string, name: string, isDefault = false): ServerProvid
       options: [{ id: "default", label: "Standard", isDefault: true }, { id: "fast", label: "Fast" }] }] },
 });
 
+/** A Cursor model with a Fast switch and no reasoning steps (engine-helper cursor catalog maps Cursor's "fast" to
+ * fastMode); Cursor reports Fast on as its default, which v1 shows as off until chosen (withImplicitFastModeDefault). */
+const cursorFastModel = (slug: string, name: string): ServerProviderModel => ({
+  ...model(slug, name),
+  capabilities: { optionDescriptors: [{ type: "boolean", id: "fastMode", label: "Fast Mode", currentValue: true }] },
+});
+
 const probe = (at: string, p: Partial<ProviderProbeResult> & Pick<ProviderProbeResult, "installed" | "status">): ProviderProbeResult =>
   ({ version: null, auth: { status: "unknown" }, models: [], checkedAt: at, ...p });
 
@@ -72,7 +79,7 @@ export function demoProviderEntries(at: string): ServerProviderEntry[] {
     e("opencode", "opencode", probe(at, { installed: true, version: "1.19.4", cli: "present", status: "ready", auth: { status: "authenticated", label: "3 providers" },
       models: [model("openai/gpt-5", "GPT-5 (OpenAI)", true), model("opencode/big-pickle", "Big Pickle")] }), { setup: setup(true, true) }),
     e("cursor", "cursor", probe(at, { installed: true, version: null, status: "ready", auth: { status: "authenticated", label: "Cursor account", email: "you@example.com" },
-      models: [model("auto", "Auto", true), model("composer-2", "Composer 2")] }), { setup: setup(true, false) }),
+      models: [model("auto", "Auto", true), cursorFastModel("composer-2", "Composer 2")] }), { setup: setup(true, false) }),
     e("muse", "muse", probe(at, { installed: false, cli: "missing", status: "error", message: "Muse is not installed" }), { enabled: false, setup: setup(true, true) }),
     e("pi", "pi", probe(at, { installed: true, version: "0.42.0", cli: "present", status: "ready", auth: { status: "authenticated" },
       models: [model("default", "Pi settings model", true)] }), { setup: setup(false, true) }),
@@ -225,7 +232,19 @@ export class FakeProviders {
         return { ok: true, value: { registryPrepare: { agentId: a.id, version: a.version, distribution: a.distribution, prepared: true } } };
       }
       case "set_provider_instance": {
+        // The real host's instance-id rule (crates/goat2-host/src/providers/mod.rs valid_instance_id) and its
+        // refusal of a new id that differs from an existing one only in letter case.
+        if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(f.instanceId))
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `instance id ${f.instanceId} must start with a letter and use only letters, digits, _ or - (at most 64)`, retryable: false } };
+        if (!this.entry(f.instanceId) && this.entries.some((e) => e.instanceId.toLowerCase() === f.instanceId.toLowerCase()))
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `instance id ${f.instanceId} differs only in letter case from an existing instance`, retryable: false } };
         const prev = this.entry(f.instanceId);
+        // The real host keeps an instance's driver and, for a registry instance, its agent (providers/mod.rs
+        // set_instance, lane E goat2_host_instance_lock): a change is refused and nothing is saved.
+        if (prev && prev.driver !== f.driver)
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `${prev.instanceId} uses driver ${prev.driver}; it cannot change to ${f.driver}`, retryable: false } };
+        if (prev && prev.driver === "acpRegistry" && (prev.acpAgentId ?? null) !== (f.acpAgentId ?? null))
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `${prev.instanceId} already runs agent ${prev.acpAgentId ?? "none"}; it cannot become ${f.acpAgentId ?? "none"}`, retryable: false } };
         const a = f.acpAgentId ? this.registry.find((x) => x.id === f.acpAgentId) : undefined;
         if (f.acpAgentId && !a && !prev) return { ok: false, error: { code: "not_found", reason: "agent_not_found", message: `${f.acpAgentId} is not in the ACP registry.`, retryable: false } };
         const base: ServerProviderEntry = prev ?? {
@@ -234,8 +253,8 @@ export class FakeProviders {
             models: [model("default", `${a?.name ?? f.driver} default`, true)], message: "Not signed in" }),
           ...(f.driver === "acpRegistry" ? { authFlow: agentAuth(f.instanceId) } : {}),
         };
-        // The whole instance is replaced, as lane E's host does (core/commands.rs SetProviderInstance): an omitted name
-        // or registry agent is cleared.
+        // The rest of the instance is replaced, as lane E's host does (core/commands.rs SetProviderInstance): an
+        // omitted name is cleared.
         const { displayName: _name, acpAgentId: _agent, ...rest } = base;
         this.replace({ ...rest, driver: f.driver, enabled: f.enabled, ...(f.displayName ? { displayName: f.displayName } : {}), ...(f.acpAgentId ? { acpAgentId: f.acpAgentId } : {}) });
         return { ok: true, value: {} };

@@ -1,0 +1,670 @@
+//! What Antigravity sessions showed about the Google account and its models, for the status
+//! probe. The probe never starts the runtime (one launch unpacks about 1 GB), so in v1 the row's
+//! sign-in state and model list come from the sessions the driver ran: a session that opened means
+//! the account is signed in and lists its models; a session that asked for sign-in means it is not.
+//!
+//! v1 `apps/server/src/provider/AntigravityProvider.ts` at 916b5ccc1b2:
+//! - `buildAntigravityModelsFromSession` (:103-162), `sessionModelSlug` (:97-101),
+//!   `thinkingCapabilities` / `selectOptionValues` / `mergeLiveThinkingConfig` (:73-95)
+//! - `observeThinkingLevels` (:288-307)
+//! - `onSessionStarted` (:499-560: signed in, the session's models, the agent's version)
+//! - `onConfigOptionsUpdated` (:574-597: a live session's model list, kept only while signed in)
+//! - `markSignedOut` / `clearAccountMetadata` (:651-698), wired as `onAuthRequired` (:760)
+//! - `antigravityThinkingConfig` (`acp/AntigravityAcpSupport.ts:274-279`)
+//!
+//! v1 keeps this in the provider's in-memory draft for the server's life; here it lives as long as
+//! the factory (the host process), one entry per Antigravity profile, so a second instance's
+//! account never shows on the first. Usage limits, slash commands, skills and runtime modes of the
+//! v1 draft are not carried (GOAT 2's probe row has no field for them yet).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use goat2_contracts::{ModelCapabilities, ProviderOptionDescriptor, ServerProviderModel};
+use serde_json::Value;
+
+use super::antigravity::ANTIGRAVITY_DEFAULT_MODEL;
+use crate::flavor::ObservedAccount;
+use crate::probe::models::{acp_provider_option_descriptors, flatten_select_choices};
+use crate::probe::support::{create_model_capabilities, empty_capabilities};
+use crate::wire::{ModelState, SessionSetup};
+
+/// Profiles kept at most (one per Antigravity instance; the bound only guards memory). A new
+/// profile past it evicts one whose check is not running; with every check running it is not
+/// kept (its claims refuse, its observations are dropped).
+const MAX_PROFILES: usize = 64;
+/// A failed model catalog check is tried again on a probe this long after it ended (v1 retries
+/// on the next provider refresh; GOAT 2's first probe runs it unasked, so it is spaced out).
+pub const CATALOG_RETRY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// The thinking option each model reported when it was selected; `None` means it has none
+/// (v1 `AntigravityThinkingLevels`).
+type ThinkingLevels = HashMap<String, Option<Value>>;
+
+/// The model catalog check of one profile (v1 `refreshModels`, AntigravityDriver.ts:827-875).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CatalogCheck {
+    /// Never run.
+    #[default]
+    Idle,
+    Running,
+    /// Ended without a session; `message` says why (shown on the row).
+    Failed {
+        message: String,
+        at: std::time::Instant,
+    },
+    /// Ended (a session opened, or the agent asked for sign-in).
+    Done,
+}
+
+/// Who holds a profile's running catalog check: [AntigravityAccounts::end_catalog] acts only for
+/// the current holder, so a check whose claim was taken over (by a sign-in) ends without effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "only the claim's holder can end the check"]
+pub struct CatalogClaim(u64);
+
+#[derive(Debug, Default)]
+struct Profile {
+    account: Option<ObservedAccount>,
+    /// v1 `defaultModelSlug`: the model a fresh session opened with.
+    default_model: Option<String>,
+    thinking: ThinkingLevels,
+    catalog: CatalogCheck,
+    /// The holder of a running check (meaningless otherwise).
+    owner: u64,
+    /// A refresh asked for a new catalog check while one ran: one more runs when it ends.
+    rerun: bool,
+}
+
+/// Called with the instance id whose row changed outside a probe (a catalog check ended).
+pub type AccountChanged = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Shared by every flavor built from one host factory (`with_home` clones it), keyed by profile.
+#[derive(Clone, Default)]
+pub struct AntigravityAccounts {
+    profiles: Arc<Mutex<HashMap<PathBuf, Profile>>>,
+    changed: Arc<Mutex<Option<AccountChanged>>>,
+    /// The settings sign-in flows of this driver's instances (see [super::antigravity_sign_in]).
+    sign_ins: Arc<crate::sign_in::SignInFlows>,
+    /// Woken whenever a session of any profile asks for sign-in (a catalog check ends then).
+    signed_out: Arc<tokio::sync::Notify>,
+    /// Hands out [CatalogClaim]s, unique across profiles for the factory's life (an evicted and
+    /// recreated profile never reissues an old claim).
+    claims: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl std::fmt::Debug for AntigravityAccounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AntigravityAccounts")
+            .finish_non_exhaustive()
+    }
+}
+
+impl AntigravityAccounts {
+    pub fn sign_ins(&self) -> Arc<crate::sign_in::SignInFlows> {
+        Arc::clone(&self.sign_ins)
+    }
+
+    /// Notified (all waiters) each time [Self::sign_in_required] marks a profile signed out.
+    pub fn signed_out_wake(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.signed_out)
+    }
+
+    /// `f` on the profile, or None when it is new and every kept profile runs a check.
+    fn with<T>(&self, profile: &Path, f: impl FnOnce(&mut Profile) -> T) -> Option<T> {
+        let mut profiles = self.profiles.lock().expect("antigravity accounts");
+        if !profiles.contains_key(profile) && profiles.len() >= MAX_PROFILES {
+            let idle = profiles
+                .iter()
+                .find(|(_, p)| p.catalog != CatalogCheck::Running)
+                .map(|(path, _)| path.clone())?;
+            profiles.remove(&idle);
+        }
+        Some(f(profiles.entry(profile.to_path_buf()).or_default()))
+    }
+
+    /// Mark the profile's check running, held by a new claim.
+    fn claim(&self, p: &mut Profile) -> CatalogClaim {
+        let claim = self
+            .claims
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        p.catalog = CatalogCheck::Running;
+        p.owner = claim;
+        CatalogClaim(claim)
+    }
+
+    /// Who hears that a row changed outside a probe (the host refreshes that instance).
+    pub fn on_change(&self, changed: AccountChanged) {
+        *self.changed.lock().expect("antigravity accounts") = Some(changed);
+    }
+
+    pub fn notify(&self, instance_id: &str) {
+        let changed = self.changed.lock().expect("antigravity accounts").clone();
+        if let Some(changed) = changed {
+            changed(instance_id);
+        }
+    }
+
+    /// Claim the profile's catalog check: Some when it never ran, or failed at least
+    /// [CATALOG_RETRY] ago and nothing is known about the account; it is then running.
+    pub fn begin_catalog(&self, profile: &Path) -> Option<CatalogClaim> {
+        self.with(profile, |p| {
+            let due = match &p.catalog {
+                CatalogCheck::Idle => true,
+                CatalogCheck::Failed { at, .. } => {
+                    p.account.is_none() && at.elapsed() >= CATALOG_RETRY
+                }
+                CatalogCheck::Running | CatalogCheck::Done => false,
+            };
+            due.then(|| self.claim(p))
+        })
+        .flatten()
+    }
+
+    /// A refresh's claim (v1 `refreshModels` on each `refresh_providers {refreshModels: true}`,
+    /// ws.ts:2191-2216): Some when the check starts now, whatever an earlier one found and
+    /// without the [CATALOG_RETRY] wait; a "Sign in" an earlier session showed is forgotten so
+    /// the new check asks the runtime again. None when a check is running: exactly one more is
+    /// queued to start when it ends ([Self::end_catalog]), and further refreshes add nothing.
+    pub fn request_catalog(&self, profile: &Path) -> Option<CatalogClaim> {
+        self.with(profile, |p| {
+            if p.catalog == CatalogCheck::Running {
+                p.rerun = true;
+                return None;
+            }
+            forget_signed_out(p);
+            Some(self.claim(p))
+        })
+        .flatten()
+    }
+
+    /// Record how the check `claim` holds ended. True: a refresh queued another run while it
+    /// ran; the check stays running, still held by `claim`, and the caller starts that run.
+    /// A claim no longer held (a sign-in took the check over) changes nothing and returns false.
+    #[must_use = "a queued refresh runs only if the caller starts it"]
+    pub fn end_catalog(
+        &self,
+        profile: &Path,
+        claim: CatalogClaim,
+        outcome: Result<(), String>,
+    ) -> bool {
+        self.with(profile, |p| {
+            if p.catalog != CatalogCheck::Running || p.owner != claim.0 {
+                return false;
+            }
+            if std::mem::take(&mut p.rerun) {
+                forget_signed_out(p);
+                return true;
+            }
+            p.catalog = match outcome {
+                Ok(()) => CatalogCheck::Done,
+                Err(message) => CatalogCheck::Failed {
+                    message,
+                    at: std::time::Instant::now(),
+                },
+            };
+            false
+        })
+        .unwrap_or(false)
+    }
+
+    /// Forget the profile's account (a sign-in changed it) and claim its catalog check for the
+    /// caller, who runs it and ends it with [Self::end_catalog]: a probe in between shows
+    /// "Checking" and starts no second session on the profile. A check already running loses
+    /// its claim (its end changes nothing); a refresh queued behind it stays queued and runs
+    /// when the caller's check ends. None: the profile could not be kept ([MAX_PROFILES]).
+    pub fn recheck(&self, profile: &Path) -> Option<CatalogClaim> {
+        self.with(profile, |p| {
+            let rerun = p.rerun;
+            *p = Profile {
+                rerun,
+                ..Profile::default()
+            };
+            self.claim(p)
+        })
+    }
+
+    pub fn catalog(&self, profile: &Path) -> CatalogCheck {
+        self.profiles
+            .lock()
+            .expect("antigravity accounts")
+            .get(profile)
+            .map(|p| p.catalog.clone())
+            .unwrap_or_default()
+    }
+
+    /// v1 `onSessionStarted`: the account is signed in, with the session's models. A resumed
+    /// session is not authoritative for the default model or thinking levels (v1 `resumed`).
+    pub fn session_started(
+        &self,
+        profile: &Path,
+        setup: &SessionSetup,
+        resumed: bool,
+        agent_version: Option<&str>,
+    ) {
+        let authoritative = !resumed;
+        self.with(profile, |p| {
+            if authoritative && let Some(slug) = session_model_slug(setup) {
+                p.default_model = Some(slug);
+            }
+            observe_thinking_levels(&mut p.thinking, &setup.config_options, authoritative);
+            let previous_version = match &p.account {
+                Some(ObservedAccount::SignedIn { version, .. }) => version.clone(),
+                _ => None,
+            };
+            let models = build_models(
+                &setup.config_options,
+                setup.models.as_ref(),
+                &p.thinking,
+                p.default_model.as_deref(),
+                authoritative,
+            );
+            p.account = Some(ObservedAccount::SignedIn {
+                models,
+                version: agent_version
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_owned)
+                    .or(previous_version),
+            });
+        });
+    }
+
+    /// v1 `onConfigOptionsUpdated` for a live session (not a catalog probe): the models follow
+    /// the session's list while the account is signed in.
+    pub fn config_options_updated(&self, profile: &Path, options: &[Value]) {
+        self.with(profile, |p| {
+            observe_thinking_levels(&mut p.thinking, options, false);
+            let next = build_models(
+                options,
+                None,
+                &p.thinking,
+                p.default_model.as_deref(),
+                false,
+            );
+            if let Some(ObservedAccount::SignedIn { models, .. }) = &mut p.account {
+                *models = next;
+            }
+        });
+    }
+
+    /// v1 `clearAccountMetadata` / `markSignedOut`: signed out, no models, nothing learned
+    /// about the old account kept.
+    pub fn sign_in_required(&self, profile: &Path) {
+        self.with(profile, |p| {
+            *p = Profile {
+                account: Some(ObservedAccount::SignedOut),
+                catalog: std::mem::take(&mut p.catalog),
+                owner: p.owner,
+                rerun: p.rerun,
+                ..Profile::default()
+            };
+        });
+        self.signed_out.notify_waiters();
+    }
+
+    /// What sessions of this profile showed; None before any session.
+    pub fn observed(&self, profile: &Path) -> Option<ObservedAccount> {
+        self.profiles
+            .lock()
+            .expect("antigravity accounts")
+            .get(profile)
+            .and_then(|p| p.account.clone())
+    }
+}
+
+/// A signed-out observation ends a catalog check as soon as it starts (the check treats it as
+/// the session's sign-in request), so a refresh drops it first.
+fn forget_signed_out(p: &mut Profile) {
+    if p.account == Some(ObservedAccount::SignedOut) {
+        p.account = None;
+    }
+}
+
+fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+fn is_select(option: &Value) -> bool {
+    str_of(option, "type") == Some("select")
+}
+
+/// `option.id === "model" || option.category === "model"`.
+fn model_option(options: &[Value]) -> Option<&Value> {
+    options
+        .iter()
+        .find(|o| str_of(o, "id") == Some("model") || str_of(o, "category") == Some("model"))
+}
+
+/// v1 `antigravityThinkingConfig`: the `thought_level` select, if any.
+fn thinking_config(options: &[Value]) -> Option<&Value> {
+    options
+        .iter()
+        .find(|o| str_of(o, "category") == Some("thought_level"))
+        .filter(|o| is_select(o))
+}
+
+/// v1 `sessionModelSlug`.
+fn session_model_slug(setup: &SessionSetup) -> Option<String> {
+    match model_option(&setup.config_options) {
+        Some(config) if is_select(config) => str_of(config, "currentValue").map(str::to_owned),
+        _ => setup
+            .models
+            .as_ref()
+            .map(|m| m.current_model_id.clone())
+            .filter(|id| !id.is_empty()),
+    }
+}
+
+fn select_option_values(config: &Value) -> Vec<String> {
+    flatten_select_choices(config)
+        .into_iter()
+        .map(|c| c.value)
+        .collect()
+}
+
+/// v1 `mergeLiveThinkingConfig`: `None` leaves the stored level as it is.
+fn merge_live_thinking(
+    existing: Option<&Option<Value>>,
+    next: Option<Value>,
+) -> Option<Option<Value>> {
+    let existing = existing?;
+    let Some(next) = next else {
+        return Some(None);
+    };
+    let existing = existing.as_ref()?;
+    let current = str_of(existing, "currentValue").unwrap_or_default();
+    if select_option_values(&next).iter().any(|v| v == current) {
+        let mut merged = next;
+        merged["currentValue"] = Value::String(current.to_owned());
+        Some(Some(merged))
+    } else {
+        Some(Some(next))
+    }
+}
+
+/// v1 `observeThinkingLevels`.
+fn observe_thinking_levels(levels: &mut ThinkingLevels, options: &[Value], authoritative: bool) {
+    let Some(model) = model_option(options).filter(|m| is_select(m)) else {
+        return;
+    };
+    let Some(current) = str_of(model, "currentValue").filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let next = thinking_config(options).cloned();
+    if authoritative {
+        levels.insert(current.to_owned(), next);
+        return;
+    }
+    if let Some(merged) = merge_live_thinking(levels.get(current), next) {
+        levels.insert(current.to_owned(), merged);
+    }
+}
+
+/// v1 `thinkingCapabilities`: the thinking select as the model's one option, else none.
+fn thinking_capabilities(config: Option<&Value>) -> ModelCapabilities {
+    let descriptor = config.and_then(|c| {
+        acp_provider_option_descriptors(std::slice::from_ref(c), None)
+            .into_iter()
+            .next()
+    });
+    match descriptor {
+        Some(d @ ProviderOptionDescriptor::Select { .. }) => create_model_capabilities(vec![d]),
+        _ => empty_capabilities(),
+    }
+}
+
+/// v1 `buildAntigravityModelsFromSession`.
+pub fn build_models(
+    config_options: &[Value],
+    session_models: Option<&ModelState>,
+    thinking: &ThinkingLevels,
+    default_model: Option<&str>,
+    authoritative: bool,
+) -> Vec<ServerProviderModel> {
+    let config = model_option(config_options);
+    let current = match config {
+        Some(c) if is_select(c) => str_of(c, "currentValue").map(str::to_owned),
+        _ => session_models.map(|m| m.current_model_id.clone()),
+    };
+    let entries: Vec<(String, String)> = match config {
+        Some(c) if is_select(c) => flatten_select_choices(c)
+            .into_iter()
+            .map(|choice| (choice.value, choice.name))
+            .collect(),
+        None => session_models
+            .map(|m| {
+                m.available
+                    .iter()
+                    .map(|(id, name, _)| (id.clone(), name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        Some(_) => Vec::new(),
+    };
+    let default = match default_model {
+        Some(wanted) if entries.iter().any(|(value, _)| value == wanted) => Some(wanted.to_owned()),
+        Some(_) => current.clone(),
+        None if authoritative => current.clone(),
+        None => None,
+    };
+    let current_thinking = thinking_config(config_options);
+    let mut seen = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (value, name) in entries {
+        if value.trim().is_empty() || !seen.insert(value.clone()) {
+            continue;
+        }
+        let base = if name.trim().is_empty() {
+            value.clone()
+        } else {
+            name
+        };
+        // The agent can list two IDs under one name; label the later ones apart.
+        let shown = if names.contains(&base) {
+            format!("{base} ({value})")
+        } else {
+            base.clone()
+        };
+        names.insert(base);
+        let observed = if authoritative && Some(&value) == current.as_ref() {
+            current_thinking
+        } else {
+            thinking.get(&value).and_then(Option::as_ref)
+        };
+        let is_default = default.as_deref() == Some(value.as_str());
+        out.push(ServerProviderModel {
+            slug: value,
+            name: shown,
+            short_name: None,
+            sub_provider: None,
+            aliases: is_default.then(|| vec![ANTIGRAVITY_DEFAULT_MODEL.to_owned()]),
+            badge: None,
+            is_custom: false,
+            is_default: is_default.then_some(true),
+            is_legacy: None,
+            supports_text_generation: None,
+            capabilities: Some(thinking_capabilities(observed)),
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn model_select(current: &str, choices: &[(&str, &str)]) -> Value {
+        json!({"id": "model", "category": "model", "type": "select", "currentValue": current,
+               "options": choices.iter().map(|(v, n)| json!({"value": v, "name": n})).collect::<Vec<_>>()})
+    }
+
+    /// v1 AntigravityProvider.models.test.ts: duplicate names are told apart, blank and repeated
+    /// ids dropped, the default aliased.
+    #[test]
+    fn models_follow_v1_naming_and_default() {
+        let options = [model_select(
+            "b",
+            &[
+                ("a", "Gemini"),
+                ("b", "Gemini"),
+                ("", "Blank"),
+                ("a", "Again"),
+                ("c", ""),
+            ],
+        )];
+        let models = build_models(&options, None, &HashMap::new(), None, true);
+        let shown: Vec<(&str, &str)> = models
+            .iter()
+            .map(|m| (m.slug.as_str(), m.name.as_str()))
+            .collect();
+        assert_eq!(shown, [("a", "Gemini"), ("b", "Gemini (b)"), ("c", "c")]);
+        assert_eq!(models[1].is_default, Some(true));
+        assert_eq!(
+            models[1].aliases.as_deref(),
+            Some(&[ANTIGRAVITY_DEFAULT_MODEL.to_owned()][..])
+        );
+        // A remembered default the list still offers wins; a live list without one names none.
+        let models = build_models(&options, None, &HashMap::new(), Some("c"), false);
+        assert_eq!(
+            models
+                .iter()
+                .find(|m| m.is_default == Some(true))
+                .unwrap()
+                .slug,
+            "c"
+        );
+        assert!(
+            build_models(&options, None, &HashMap::new(), None, false)
+                .iter()
+                .all(|m| m.is_default.is_none())
+        );
+    }
+
+    /// Without a model option the session's `models` list the choices (v1 availableModels).
+    #[test]
+    fn models_fall_back_to_the_session_model_list() {
+        let state = ModelState {
+            current_model_id: "y".into(),
+            available: vec![
+                ("x".into(), "X".into(), None),
+                ("y".into(), "Y".into(), None),
+            ],
+        };
+        let models = build_models(&[], Some(&state), &HashMap::new(), None, true);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[1].is_default, Some(true));
+    }
+
+    /// v1 onConfigOptionsUpdated only updates a signed-in account; a sign-in request clears what
+    /// the old account showed (markSignedOut).
+    #[test]
+    fn live_lists_need_a_signed_in_account() {
+        let accounts = AntigravityAccounts::default();
+        let profile = Path::new("/p");
+        accounts.config_options_updated(profile, &[model_select("a", &[("a", "A")])]);
+        assert_eq!(accounts.observed(profile), None);
+        let setup = SessionSetup {
+            config_options: vec![model_select("a", &[("a", "A")])],
+            ..SessionSetup::default()
+        };
+        accounts.session_started(profile, &setup, false, Some("1.5.15"));
+        accounts.config_options_updated(profile, &[model_select("a", &[("a", "A"), ("b", "B")])]);
+        match accounts.observed(profile) {
+            Some(ObservedAccount::SignedIn { models, version }) => {
+                assert_eq!(models.len(), 2);
+                assert_eq!(version.as_deref(), Some("1.5.15"));
+            }
+            other => panic!("{other:?}"),
+        }
+        accounts.sign_in_required(profile);
+        assert_eq!(accounts.observed(profile), Some(ObservedAccount::SignedOut));
+        assert_eq!(accounts.observed(Path::new("/other")), None);
+    }
+
+    /// A sign-in's recheck forgets the account and holds the catalog check, so a probe meanwhile
+    /// does not claim a second one; it is claimable again only after it ends (and fails).
+    #[test]
+    fn a_recheck_claims_the_catalog_check() {
+        let accounts = AntigravityAccounts::default();
+        let profile = Path::new("/p");
+        accounts.sign_in_required(profile);
+        let first = accounts.begin_catalog(profile).expect("idle check is due");
+        assert!(!accounts.end_catalog(profile, first, Ok(())));
+        let claim = accounts.recheck(profile).expect("kept");
+        assert_eq!(accounts.observed(profile), None);
+        assert_eq!(accounts.catalog(profile), CatalogCheck::Running);
+        assert_eq!(accounts.begin_catalog(profile), None);
+        assert!(!accounts.end_catalog(profile, claim, Ok(())));
+        assert_eq!(accounts.catalog(profile), CatalogCheck::Done);
+        assert_eq!(accounts.begin_catalog(profile), None);
+    }
+
+    /// A sign-in request wakes whoever waits for one (the catalog check).
+    #[tokio::test]
+    async fn a_sign_in_request_wakes_the_catalog_check() {
+        let accounts = AntigravityAccounts::default();
+        let wake = accounts.signed_out_wake();
+        let woken = wake.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
+        accounts.sign_in_required(Path::new("/p"));
+        woken.await;
+    }
+
+    /// Review of b4bc3af362 (LOW 2): a sign-in's check takes over the running claim; the older
+    /// check's end neither marks it done nor takes the refresh queued meanwhile.
+    #[test]
+    fn a_stale_check_end_leaves_the_sign_in_check_alone() {
+        let accounts = AntigravityAccounts::default();
+        let p = Path::new("/p");
+        let background = accounts.request_catalog(p).expect("starts");
+        assert_eq!(accounts.request_catalog(p), None); // a refresh queued behind it
+        let sign_in = accounts.recheck(p).expect("kept"); // the sign-in's check takes over
+        assert!(!accounts.end_catalog(p, background, Ok(()))); // stale: no effect
+        assert_eq!(accounts.catalog(p), CatalogCheck::Running);
+        assert!(accounts.end_catalog(p, sign_in, Ok(()))); // the sign-in's end runs the queued refresh
+        assert!(!accounts.end_catalog(p, background, Ok(()))); // still stale for the rerun
+        assert_eq!(accounts.catalog(p), CatalogCheck::Running);
+        assert!(!accounts.end_catalog(p, sign_in, Ok(())));
+        assert_eq!(accounts.catalog(p), CatalogCheck::Done);
+    }
+
+    /// Review of b4bc3af362 (LOW 3): a new profile past the bound evicts an idle profile, never a
+    /// running check.
+    #[test]
+    fn the_profile_bound_keeps_running_checks() {
+        let accounts = AntigravityAccounts::default();
+        let running: Vec<PathBuf> = (0..MAX_PROFILES - 1)
+            .map(|i| PathBuf::from(format!("/r{i}")))
+            .collect();
+        for p in &running {
+            assert!(accounts.request_catalog(p).is_some());
+        }
+        accounts.sign_in_required(Path::new("/idle"));
+        accounts.sign_in_required(Path::new("/new"));
+        for p in &running {
+            assert_eq!(
+                accounts.catalog(p),
+                CatalogCheck::Running,
+                "{}",
+                p.display()
+            );
+        }
+        assert_eq!(accounts.observed(Path::new("/idle")), None);
+        assert_eq!(
+            accounts.observed(Path::new("/new")),
+            Some(ObservedAccount::SignedOut)
+        );
+        assert_eq!(accounts.profiles.lock().unwrap().len(), MAX_PROFILES);
+        // Every kept profile now runs a check: a further new profile is refused, not kept.
+        assert!(accounts.request_catalog(Path::new("/new")).is_some());
+        assert_eq!(accounts.request_catalog(Path::new("/more")), None);
+        assert_eq!(accounts.recheck(Path::new("/more")), None);
+        assert_eq!(accounts.profiles.lock().unwrap().len(), MAX_PROFILES);
+        assert_eq!(accounts.catalog(Path::new("/r0")), CatalogCheck::Running);
+    }
+}

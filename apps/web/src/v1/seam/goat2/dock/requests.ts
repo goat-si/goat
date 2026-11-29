@@ -11,6 +11,7 @@
 // it names. A request whose item is not loaded yet (an older page) fails closed: it docks with its summary, can only be
 // dismissed, and no answer is built for it (unloaded); the dock loads older pages to find the item.
 import { RuntimeRequestId, type ProviderApprovalOption, type ProviderRequestKind } from "@goat/contracts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { ThreadPendingApproval, ThreadPendingUserInput, ThreadUserInputQuestion } from "@goat/client-runtime/state/thread-requests";
 import type { RequestOpened, TurnItem } from "../../../../host/wire.ts";
 
@@ -68,7 +69,7 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
     const createdAt = r.at ?? "";
     const item = r.item ?? items[r.requestId];
     if (r.kind === "approval") {
-      const a = item?.type === "approval_request" ? item : null;
+      const a = item && isKnownTurnItem(item) && item.type === "approval_request" ? item : null;
       if (!a) { notLoaded(requestId, createdAt, "Approval", r.summary); continue; }
       approvals.push({
         requestId,
@@ -83,7 +84,7 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
         supportsFeedback: false,
       });
     } else if (r.kind === "question") {
-      const q = item?.type === "user_input_request" ? item : null;
+      const q = item && isKnownTurnItem(item) && item.type === "user_input_request" ? item : null;
       if (!q) { notLoaded(requestId, createdAt, "Question", r.summary); continue; }
       userInputs.push({
         requestId,

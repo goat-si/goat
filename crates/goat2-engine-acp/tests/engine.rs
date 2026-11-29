@@ -125,6 +125,7 @@ fn spec(cwd: &std::path::Path, mode: RuntimeMode) -> SessionSpec {
 
 fn settings(mode: RuntimeMode) -> TurnSettings {
     TurnSettings {
+        run_id: None,
         model_selection: selection("mock-default"),
         runtime_mode: mode,
     }
@@ -1460,4 +1461,179 @@ async fn spawn_failure_shows_home_as_tilde() {
     };
     assert!(error.contains("~/goat2-missing-acp-agent-7-1"), "{error}");
     assert!(!error.contains(&home), "{error}");
+}
+
+/// The fake agent plays these `GOAT_ACP_SCRIPT` steps at the start of every prompt.
+fn script(dir: &std::path::Path, steps: &[Value]) -> std::path::PathBuf {
+    let path = dir.join("steps.jsonl");
+    let lines: Vec<String> = steps.iter().map(Value::to_string).collect();
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    path
+}
+
+fn started_items(events: &[EngineEvent]) -> Vec<(usize, goat2_contracts::TurnItem)> {
+    events
+        .iter()
+        .enumerate()
+        .filter_map(|(at, e)| match e {
+            EngineEvent::ItemStarted { item, .. } => Some((at, item.as_ref().clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn completed_item(events: &[EngineEvent], id: &str) -> Option<(usize, goat2_contracts::TurnItem)> {
+    events.iter().enumerate().find_map(|(at, e)| match e {
+        EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == id => {
+            Some((at, item.as_ref().clone()))
+        }
+        _ => None,
+    })
+}
+
+async fn tool_rows_turn(steps: &[Value]) -> (Vec<EngineEvent>, TurnOutcome, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let steps = script(dir.path(), steps);
+    let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", steps.to_str().unwrap())]);
+    let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("go"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("not accepted")
+    };
+    let (events, outcome) = until_finished(&mut handle).await;
+    handle.session.shutdown().await;
+    (events, outcome, turn_id)
+}
+
+/// P3-R running tool rows (v1 emitTool, adapter.ts:2474-2700): a tool call first seen pending
+/// shows as a running item, and its completion supersedes it with the same id, kind and place.
+#[tokio::test]
+async fn a_running_tool_starts_then_completes_under_the_same_id() {
+    let (events, outcome, turn_id) = tool_rows_turn(&[serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "run-1", "title": "Terminal", "kind": "execute", "status": "pending", "rawInput": {"command": ["echo", "hi"]}}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "run-1", "status": "in_progress"}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "run-1", "status": "completed", "rawOutput": {"exitCode": 0, "stdout": "hi"}}}),
+    ])
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let started = started_items(&events);
+    assert_eq!(started.len(), 1, "{started:?}");
+    let (start_at, start) = &started[0];
+    assert_eq!(start.id.as_str(), format!("{turn_id}:tool:run-1"));
+    assert_eq!(start.status, TurnItemStatus::Running);
+    assert_eq!(start.title.as_deref(), Some("Terminal"));
+    assert_eq!(start.completed_at, None);
+    assert!(
+        matches!(
+            &start.body,
+            TurnItemBody::CommandExecution { input, output_omitted: None, exit_code: None, .. }
+                if input == "echo hi"
+        ),
+        "{:?}",
+        start.body
+    );
+    let (done_at, done) = completed_item(&events, start.id.as_str()).expect("completed");
+    assert!(*start_at < done_at);
+    assert_eq!(done.status, TurnItemStatus::Completed);
+    assert_eq!(done.ordinal, start.ordinal);
+    assert_eq!(done.title, start.title);
+    assert!(matches!(
+        done.body,
+        TurnItemBody::CommandExecution {
+            exit_code: Some(0),
+            ..
+        }
+    ));
+}
+
+/// A tool call already completed when first seen never shows as running.
+#[tokio::test]
+async fn a_tool_first_seen_completed_only_completes() {
+    let (events, outcome, turn_id) = tool_rows_turn(&[serde_json::json!({"update": {
+        "sessionUpdate": "tool_call", "toolCallId": "done-1", "title": "Terminal", "kind": "execute",
+        "status": "completed", "rawInput": {"command": "true"}, "rawOutput": {"exitCode": 0}}})])
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(started_items(&events).is_empty(), "{events:?}");
+    let (_, done) = completed_item(&events, &format!("{turn_id}:tool:done-1")).expect("completed");
+    assert_eq!(done.status, TurnItemStatus::Completed);
+    assert!(matches!(done.body, TurnItemBody::CommandExecution { .. }));
+}
+
+/// Updates of a call still running (and a first sight without a status) start it once; the
+/// started item carries no output even when the updates streamed some.
+#[tokio::test]
+async fn repeated_in_progress_updates_start_a_tool_once() {
+    let (events, outcome, turn_id) = tool_rows_turn(&[serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "dyn-1", "title": "Lookup", "kind": "other", "rawInput": {"q": "x"}}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "dyn-1", "status": "in_progress", "content": [{"type": "content", "content": {"type": "text", "text": "partial"}}]}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "dyn-1", "status": "in_progress"}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "dyn-1", "status": "in_progress"}}),
+        serde_json::json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "dyn-1", "status": "completed", "rawOutput": "all"}}),
+    ])
+    .await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let started = started_items(&events);
+    assert_eq!(started.len(), 1, "{started:?}");
+    let start = &started[0].1;
+    assert_eq!(start.id.as_str(), format!("{turn_id}:tool:dyn-1"));
+    assert!(
+        matches!(
+            &start.body,
+            TurnItemBody::DynamicTool {
+                output: None,
+                output_omitted: None,
+                ..
+            }
+        ),
+        "{:?}",
+        start.body
+    );
+    let (_, done) = completed_item(&events, start.id.as_str()).expect("completed");
+    assert_eq!(done.ordinal, start.ordinal);
+    assert!(matches!(
+        done.body,
+        TurnItemBody::DynamicTool {
+            output_omitted: Some(true),
+            ..
+        }
+    ));
+}
+
+/// An interrupt while a tool runs closes it as interrupted under the id it started with.
+#[tokio::test]
+async fn an_interrupt_closes_a_running_tool_under_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let steps = script(
+        dir.path(),
+        &[
+            serde_json::json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "long-1", "title": "sleep 40", "kind": "execute", "status": "in_progress", "rawInput": {"command": "sleep 40"}}}),
+            serde_json::json!({"hang": true}),
+        ],
+    );
+    let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", steps.to_str().unwrap())]);
+    let mut handle = start(flavor, spec(dir.path(), RuntimeMode::FullAccess)).await;
+    let TurnStartResult::Accepted { turn_id } = handle
+        .session
+        .start_turn(input("long"), &settings(RuntimeMode::FullAccess))
+        .await
+    else {
+        panic!("not accepted")
+    };
+    let start = loop {
+        if let EngineEvent::ItemStarted { item, .. } = next(&mut handle).await {
+            break *item;
+        }
+    };
+    assert_eq!(start.id.as_str(), format!("{turn_id}:tool:long-1"));
+    handle.session.interrupt(&turn_id).await.unwrap();
+    let (events, outcome) = until_finished(&mut handle).await;
+    assert_eq!(outcome, TurnOutcome::Interrupted);
+    assert!(started_items(&events).is_empty(), "{events:?}");
+    let (_, done) = completed_item(&events, start.id.as_str()).expect("closed");
+    assert_eq!(done.status, TurnItemStatus::Interrupted);
+    assert_eq!(done.ordinal, start.ordinal);
+    assert!(matches!(done.body, TurnItemBody::CommandExecution { .. }));
+    handle.session.shutdown().await;
 }

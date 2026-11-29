@@ -2,7 +2,7 @@
 
 Scope: source-based protocol notes for a Rust Part 2 host, comparing the pinned GOAT v1 adapter, Python SDK v0.2.189 at 6c1b03f, and the installed TypeScript SDK 0.3.276 declarations. The SDK versions are independent snapshots; declarations, Python behavior, and observed GOAT use are not interchangeable. No live Claude CLI or paid model was run, and provider replay transcripts are not assumed to be raw stdin/stdout captures.
 
-Pinned GOAT v1: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export `/tmp/goat-v1-916b5cc`).
+Pinned GOAT v1: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only export of that commit).
 
 ## Rules
 

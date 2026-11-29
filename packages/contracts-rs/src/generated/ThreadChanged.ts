@@ -2,6 +2,7 @@
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
 import type { ThreadWorkspace } from "./ThreadWorkspace.ts";
@@ -10,7 +11,11 @@ import type { TitleSource } from "./TitleSource.ts";
 /**
  * `thread.changed`: only the fields that changed are present.
  */
-export type ThreadChanged = { title?: string, modelSelection?: ModelSelection, runtimeMode?: RuntimeMode, followUpMode?: FollowUpMode,
+export type ThreadChanged = { title?: string, modelSelection?: ModelSelection,
+/**
+ * Host-written with modelSelection only while the thread has never started.
+ */
+providerInstanceId?: ProviderInstanceId, runtimeMode?: RuntimeMode, followUpMode?: FollowUpMode,
 /**
  * v1 `archivedAt`: a timestamp archives the thread, `null` unarchives it.
  */
@@ -22,4 +27,8 @@ pinnedAt?: string | null,
 /**
  * Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).
  */
-pinOrderKey?: string | null, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null, };
+pinOrderKey?: string | null, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null,
+/**
+ * Last snooze wake timestamp; null clears it.
+ */
+lastSnoozeWakeAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null, };

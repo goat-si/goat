@@ -129,3 +129,26 @@ fn all_await_conditions_round_trip_and_reject_unknown() {
         .is_err()
     );
 }
+
+#[test]
+fn terminal_steps_round_trip_and_reject_unknown_fields() {
+    use goat2_parity::scenario::Step;
+    for json in [
+        r#"{"do":"terminal_input","id":"a","thread":"m","terminal":"t1","data":"x","repeat":3}"#,
+        r#"{"do":"terminal_input","id":"a","thread":"m","terminal":"t1","data":"x","malformed":{"data":42}}"#,
+        r#"{"do":"terminal_resize","id":"a","thread":"m","terminal":"t1","cols":0,"rows":24}"#,
+        r#"{"do":"terminal_subscribe","id":"a","thread":"m","terminal":"t1","cols":80,"rows":501}"#,
+        r#"{"do":"terminal_open","id":"a","thread":"m","cols":1000,"rows":500,"cwd":"missing"}"#,
+    ] {
+        let expected: serde_json::Value = serde_json::from_str(json).unwrap();
+        let parsed: Step = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_value(parsed).unwrap(), expected);
+    }
+    for json in [
+        r#"{"do":"terminal_open","id":"a","thread":"m","terminal":"t1","cols":1,"rows":1}"#,
+        r#"{"do":"terminal_resize","id":"a","thread":"m","terminal":"t1","cols":1,"rows":1,"data":"x"}"#,
+        r#"{"do":"terminal_resize","id":"a","thread":"m","terminal":"t1","cols":70000,"rows":1}"#,
+    ] {
+        assert!(serde_json::from_str::<Step>(json).is_err(), "{json}");
+    }
+}

@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "IsoDateTime": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+      "type": "string"
+    },
+    "SearchHosts": {
+      "items": {
+        "maxLength": 255,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "maxItems": 16,
+      "type": "array"
+    },
+    "SearchLimit": {
+      "maximum": 50,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "SearchQuery": {
+      "description": "After trimming, Rust enforces 2–200 UTF-16 code units; JSON Schema counts Unicode code points and cannot express that bound exactly.",
+      "maxLength": 200,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "SearchStatuses": {
+      "items": {
+        "enum": [
+          "idle",
+          "preparing",
+          "queued",
+          "starting",
+          "running",
+          "waiting",
+          "completed",
+          "interrupted",
+          "failed",
+          "cancelled",
+          "rolled_back"
+        ]
+      },
+      "maxItems": 10,
+      "type": "array"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "allHosts": {
+      "type": "boolean"
+    },
+    "allProjects": {
+      "type": "boolean"
+    },
+    "cursor": {
+      "maxLength": 16384,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "host": {
+      "maxLength": 255,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "hosts": {
+      "$ref": "#/$defs/SearchHosts"
+    },
+    "includeArchived": {
+      "type": "boolean"
+    },
+    "limit": {
+      "$ref": "#/$defs/SearchLimit"
+    },
+    "projectId": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "query": {
+      "$ref": "#/$defs/SearchQuery"
+    },
+    "statuses": {
+      "$ref": "#/$defs/SearchStatuses"
+    },
+    "updatedAfter": {
+      "$ref": "#/$defs/IsoDateTime"
+    },
+    "updatedBefore": {
+      "$ref": "#/$defs/IsoDateTime"
+    }
+  },
+  "required": [
+    "query"
+  ],
+  "title": "OrchestratorMcpThreadSearchInput",
+  "type": "object"
+}
