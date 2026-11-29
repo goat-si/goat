@@ -1385,6 +1385,28 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn host_status(&self) -> Option<crate::api::HostStatusValue> {
+        let (pressure, disk) = self.pressure().to_contract();
+        let admission = self.admission();
+        Some(crate::api::HostStatusValue {
+            pressure,
+            disk,
+            admission: goat2_contracts::HostAdmission {
+                running: u32::try_from(admission.running).unwrap_or(u32::MAX),
+                waiting: u32::try_from(admission.waiting).unwrap_or(u32::MAX),
+                // The contract lists at most 1000; waiting stays the true count.
+                waiting_thread_ids: admission.held_by_pressure.into_iter().take(1000).collect(),
+                max_runs: admission
+                    .max_runs
+                    .map(|m| u32::try_from(m).unwrap_or(u32::MAX)),
+            },
+        })
+    }
+
+    fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        Some(self.watch_admission())
+    }
+
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
     }
