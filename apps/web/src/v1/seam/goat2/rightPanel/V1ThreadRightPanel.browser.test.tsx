@@ -136,6 +136,7 @@ it("leaves mod+t to a focused terminal and opens the + menu otherwise (v1 rightP
 });
 
 it("drags the panel down to 320px (v1: 360) and keeps that width for every thread (PRD part3/side-chat.md section 3)", async () => {
+  await page.viewport(1280, 800);
   localStorage.removeItem("goat:preview-panel-width");
   cleanups.push(() => localStorage.removeItem("goat:preview-panel-width"));
   const width = (row: HTMLElement) => Math.round(row.querySelector<HTMLElement>('[data-preview-panel-mode="inline"]')!.getBoundingClientRect().width);
@@ -168,4 +169,38 @@ it("drags the panel down to 320px (v1: 360) and keeps that width for every threa
     </V1Boundary>,
   );
   await expect.poll(() => row.querySelector('[data-preview-panel-mode="inline"]') && width(row)).toBe(320);
+});
+
+it("shows side chat tabs as Side N with the parent in the tooltip, opens one as a full thread and adds one from + (PRD part3/side-chat.md)", async () => {
+  await page.viewport(1280, 800);
+  const store = useRightPanelStore.getState();
+  store.openSideChat(ref, { threadId: "side-a", title: "Side 1" });
+  store.openSideChat(ref, { threadId: "side-b", title: "Side 2" });
+  store.setMaximized(ref, true);
+  const opened: string[] = [];
+  let added = 0;
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;width:1100px;height:600px";
+  document.body.append(row);
+  const root = createRoot(row);
+  cleanups.push(() => { root.unmount(); row.remove(); });
+  root.render(
+    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} sideChat={(id) => <div data-side-body={id} />}
+        sideChatParentTitle="Fix flaky auth" onOpenSideChatThread={(id) => opened.push(id)} onNewSideChat={() => { added += 1; }} />
+    </V1Boundary>,
+  );
+  await expect.poll(() => tabs(row).map((tab) => tab.getAttribute("aria-label"))).toEqual(["Side 1", "Side 2"]);
+  await userEvent.hover(tabs(row)[0]!.querySelector("span.truncate")!);
+  await expect.poll(() => document.body.textContent?.includes("Side 1 · Fix flaky auth")).toBe(true);
+  await userEvent.click(tabs(row)[1]!, { button: "right" });
+  const item = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Open as a full thread");
+  await expect.poll(item).toBeTruthy();
+  await userEvent.click(item()!);
+  await expect.poll(() => opened).toEqual(["side-b"]);
+  await userEvent.click(row.querySelector<HTMLElement>('[aria-label="Add panel surface"]')!);
+  const newSideChat = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((entry) => entry.textContent?.includes("New side chat"));
+  await expect.poll(newSideChat).toBeTruthy();
+  await userEvent.click(newSideChat()!);
+  await expect.poll(() => added).toBe(1);
 });

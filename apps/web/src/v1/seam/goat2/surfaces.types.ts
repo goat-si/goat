@@ -235,6 +235,11 @@ export declare const V1ThreadRightPanel: ComponentType<{
   readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
   /** P3-T: opens a side chat as a full thread (the tab menu's "Open as a full thread", P3-W). */
   readonly onOpenSideChatThread?: (threadId: string) => void;
+  /** P3-W: the "+" menu's "New side chat" (P3-T's newSideChat); absent when the thread offers no side chat. */
+  readonly onNewSideChat?: (() => void) | undefined;
+  readonly newSideChatShortcut?: string | undefined;
+  /** P3-W: the parent thread's title, for a side chat tab's tooltip "Side N · <parent>". */
+  readonly sideChatParentTitle?: string | null | undefined;
   /** P3-B: Ask in a Browser tab hands its page here (the thread's composer). Absent: no composer, Ask is hidden. */
   readonly onAsk?: ((page: { readonly url: string; readonly title: string }) => void) | undefined;
 }>;

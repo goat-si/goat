@@ -7,8 +7,6 @@ apps/web/src/rightPanelPullRequestReveal.ts
 apps/web/src/rightPanelPullRequestSurface.ts
 apps/web/src/rightPanelLayout.ts
 apps/web/src/workspaceTitlebar.ts
-apps/web/src/components/RightPanelTabs.tsx
-apps/web/src/components/RightPanelTab.tsx
 apps/web/src/components/usePanelTabLayout.ts
 apps/web/src/components/RightPanelSheet.tsx
 apps/web/src/components/rightPanelSurfaceAvailability.ts
