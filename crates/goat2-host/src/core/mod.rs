@@ -67,6 +67,9 @@ pub struct HostOptions {
     /// How long a background subagent that reported its end keeps its origin turn and the
     /// engine's idle protection while its finished item is still on the way.
     pub subagent_item_grace: Duration,
+    /// How long refresh_providers waits for the probes before it answers with what it has
+    /// (a check still running then shows as timed out).
+    pub refresh_answer_within: Duration,
     /// Settle a thread after this long without activity (v1 `sidebarAutoSettleAfterDays`,
     /// default 7 days, settingsAppearance.ts:37); `None` turns automatic settlement off.
     pub auto_settle_after: Option<Duration>,
@@ -97,6 +100,7 @@ impl HostOptions {
             memory_sample: Duration::from_secs(ENGINE_MEMORY_SAMPLE_SECS),
             max_wait: Duration::from_secs(60),
             subagent_item_grace: Duration::from_secs(60),
+            refresh_answer_within: crate::providers::REFRESH_ANSWER_WITHIN,
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,

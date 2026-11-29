@@ -262,6 +262,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         Command::SearchAcpRegistry { .. }
             | Command::PrepareAcpRegistryAgent { .. }
             | Command::TerminalOpenTui { .. }
+            | Command::RefreshProviders { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -714,29 +715,20 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             })
         }
         Command::RefreshProviders { instance_id, .. } => {
-            // Probes can take long: they run in a task, never under the command lock; the
-            // subscription carries the new list (wire: refresh answers nothing). A probe always
-            // reads the model list, so `refreshModels` needs no separate path.
+            // Runs unlocked (see `unlocked`). The refreshed list is published before the answer,
+            // within REFRESH_ANSWER_WITHIN; a slower check shows as timed out and finishes later.
+            // A probe always reads the model list, so `refreshModels` needs no separate path.
             let only = instance_id.map(|i| i.to_string());
-            if let Some(id) = &only {
-                host.inner
-                    .providers
-                    .check_listed(id)
-                    .map_err(provider_refusal)?;
-            } else {
+            if only.is_none() {
                 // A full refresh is the initial probe when it comes first: the first
                 // subscription must not probe every CLI again.
                 host.inner.providers.claim_initial_probe();
             }
-            let probing = host.clone();
-            let task = tokio::spawn(async move {
-                let _ = probing
-                    .inner
-                    .providers
-                    .refresh(&probing, only.as_deref())
-                    .await;
-            });
-            host.track(&task);
+            host.inner
+                .providers
+                .refresh_for_command(host, only.as_deref(), host.inner.opts.refresh_answer_within)
+                .await
+                .map_err(provider_refusal)?;
             Ok(CommandValue::default())
         }
         Command::SetProviderInstance {

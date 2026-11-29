@@ -140,6 +140,8 @@ async fn connection(socket: WebSocket, app: App) {
     let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
     let mut subs: HashMap<String, (JoinHandle<()>, Option<mpsc::UnboundedSender<ItemId>>)> =
         HashMap::new();
+    // This connection's providers subscription ids (see the refresh_providers answer below).
+    let providers_subs: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
     let mut last_seen = Instant::now();
     // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
     // up from their buffers, never grows this process (lane P3-T).
@@ -165,7 +167,18 @@ async fn connection(socket: WebSocket, app: App) {
                         if is_command(&frame) {
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
-                            tokio::spawn(async move { match host.command(frame).await { Ok(value) => send(&tx,HostFrame::command_ok(req_id,value)), Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
+                            // refresh_providers: this connection's providers subscriptions get the
+                            // refreshed list from this task, right before the answer, so the client
+                            // always has it when the answer arrives (their own tasks may run later).
+                            let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.lock().expect("providers subs").clone());
+                            tokio::spawn(async move { match host.command(frame).await {
+                                Ok(value) => {
+                                    if let Some(subs) = refresh && let Some(list) = host.watch_providers().borrow().clone() {
+                                        for sub_id in subs { send(&tx,HostFrame::Providers { sub_id, providers: list.clone() }); }
+                                    }
+                                    send(&tx,HostFrame::command_ok(req_id,value))
+                                }
+                                Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
                             continue;
                         }
                         match frame {
@@ -179,7 +192,7 @@ async fn connection(socket: WebSocket, app: App) {
                                 let host=app.host.clone(); let tx=tx.clone(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel();
                                 let handle=tokio::spawn(async move { thread(host,tx,id,thread_id,after,resync_rx).await }); subs.insert(sub_id,(handle,Some(resync_tx)));
                             }
-                            ClientFrame::Unsubscribe { sub_id } => { if let Some((handle,_))=subs.remove(&sub_id) { handle.abort(); } }
+                            ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").retain(|s| *s != sub_id); if let Some((handle,_))=subs.remove(&sub_id) { handle.abort(); } }
                             ClientFrame::ResyncItem { sub_id, item_id } => { if let Some((_,Some(sender)))=subs.get(&sub_id) { let _=sender.send(item_id); } }
                             ClientFrame::ReadPage { req_id, thread_id, before, limit } => {
                                 if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); continue; }
@@ -191,6 +204,7 @@ async fn connection(socket: WebSocket, app: App) {
                             ClientFrame::Pong { .. } => {}
                             ClientFrame::SubscribeProviders { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                { let mut ids = providers_subs.lock().expect("providers subs"); if !ids.contains(&sub_id) { ids.push(sub_id.clone()); } }
                                 let rx=app.host.watch_providers(); let tx=tx.clone(); let id=sub_id.clone();
                                 let handle=tokio::spawn(async move { providers(rx,tx,id).await }); subs.insert(sub_id,(handle,None));
                             }

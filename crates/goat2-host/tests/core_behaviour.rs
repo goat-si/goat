@@ -3100,15 +3100,11 @@ async fn a_slow_probe_never_holds_other_commands() {
     eventually_provider(&t, |_| true).await;
     t.fake.set_probe(Ok(ready_probe("0.167.0")));
     t.fake.set_probe_delay(Duration::from_secs(2));
-    let started = Instant::now();
-    t.host
-        .command(refresh("slow-1", Some("codex")))
-        .await
-        .unwrap();
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "refresh answers at once"
-    );
+    // The refresh answers once the list is refreshed (within its bound), unlocked.
+    let host = t.host.clone();
+    let refreshing =
+        tokio::spawn(async move { host.command(refresh("slow-1", Some("codex"))).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
     // Another command completes while the probe still runs.
     let other = Instant::now();
     start_user_thread(&t, "slow-other", None).await;
@@ -3116,7 +3112,52 @@ async fn a_slow_probe_never_holds_other_commands() {
         other.elapsed() < Duration::from_millis(500),
         "not held behind the probe"
     );
-    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.167.0")).await;
+    assert!(!refreshing.is_finished());
+    refreshing.await.unwrap().unwrap();
+    // Published before the answer.
+    let list = t.host.watch_providers().borrow().clone().unwrap();
+    let codex = list
+        .iter()
+        .find(|e| e.instance_id.as_str() == "codex")
+        .unwrap();
+    assert_eq!(codex.probe.version.as_deref(), Some("0.167.0"));
+}
+
+/// Owner (Jun's Dev report: "The host did not send its provider list for the refresh."): a
+/// provider whose check hangs must not hold the refresh reply; the list goes out on time with
+/// that row timed out, and the late result replaces it.
+#[tokio::test]
+async fn a_hanging_probe_still_yields_the_list_before_the_refresh_answers() {
+    let t = setup_with(manual(), |o| {
+        o.refresh_answer_within = Duration::from_millis(300)
+    })
+    .await;
+    eventually_provider(&t, |_| true).await;
+    t.fake.set_probe(Ok(ready_probe("0.168.0")));
+    t.fake.set_probe_delay(Duration::from_secs(2));
+    let started = Instant::now();
+    t.host
+        .command(refresh("hang-1", None))
+        .await
+        .expect("answered on time");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        started.elapsed()
+    );
+    let list = t.host.watch_providers().borrow().clone().expect("a list");
+    let codex = list
+        .iter()
+        .find(|e| e.instance_id.as_str() == "codex")
+        .unwrap();
+    assert_eq!(
+        codex.probe.message.as_deref(),
+        Some("The status check timed out."),
+        "{:?}",
+        codex.probe
+    );
+    // The probe goes on and its result replaces the timed-out row.
+    eventually_provider(&t, |e| e.probe.version.as_deref() == Some("0.168.0")).await;
 }
 
 #[tokio::test]

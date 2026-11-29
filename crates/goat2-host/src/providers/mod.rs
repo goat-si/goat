@@ -34,6 +34,11 @@ const HOMES: &str = "provider-homes";
 const PROBE_DEADLINE: Duration = Duration::from_secs(30);
 /// The message of a row whose probe is still running.
 const CHECKING: &str = "Checking status…";
+/// The message of a row whose check was still running when refresh_providers had to answer.
+const CHECK_TIMED_OUT: &str = "The status check timed out.";
+/// How long refresh_providers waits for the probes before it answers with what it has: under
+/// the web client's 15 s command bound.
+pub const REFRESH_ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// Environment variable values per instance (`{instanceId: {name: value}}`, 0600): kept apart
 /// from the instances file, never on the providers frame.
 const SECRETS_FILE: &str = "provider-secrets.json";
@@ -397,9 +402,20 @@ impl Providers {
         }
     }
 
-    /// Probe one instance (or every listed one) again, then publish. Slow: callers that answer
-    /// a command run it in a task (it must never hold the command lock).
+    /// Probe one instance (or every listed one) again, publishing each result as it comes.
+    /// Slow: callers that answer a command run it unlocked (it must never hold the command lock).
     pub async fn refresh(&self, host: &Host, only: Option<&str>) -> Result<(), ProviderRefusal> {
+        let targets = self.begin_refresh(only)?;
+        self.probe_targets(host, targets, None).await;
+        Ok(())
+    }
+
+    /// The instances a refresh probes, each with a new generation (a result from an older
+    /// generation is dropped). Refuses an unknown instance.
+    pub fn begin_refresh(
+        &self,
+        only: Option<&str>,
+    ) -> Result<Vec<(ProviderInstance, u64)>, ProviderRefusal> {
         let targets: Vec<(ProviderInstance, u64)> = {
             let mut guard = self.state.lock().expect("providers");
             let state = &mut *guard;
@@ -426,8 +442,21 @@ impl Providers {
                 })
                 .collect()
         };
-        let probes =
-            futures_util::future::join_all(targets.iter().map(|(i, generation)| async move {
+        Ok(targets)
+    }
+
+    /// Probe these instances concurrently; each result is written and published as soon as it
+    /// comes (one slow provider never holds the others back). `pending` loses each id whose
+    /// result is in.
+    pub async fn probe_targets(
+        &self,
+        host: &Host,
+        targets: Vec<(ProviderInstance, u64)>,
+        pending: Option<Arc<Mutex<std::collections::HashSet<String>>>>,
+    ) {
+        let mut probes: futures_util::stream::FuturesUnordered<_> = targets
+            .iter()
+            .map(|(i, generation)| async move {
                 let factory = self.factory_of(i).expect("a listed instance has a factory");
                 let factory = factory.as_ref();
                 // A turned-off instance gets no folder; one whose home cannot be prepared is
@@ -464,39 +493,99 @@ impl Providers {
                     methods,
                     turned_off,
                 )
-            }))
-            .await;
+            })
+            .collect();
+        while let Some((id, generation, probe, methods, turned_off)) =
+            futures_util::StreamExt::next(&mut probes).await
         {
-            let mut state = self.state.lock().expect("providers");
-            for (id, generation, probe, methods, turned_off) in probes {
+            {
+                let mut state = self.state.lock().expect("providers");
+                if let Some(pending) = &pending {
+                    pending.lock().expect("pending").remove(&id);
+                }
                 // A settings change or a newer refresh since this probe started wins.
-                if state.gens.get(&id) != Some(&generation) {
-                    continue;
+                if state.gens.get(&id) == Some(&generation) {
+                    state.probes.insert(id.clone(), probe);
+                    if let Some(agent_id) = turned_off {
+                        self.forget_registry_sign_in(&mut state, &agent_id, &id);
+                    }
+                    if let Some(methods) = methods
+                        && state
+                            .auth
+                            .get(&id)
+                            .is_none_or(|a| a.phase == ProviderAuthPhase::Idle)
+                    {
+                        state.auth.insert(id.clone(), idle_auth(&id, methods));
+                    }
                 }
-                state.probes.insert(id.clone(), probe);
-                if let Some(agent_id) = turned_off {
-                    self.forget_registry_sign_in(&mut state, &agent_id, &id);
-                }
-                if let Some(methods) = methods
-                    && state
-                        .auth
-                        .get(&id)
-                        .is_none_or(|a| a.phase == ProviderAuthPhase::Idle)
-                {
-                    state.auth.insert(id.clone(), idle_auth(&id, methods));
+                self.update_ready(&mut state);
+            }
+            self.publish(host);
+        }
+    }
+
+    /// Ready only when every listed instance has a row: the initial probe's results can be
+    /// discarded by a newer refresh or setting, and an empty or partial first list would read
+    /// as "no providers".
+    fn update_ready(&self, state: &mut State) {
+        if !state.ready {
+            let ready = state
+                .instances
+                .iter()
+                .filter(|i| self.listed(i))
+                .all(|i| state.probes.contains_key(&i.instance_id));
+            state.ready = ready;
+        }
+    }
+
+    /// refresh_providers: the list must reach the client before the command answers (the web
+    /// port reads the reply as "the refreshed list is here"), and on time even when one
+    /// provider's check hangs (owner, Jun's Antigravity report). Waits for the probes at most
+    /// `answer_within`; an instance still being checked then shows "The status check timed
+    /// out." and its probe goes on, replacing that row when it finishes.
+    pub async fn refresh_for_command(
+        &self,
+        host: &Host,
+        only: Option<&str>,
+        answer_within: Duration,
+    ) -> Result<(), ProviderRefusal> {
+        let targets = self.begin_refresh(only)?;
+        let generations: Vec<(String, u64)> = targets
+            .iter()
+            .map(|(i, generation)| (i.instance_id.clone(), *generation))
+            .collect();
+        let pending = Arc::new(Mutex::new(
+            generations
+                .iter()
+                .map(|(id, _)| id.clone())
+                .collect::<std::collections::HashSet<_>>(),
+        ));
+        let probing = host.clone();
+        let still = pending.clone();
+        let task = tokio::spawn(async move {
+            probing
+                .inner
+                .providers
+                .probe_targets(&probing, targets, Some(still))
+                .await;
+        });
+        host.track(&task);
+        let deadline = tokio::time::Instant::now() + answer_within;
+        while tokio::time::Instant::now() < deadline && !task.is_finished() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let late: Vec<String> = pending.lock().expect("pending").iter().cloned().collect();
+        if !late.is_empty() {
+            let mut state = self.state.lock().expect("providers");
+            for (id, generation) in &generations {
+                if late.contains(id) && state.gens.get(id) == Some(generation) {
+                    state.probes.insert(
+                        id.clone(),
+                        status_only(ServerProviderState::Warning, CHECK_TIMED_OUT),
+                    );
                 }
             }
-            // Ready only when every listed instance has a row: the initial probe's results can
-            // be discarded by a newer refresh or setting, and an empty or partial first list
-            // would read as "no providers".
-            if !state.ready {
-                let ready = state
-                    .instances
-                    .iter()
-                    .filter(|i| self.listed(i))
-                    .all(|i| state.probes.contains_key(&i.instance_id));
-                state.ready = ready;
-            }
+            self.update_ready(&mut state);
         }
         self.publish(host);
         Ok(())
