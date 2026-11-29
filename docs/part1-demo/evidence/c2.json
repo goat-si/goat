@@ -1,72 +1,127 @@
 {
   "cap": 2,
   "snapshotWhenTwoRunOneWaits": {
-    "thr_3e580823209a4a40885db31a616412ba": "running",
-    "thr_4fdd75ae3481414a8168b372e132188e": "queued",
-    "thr_c79a9bc25420404dbecfc75d5470f16d": "running"
+    "thr_93d591d438c44698a73c5b2bcd179534": {
+      "status": "running",
+      "appliedSeq": 3,
+      "cardSeq": 6
+    },
+    "thr_b4c1aa71ab5444639513a38eab9b4fba": {
+      "status": "running",
+      "appliedSeq": 3,
+      "cardSeq": 9
+    },
+    "thr_b63ddaac4c7f40fbadb54b1ce4fba79b": {
+      "status": "queued",
+      "appliedSeq": 2,
+      "cardSeq": 8
+    }
+  },
+  "streamedLogAtSnapshot": {
+    "thr_93d591d438c44698a73c5b2bcd179534": [],
+    "thr_b4c1aa71ab5444639513a38eab9b4fba": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_f978d51864a1452c845784b02de189f8",
+        "mode": "steer",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_43115fd50ab74159bdc4005f54de2f5f",
+        "inputIds": [
+          "in_f978d51864a1452c845784b02de189f8"
+        ]
+      }
+    ],
+    "thr_b63ddaac4c7f40fbadb54b1ce4fba79b": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_ed3d14c794bb4c65bb2000a2bc3894de",
+        "mode": "steer",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      }
+    ]
   },
   "heldAfter500ms": true,
   "maxRunningAtOnce": 2,
   "allCompleted": true,
   "statusTrail": [
     {
-      "ms": 27.586,
-      "thread": "thr_3e580823209a4a40885db31a616412ba",
+      "ms": 45.997,
+      "thread": "thr_93d591d438c44698a73c5b2bcd179534",
       "status": "idle"
     },
     {
-      "ms": 32.656,
-      "thread": "thr_3e580823209a4a40885db31a616412ba",
+      "ms": 50.725,
+      "thread": "thr_93d591d438c44698a73c5b2bcd179534",
       "status": "queued"
     },
     {
-      "ms": 38.751,
-      "thread": "thr_c79a9bc25420404dbecfc75d5470f16d",
+      "ms": 57.137,
+      "thread": "thr_b4c1aa71ab5444639513a38eab9b4fba",
       "status": "idle"
     },
     {
-      "ms": 43.27,
-      "thread": "thr_c79a9bc25420404dbecfc75d5470f16d",
+      "ms": 61.827,
+      "thread": "thr_b4c1aa71ab5444639513a38eab9b4fba",
       "status": "queued"
     },
     {
-      "ms": 56.375,
-      "thread": "thr_3e580823209a4a40885db31a616412ba",
+      "ms": 83.341,
+      "thread": "thr_93d591d438c44698a73c5b2bcd179534",
       "status": "running"
     },
     {
-      "ms": 56.414,
-      "thread": "thr_4fdd75ae3481414a8168b372e132188e",
+      "ms": 83.527,
+      "thread": "thr_b63ddaac4c7f40fbadb54b1ce4fba79b",
       "status": "idle"
     },
     {
-      "ms": 65.176,
-      "thread": "thr_4fdd75ae3481414a8168b372e132188e",
+      "ms": 92.947,
+      "thread": "thr_b63ddaac4c7f40fbadb54b1ce4fba79b",
       "status": "queued"
     },
     {
-      "ms": 71.785,
-      "thread": "thr_c79a9bc25420404dbecfc75d5470f16d",
+      "ms": 100.108,
+      "thread": "thr_b4c1aa71ab5444639513a38eab9b4fba",
       "status": "running"
     },
     {
-      "ms": 606.839,
-      "thread": "thr_3e580823209a4a40885db31a616412ba",
+      "ms": 633.981,
+      "thread": "thr_93d591d438c44698a73c5b2bcd179534",
       "status": "idle"
     },
     {
-      "ms": 614.648,
-      "thread": "thr_c79a9bc25420404dbecfc75d5470f16d",
+      "ms": 639.796,
+      "thread": "thr_b4c1aa71ab5444639513a38eab9b4fba",
       "status": "idle"
     },
     {
-      "ms": 625.471,
-      "thread": "thr_4fdd75ae3481414a8168b372e132188e",
+      "ms": 651.791,
+      "thread": "thr_b63ddaac4c7f40fbadb54b1ce4fba79b",
       "status": "running"
     },
     {
-      "ms": 640.099,
-      "thread": "thr_4fdd75ae3481414a8168b372e132188e",
+      "ms": 665.712,
+      "thread": "thr_b63ddaac4c7f40fbadb54b1ce4fba79b",
       "status": "idle"
     }
   ],
