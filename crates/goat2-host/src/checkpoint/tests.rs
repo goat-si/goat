@@ -1595,3 +1595,19 @@ async fn branch_scope_without_a_base_compares_with_head_and_refuses_a_bad_base()
     assert_eq!(option.state, DiffListState::Unavailable, "{option:?}");
     assert!(option.files.is_empty());
 }
+
+#[tokio::test]
+async fn branch_scope_finds_the_base_when_a_tag_shares_the_branch_name() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["switch", "-q", "-c", "v1.2"]);
+    write(&fx.repo, "c.txt", "release\n");
+    git(&fx.repo, &["add", "c.txt"]);
+    git(&fx.repo, &["commit", "-q", "-m", "release"]);
+    // A tag with the branch's name: "symbolic-ref --short" would print heads/v1.2.
+    git(&fx.repo, &["tag", "v1.2"]);
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.head_ref.as_deref(), Some("v1.2"));
+    assert_eq!(list.base_ref.as_deref(), Some("main"));
+    assert_eq!(paths(&list), vec![("c.txt".into(), "new".into())]);
+}

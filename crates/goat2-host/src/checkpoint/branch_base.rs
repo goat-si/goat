@@ -248,10 +248,12 @@ async fn base_for_branch(cwd: &Path, ref_name: &str) -> Option<Base> {
     None
 }
 
-/// The folder's branch (`None` on a detached HEAD); an unborn branch has its name.
+/// The folder's branch (`None` on a detached HEAD); an unborn branch has its name. The full ref with
+/// `refs/heads/` stripped, as v1 reads it: `--short` prints `heads/x` when a tag is also named `x` (review r1).
 pub async fn head_branch(cwd: &Path) -> Option<String> {
-    stdout_line(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+    stdout_line(cwd, &["symbolic-ref", "--quiet", "HEAD"])
         .await
+        .and_then(|full| full.strip_prefix("refs/heads/").map(str::to_owned))
         .filter(|b| !b.is_empty())
 }
 

@@ -276,6 +276,15 @@ export function useGoat2BranchRefs(
 ): { readonly data: VcsListRefsResult | null } {
   const [data, setData] = useState<VcsListRefsResult | null>(null);
   const key = input ? JSON.stringify(input) : null;
+  // A host installed after the panel mounted reads the refs then (the list atoms wait for it the same way; review r1).
+  const [hostEpoch, setHostEpoch] = useState(0);
+  useEffect(() => {
+    const onHost = () => setHostEpoch((epoch) => epoch + 1);
+    hostListeners.add(onHost);
+    return () => {
+      hostListeners.delete(onHost);
+    };
+  }, []);
   useEffect(() => {
     if (!input || !host) {
       setData(null);
@@ -299,6 +308,6 @@ export function useGoat2BranchRefs(
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the serialized input
-  }, [key]);
+  }, [key, hostEpoch]);
   return { data };
 }
