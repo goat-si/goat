@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1ThreadComposer, V1ThreadTerminal, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
+import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1InboxSidebarRow, V1ThreadComposer, V1ThreadTerminal, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
@@ -142,6 +142,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       </>}
       search={<P.ThreadSidebarSearch search={plannedProps("search")} compose={btn("New thread", () => setUi({ threadId: null }), { title: "New thread" })} />}
       list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
+        {/* The needs-you inbox row (v1 DecisionInboxSidebarRow; structure/71), first in the list as in v1 (Sidebar.tsx:3131). */}
+        <V1InboxSidebarRow />
         <ThreadSidebarList cards={listCards} activeThreadId={ui.threadId} providers={providers}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           onOpenThread={open}

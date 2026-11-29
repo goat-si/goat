@@ -15,6 +15,8 @@ interface Goat2DraftStoreState {
   readonly getDraftSession: (
     draftId: DraftId,
   ) => { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null;
+  /** Lane F, gap G6 (questionAttachmentDrafts): GOAT 2 keeps no v1 drafts, so a question has no attachments. */
+  readonly getComposerDraft: (draftId: DraftId) => { readonly images: ReadonlyArray<unknown>; readonly files: ReadonlyArray<unknown> } | null;
 }
 
 const state: Goat2DraftStoreState = {
@@ -23,11 +25,14 @@ const state: Goat2DraftStoreState = {
     throw new Error("GOAT 2 has no v1 composer drafts; pass onModelOptionsChange to TraitsPicker.");
   },
   getDraftSession: () => null,
+  getComposerDraft: () => null,
 };
 
 export function useComposerDraftStore<T>(selector: (store: Goat2DraftStoreState) => T): T {
   return selector(state);
 }
+/** v1's zustand store read outside React (questionAttachmentDrafts.ts countQuestionAttachments). */
+useComposerDraftStore.getState = (): Goat2DraftStoreState => state;
 
 export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "previewUrl"> {
   previewUrl: string;

@@ -48,6 +48,7 @@ import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { cardShell, projectFolderOf, type Goat2SidebarCard } from "./cardShell.ts";
+import { InThreadSidebar } from "./inThreadSidebar.ts";
 import "./sidebar.css";
 
 // v1 Sidebar.tsx:289-290.
@@ -354,6 +355,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     .map((t) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(keyOf(t)) + '"] span[dir] { font-weight: 600; }')
     .join("\n");
   return (
+    <InThreadSidebar value={true}>
     <DndContext>
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
       <SortableContext items={[]}>
@@ -414,6 +416,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         />
       ) : null}
     </DndContext>
+    </InThreadSidebar>
   );
 }
 
