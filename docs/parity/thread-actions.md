@@ -4,6 +4,13 @@ This is a source-reading specification of v1's settle / unsettle, the per-thread
 
 Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only checkout `/Users/jun/Developer/goat_v1_ref`). GOAT 2: origin/goat2 at 4a5f0e7269d (contains 1241eeef0a8). Lane brief: `goat2/docs/lanes/PART5.md:90-100`, P5-D at `goat2/docs/lanes/PART5.md:159-161`. PRD: Part 5 thread actions (private; behaviour statements below are paraphrased). The decisions file in goat2-design has no thread-actions entry, so every GOAT 2 difference below rests on a PRD proposal or on the P5-T code, not on an owner decision; the open questions list the ones that need one.
 
+## Owner decisions (2026-11-29)
+
+These settle the open questions below where they overlap; the mapping rows they touch are expectations for GOAT 2 after the owning lane's change, not its current behaviour.
+
+- Settle with an open engine question or approval: **follow v1**. Refuse with "waiting on an approval or question", and after a settle disconnect the engine session like v1. GOAT 2's withdraw-and-settle and its idle-stop session are to change (P5-T).
+- Snooze wake: **follow v1 code**. A snooze wakes only on a failure, not on a finished run; the owner fixes the PRD line.
+
 ## Rules
 
 ### R1. Commands, fields and events

@@ -4,6 +4,14 @@ This document specifies how the GOAT v1 thread terminal behaves on the server, o
 
 Pinned sources: v1 `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (unprefixed refs); GOAT 2 `origin/goat2` at `4a5f0e7269d8`, which contains `1241eeef0a8` (`goat2/` refs); PRD at goat2-design `77a8776d861a` (`goat2-design/` refs, short behaviour statements only).
 
+## Owner decisions (2026-11-29)
+
+These settle the open questions below where they overlap; the mapping rows they touch are expectations for GOAT 2 after the owning lane's change, not its current behaviour.
+
+- Input into an ended terminal: **follow v1**. Ignore it without an error (P3-T to change).
+- Folder check on open: **follow v1**. terminal_open checks that the folder exists (P3-T to change).
+- Input bound: **keep GOAT 2's** 1,024 queued frames, but on overflow send one error frame naming the terminal instead of stopping silently (P3-T to change).
+
 ## Scope
 
 In scope: the host terminal service, the WebSocket frames `terminal_open`, `terminal_list`, `terminal_close`, `subscribe_terminal`, `terminal_input`, `terminal_resize`, `terminal_output`, `terminal_exited`, chunked paste, and the lifted drawer. Out of scope: the agent MCP terminal toolkit (R19 notes it only), the mobile terminal (P3-M, `goat2-design/prd-src/part3/sidebar.md:45`), the side chat and the "open as TUI" hand-off.

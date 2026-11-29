@@ -4,6 +4,12 @@ This brief covers the host side of the agent cursor: who decides the cursor's ph
 
 Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (`/Users/jun/Developer/goat_v1_ref`). GOAT 2: origin/goat2 `4a5f0e7269d` (includes `1241eeef0a8`). Lane scope: `goat2/docs/lanes/PART3.md:73-82`, `goat2/docs/lanes/PART3.md:219-221`, `goat2/docs/lanes/PART5.md:159-161`.
 
+## Owner decisions (2026-11-29)
+
+These settle the open questions below where they overlap; the mapping rows they touch are expectations for GOAT 2 after the owning lane's change, not its current behaviour.
+
+- setEnabled(false): **follow v1**. It affects only the on-screen helper; GOAT's panels, mirrors and the phone keep showing where the agent acts (P3-K to change).
+
 ## Rules
 
 ### R1. The host alone publishes cursor state

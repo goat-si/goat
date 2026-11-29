@@ -6,6 +6,13 @@ Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4` (read-only checkout
 
 The PRD changed on 2026-11-29: side chats become right-panel tabs named Side 1, Side 2, several per parent, with no header row and no fork display (`goat2-design/prd-src/decisions.md:115-117`, `goat2-design/prd-src/part3/side-chat.md:37-43`). That page replaces the earlier "one side chat per parent, parent status in the header" rule (`goat2-design/prd-src/part3/sidebar.md:184-188`). The GOAT 2 code on goat2 still implements the earlier v1-shaped rule; the mapping marks each affected row.
 
+## Owner decisions (2026-11-29)
+
+These settle the open questions below where they overlap; the mapping rows they touch are expectations for GOAT 2 after the owning lane's change, not its current behaviour.
+
+- Side-chat note on steers: **keep GOAT 2** (the note goes on turn starts and steers).
+- Parent block: **follow v1**. Include an answer still streaming, marked as still writing (P3-T to change).
+
 ## Rules
 
 ### R1. Relation and visibility

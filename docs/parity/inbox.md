@@ -4,6 +4,12 @@ This brief covers what GOAT v1 counts as needing the person, how the decision fe
 
 Pinned v1 commit: `916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4`. GOAT 2: `origin/goat2` at `4a5f0e7269d` (contains `1241eeef0a8`). Unprefixed refs resolve in the v1 export; GOAT 2 refs carry `goat2/`, PRD refs `goat2-design/`.
 
+## Owner decisions (2026-11-29)
+
+These settle the open questions below where they overlap; the mapping rows they touch are expectations for GOAT 2 after the owning lane's change, not its current behaviour.
+
+- Archived threads: **keep GOAT 2**. An archived thread's open asks stay in the feed and in the count, because an open ask must never disappear when its thread is archived; structure/71 stays as written. v1 drops them (`apps/server/src/goatclaw/DecisionInbox.ts:597-607`); this is a deliberate difference.
+
 ## Rules
 
 1. **R1 — What is listed.** A v1 inbox item is an open `DecisionItem` of source `decision` (a durable agent decision) or `pending_request` (a provider request projected from a thread), plus open approval handoffs. Projected requests are runtime requests of kind `user_input` or one of the five approval kinds (command, file-read, file-change, mcp-elicitation, permission) on a thread that is not deleted; their id is `pending:<threadId>:<requestId>`. The client lists only open items that are a projected request carrying its pending data, or a durable decision from a thread: a threadless decision is never listed. **OBSERVED** — `packages/contracts/src/decisions.ts:9-60`, `packages/contracts/src/decisions.ts:93-102`, `packages/contracts/src/decisions.ts:133-134`, `apps/server/src/goatclaw/DecisionInbox.ts:407-426`, `packages/client-runtime/src/state/decisionInbox.ts:202-211`.
