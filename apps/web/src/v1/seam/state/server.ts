@@ -290,6 +290,8 @@ export interface Goat2ServerConfig {
   };
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly settings: ServerSettings;
+  /** Lane F (ProjectScriptsControl.tsx:77-79): GOAT 2 serves no keybindings config; v1 falls back to its defaults. */
+  readonly keybindings?: ResolvedKeybindingsConfig;
 }
 
 const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>

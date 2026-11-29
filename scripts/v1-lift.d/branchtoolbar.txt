@@ -22,7 +22,7 @@ apps/web/src/components/ui/group.tsx
 apps/web/src/components/JetBrainsIcons.tsx
 apps/web/src/lib/draftWorkspacePicks.ts
 apps/web/src/lib/runOnArrival.ts
-apps/web/src/lib/sshWorktree.ts
+apps/web/src/lib/draftSshDestination.ts
 packages/client-runtime/src/mediaActions.ts
 packages/client-runtime/src/pullRequestLinkInput.ts
 apps/web/src/components/BranchPicker.tsx

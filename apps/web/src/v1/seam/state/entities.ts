@@ -2,8 +2,8 @@
 // projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no
 // v1 projects of its own (lane F lists the host projects and the no-project folder), and P2-M does not wire thread shells.
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
-import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedThreadRef, ThreadId } from "@goat/contracts";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
+import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
 import { useListedProjects } from "../goat2/newThreadDraft";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { useContext, useMemo } from "react";
@@ -49,7 +49,13 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
  * config, so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
 export function useServerConfigs(): ReadonlyMap<
   EnvironmentId,
-  { readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean } } }
+  {
+    readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean } };
+    // Lane F (details card, ThreadDetailsPanel.tsx:96-100, :257): v1 ServerConfig fields it reads; with no config the
+    // card offers no git rows and no usage limits.
+    readonly scratchWorkspaceRoot?: string;
+    readonly usageLimitSources?: ServerConfig["usageLimitSources"];
+  }
 > {
   return NO_SERVER_CONFIGS;
 }
@@ -80,7 +86,15 @@ export function readThreadShell(_ref: ScopedThreadRef): EnvironmentThreadShell |
   return null;
 }
 
-export function useProject(_ref: unknown): { readonly repositoryIdentity?: { readonly rootPath?: string } | null; readonly workspaceRoot?: string } | null {
+/** Lane F (new-thread brief, BranchToolbar): v1 useProject over GOAT 2's listed projects (the host's projects and the
+ * no-project folder, seam goat2/newThreadDraft.ts), so the toolbar and the details card see the draft's project. */
+export function useProject(ref: ScopedProjectRef | null): EnvironmentProject | null {
+  const projects = useListedProjects();
+  if (ref === null || ref.environmentId !== GOAT2_ENVIRONMENT_ID) return null;
+  return projects.find((p) => p.id === ref.projectId) ?? null;
+}
+/** Lane F (BranchToolbar): v1 useThreadProjection; GOAT 2 has no v1 thread projections (threads come from the host log). */
+export function useThreadProjection(_ref: ScopedThreadRef | null): EnvironmentThread | null {
   return null;
 }
 

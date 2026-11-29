@@ -1,4 +1,7 @@
 // v1 workspace focus attributes for the terminal drawer.
+/** Lane F (details card): v1 requestWorkspaceFocus (workspaceFocus.ts:456-458) asks the workspace focus controller to move
+ * focus; GOAT 2 has no workspace focus controller (no F6 cycle), so the request does nothing. */
+export function requestWorkspaceFocus(_target: unknown): void {}
 /** Props that make an element one stop in the F6 cycle; `order` sets its place in the cycle. */
 export function workspaceAreaProps(name: string, order: number, label?: string) {
   return {

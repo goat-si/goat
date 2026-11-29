@@ -32,8 +32,18 @@ interface NewThreadDraftState {
   readonly hostProjects: ReadonlyArray<WireProject>;
   /** The host's refusal of subscribe_projects while its projects module is a lane (P5-P); null once projects are served. */
   readonly projectsUnavailable: string | null;
+  /** The new thread's workspace as v1's draft session holds it (composerDraftStore.ts:384-397): the BranchToolbar writes
+   * it through setDraftThreadContext. GOAT 2 has one machine and no SSH destinations. */
+  readonly workspace: NewThreadWorkspace;
 }
-let state: NewThreadDraftState = { projectId: null, logicalProjectKey: null, hostProjects: [], projectsUnavailable: null };
+export interface NewThreadWorkspace {
+  readonly envMode: "local" | "worktree";
+  readonly branch: string | null;
+  readonly worktreePath: string | null;
+  readonly startFromOrigin: boolean;
+}
+const LOCAL_WORKSPACE: NewThreadWorkspace = { envMode: "local", branch: null, worktreePath: null, startFromOrigin: false };
+let state: NewThreadDraftState = { projectId: null, logicalProjectKey: null, hostProjects: [], projectsUnavailable: null, workspace: LOCAL_WORKSPACE };
 const listeners = new Set<() => void>();
 function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
@@ -56,7 +66,17 @@ export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unava
 
 /** Targets the new thread at a project (v1 useNewThreadHandler / setLogicalProjectDraftThreadId). */
 export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey: string | null = null) {
-  set({ ...state, projectId: projectRef.projectId, logicalProjectKey });
+  // v1 resets the workspace when the draft moves project unless the person chose it (draftWorkspaceEdited).
+  set({ ...state, projectId: projectRef.projectId, logicalProjectKey, workspace: projectRef.projectId === state.projectId ? state.workspace : LOCAL_WORKSPACE });
+}
+/** v1 setDraftThreadContext for the new thread's workspace (only the keys given change). */
+export function setNewThreadWorkspace(patch: Partial<NewThreadWorkspace>) {
+  const workspace: { -readonly [K in keyof NewThreadWorkspace]: NewThreadWorkspace[K] } = { ...state.workspace };
+  if (patch.envMode !== undefined) workspace.envMode = patch.envMode;
+  if (patch.branch !== undefined) workspace.branch = patch.branch;
+  if (patch.worktreePath !== undefined) workspace.worktreePath = patch.worktreePath;
+  if (patch.startFromOrigin !== undefined) workspace.startFromOrigin = patch.startFromOrigin;
+  set({ ...state, workspace });
 }
 
 /** The project the new thread starts in: the chosen one, else the newest host project, else no project. GOAT 2
@@ -78,7 +98,7 @@ export function newThreadCwd(s: NewThreadDraftState = state): string | undefined
 export function newThreadDraftSession() {
   const project = newThreadProject();
   // No thread exists yet: the draft's own id stands in for v1's draft thread id (toast.tsx routes a draft by it).
-  return { environmentId: GOAT2_ENVIRONMENT_ID, threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId, projectId: project.id, logicalProjectKey: state.logicalProjectKey ?? project.id, promotedTo: null };
+  return { environmentId: GOAT2_ENVIRONMENT_ID, threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId, projectId: project.id, logicalProjectKey: state.logicalProjectKey ?? project.id, promotedTo: null, ...state.workspace, sshDestination: null };
 }
 /** The new thread's project default model (v1 applies a project's default to a fresh draft, useHandleNewThread.ts:507-513). */
 export function newThreadDefaultModel(s: NewThreadDraftState = state): ModelSelection | null {
