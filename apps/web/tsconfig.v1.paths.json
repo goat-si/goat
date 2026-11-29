@@ -5,6 +5,9 @@
       "~/*": [
         "./src/v1/*"
       ],
+      "@base-ui/react/alert-dialog": [
+        "./src/v1/seam/base-ui/alert-dialog.ts"
+      ],
       "@base-ui/react/autocomplete": [
         "./src/v1/seam/base-ui/autocomplete.ts"
       ],
@@ -44,6 +47,9 @@
       "@goat/client-runtime/connection": [
         "./src/v1/seam/packages/client-runtime/src/connection/index.ts"
       ],
+      "@goat/client-runtime/device/stream": [
+        "./src/v1/seam/packages/client-runtime/src/device/stream.ts"
+      ],
       "@goat/client-runtime/environment": [
         "./src/v1/seam/packages/client-runtime/src/environment/index.ts"
       ],
@@ -63,7 +69,7 @@
         "./src/v1/packages/client-runtime/src/markdownImages.ts"
       ],
       "@goat/client-runtime/media-actions": [
-        "./src/v1/seam/packages/client-runtime/src/mediaActions.ts"
+        "./src/v1/packages/client-runtime/src/mediaActions.ts"
       ],
       "@goat/client-runtime/media-source": [
         "./src/v1/packages/client-runtime/src/mediaSource.ts"
@@ -84,7 +90,7 @@
         "./src/v1/packages/client-runtime/src/providerUpdateRequiredModels.ts"
       ],
       "@goat/client-runtime/pull-request-link-input": [
-        "./src/v1/seam/packages/client-runtime/src/pullRequestLinkInput.ts"
+        "./src/v1/packages/client-runtime/src/pullRequestLinkInput.ts"
       ],
       "@goat/client-runtime/source-control-clients": [
         "./src/v1/packages/client-runtime/src/sourceControlClients.ts"

@@ -1,2 +1,14 @@
-// Bridge: v1 packages/client-runtime/src/mediaActions.ts is replaced by the GOAT 2 seam (docs/PROVENANCE.md bridge table).
-export * from "../../../seam/packages/client-runtime/src/mediaActions.ts";
+import { isWindowsAbsolutePath } from "@goat/shared/path";
+
+// The file host can use a different path style from the client.
+export function formatFilePathForClipboard(path: string, hostPath = path): string {
+  return isWindowsAbsolutePath(hostPath) ? path.replaceAll("/", "\\") : path;
+}
+
+export type MediaActionId =
+  | "copy-full-path"
+  | "copy-relative-path"
+  | "copy-url"
+  | "open-file"
+  | "save"
+  | "copy-image";
