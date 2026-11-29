@@ -1775,15 +1775,8 @@
           "$ref": "#/$defs/RunId"
         },
         "stoppedBy": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/StoppedBy"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Origin of a stop, present only for interrupted runs."
+          "$ref": "#/$defs/StoppedBy",
+          "description": "Origin of a stop, present only for interrupted runs; omit when not recorded."
         },
         "tokenUsage": {
           "anyOf": [

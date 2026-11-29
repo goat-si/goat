@@ -9,7 +9,7 @@ import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
  */
 export type RunFinished = { runId: RunId, outcome: RunOutcome,
 /**
- * Origin of a stop, present only for interrupted runs.
+ * Origin of a stop, present only for interrupted runs; omit when not recorded.
  */
 stoppedBy?: StoppedBy, reason?: string,
 /**
