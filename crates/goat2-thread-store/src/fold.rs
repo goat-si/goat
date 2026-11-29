@@ -124,6 +124,11 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
     };
     let title = native_text(e.item.title.as_deref());
     let task = native_text(Some(prompt));
+    // C5-10: the item that last updated the entry, and the one that created it. An id the contract
+    // cannot carry (empty, over 256 UTF-16 units) is left out rather than breaking card.json.
+    let item_id = Some(&e.item.id)
+        .filter(|id| !id.as_str().is_empty() && id.as_str().encode_utf16().count() <= 256)
+        .cloned();
     if let Some(entry) = fold
         .native_agents
         .iter_mut()
@@ -136,6 +141,7 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
         entry.child_thread_id = child_thread_id.clone();
         entry.last_seq = line.seq;
         entry.last_at = line.at.clone();
+        entry.item_id = item_id;
         return;
     }
     fold.native_agents.push(NativeAgentSummary {
@@ -146,6 +152,8 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
         title,
         task,
         model: None,
+        item_id: item_id.clone(),
+        first_item_id: item_id,
         child_thread_id: child_thread_id.clone(),
         first_seq: line.seq,
         last_seq: line.seq,

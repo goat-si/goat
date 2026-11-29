@@ -96,10 +96,11 @@ runningChildIds: Array<ThreadId>,
  */
 lastRunOutcome: RunOutcome | null, counters: FoldCounters,
 /**
- * Store contract (implemented by the thread-store fold; until then these fields stay absent):
+ * Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):
  * native history, keyed by (driver, subagentId). Each item.completed, including late
- * items after run.finished, updates runId, status, title, task, model, childThreadId and last seq/at;
- * first seq/at stay fixed. On run.finished the run's non-terminal entries become interrupted.
+ * items after run.finished, updates itemId, runId, status, title, task, model, childThreadId
+ * and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's
+ * non-terminal entries become interrupted.
  * Keep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.
  * This fold is carried in card.json and checkpoints, not the startup card index; the store
  * restores it on first touch. Old data reads empty with nativeAgentsFrom absent. Tracking

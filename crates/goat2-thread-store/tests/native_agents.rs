@@ -93,6 +93,11 @@ fn native_agents_follow_their_items_and_survive_restart_from_card_json_or_the_lo
         assert_eq!(a2.run_id, RunId::new("r1"));
         assert_eq!(a1.title.as_deref(), Some("title a1"));
         assert!(a1.model.is_none());
+        // C5-10: the latest item moves with lastSeq; the creating item stays.
+        assert_eq!(a1.item_id, Some(ItemId::new("it4")));
+        assert_eq!(a1.first_item_id, Some(ItemId::new("it1")));
+        assert_eq!(a2.item_id, Some(ItemId::new("it3")));
+        assert_eq!(a2.first_item_id, Some(ItemId::new("it2")));
         let first_a1 = a1.first_seq;
         store
             .append(&t, vec![finished("r2", RunOutcome::Completed)])
