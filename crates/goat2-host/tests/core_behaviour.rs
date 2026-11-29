@@ -6814,3 +6814,86 @@ async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
         "the pin's cached reply survived the repeat"
     );
 }
+
+/// Lane D parity P1: an engine approval carries its card with status Waiting; the host logs the
+/// card before request.opened, so the store must take it (lane A dfef1d9) or the thread is
+/// fenced and the turn can never finish.
+#[tokio::test]
+async fn an_engine_approval_with_a_waiting_card_opens_a_request_and_the_run_finishes() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "approval", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let turn_id = t.fake.active_turn(&id).unwrap();
+    let card = goat2_contracts::TurnItem {
+        id: goat2_contracts::ItemId::new("approval:codex:1:0"),
+        thread_id: id.clone(),
+        run_id: None,
+        provider_thread_id: None,
+        provider_turn_id: Some(turn_id.clone()),
+        native_item_ref: None,
+        parent_item_id: None,
+        ordinal: 0,
+        status: goat2_contracts::TurnItemStatus::Waiting,
+        title: Some("Run a command".into()),
+        started_at: None,
+        completed_at: None,
+        updated_at: "2026-11-29T00:00:00.000Z".into(),
+        body: goat2_contracts::TurnItemBody::ApprovalRequest {
+            request_id: goat2_contracts::RequestId::new("approval-1"),
+            request_kind: goat2_contracts::ProviderRequestKind::Command,
+            prompt: Some("ls".into()),
+            reason: None,
+            options: None,
+        },
+    };
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::RequestOpened {
+            turn_id: turn_id.clone(),
+            key: "approval-key".into(),
+            item_id: Some(card.id.clone()),
+            kind: RequestKind::Approval,
+            summary: "Run ls?".into(),
+            item: Some(Box::new(card)),
+        },
+    ));
+    eventually("request open", || {
+        t.host
+            .store()
+            .fold(&id)
+            .unwrap()
+            .open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Approval)
+    })
+    .await;
+    assert!(running(&t, &id), "the thread was not fenced");
+    let request_id = t.host.store().fold(&id).unwrap().open_requests[0]
+        .request_id
+        .clone();
+    t.host
+        .command(ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: "approve".into(),
+            thread_id: id.clone(),
+            request_id,
+            outcome: RequestOutcome::Accept,
+            text: None,
+            answers: None,
+            option_id: None,
+        })
+        .await
+        .unwrap();
+    eventually("the engine got the answer", || {
+        t.fake.calls().iter().any(|c| {
+            matches!(c, FakeCall::Answer { thread_id, key, .. } if thread_id == &id && key == "approval-key")
+        })
+    })
+    .await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("the run finished", || {
+        t.host.store().fold(&id).unwrap().active_run_id.is_none()
+    })
+    .await;
+    assert_eq!(count(&t, &id, "run.finished"), 1);
+}
