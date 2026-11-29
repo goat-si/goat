@@ -420,6 +420,9 @@ impl crate::providers::RegistryAgents for RegistrySource {
     fn setup(&self, agent_id: &str, instance_id: &str) -> ProviderSetup {
         RegistrySource::instance_setup(self, agent_id, instance_id)
     }
+    fn clear_setup(&self, agent_id: &str, instance_id: &str) {
+        RegistrySource::factory(self, agent_id).clear_instance_setup(instance_id);
+    }
 }
 
 fn invalid(error: goat2_engine_acp::registry::schema::SchemaError) -> RegistryRefusal {
@@ -589,6 +592,11 @@ impl RegistryAgentEngine {
             .get(instance_id)
             .cloned()
             .unwrap_or_else(not_set_up)
+    }
+
+    /// Forget the instance's setup flags (it reads as not set up until its next probe).
+    pub fn clear_instance_setup(&self, instance_id: &str) {
+        lock(&self.setup).per_instance.remove(instance_id);
     }
 }
 
@@ -942,6 +950,11 @@ impl EngineFactory for RegistryAgentEngine {
         let source = self.source()?;
         let instance = target.instance_id.as_str();
         self.flows.end(instance);
+        // A probe waiting for URL consent runs on the agent as it was before the sign-out (with
+        // the key being removed): it ends, as for a sign-in start, and the next check is fresh.
+        if let Some(Detached::Running { abort, .. }) = lock(&self.detached).remove(instance) {
+            abort.abort();
+        }
         let forgotten = match source.environment_store.get() {
             Some(store) => store.forget(instance),
             None => Ok(Vec::new()),
