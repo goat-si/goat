@@ -2,7 +2,7 @@
 // and cloud platforms, ordered On this Mac -> More, with outcome badges and the All / Ready on this Mac / Cloud filters.
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { AcpRegistrySearchAgent, AcpRegistrySearchResult, ServerProviderEntry } from "./wire.ts";
-import { useAction, useProviderCall } from "./context.tsx";
+import { useProviderCall } from "./context.tsx";
 import { catalog, enableBody, registryInstanceId, type CatalogFilter, type CatalogItem } from "./view.ts";
 import { Button, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
 import { openUrl } from "./ProviderDetail.tsx";
@@ -20,19 +20,20 @@ const HANDED_OUT = new Set<string>();
 const AGENT_IDS = new Map<string, string>();
 
 /**
- * The catalog action that is running (its item key), or null. Module scope, so a catalog closed and reopened while an
- * add runs still shows it and keeps every other action locked: one catalog action at a time.
+ * The catalog action that is running (its item key, or null) and the last action's failure as a sentence. Module scope,
+ * so a catalog closed and reopened while an add runs still shows it, keeps every other action locked (one catalog
+ * action at a time) and shows that add's failure when it comes, e.g. the host refusing an id another window took.
  */
-let running: string | null = null;
-const runningListeners = new Set<() => void>();
-function setRunning(key: string | null) { running = key; for (const f of runningListeners) f(); }
-const subscribeRunning = (f: () => void) => { runningListeners.add(f); return () => { runningListeners.delete(f); }; };
-const useRunning = () => useSyncExternalStore(subscribeRunning, () => running);
+interface CatalogAction { running: string | null; error: string | null }
+let action: CatalogAction = { running: null, error: null };
+const actionListeners = new Set<() => void>();
+function setAction(next: CatalogAction) { action = next; for (const f of actionListeners) f(); }
+const subscribeAction = (f: () => void) => { actionListeners.add(f); return () => { actionListeners.delete(f); }; };
+const useCatalogAction = () => useSyncExternalStore(subscribeAction, () => action);
 
 export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: ServerProviderEntry[]; keptOff: string[]; hidden: string[]; onAdded: (instanceId: string) => void }) {
   const call = useProviderCall();
-  const act = useAction();
-  const busy = useRunning();
+  const { running: busy, error } = useCatalogAction();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CatalogFilter>("all");
   const [registry, setRegistry] = useState<AcpRegistrySearchAgent[]>([]);
@@ -53,9 +54,12 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
   const firstAction = items.find((i) => i.action.kind === "enable" || i.action.kind === "install" || i.action.kind === "registry")?.key;
 
   const perform = (i: CatalogItem) => {
-    if (running !== null) return; // one at a time, across remounts too
-    setRunning(i.key);
-    void act.run(i.key, () => performNow(i)).finally(() => setRunning(null));
+    if (action.running !== null) return; // one at a time, across remounts too
+    setAction({ running: i.key, error: null });
+    performNow(i).then(
+      () => setAction({ running: null, error: null }),
+      (e: unknown) => setAction({ running: null, error: e instanceof Error ? e.message : String(e) }),
+    );
   };
   const performNow = async (i: CatalogItem) => {
     const a = i.action;
@@ -100,7 +104,7 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
           </button>
         ))}
       </div>
-      <ErrorLine error={act.error} />
+      <ErrorLine error={error} />
       {mac.length > 0 ? <Group title="On this Mac" first items={mac} primary={firstAction} busy={busy} copied={copied} onAct={perform} /> : null}
       {more.length > 0 ? <Group title="More" items={more} primary={firstAction} busy={busy} copied={copied} onAct={perform} /> : null}
       {items.length === 0 ? <div style={{ ...text(13, MUTED), marginTop: 16 }}>Nothing matches {query ? `\u201c${query}\u201d` : "this filter"}.</div> : null}
