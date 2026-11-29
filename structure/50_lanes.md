@@ -129,3 +129,5 @@ Dev Claude turn left).
 
 
 Token-free lane machines (owner 2026-11-30, PART1): pen-linux, pen-cc-01..05, macmini, macbookair; git through the lidge relay (`~/goat2-relay`, systemd user unit goat2-relay-fetch).
+
+Review pool (owner 2026-11-30): pen-cc-01 `mcp:11525624-c891-410c-a9ba-438f4f7f42df`, pen-cc-02 `mcp:5e723f6f-6d24-4ef7-9769-71b6477a8a4a`, pen-cc-03 `mcp:b6e307f0-a1a6-4f6d-87b4-72f71c8cbad7` (SSH aliases lane-cc-0N). Before sending, check `thread.status`: prefer an idle machine. A request sent to a busy pool thread is steered into its running review and can be dropped; if the pool thread has not acknowledged your commit (its last message names your SHA) within 15 min, re-send to another pool machine and say so in the request.
