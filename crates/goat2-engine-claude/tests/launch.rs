@@ -42,6 +42,54 @@ fn runtime_modes_map_to_v1_permission_modes() {
         PermissionMode::for_runtime_mode(RuntimeMode::FullAccess),
         PermissionMode::BypassPermissions
     );
+    // A mode this build does not know (lane C step 3h-1) is the most restrictive, never bypass.
+    assert_eq!(
+        PermissionMode::for_runtime_mode(RuntimeMode::Unknown("futureMode".into())),
+        PermissionMode::Default
+    );
+}
+
+/// Owner decision 2026-11-29 (full-access is every engine's default): full access launches and
+/// resumes Claude in its widest mode, `bypassPermissions` with the dangerous-skip allowance; an
+/// unknown runtime mode launches in `default` without it.
+#[test]
+fn full_access_launches_and_resumes_with_bypass_permissions() {
+    let model = model(None);
+    for identity in [
+        SessionIdentity::New("s-1".into()),
+        SessionIdentity::Resume("s-1".into()),
+    ] {
+        for (runtime, expected, allow) in [
+            (RuntimeMode::FullAccess, "bypassPermissions", true),
+            (RuntimeMode::Unknown("futureMode".into()), "default", false),
+        ] {
+            let (launch, _, mode) = build_launch(
+                &LaunchOptions::default(),
+                &LaunchRequest {
+                    cwd: "/tmp",
+                    model: &model,
+                    permission_mode: PermissionMode::for_runtime_mode(runtime),
+                    identity: &identity,
+                    mcp_url: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(mode.as_str(), expected);
+            let argv = args(&launch);
+            let at = argv.iter().position(|a| a == "--permission-mode").unwrap();
+            assert_eq!(argv[at + 1], expected, "{identity:?}");
+            assert_eq!(
+                argv.iter()
+                    .any(|a| a == "--allow-dangerously-skip-permissions"),
+                allow,
+                "{identity:?} {argv:?}"
+            );
+            assert_eq!(
+                argv.iter().any(|a| a.starts_with("--resume=")),
+                matches!(identity, SessionIdentity::Resume(_))
+            );
+        }
+    }
 }
 
 #[test]

@@ -110,7 +110,7 @@
             </div>
           </div>
         </div>
-        <div style={{ backgroundColor: '#FFFFFF', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '300px', position: 'absolute', right: '0px', top: '40px' }}>
+        <div style={{ backgroundColor: '#FFFFFF', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: '332px', position: 'absolute', right: '0px', top: '40px' }}>
           <div style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', minHeight: '0px', overflow: 'clip', width: '100%' }}>
             <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', justifyContent: 'end', minHeight: '0px', overflow: 'clip', paddingInline: '48px' }}>
               <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', marginLeft: 'auto', marginRight: 'auto', maxWidth: '672px', paddingTop: '16px', width: '100%' }}>
@@ -321,16 +321,16 @@
             </div>
           </div>
         </div>
-        <div style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: '300px', paddingInline: '20px', position: 'absolute', right: '0px', top: '0px' }}>
+        <div style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: '332px', paddingInline: '20px', position: 'absolute', right: '0px', top: '0px' }}>
           <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '12px', minWidth: '0px', paddingRight: '96px' }}>
             <div style={{ boxSizing: 'border-box', flexBasis: '0%', flexGrow: '1', minWidth: '0px', overflow: 'clip' }}>
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '12px', listStyleImage: 'initial', listStylePosition: 'initial' }}>
                 <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', maxWidth: '50%' }}>
                   <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '6px' }}>
-                    <div style={{ alignItems: 'center', backgroundColor: '#2563EB', borderRadius: '4px', boxSizing: 'border-box', display: 'inline-flex', flexShrink: '0', height: '14px', justifyContent: 'center', width: '14px' }}>
-                      <div style={{ boxSizing: 'border-box', color: '#FFFFFF', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '10px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '12px' }}>
-                        A
-                      </div>
+                    <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', flexShrink: '0', height: '14px', justifyContent: 'center', width: '14px' }}>
+                      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16" style={{ display: 'inline-block', borderRadius: '25%', overflow: 'clip', minWidth: '0px', flexShrink: 0, backgroundColor: '#00968924' }}>
+                        <text x="8" y="10.8" textAnchor="middle" fontFamily="Geist Mono, monospace" fontSize="8.25" fontWeight="700" textLength="12" lengthAdjust="spacingAndGlyphs" fill="#009689">{"AS"}</text>
+                      </svg>
                     </div>
                     <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '18px' }}>
                       api-server
@@ -359,34 +359,40 @@
           <div style={{ backgroundColor: '#FEBC2E', borderColor: '#0000001F', borderRadius: '50%', borderStyle: 'solid', borderWidth: '0.5px', boxSizing: 'border-box', display: 'inline-block', flexShrink: 0, height: '12px', width: '12px' }} />
           <div style={{ backgroundColor: '#28C840', borderColor: '#0000001F', borderRadius: '50%', borderStyle: 'solid', borderWidth: '0.5px', boxSizing: 'border-box', display: 'inline-block', flexShrink: 0, height: '12px', width: '12px' }} />
         </div>
-        <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '900px', left: '44px', position: 'absolute', top: '0px', width: '256px' }}>
+        <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '900px', left: '44px', position: 'absolute', top: '0px', width: '288px' }}>
           <div style={{ backgroundColor: '#F7F7F7', borderBottomLeftRadius: '14px', borderTopLeftRadius: '14px', bottom: '0px', boxSizing: 'border-box', left: '0px', position: 'absolute', right: '0px', top: '39px' }} />
           <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', position: 'relative' }}>
             <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: 0, gap: '8px', height: '40px', paddingRight: '12px' }}>
               <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', gap: '8px', height: '32px', minWidth: '0px' }}>
-                <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px' }}>
-                  <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '28px', marginLeft: '68px', paddingInline: '6px' }}>
-                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 128 128" style={{ flexShrink: '0', display: 'inline-block' }}>
-                      <rect width="128" height="128" rx="32" fill="#18181B" />
-                      <g transform="translate(17.24 17.31) scale(3.897)">
-                        <path d="M2.809 13.261 A4.65 4.65 0 0 1 11.1 9.054 L9.397 11.233 A3.45 3.45 0 0 0 2.809 13.261 Z M 21.191 13.261 A 4.65 4.65 0 0 0 12.9 9.054 L 14.603 11.233 A 3.45 3.45 0 0 1 21.191 13.261 Z" fill="#FFFFFF" stroke="#FFFFFF" strokeWidth="0.6" strokeLinejoin="round" />
-                        <path d="M7.814 16.508 L12 11.15 L16.186 16.508" fill="none" stroke="#FFFFFF" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
-                      </g>
+                <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', marginLeft: '47px' }}>
+                  <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
+                      <path d="M22 11C22 7.229 22 5.343 20.828 4.172C19.657 3 17.771 3 14 3H10C6.229 3 4.343 3 3.172 4.172C2 5.343 2 7.229 2 11V13C2 16.771 2 18.657 3.172 19.828C4.343 21 6.229 21 10 21H14C17.771 21 19.657 21 20.828 19.828C22 18.657 22 16.771 22 13V11Z" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
+                      <path d="M9 21L9 3" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
+                      <path d="M16.783 9L14.211 12L16.783 15" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
                     </svg>
-                    <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: 'inline-block', flexShrink: '0', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', fontWeight: 700, letterSpacing: '0.04em', lineHeight: '18px', whiteSpace: 'pre' }}>
-                      GOAT
-                    </div>
                   </div>
-                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex' }}>
-                    <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', width: '28px' }}>
-                      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-                        <path d="M20 12H4M10 18L4 12L10 6" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
+                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', marginLeft: '6px' }}>
+                    <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex' }}>
+                      <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
+                          <path d="M20 12H4M10 18L4 12L10 6" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </div>
+                      <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', opacity: '0.64', width: '28px' }}>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
+                          <path d="M4 12H20M14 18L20 12L14 6" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                      </div>
                     </div>
-                    <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', opacity: '0.64', width: '28px' }}>
-                      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-                        <path d="M4 12H20M14 18L20 12L14 6" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                    <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '6px', height: '28px', paddingInline: '6px' }}>
+                      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="2 2 20 20" style={{ flexShrink: '0', display: 'inline-block' }}>
+                        <path d="M2.809 13.261 A4.65 4.65 0 0 1 11.1 9.054 L9.397 11.233 A3.45 3.45 0 0 0 2.809 13.261 Z M 21.191 13.261 A 4.65 4.65 0 0 0 12.9 9.054 L 14.603 11.233 A 3.45 3.45 0 0 1 21.191 13.261 Z" fill="#0D0D0D" stroke="#0D0D0D" strokeWidth="0.6" strokeLinejoin="round" />
+                        <path d="M7.814 16.508 L12 11.15 L16.186 16.508" fill="none" stroke="#0D0D0D" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
+                      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 700, letterSpacing: '0.04em', lineHeight: '18px', whiteSpace: 'pre' }}>
+                        GOAT
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -517,14 +523,14 @@
                     </div>
                   </div>
                 </div>
-                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '4px', height: '22px', paddingLeft: '12px', paddingRight: '8px', width: '100%' }}>
+                <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', columnGap: '4px', display: 'flex', flexShrink: '0', flexWrap: 'wrap', minHeight: '22px', paddingLeft: '12px', paddingRight: '8px', rowGap: '2px', width: '100%' }}>
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
                     <path d="M9 5L15 12L9 19" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                   <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', flexShrink: '0', fontFamily: '"Inter", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
                     3 threads · 1 running · 1 needs you
                   </div>
-                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px', justifyContent: 'end', marginLeft: 'auto', minWidth: '0px', overflow: 'clip', paddingLeft: '4px' }}>
+                  <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', gap: '2px', justifyContent: 'end', marginLeft: 'auto', overflow: 'visible', paddingLeft: '4px' }}>
                     <div style={{ backgroundColor: '#0169CC', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ borderColor: '#5D5D5D', borderRadius: 'calc(infinity * 1px)', borderStyle: 'solid', borderWidth: '1.25px', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
                     <div style={{ backgroundColor: '#00BC7D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '6px', width: '6px' }} />
@@ -589,13 +595,6 @@
           </div>
         </div>
         <div style={{ borderBottomLeftRadius: '14px', borderLeftColor: '#E2E2E2', borderLeftStyle: 'solid', borderLeftWidth: '0.5px', borderTopColor: '#E2E2E2', borderTopLeftRadius: '14px', borderTopStyle: 'solid', borderTopWidth: '0.5px', bottom: '0px', boxSizing: 'border-box', left: '44px', position: 'absolute', right: '0px', top: '39px' }} />
-        <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', height: '28px', justifyContent: 'center', left: '91px', position: 'absolute', top: '6px', width: '28px' }}>
-          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
-            <path d="M22 11C22 7.229 22 5.343 20.828 4.172C19.657 3 17.771 3 14 3H10C6.229 3 4.343 3 3.172 4.172C2 5.343 2 7.229 2 11V13C2 16.771 2 18.657 3.172 19.828C4.343 21 6.229 21 10 21H14C17.771 21 19.657 21 20.828 19.828C22 18.657 22 16.771 22 13V11Z" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-            <path d="M9 21L9 3" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
-            <path d="M16.783 9L14.211 12L16.783 15" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </div>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', height: '40px', position: 'absolute', right: '13px', top: '0px' }}>
           <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
