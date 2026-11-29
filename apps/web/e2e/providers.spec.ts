@@ -406,3 +406,15 @@ test("catalog: one add at a time, so two registry agents never pick the same ins
   await expect(row(page, "acpRegistry_kiro_cli")).toContainText("Kiro CLI");
   expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro"]);
 });
+
+test("catalog: closing and reopening it while an add runs keeps every action locked", async ({ page }) => {
+  await page.goto("/?fake=1QAN-2&latency=1500");
+  const item = (key: string) => main(page).locator(`[data-catalog-item="${key}"]`);
+  await item("acp:kiro").getByRole("button", { name: "Install and add" }).click();
+  await row(page, "codex").click(); // leave the catalog before the host answered
+  await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
+  await expect(item("acp:kiro").getByRole("button", { name: "Installing\u2026" })).toBeDisabled();
+  await expect(item("acp:qwen-code").getByRole("button", { name: "Install and add" })).toBeDisabled();
+  await expect(row(page, "acpRegistry_kiro_cli")).toContainText("Kiro CLI");
+  expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro"]);
+});

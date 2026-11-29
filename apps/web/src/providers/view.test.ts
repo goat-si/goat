@@ -140,3 +140,12 @@ describe("registry instance ids already handed out", () => {
     expect(registryInstanceId(demo(), "kimi-code", "Kimi Code", reserved)).toBe("acp-kimi-code"); // already listed wins
   });
 });
+
+describe("registry instance ids: superseded reservations", () => {
+  it("never gives an id handed out earlier to another agent, even after its agent moved on to another instance", () => {
+    // kiro was handed acpRegistry_kiro_cli, then re-added onto a listed instance: the map points elsewhere now.
+    const reserved = new Map([["kiro", "kiro-listed"]]);
+    const handedOut = new Set(["acpRegistry_kiro_cli", "kiro-listed"]);
+    expect(registryInstanceId(demo(), "kiro.fork", "Kiro CLI", reserved, handedOut)).toBe("acpRegistry_kiro_cli_2");
+  });
+});

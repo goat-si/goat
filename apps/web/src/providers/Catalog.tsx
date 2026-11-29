@@ -1,6 +1,6 @@
 // "Add a provider" (board 1QAN-2): one catalog in the main pane. Built-in kinds, v1's local presets, the ACP registry
 // and cloud platforms, ordered On this Mac -> More, with outcome badges and the All / Ready on this Mac / Cloud filters.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { AcpRegistrySearchAgent, AcpRegistrySearchResult, ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall } from "./context.tsx";
 import { catalog, enableBody, registryInstanceId, type CatalogFilter, type CatalogItem } from "./view.ts";
@@ -10,17 +10,29 @@ import { openUrl } from "./ProviderDetail.tsx";
 const FILTERS: Array<[CatalogFilter, string]> = [["all", "All"], ["ready", "Ready on this Mac"], ["cloud", "Cloud"]];
 
 /**
- * Instance ids handed to registry adds this session: agent id -> id. Never released. An add's outcome can stay unknown
- * (a timed-out command may still apply on the host) and adds of one agent can overlap, so no moment is safe to free an
- * id; keeping it costs at most a skipped _2. The same agent always gets its id again (adding it twice updates one
- * instance) and no other agent ever gets it, so no add can overwrite another agent's instance. Module scope on purpose:
- * it outlives the catalog view.
+ * Instance ids handed to registry adds this session. HANDED_OUT holds every one and is never cleared: an add's outcome
+ * can stay unknown (a timed-out command may still apply on the host), so no moment is safe to free an id, and keeping
+ * it costs at most a skipped _2. No other agent ever gets one of them, so no add can overwrite another agent's
+ * instance. AGENT_IDS (agent id -> its latest id) lets the same agent get its id again; replacing an entry there never
+ * frees the old id, which stays in HANDED_OUT. Module scope on purpose: it outlives the catalog view.
  */
-const REGISTRY_IDS = new Map<string, string>();
+const HANDED_OUT = new Set<string>();
+const AGENT_IDS = new Map<string, string>();
+
+/**
+ * The catalog action that is running (its item key), or null. Module scope, so a catalog closed and reopened while an
+ * add runs still shows it and keeps every other action locked: one catalog action at a time.
+ */
+let running: string | null = null;
+const runningListeners = new Set<() => void>();
+function setRunning(key: string | null) { running = key; for (const f of runningListeners) f(); }
+const subscribeRunning = (f: () => void) => { runningListeners.add(f); return () => { runningListeners.delete(f); }; };
+const useRunning = () => useSyncExternalStore(subscribeRunning, () => running);
 
 export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: ServerProviderEntry[]; keptOff: string[]; hidden: string[]; onAdded: (instanceId: string) => void }) {
   const call = useProviderCall();
   const act = useAction();
+  const busy = useRunning();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<CatalogFilter>("all");
   const [registry, setRegistry] = useState<AcpRegistrySearchAgent[]>([]);
@@ -40,7 +52,12 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
   const more = items.filter((i) => i.section === "more");
   const firstAction = items.find((i) => i.action.kind === "enable" || i.action.kind === "install" || i.action.kind === "registry")?.key;
 
-  const perform = (i: CatalogItem) => act.run(i.key, async () => {
+  const perform = (i: CatalogItem) => {
+    if (running !== null) return; // one at a time, across remounts too
+    setRunning(i.key);
+    void act.run(i.key, () => performNow(i)).finally(() => setRunning(null));
+  };
+  const performNow = async (i: CatalogItem) => {
     const a = i.action;
     const stored = (id: string, driver: string) => { const e = entries.find((x) => x.instanceId === id); return e ? enableBody(e) : { instanceId: id, driver, enabled: true }; };
     if (a.kind === "enable") {
@@ -53,8 +70,9 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
     } else if (a.kind === "registry") {
       // Chosen and reserved before the (slow) install, so an add started meanwhile (another click, or the catalog
       // closed and reopened) never picks it: the host would treat that add as an update of this one.
-      const instanceId = registryInstanceId(entries, a.agentId, a.name, REGISTRY_IDS);
-      REGISTRY_IDS.set(a.agentId, instanceId);
+      const instanceId = registryInstanceId(entries, a.agentId, a.name, AGENT_IDS, HANDED_OUT);
+      HANDED_OUT.add(instanceId);
+      AGENT_IDS.set(a.agentId, instanceId);
       await call("server.prepareAcpRegistryAgent", { agentId: a.agentId });
       await call("goat2.setProviderInstance", { instanceId, driver: "acpRegistry", acpAgentId: a.agentId, enabled: true, displayName: a.name });
       onAdded(instanceId);
@@ -62,7 +80,7 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
       await navigator.clipboard?.writeText(a.text);
       setCopied(i.key);
     }
-  });
+  };
 
   return (
     <div data-provider-catalog="" style={{ display: "flex", flexDirection: "column", maxWidth: 760, paddingBlock: 28, paddingInline: 32, width: "100%", boxSizing: "border-box" }}>
@@ -83,8 +101,8 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
         ))}
       </div>
       <ErrorLine error={act.error} />
-      {mac.length > 0 ? <Group title="On this Mac" first items={mac} primary={firstAction} busy={act.busy} copied={copied} onAct={perform} /> : null}
-      {more.length > 0 ? <Group title="More" items={more} primary={firstAction} busy={act.busy} copied={copied} onAct={perform} /> : null}
+      {mac.length > 0 ? <Group title="On this Mac" first items={mac} primary={firstAction} busy={busy} copied={copied} onAct={perform} /> : null}
+      {more.length > 0 ? <Group title="More" items={more} primary={firstAction} busy={busy} copied={copied} onAct={perform} /> : null}
       {items.length === 0 ? <div style={{ ...text(13, MUTED), marginTop: 16 }}>Nothing matches {query ? `\u201c${query}\u201d` : "this filter"}.</div> : null}
       {registryError ? <div style={{ ...text(12, FAINT), marginTop: 8 }}>Registry agents are not available: {registryError}</div> : null}
       <div style={{ alignItems: "center", display: "flex", gap: 8, marginTop: 14, paddingInline: 4 }} title="Adding an agent by its own command needs a host command GOAT 2 does not have yet.">
