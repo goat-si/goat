@@ -1543,4 +1543,19 @@ async fn an_instance_keeps_its_driver_and_agent() {
     }
     command(&s.host, off).await;
     command(&s.host, add_agent("example-agent")).await;
+
+    // A built-in driver runs no agent: a stray acpAgentId stored on it does not lock it.
+    let codex = |agent: Option<&str>, enabled: bool| ClientFrame::SetProviderInstance {
+        req_id: "r".into(),
+        client_request_id: key(),
+        instance_id: "codex-2".into(),
+        driver: "codex".into(),
+        acp_agent_id: agent.map(Into::into),
+        enabled,
+        display_name: None,
+        config: Default::default(),
+        environment: Vec::new(),
+    };
+    command(&s.host, codex(Some("stray"), true)).await;
+    command(&s.host, codex(None, false)).await;
 }

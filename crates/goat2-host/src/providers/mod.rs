@@ -858,7 +858,8 @@ impl Providers {
                         current.instance_id, current.driver, next.driver
                     )));
                 }
-                if current.acp_agent_id != next.acp_agent_id {
+                // Only a registry instance runs an agent; a built-in driver ignores the field.
+                if current.driver == ACP_REGISTRY && current.acp_agent_id != next.acp_agent_id {
                     return Err(ProviderRefusal::Invalid(format!(
                         "{} already runs agent {}; it cannot become {}",
                         current.instance_id,
