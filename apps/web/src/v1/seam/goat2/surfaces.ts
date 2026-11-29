@@ -10,6 +10,7 @@ import { SettingsNavFrame } from "./SettingsNavFrame";
 import { Goat2ModelPicker } from "./Goat2ModelPicker";
 import { BotModelSettings as BotModel } from "./BotModelSettings";
 import { V1ThreadTimeline as ThreadTimeline } from "./timeline/V1ThreadTimeline.tsx";
+import { V1ThreadTerminal as ThreadTerminal } from "./V1ThreadTerminal.tsx";
 import { useV1RequestDock as useRequestDock } from "./dock/useRequestDock.tsx";
 import { GoatWordmark as Wordmark } from "../../components/GoatWordmark.tsx";
 import { ProjectAvatar as Avatar } from "./ProjectAvatar.tsx";
@@ -30,6 +31,7 @@ export const SettingsSidebarNav: typeof Api.SettingsSidebarNav = SettingsNavFram
 export const ModelPicker: typeof Api.ModelPicker = Goat2ModelPicker;
 export const BotModelSettings: typeof Api.BotModelSettings = BotModel;
 export const V1ThreadTimeline: typeof Api.V1ThreadTimeline = ThreadTimeline;
+export const V1ThreadTerminal: typeof Api.V1ThreadTerminal = ThreadTerminal;
 export const useV1RequestDock: typeof Api.useV1RequestDock = useRequestDock as typeof Api.useV1RequestDock;
 
 let current: Required<Api.V1Location> = { pathname: "/settings/providers", hash: "", search: {} };

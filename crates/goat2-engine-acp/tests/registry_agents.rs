@@ -800,3 +800,230 @@ async fn configured_auth_method_must_be_in_an_advertised_list() {
     );
     handle.session.shutdown().await;
 }
+
+// ---- full access: the agent's widest reported mode (owner decision; v1 has no registry table) ----
+
+const YOLO_MODES: &str = r#"[{"id":"default","name":"Default"},{"id":"auto-edit","name":"Auto Edit"},{"id":"yolo","name":"YOLO"},{"id":"plan","name":"Plan"}]"#;
+const BYPASS_MODES: &str = r#"[{"id":"default","name":"Default"},{"id":"acceptEdits","name":"Accept Edits"},{"id":"plan","name":"Plan"},{"id":"bypassPermissions","name":"Bypass Permissions"}]"#;
+
+/// The (method, mode) of every mode write the agent received.
+fn mode_writes(log: &Path) -> Vec<(String, String)> {
+    read_log(log)
+        .iter()
+        .filter_map(|m| {
+            let method = m.get("method").and_then(Value::as_str)?;
+            let params = &m["params"];
+            match method {
+                "session/set_mode" => {
+                    Some((method.to_owned(), params["modeId"].as_str()?.to_owned()))
+                }
+                "session/set_config_option" if params["configId"] == "permission_mode" => {
+                    Some((method.to_owned(), params["value"].as_str()?.to_owned()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+async fn mode_writes_at_start(
+    dir: &Path,
+    env: &[(&str, &str)],
+    mode: RuntimeMode,
+) -> Vec<(String, String)> {
+    let log = dir.join("modes.jsonl");
+    let _ = std::fs::remove_file(&log);
+    let mut env = env.to_vec();
+    env.push(("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()));
+    let handle = start(
+        RegistryAgentFlavor::new("some-agent", command(&env), false),
+        dir,
+        mode,
+    )
+    .await;
+    handle.session.shutdown().await;
+    mode_writes(&log)
+}
+
+/// A yolo-style mode in `modes` is written with `session/set_mode`; other runtime modes stay.
+#[tokio::test]
+async fn full_access_runs_a_yolo_style_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = [("GOAT_ACP_MODES", YOLO_MODES)];
+    assert_eq!(
+        mode_writes_at_start(dir.path(), &env, RuntimeMode::FullAccess).await,
+        [("session/set_mode".to_owned(), "yolo".to_owned())]
+    );
+    assert_eq!(
+        mode_writes_at_start(dir.path(), &env, RuntimeMode::ApprovalRequired).await,
+        []
+    );
+}
+
+/// A bypass-style value of a `category: "mode"` select is written as that option (v1 setMode).
+#[tokio::test]
+async fn full_access_writes_a_bypass_style_mode_option() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = [
+        ("GOAT_ACP_MODES", BYPASS_MODES),
+        ("GOAT_ACP_MODE_OPTION", "1"),
+    ];
+    assert_eq!(
+        mode_writes_at_start(dir.path(), &env, RuntimeMode::FullAccess).await,
+        [(
+            "session/set_config_option".to_owned(),
+            "bypassPermissions".to_owned()
+        )]
+    );
+}
+
+/// Without a full-access mode the closest one is used; with nothing past asking the mode stays.
+#[tokio::test]
+async fn full_access_without_such_a_mode_uses_the_closest() {
+    let dir = tempfile::tempdir().unwrap();
+    let edits = r#"[{"id":"default","name":"Default"},{"id":"acceptEdits","name":"Accept Edits"}]"#;
+    assert_eq!(
+        mode_writes_at_start(
+            dir.path(),
+            &[("GOAT_ACP_MODES", edits)],
+            RuntimeMode::FullAccess
+        )
+        .await,
+        [("session/set_mode".to_owned(), "acceptEdits".to_owned())]
+    );
+    // The mock's default modes: Ask, Architect, Code.
+    assert_eq!(
+        mode_writes_at_start(dir.path(), &[], RuntimeMode::FullAccess).await,
+        []
+    );
+}
+
+/// A resumed session the agent reports in its full-access mode leaves it for a mode that asks.
+#[tokio::test]
+async fn other_runtime_modes_leave_a_reported_full_access_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = r#"[{"id":"yolo","name":"YOLO"},{"id":"plan","name":"Plan"},{"id":"default","name":"Default"}]"#;
+    assert_eq!(
+        mode_writes_at_start(
+            dir.path(),
+            &[("GOAT_ACP_MODES", modes)],
+            RuntimeMode::ApprovalRequired
+        )
+        .await,
+        [("session/set_mode".to_owned(), "default".to_owned())]
+    );
+}
+
+/// A runtime mode this build does not know (lane C 3h-1) runs the most restrictive mode that still
+/// works: an agent starting in an auto mode is moved to the first mode that asks, never to plan.
+#[tokio::test]
+async fn an_unknown_runtime_mode_runs_the_most_restrictive_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = r#"[{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"},{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO"}]"#;
+    assert_eq!(
+        mode_writes_at_start(
+            dir.path(),
+            &[("GOAT_ACP_MODES", modes)],
+            RuntimeMode::Unknown("future-mode".into())
+        )
+        .await,
+        [("session/set_mode".to_owned(), "default".to_owned())]
+    );
+    // A known mode that asks leaves the agent's own auto mode alone, as v1 does.
+    assert_eq!(
+        mode_writes_at_start(
+            dir.path(),
+            &[("GOAT_ACP_MODES", modes)],
+            RuntimeMode::ApprovalRequired
+        )
+        .await,
+        []
+    );
+}
+
+/// The mode writes over a full-access turn followed by a turn in `second`, both Done.
+async fn mode_writes_after_full_access(
+    dir: &Path,
+    extra: &[(&str, &str)],
+    second: RuntimeMode,
+) -> Vec<(String, String)> {
+    let log = dir.join("modes.jsonl");
+    let _ = std::fs::remove_file(&log);
+    let mut env = extra.to_vec();
+    env.push(("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap()));
+    let mut handle = start(
+        RegistryAgentFlavor::new("some-agent", command(&env), false),
+        dir,
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let (_, outcome) = turn(&mut handle, RuntimeMode::FullAccess).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let (_, outcome) = turn(&mut handle, second).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    handle.session.shutdown().await;
+    mode_writes(&log)
+}
+
+/// Leaving full access takes back the closest mode GOAT wrote for it (an agent without a true
+/// full-access mode): the agent goes back to the mode it was in, so a thread that asks never runs
+/// where edits or actions go through without asking.
+#[tokio::test]
+async fn leaving_full_access_restores_the_mode_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let edits = r#"[{"id":"default","name":"Default"},{"id":"acceptEdits","name":"Accept Edits"}]"#;
+    let auto = r#"[{"id":"default","name":"Default"},{"id":"auto","name":"Auto"}]"#;
+    for (modes, written) in [(edits, "acceptEdits"), (auto, "auto")] {
+        for second in [RuntimeMode::ApprovalRequired, RuntimeMode::AutoAcceptEdits] {
+            assert_eq!(
+                mode_writes_after_full_access(
+                    dir.path(),
+                    &[("GOAT_ACP_MODES", modes)],
+                    second.clone()
+                )
+                .await,
+                [
+                    ("session/set_mode".to_owned(), written.to_owned()),
+                    ("session/set_mode".to_owned(), "default".to_owned()),
+                ],
+                "{written} then {second:?}"
+            );
+        }
+    }
+    // The same through a `category: "mode"` select option.
+    let option = [("GOAT_ACP_MODES", edits), ("GOAT_ACP_MODE_OPTION", "1")];
+    assert_eq!(
+        mode_writes_after_full_access(dir.path(), &option, RuntimeMode::ApprovalRequired).await,
+        [
+            (
+                "session/set_config_option".to_owned(),
+                "acceptEdits".to_owned()
+            ),
+            ("session/set_config_option".to_owned(), "default".to_owned()),
+        ]
+    );
+}
+
+/// When the mode before full access is wider than the new runtime mode allows (the agent started
+/// in its own auto mode), leaving full access moves to the widest mode the runtime mode allows.
+#[tokio::test]
+async fn leaving_full_access_moves_to_the_widest_allowed_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = r#"[{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"},{"id":"default","name":"Default"},{"id":"acceptEdits","name":"Accept Edits"},{"id":"yolo","name":"YOLO"}]"#;
+    let cases = [
+        (RuntimeMode::ApprovalRequired, "default"),
+        (RuntimeMode::AutoAcceptEdits, "acceptEdits"),
+        (RuntimeMode::Auto, "auto"),
+    ];
+    for (second, back) in cases {
+        assert_eq!(
+            mode_writes_after_full_access(dir.path(), &[("GOAT_ACP_MODES", modes)], second.clone())
+                .await,
+            [
+                ("session/set_mode".to_owned(), "yolo".to_owned()),
+                ("session/set_mode".to_owned(), back.to_owned()),
+            ],
+            "{second:?}"
+        );
+    }
+}

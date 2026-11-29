@@ -93,7 +93,6 @@ apps/web/src/components/settings/ProviderInstanceCard.tsx
 apps/web/src/components/settings/ProviderInstallRow.tsx
 apps/web/src/components/settings/ProviderAuthenticationSection.tsx
 apps/web/src/components/settings/ProviderAuthEmail.tsx
-apps/web/src/components/settings/ProviderAuthTerminal.tsx
 apps/web/src/components/settings/ProviderSetupSection.tsx
 apps/web/src/components/settings/ProviderModelsSection.tsx
 apps/web/src/components/settings/ProviderAcpCustomModels.ts

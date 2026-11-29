@@ -29,6 +29,12 @@
       "@base-ui/react/tooltip": [
         "./src/v1/seam/base-ui/tooltip.ts"
       ],
+      "@goat/client-runtime/assembly-highlighting": [
+        "./src/v1/packages/client-runtime/src/assemblyHighlighting.ts"
+      ],
+      "@goat/client-runtime/change-request-links": [
+        "./src/v1/packages/client-runtime/src/changeRequestLinks.ts"
+      ],
       "@goat/client-runtime/clock": [
         "./src/v1/packages/client-runtime/src/clock.ts"
       ],
@@ -95,8 +101,17 @@
       "@goat/client-runtime/state/shell": [
         "./src/v1/seam/packages/client-runtime/src/state/shell.ts"
       ],
+      "@goat/client-runtime/state/subagent-display": [
+        "./src/v1/packages/client-runtime/src/state/subagentDisplay.ts"
+      ],
       "@goat/client-runtime/state/subagentRuntime": [
         "./src/v1/packages/client-runtime/src/state/subagentRuntime.ts"
+      ],
+      "@goat/client-runtime/state/terminal": [
+        "./src/v1/seam/packages/client-runtime/src/state/terminal.ts"
+      ],
+      "@goat/client-runtime/state/thread-activity-announcement": [
+        "./src/v1/packages/client-runtime/src/state/threadActivityAnnouncement.ts"
       ],
       "@goat/client-runtime/state/thread-checkpoints": [
         "./src/v1/packages/client-runtime/src/state/threadCheckpoints.ts"
@@ -106,6 +121,9 @@
       ],
       "@goat/client-runtime/state/thread-requests": [
         "./src/v1/seam/packages/client-runtime/src/state/threadRequests.ts"
+      ],
+      "@goat/client-runtime/state/thread-workflows": [
+        "./src/v1/packages/client-runtime/src/state/threadWorkflows.ts"
       ],
       "@goat/client-runtime/state/turn-item-presentation": [
         "./src/v1/packages/client-runtime/src/state/turnItemPresentation.ts"
@@ -151,6 +169,9 @@
       ],
       "@goat/client-runtime/work-log/user-input": [
         "./src/v1/packages/client-runtime/src/work-log/userInput.ts"
+      ],
+      "@goat/client-runtime/workspace-basename-lookup": [
+        "./src/v1/packages/client-runtime/src/workspaceBasenameLookup.ts"
       ],
       "@goat/client-runtime/worktree-setup": [
         "./src/v1/packages/client-runtime/src/worktreeSetup.ts"
@@ -218,6 +239,9 @@
       "@goat/provider-pi/omo/client": [
         "./src/v1/packages/provider-pi/src/omoClient.ts"
       ],
+      "@goat/shared/Array": [
+        "./src/v1/packages/shared/src/Array.ts"
+      ],
       "@goat/shared/advertisedEndpoint": [
         "./src/v1/packages/shared/src/advertisedEndpoint.ts"
       ],
@@ -226,6 +250,9 @@
       ],
       "@goat/shared/backgroundActivitySettings": [
         "./src/v1/packages/shared/src/backgroundActivitySettings.ts"
+      ],
+      "@goat/shared/chatList": [
+        "./src/v1/packages/shared/src/chatList.ts"
       ],
       "@goat/shared/claudeCompaction": [
         "./src/v1/packages/shared/src/claudeCompaction.ts"
@@ -253,6 +280,9 @@
       ],
       "@goat/shared/fileLinks": [
         "./src/v1/packages/shared/src/fileLinks.ts"
+      ],
+      "@goat/shared/filePreview": [
+        "./src/v1/packages/shared/src/filePreview.ts"
       ],
       "@goat/shared/git": [
         "./src/v1/packages/shared/src/git.ts"
@@ -284,6 +314,15 @@
       "@goat/shared/markdownLinks": [
         "./src/v1/packages/shared/src/markdownLinks.ts"
       ],
+      "@goat/shared/markdownMath": [
+        "./src/v1/packages/shared/src/markdownMath.ts"
+      ],
+      "@goat/shared/markdownPipeline": [
+        "./src/v1/packages/shared/src/markdownPipeline.ts"
+      ],
+      "@goat/shared/markdownTaskList": [
+        "./src/v1/packages/shared/src/markdownTaskList.ts"
+      ],
       "@goat/shared/markdownWindowsPaths": [
         "./src/v1/packages/shared/src/markdownWindowsPaths.ts"
       ],
@@ -307,6 +346,9 @@
       ],
       "@goat/shared/orchestrationV2ThreadError": [
         "./src/v1/packages/shared/src/orchestrationV2ThreadError.ts"
+      ],
+      "@goat/shared/paletteSearch": [
+        "./src/v1/packages/shared/src/paletteSearch.ts"
       ],
       "@goat/shared/parseUrl": [
         "./src/v1/packages/shared/src/parseUrl.ts"
@@ -344,17 +386,26 @@
       "@goat/shared/standingInstructions": [
         "./src/v1/packages/shared/src/standingInstructions.ts"
       ],
+      "@goat/shared/terminalLabels": [
+        "./src/v1/packages/shared/src/terminalLabels.ts"
+      ],
       "@goat/shared/terminalOutput": [
         "./src/v1/packages/shared/src/terminalOutput.ts"
       ],
       "@goat/shared/textDirection": [
         "./src/v1/packages/shared/src/textDirection.ts"
       ],
+      "@goat/shared/threadFindText": [
+        "./src/v1/packages/shared/src/threadFindText.ts"
+      ],
       "@goat/shared/threadLinks": [
         "./src/v1/packages/shared/src/threadLinks.ts"
       ],
       "@goat/shared/threadPullRequests": [
         "./src/v1/packages/shared/src/threadPullRequests.ts"
+      ],
+      "@goat/shared/threadSearch": [
+        "./src/v1/packages/shared/src/threadSearch.ts"
       ],
       "@goat/shared/toolActivity": [
         "./src/v1/packages/shared/src/toolActivity.ts"

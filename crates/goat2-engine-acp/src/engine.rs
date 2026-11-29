@@ -79,6 +79,15 @@ type ValueResponder = Responder<Value, agent_client_protocol::V1>;
 pub type AttachmentResolver =
     Arc<dyn Fn(&ThreadId, &ChatAttachment) -> Option<PathBuf> + Send + Sync>;
 
+/// Where a provider probe takes an agent's URL sign-in (v1 probe.ts:466-487 with a
+/// `runtimeCoordinator`): the action is published and the answer is the person's consent. The
+/// agent's `elicitation/create` stays open until the future answers; it ends with the probe.
+pub type UrlAuthHandler = Arc<
+    dyn Fn(crate::registry::contracts::AcpRegistryUrlAuthAction) -> BoxFuture<'static, bool>
+        + Send
+        + Sync,
+>;
+
 /// Timeouts (v1 `AcpSessionRuntime.ts:117-120`).
 #[derive(Debug, Clone)]
 pub struct AcpTimeouts {
@@ -122,6 +131,11 @@ pub struct AcpEngineFactory {
     /// How long a probe waits for the model catalog and the command list (v1 probe.ts:500-516;
     /// [crate::probe::MODEL_ADVERTISEMENT_GRACE], [crate::probe::COMMAND_ADVERTISEMENT_GRACE]).
     pub(crate) advertisement_graces: (Duration, Duration),
+    /// A probe's URL sign-in goes here (see [UrlAuthHandler]); without it a probe declines.
+    url_auth: Option<UrlAuthHandler>,
+    /// A provider sign-in, sign-out or sign-in method discovery on this process (see
+    /// [crate::sign_in]). Used with [Self::for_probe]: no other sign-in runs.
+    sign_in: Option<Arc<crate::sign_in::SignInRun>>,
 }
 
 impl AcpEngineFactory {
@@ -139,7 +153,22 @@ impl AcpEngineFactory {
                 crate::probe::MODEL_ADVERTISEMENT_GRACE,
                 crate::probe::COMMAND_ADVERTISEMENT_GRACE,
             ),
+            url_auth: None,
+            sign_in: None,
         }
+    }
+
+    /// Run `run` right after `initialize` (v1 provider-acp-registry auth.ts: the sign-in runtime).
+    pub fn with_sign_in(mut self, run: Arc<crate::sign_in::SignInRun>) -> Self {
+        self.sign_in = Some(run);
+        self
+    }
+
+    /// Probes hand an agent's URL sign-in to `handler` and answer the agent with its consent
+    /// (v1 probe.ts:466-487). Sessions keep their own sign-in path.
+    pub fn with_url_auth(mut self, handler: UrlAuthHandler) -> Self {
+        self.url_auth = Some(handler);
+        self
     }
 
     /// Use this debounce instead of [DEFERRED_FINALIZE_DEBOUNCE] (tests).
@@ -273,6 +302,10 @@ struct State {
     /// Text that goes in front of the next prompt (preamble, instructions without a system channel).
     preamble: Option<String>,
     runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    /// GOAT's last full-access mode write: (the mode the session was in before, the mode written).
+    /// Leaving full access while the session is still in the written mode takes it back
+    /// ([ModeContext::before_full_access]).
+    full_access_write: Option<(String, String)>,
     /// The whole selection last written (model options such as reasoning effort included); any
     /// change (model or options) is written again.
     model_selection: Option<ModelSelection>,
@@ -310,6 +343,11 @@ struct Shared {
     advertised: watch::Sender<u64>,
     /// A provider probe (see [AcpEngineFactory::for_probe]).
     probe: bool,
+    /// A probe's URL sign-ins go here (see [AcpEngineFactory::with_url_auth]).
+    url_auth: Option<UrlAuthHandler>,
+    /// Sign-ins waiting for consent; aborted when the agent exits or the session is dropped,
+    /// as v1's probe scope interrupts `requestUrlAuthentication` (its cleanup drops the action).
+    url_auth_waits: Mutex<Vec<tokio::task::AbortHandle>>,
     /// The sanitized stderr tail of an agent that exited (the process is gone by then).
     last_stderr: Mutex<String>,
     /// GOAT's MCP endpoint served over this connection, when the agent took it that way.
@@ -320,6 +358,36 @@ struct Shared {
     cwd: String,
     /// The agent program the session launched (v1 Grok runs `grok inspect` with it).
     program: PathBuf,
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        abort_url_auth_waits(&self.url_auth_waits);
+    }
+}
+
+fn abort_url_auth_waits(waits: &Mutex<Vec<tokio::task::AbortHandle>>) {
+    for wait in std::mem::take(&mut *waits.lock().unwrap_or_else(|e| e.into_inner())) {
+        wait.abort();
+    }
+}
+
+/// v1 probe.ts:466-481: a URL elicitation as the person sees it (a usable web URL, a bounded id
+/// and message, v1 probeHelpers.ts:9-16); None is declined.
+fn probe_url_auth_action(
+    params: &Value,
+    message: &str,
+) -> Option<crate::registry::contracts::AcpRegistryUrlAuthAction> {
+    use crate::probe::support::{bounded_opaque_value, bounded_text};
+    let url = crate::probe::registry::normalize_web_url(params.get("url")?.as_str()?)?;
+    let elicitation_id = bounded_opaque_value(params.get("elicitationId")?.as_str()?, 128)?;
+    Some(crate::registry::contracts::AcpRegistryUrlAuthAction {
+        elicitation_id,
+        url,
+        message: bounded_text(message, 1_024),
+        created_at: None,
+        expires_at: None,
+    })
 }
 
 fn emit(shared: &Shared, event: EngineEvent) {
@@ -1071,6 +1139,28 @@ impl Shared {
             let Some(turn_id) = state.turn.as_ref().map(|t| t.turn_id.clone()) else {
                 drop(state);
                 if mode == "url" {
+                    // A probe with a URL sign-in handler holds the request open until the person
+                    // answers (v1 probe.ts:466-487).
+                    if self.probe
+                        && let Some(handler) = self.url_auth.clone()
+                        && let Some(action) = probe_url_auth_action(&params, &message)
+                    {
+                        self.auth_required(Some(action.url.clone()), Some(message));
+                        let wait = tokio::spawn(async move {
+                            let accepted = handler(action).await;
+                            let answer = json!(if accepted { "accept" } else { "decline" });
+                            let _ = responder.respond(if nested {
+                                json!({ "action": { "action": answer } })
+                            } else {
+                                json!({ "action": answer })
+                            });
+                        });
+                        self.url_auth_waits
+                            .lock()
+                            .expect("url auth waits")
+                            .push(wait.abort_handle());
+                        return;
+                    }
                     // Outside a turn: the link goes to the host's session sign-in (kept in memory
                     // only) and the agent is told the person has it. A probe declines: nobody can
                     // consent there (v1 probe.ts:440-466 without a coordinator).
@@ -1583,20 +1673,35 @@ impl Shared {
         };
         if mode_changed {
             self.policy.lock().expect("policy").runtime_mode = settings.runtime_mode.clone();
-            let (modes, config_options) = {
+            let (modes, config_options, current_mode, before_full_access) = {
                 let state = self.state.lock().expect("state");
-                (state.modes.clone(), state.config_options.clone())
+                let (_, current) = crate::registry::modes::mode_choices(
+                    state.modes.as_ref(),
+                    &state.config_options,
+                );
+                let before = state
+                    .full_access_write
+                    .as_ref()
+                    .filter(|(_, written)| current.as_deref() == Some(written.as_str()))
+                    .map(|(before, _)| before.clone());
+                (
+                    state.modes.clone(),
+                    state.config_options.clone(),
+                    current,
+                    before,
+                )
             };
             let context = ModeContext {
                 modes: modes.as_ref(),
                 config_options: &config_options,
                 first_write: first_mode_write,
+                before_full_access: before_full_access.as_deref(),
             };
-            match self
+            let written = match self
                 .flavor
                 .mode_write(settings.runtime_mode.clone(), &context)
             {
-                ModeWrite::Keep => {}
+                ModeWrite::Keep => None,
                 ModeWrite::Unavailable(message) => return Err(message),
                 ModeWrite::SetMode(mode_id) => {
                     let request = SetSessionModeRequest::new(self.session_id(), mode_id.clone());
@@ -1608,8 +1713,9 @@ impl Shared {
                     .await
                     .map_err(|e| format!("session/set_mode {mode_id}: {e}"))?;
                     if let Some(modes) = self.state.lock().expect("state").modes.as_mut() {
-                        modes.current_mode_id = mode_id;
+                        modes.current_mode_id = mode_id.clone();
                     }
+                    Some(mode_id)
                 }
                 ModeWrite::Config(write) => {
                     self.write_config(&write).await?;
@@ -1619,9 +1725,19 @@ impl Shared {
                     ) {
                         modes.current_mode_id = mode_id.to_owned();
                     }
+                    write.value.as_str().map(str::to_owned)
                 }
-            }
-            self.state.lock().expect("state").runtime_mode = Some(settings.runtime_mode.clone());
+            };
+            let mut state = self.state.lock().expect("state");
+            state.full_access_write = match (&settings.runtime_mode, current_mode, written) {
+                (goat2_contracts::RuntimeMode::FullAccess, Some(before), Some(written))
+                    if before != written =>
+                {
+                    Some((before, written))
+                }
+                _ => None,
+            };
+            state.runtime_mode = Some(settings.runtime_mode.clone());
         }
         if model_changed {
             let setup = {
@@ -1848,6 +1964,7 @@ impl Shared {
         if self.exited.swap(true, Ordering::SeqCst) {
             return;
         }
+        abort_url_auth_waits(&self.url_auth_waits);
         let mut out = Vec::new();
         {
             let mut guard = self.state.lock().expect("state");
@@ -2841,6 +2958,8 @@ impl AcpEngineFactory {
             advertised: watch::channel(0).0,
             mcp_over_acp: OnceLock::new(),
             probe: self.probe,
+            url_auth: self.url_auth.clone(),
+            url_auth_waits: Mutex::new(Vec::new()),
             last_stderr: Mutex::new(String::new()),
             agent_env,
             deferred_finalize: self.deferred_finalize,
@@ -3109,12 +3228,23 @@ impl AcpEngineFactory {
             .await
         {
             Ok(value) => value,
-            Err(error) => return Err(handshake_error("initialize", error, &stderr().await)),
+            Err(error) => {
+                if let Some(run) = &self.sign_in {
+                    return Err(run.fail(crate::sign_in::failure_detail(
+                        run.initialize_failure(),
+                        Some(&error.message),
+                    )));
+                }
+                return Err(handshake_error("initialize", error, &stderr().await));
+            }
         };
         let init = InitializeInfo::from_value(&init_value);
         let _ = shared.init.set(init.clone());
         if let Some(message) = flavor.initialize_refusal(&init) {
             return Err(EngineError::StartFailed(message));
+        }
+        if let Some(run) = &self.sign_in {
+            self.sign_in_step(shared, &init, run).await?;
         }
 
         // A probe never signs in, eagerly or on demand (v1 probe.ts:418-432; review 1 finding 3).
@@ -3263,6 +3393,14 @@ impl AcpEngineFactory {
         };
         let setup = match setup_once().await {
             Ok(setup) => setup,
+            // v1 auth.ts:320-326: the session check after sign-in.
+            Err(error) if self.sign_in.is_some() => {
+                let run = self.sign_in.as_ref().expect("checked");
+                return Err(run.fail(crate::sign_in::failure_detail(
+                    "The provider could not create a session after sign-in.",
+                    Some(&error.message),
+                )));
+            }
             Err(error) if is_auth_required(&error) && self.probe => {
                 return Err(EngineError::StartFailed(format!(
                     "{AUTH_REQUIRED_PREFIX}: {error}"
@@ -3384,5 +3522,79 @@ impl AcpEngineFactory {
             driver: flavor.engine_driver(),
             id: session_id,
         })
+    }
+
+    /// v1 provider-acp-registry auth.ts on this process, right after `initialize`: method
+    /// discovery (:135-180), sign-in (:277-327) or sign-out (:336-353). A sign-in goes on to the
+    /// session check (v1 `runtime.start()`); discovery and sign-out stop here.
+    async fn sign_in_step(
+        &self,
+        shared: &Arc<Shared>,
+        init: &InitializeInfo,
+        run: &crate::sign_in::SignInRun,
+    ) -> Result<(), EngineError> {
+        use crate::sign_in::{SignInAction, SignInOutcome, failure_detail};
+        match run.action() {
+            SignInAction::Discover => Err(run.finish(SignInOutcome::Discovered(init.raw.clone()))),
+            SignInAction::Logout => {
+                // v1 AcpSessionRuntime.ts:1970-1979: only an agent that advertises logout is
+                // asked; one that does not is reported as such (GOAT still forgets the sign-in).
+                let advertised = init
+                    .raw
+                    .pointer("/agentCapabilities/auth/logout")
+                    .is_some_and(|v| !v.is_null());
+                if !advertised {
+                    return Err(run.finish(SignInOutcome::LogoutUnsupported));
+                }
+                let failed = shared
+                    .request("logout", json!({}), self.timeouts.request)
+                    .await
+                    .err()
+                    .map(|e| e.message);
+                Err(match failed {
+                    None => run.finish(SignInOutcome::SignedOut),
+                    Some(message) => run.fail(failure_detail(
+                        "This ACP agent could not sign out. It may not advertise logout support.",
+                        Some(&message),
+                    )),
+                })
+            }
+            SignInAction::Authenticate { method_id } => {
+                let Some(method) = init.auth_methods.iter().find(|m| &m.id == method_id) else {
+                    return Err(
+                        run.fail("The agent no longer advertises this sign-in method.".into())
+                    );
+                };
+                match method.kind.as_deref() {
+                    None | Some("agent") => {
+                        let request = AuthenticateRequest::new(method_id.clone());
+                        if let Err(error) = shared
+                            .request(
+                                "authenticate",
+                                json_or_null(&request),
+                                self.timeouts.request,
+                            )
+                            .await
+                        {
+                            return Err(run.fail(failure_detail(
+                                "The ACP agent could not complete sign-in.",
+                                Some(&error.message),
+                            )));
+                        }
+                    }
+                    // v1 auth.ts:210-214 without a PTY (GOAT 2 has no login terminal).
+                    Some("terminal") => {
+                        return Err(run.fail(
+                            "Interactive provider login is unavailable on this environment.".into(),
+                        ));
+                    }
+                    // v1 auth.ts:317-318: env_var methods use the instance environment; their
+                    // ID never goes to authenticate.
+                    Some(_) => {}
+                }
+                run.verifying();
+                Ok(())
+            }
+        }
     }
 }

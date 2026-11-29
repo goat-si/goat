@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./fakeHost.ts";
-import { HostClient } from "./client.ts";
+import { CLOSED_THREADS_KEPT, HostClient, type CacheStorage } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
-import type { CommandBody } from "./wire.ts";
+import { deriveThreadCached } from "./HostProvider.tsx";
+import type { ClientFrame, CommandBody, HostFrame } from "./wire.ts";
+import type { ConnectionState, Transport } from "./transport.ts";
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
@@ -29,6 +31,67 @@ describe("client + fake host", () => {
     expect(d.openRequests[0]!.kind).toBe("decision");
     expect(d.entries.map((e) => e.kind)).toEqual(["user", "bot", "child", "ask"]);
     stop();
+  });
+  it("keeps the transcripts of the 5 most recently closed threads only (perf budget)", async () => {
+    const { client } = setup();
+    await tick(5);
+    const ids = ["t-main", "t-reviewer", "t-auth", "t-csv", "t-cron", "t-copy", "t-billing"];
+    for (const id of ids) {
+      const stop = client.watchThread(id);
+      await tick(5);
+      expect(client.getSnapshot().state.threads[id]).toBeDefined();
+      stop();
+    }
+    const kept = Object.keys(client.getSnapshot().state.threads);
+    expect(CLOSED_THREADS_KEPT).toBe(5);
+    expect(kept.sort()).toEqual(ids.slice(-5).sort());
+    // Reopening a kept thread takes it off the closed list; it is not evicted while shown.
+    const stop = client.watchThread("t-auth");
+    for (const id of ["t-main", "t-reviewer", "t-ci", "t-release", "t-standup"]) { const s = client.watchThread(id); await tick(5); s(); }
+    expect(client.getSnapshot().state.threads["t-auth"]).toBeDefined();
+    stop();
+  });
+  it("a cold start from the cache leaves cache mode once the host's cards are caught up (no cards_reset from a cursorless subscribe)", async () => {
+    const world = demoWorld();
+    const cards = Object.fromEntries(Object.values(world.threads).map((t) => [t.card.id, t.card]));
+    const fake = new FakeHost(world, { connect: "open" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: { load: () => ({ cards, bots: {}, lines: {} }), save: () => {} }, demo: "test" });
+    expect(client.getSnapshot().fromCache).toBe(true);
+    await tick(5);
+    expect(client.getSnapshot().state.cardsCaughtUp).toBe(true);
+    expect(client.getSnapshot().fromCache).toBe(false);
+  });
+  it("streamed answer text reaches the derived transcript on every delta while the line fold is reused", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const stop = client.watchThread("t-reviewer");
+    await tick(5);
+    const subId = [...(fake as unknown as { threadSubs: Map<string, string> }).threadSubs].find(([, id]) => id === "t-reviewer")![0];
+    const emit = (offset: number, text: string) => (fake as unknown as { emit: (f: unknown) => void }).emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset, text });
+    const view = () => client.getSnapshot().state.threads["t-reviewer"]!;
+    const before = deriveThreadCached(view());
+    emit(0, "Hel");
+    await tick(1);
+    const first = deriveThreadCached(view());
+    expect(first.entries.at(-1)).toMatchObject({ kind: "bot", text: "Hel", streaming: true });
+    emit(3, "lo");
+    await tick(1);
+    const second = deriveThreadCached(view());
+    expect(view().lines).toBe(view().lines);
+    expect(second.entries.at(-1)).toMatchObject({ kind: "bot", text: "Hello", streaming: true });
+    // Same lines: the finished entries are the same objects (no refold), only the live entry is new.
+    expect(second.entries.slice(0, -1)).toEqual(before.entries);
+    expect(second.entries[0]).toBe(before.entries[0]);
+    stop();
+  });
+  it("prunes transcripts restored from the cache to the 5 newest closed threads", () => {
+    const world = demoWorld();
+    const ids = Object.keys(world.threads).slice(0, 7);
+    const cards = Object.fromEntries(ids.map((id, i) => [id, { ...world.threads[id]!.card, updatedAt: "2026-11-29T00:0" + i + ":00Z" }]));
+    const lines = Object.fromEntries(ids.map((id) => [id, world.threads[id]!.lines]));
+    const fake = new FakeHost(world, { connect: "never" });
+    const client = new HostClient(fake, { outbox: memoryStorage(), cache: { load: () => ({ cards, bots: {}, lines }), save: () => {} }, demo: "test" });
+    expect(Object.keys(client.getSnapshot().state.threads).sort()).toEqual(ids.slice(-CLOSED_THREADS_KEPT).sort());
   });
   it("send-first: holds the message while offline", async () => {
     const { client, fake } = setup("never");
@@ -167,5 +230,110 @@ describe("client + fake host", () => {
     expect("pinOrderKey" in card()).toBe(false);
     const missing = await client.command({ type: "unpin_thread", threadId: "nope" });
     expect(missing.error?.reason).toBe("thread_not_found");
+  });
+});
+
+describe("cold start from the cache against the real host", () => {
+  // The real host answers subscribe_cards without a cursor with every current card and no cards_reset; after a host
+  // crash its index starts a new epoch whose cardSeqs begin low again (gap G3: a needs_you thread stayed "Working").
+  class ScriptedTransport implements Transport {
+    state: ConnectionState = "connecting";
+    sent: ClientFrame[] = [];
+    private frameCbs = new Set<(f: HostFrame) => void>();
+    private stateCbs = new Set<(s: ConnectionState) => void>();
+    send(frame: ClientFrame) { this.sent.push(frame); }
+    onFrame(cb: (f: HostFrame) => void) { this.frameCbs.add(cb); return () => { this.frameCbs.delete(cb); }; }
+    onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
+    open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
+    emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
+  }
+
+  it("resumes a terminal with the last opaque cursor and grid and ignores stale output", () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const frames: HostFrame[] = [];
+    const stop = client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
+    transport.open();
+    const first = transport.sent.findLast((f) => f.type === "subscribe_terminal");
+    expect(first).toMatchObject({ terminalId: "t1", cols: 120, rows: 30 });
+    const cursor = { epoch: 44, position: 991 };
+    const output = { type: "terminal_output" as const, subId: first!.subId, terminalId: "t1", cursor, data: "é" };
+    transport.emit(output);
+    client.resizeTerminal("t1", { cols: 90, rows: 40 });
+    transport.close();
+    transport.open();
+    const resumed = transport.sent.findLast((f) => f.type === "subscribe_terminal");
+    expect(resumed).toMatchObject({ terminalId: "t1", after: cursor, cols: 90, rows: 40 });
+    expect(resumed!.subId).not.toBe(first!.subId);
+    transport.emit(output);
+    transport.emit({ ...output, subId: resumed!.subId, terminalId: "t2" });
+    const reset = { ...output, subId: resumed!.subId, cursor: { epoch: 56, position: 3 }, data: "new", reset: true, gap: true };
+    transport.emit(reset);
+    stop();
+    transport.emit(reset);
+    expect(frames).toEqual([output, reset]);
+    expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: resumed!.subId });
+  });
+
+  it("replaces only the affected subscription after input overflow and never replays dropped input", async () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const frames: HostFrame[] = [];
+    client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
+    client.watchTerminal("t10", { cols: 80, rows: 24 }, () => {});
+    transport.open();
+    const first = transport.sent.find((f) => f.type === "subscribe_terminal" && f.terminalId === "t1")!;
+    if (first.type !== "subscribe_terminal") throw new Error("Expected a terminal subscription");
+    const cursor = { epoch: 44, position: 991 };
+    const output = { type: "terminal_output" as const, subId: first.subId, terminalId: "t1", cursor, data: "echo" };
+    transport.emit(output);
+    client.resizeTerminal("t1", { cols: 90, rows: 40 });
+    const paste = client.writeTerminal("t1", "a".repeat(300_000));
+    const interrupted = paste.catch((error: unknown) => error);
+    await Promise.resolve();
+    const overflow = { type: "error" as const, code: "terminal_error", message: "t1: input stopped: the terminal core is not keeping up; open the terminal view again" };
+    transport.emit(overflow);
+    transport.emit({ ...overflow, message: "t1: input stopped after an overflow; open the terminal view again" });
+    const subs = transport.sent.filter((f) => f.type === "subscribe_terminal");
+    expect(subs.map((f) => f.terminalId)).toEqual(["t1", "t10", "t1"]);
+    const resumed = subs[2]!;
+    expect(resumed).toMatchObject({ after: cursor, cols: 90, rows: 40 });
+    expect(resumed.subId).not.toBe(first.subId);
+    expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: first.subId });
+    transport.emit(output);
+    expect(frames).toEqual([output, overflow]);
+    expect(await interrupted).toMatchObject({ message: "Terminal input was interrupted." });
+    expect(transport.sent.filter((f) => f.type === "terminal_input").map((f) => f.data.length)).toEqual(Array(8).fill(32768));
+    await client.writeTerminal("t1", "new input");
+    expect(transport.sent.at(-1)).toEqual({ type: "terminal_input", terminalId: "t1", data: "new input" });
+  });
+
+  it("the host's current cards replace cached ones with a higher cardSeq, and cards it no longer has are dropped", () => {
+    const world = demoWorld();
+    const live = world.threads["t-main"]!.card;
+    const gone = world.threads["t-reviewer"]!.card;
+    const cache: CacheStorage = {
+      load: () => ({
+        cards: {
+          [live.id]: { ...live, status: "running", cardSeq: 900 },
+          [gone.id]: { ...gone, cardSeq: 901 },
+        },
+        bots: {},
+      }),
+      save: () => {},
+    };
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache, demo: null });
+    expect(client.getSnapshot().state.cards[live.id]!.status).toBe("running");
+    transport.open();
+    const sub = transport.sent.find((f) => f.type === "subscribe_cards") as Extract<ClientFrame, { type: "subscribe_cards" }>;
+    expect(sub.after).toBeNull();
+    // New epoch after a crash: the card is needs_you now and its cardSeq starts low again.
+    transport.emit({ type: "card_changed", subId: sub.subId, card: { ...live, status: "needs_you", cardSeq: 4 } });
+    transport.emit({ type: "cards_caught_up", subId: sub.subId, cursor: { epoch: "new-epoch", cardSeq: 4 } });
+    const cards = client.getSnapshot().state.cards;
+    expect(cards[live.id]!.status).toBe("needs_you");
+    expect(cards[gone.id]).toBeUndefined();
   });
 });

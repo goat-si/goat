@@ -261,13 +261,32 @@ pub async fn probe_instance(
     factory: &crate::engine::AcpEngineFactory,
     target: &goat2_engine_api::ProviderTarget,
 ) -> Result<ProviderProbeResult, goat2_engine_api::EngineError> {
+    let factory = instance_factory(factory, target)?;
+    Ok(probe_provider(&factory).await)
+}
+
+/// [probe_instance] for a registry agent, with everything the check found (the advertised
+/// sign-in methods, the inspection) beside the row.
+pub async fn probe_registry_instance(
+    factory: &crate::engine::AcpEngineFactory,
+    target: &goat2_engine_api::ProviderTarget,
+) -> Result<registry::RegistryStatus, goat2_engine_api::EngineError> {
+    let factory = instance_factory(factory, target)?;
+    let config = factory.probe_config().clone();
+    Ok(registry::check_registry_provider_status(&factory, &config, None).await)
+}
+
+fn instance_factory(
+    factory: &crate::engine::AcpEngineFactory,
+    target: &goat2_engine_api::ProviderTarget,
+) -> Result<crate::engine::AcpEngineFactory, goat2_engine_api::EngineError> {
     let mut factory = factory.for_target(Some(target))?.into_owned();
     if let Some(over) = &target.launch {
         let mut config = factory.probe_config().clone();
         config.launch = Some(overlay_launch(config.launch.take(), over));
         factory = factory.with_probe_config(config);
     }
-    Ok(probe_provider(&factory).await)
+    Ok(factory)
 }
 
 /// `over` applied on `base` with the session merge rules of the driver's `launch_for`.

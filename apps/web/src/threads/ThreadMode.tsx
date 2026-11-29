@@ -2,12 +2,12 @@
 // (origin/dev 916b5ccc: Sidebar Activity view, ChatHeader, MessagesTimeline, TimelineWorkGroupRows, WorkLog,
 // TurnFoldLabel, ChatComposer/ComposerSurface, QueuedRunsControl), so the generated parts carry v1's
 // resolved look; this file maps GOAT 2 data onto them.
-import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
-import { useClient, useHost, useHostContext, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
+import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
+import { ProjectAvatar, ThreadTitlebarControls, V1Boundary, V1ThreadTerminal, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
@@ -47,15 +47,16 @@ function useTicker(active: boolean) {
 export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   ui: UiState; setUi: (p: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void; rail: ReactNode; lights: ReactNode; stamp: ReactNode; toggleSidebar: () => void;
 }) {
-  const snap = useHost();
+  // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
+  const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache, connection: s.connection }));
   const { now } = useHostContext();
-  const cards = Object.values(snap.state.cards).filter((c) => c.kind !== "bot" && !c.archivedAt);
+  const cards = Object.values(snap.cards).filter((c) => c.kind !== "bot" && !c.archivedAt);
   const unread = (c: ThreadCard) => c.id !== ui.threadId && ui.readMarks[c.id] !== undefined && c.updatedAt > ui.readMarks[c.id]!;
   const priority = cards.filter((c) => c.status === "needs_you").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const working = cards.filter((c) => (c.status === "running" || c.status === "queued") && c.id !== ui.threadId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const rest = cards.filter((c) => !priority.includes(c) && !working.includes(c)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const selected = ui.threadId ? snap.state.cards[ui.threadId] ?? null : null;
-  const bellCount = needsYouCount(Object.values(snap.state.cards));
+  const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
+  const bellCount = needsYouCount(Object.values(snap.cards));
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
   const [workingOpen, setWorkingOpen] = useState(true);
   const open = (id: string) => setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
@@ -80,7 +81,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     <P.ThreadSidebarCol
       top={<>
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
-        {(!snap.state.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
+        {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
       </>}
       search={<P.ThreadSidebarSearch search={plannedProps("search")} compose={btn("New thread", () => setUi({ threadId: null }), { title: "New thread" })} />}
       list={<P.ThreadList>
@@ -106,7 +107,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       </V1Boundary>}
       menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")} panel={plannedProps("multiplexer")}
       header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
-      main={<ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={(id) => open(id)} />} />
+      main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
+        <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open} />
+        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
+      </div>} />
   );
 }
 
@@ -149,24 +153,11 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   const [queueOpen, setQueueOpen] = useState(true);
   const running = thread.activeRunId !== null;
   useTicker(running);
-  const scroller = useRef<HTMLDivElement>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const snap = useHost();
-  const outbox = card ? snap.outbox.filter((o) => o.target.threadId === card.id) : [];
-  // New content at the end scrolls to the bottom; an older page prepended keeps the reader's place.
-  const anchor = useRef<{ first: string | undefined; last: string | undefined; height: number }>({ first: undefined, last: undefined, height: 0 });
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    // Keys follow what the v1 timeline draws: the log lines, and the streamed text (a growing answer stays in view).
-    const first = view?.lines[0]?.seq.toString();
-    const last = `${view?.lines.at(-1)?.seq ?? 0}:${Object.values(view?.streaming ?? {}).reduce((n, t) => n + t.length, 0)}`;
-    const prev = anchor.current;
-    if (last !== prev.last) el.scrollTop = el.scrollHeight;
-    else if (first !== prev.first) el.scrollTop += el.scrollHeight - prev.height;
-    anchor.current = { first, last, height: el.scrollHeight };
-  });
+  const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));
+  const outbox = useMemo(() => (card ? snap.outbox.filter((o) => o.target.threadId === card.id) : []), [snap.outbox, card?.id]);
+  const pending = useMemo(() => outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })), [outbox]);
   const run = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
     const r = await client.command(body);
@@ -240,31 +231,32 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{(draft.trim() !== "" || editing) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
     : send;
   return (
-    <P.ThreadMain
-      timeline={<div ref={scroller} style={{ flex: 1, minHeight: 0, overflow: "auto" }}
-        onScroll={(e) => { if (card && thread.hasOlder && e.currentTarget.scrollTop < 40) client.readOlder(card.id); }}>
-        {card ? <P.Timeline root={{ "data-timeline": card.id }}>
-          {thread.hasOlder && <div {...(btn("Load earlier messages", () => client.readOlder(card.id)) as object)} data-load-older=""
-            style={{ color: "#5D5D5DD9", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12.5, padding: "0 0 12px", textAlign: "center" }}>Load earlier messages</div>}
-          {view && <V1Boundary style={{ display: "contents" }}>
-            <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={view.streaming} streamKinds={view.streamKinds} onOpenThread={onStarted}
-              renderMessage={(m) => m.role === "user" ? <P.TlUser text={m.text} /> : <P.TlAnswer text={m.text} />} />
-          </V1Boundary>}
-          {outbox.map((o) => (
-            <div key={o.clientRequestId} data-outbox={o.status}>
-              <P.TlUser text={o.text} />
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: -12, paddingBottom: 12, color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, lineHeight: "16px" }}>
+    <div data-thread-main="" style={{ boxSizing: "border-box", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflow: "clip", width: "100%" }}>
+      {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins
+          to the end and pages older history itself. */}
+      {card && view ? (
+        // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
+        <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
+          <div className="relative flex min-h-0 flex-1 flex-col bg-background">
+          <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={view.streaming} streamKinds={view.streamKinds} onOpenThread={onStarted}
+            cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
+            history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(card.id) }}
+            pending={pending}
+            // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
+            footer={outbox.length > 0 ? <div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
+              <div key={o.clientRequestId} data-outbox={o.status} className="flex justify-end gap-2 text-muted-foreground text-xs">
+                <span className="max-w-60 truncate">{o.text}</span>
                 <span>{o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects"}</span>
                 {(o.status === "unconfirmed" || o.status === "failed") && <>
-                  <span {...(btn("Resend", () => client.resend(o.clientRequestId)) as object)} style={{ textDecoration: "underline" }}>Resend</span>
-                  <span {...(btn("Delete", () => client.discard(o.clientRequestId)) as object)} style={{ textDecoration: "underline" }}>Delete</span>
+                  <button type="button" className="underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
+                  <button type="button" className="underline" onClick={() => client.discard(o.clientRequestId)}>Delete</button>
                 </>}
               </div>
-            </div>
-          ))}
-        </P.Timeline> : null}
-      </div>}
-      composer={<>
+            ))}</div> : null} />
+          </div>
+        </V1Boundary>
+      ) : <div style={{ flex: 1, minHeight: 0 }} />}
+      <>
         {dock.error && <div role="alert" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
@@ -276,7 +268,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
           plus={plannedProps("attachments")} access={plannedProps("settings-accounts")} spinner={running ? <span data-spin="" style={{ display: "inline-flex" }}><P.ComposerSpinner /></span> : null}
           picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} />} effort={plannedProps("runtime-picker-change")}
           send={dock.primary ?? sendButton} />
-      </>}
-    />
+      </>
+    </div>
   );
 }

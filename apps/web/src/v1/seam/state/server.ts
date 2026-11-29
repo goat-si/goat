@@ -276,6 +276,7 @@ const settingsValueAtom = Atom.family((environmentId: EnvironmentId) =>
 
 /** v1 ServerConfig fields the lifted provider screens read; the rest of v1's config has no GOAT 2 source. */
 export interface Goat2ServerConfig {
+  readonly availableEditors?: undefined;
   readonly environment: {
     readonly environmentId: EnvironmentId;
     readonly label: string;
@@ -313,7 +314,12 @@ const configValueAtom = Atom.family((environmentId: EnvironmentId | null) =>
   }),
 );
 
+// wp7 (TimelineUserMessageRow): automation prompts look up their scheduled task; GOAT 2 has no scheduled tasks, so the
+// query stays empty (v1 shows the prompt text then).
+const NO_SCHEDULED_TASKS = Atom.make(AsyncResult.initial<{ readonly tasks: ReadonlyArray<{ readonly id: string; readonly title: string }> }, never>(false));
+
 export const serverEnvironment = {
+  scheduledTasksLive: (_input: { readonly environmentId: EnvironmentId; readonly input: object }) => NO_SCHEDULED_TASKS,
   configValueAtom,
   providersValueAtom,
   settingsValueAtom,

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "./paper/parts.tsx";
-import { useClient, useHost, useHostContext, useThread } from "./host/HostProvider.tsx";
+import { useClient, useHostContext, useHostSelector, useThread } from "./host/HostProvider.tsx";
 import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
@@ -58,7 +58,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   const [ui, setUi] = useUi(store);
   // Back / forward (v1 HistoryNavigationButtons) walk the places the person went (ui-state/history.ts).
   useEffect(() => bindUiHistory(store), [store]);
-  const snap = useHost();
+  // Cards and bots only: streamed text in an open thread does not re-render the workspace.
+  const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards && a.bots === b.bots);
+  const demo = useHostSelector((s) => s.demo, Object.is);
   const client = useClient();
   const { desktop, build } = useHostContext();
   // The model picker's "Open Providers" and "+" (providers/navigation.ts).
@@ -79,7 +81,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       if (thread) setUi({ mode: "threads", threadId: decodeURIComponent(thread[1]!) });
     });
   }, [setUi]);
-  const rows = useMemo(() => botRows(snap.state), [snap.state]);
+  const rows = useMemo(() => botRows(hostState), [hostState]);
   const main = rows.find((r) => r.role === "main") ?? null;
   const bot = rows.find((r) => r.botId === ui.botId) ?? main;
   /** The bot whose settings page is open (?botId=, else the main bot). */
@@ -108,7 +110,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     <span data-build-stamp="" title={`${build.branch} · built ${build.builtAt}`} style={{ color: "#8F8F8F", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, whiteSpace: "nowrap" }}>
       {build.commit.slice(0, 7)}{build.dirty ? "+" : ""} · {build.branch}
     </span>
-  ) : snap.demo ? (
+  ) : demo ? (
     <span data-demo-tag="" title="No GOAT host is connected: this prototype runs a demo host in the page." style={{ color: "#8F8F8F", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 11, lineHeight: "16px", marginRight: 8, padding: "0 6px", borderRadius: 4, background: "#F3F3F3" }}>{import.meta.env.VITE_GOAT2_COMMIT ? `Demo · ${import.meta.env.VITE_GOAT2_COMMIT}` : "Demo"}</span>
   ) : null;
   const topRight = (
@@ -182,10 +184,10 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 }
 
 function Disconnected() {
-  const snap = useHost();
+  const connection = useHostSelector((s) => s.connection, Object.is);
   return (
     <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13 }}>
-      {snap.connection === "open" ? "Loading bots…" : "Not connected to GOAT host. Messages you send wait here until it connects."}
+      {connection === "open" ? "Loading bots…" : "Not connected to GOAT host. Messages you send wait here until it connects."}
     </div>
   );
 }
@@ -312,7 +314,7 @@ function BotModelPicker({ bot }: { bot: BotRowData }) {
 
 function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string) => void }) {
   const client = useClient();
-  const snap = useHost();
+  const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));
   const thread = useThread(bot.threadId);
   const [draft, setDraft] = useState("");
   const outbox = snap.outbox.filter((e) => e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId));
@@ -382,10 +384,10 @@ function UserBubble({ text }: { text: string }) {
 // ---------------------------------------------------------------- right panel
 
 function Overview({ bot, scene, onOpenTask, onEdit }: { bot: BotRowData; scene: string | null; onOpenTask: (id: string) => void; onEdit: () => void }) {
-  const snap = useHost();
+  const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
   const { now } = useHostContext();
   const parent = useThread(bot.threadId);
-  const workers = bot.threadId ? workerThreads(snap.state, bot.threadId) : [];
+  const workers = bot.threadId ? workerThreads(hostState, bot.threadId) : [];
   const childTimes = new Map<string, string>();
   for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));
   return (
