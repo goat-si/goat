@@ -392,8 +392,8 @@ pub struct SecretRequests {
     files_dir: Option<PathBuf>,
     /// v1 `consumeLock` (:345-346). Held only around store calls, never across an await or a
     /// fill, so a held login fill never blocks another ref (v1 test "a held login fill does not
-    /// block an unrelated secret"). Shared by every service on the same store directory in this
-    /// process, so two instances never hand one ref out twice.
+    /// block an unrelated secret"). The store's own lock ([SecretStore::consume_lock]), so every
+    /// service sharing a store shares it and two instances never hand one ref out twice.
     consume_lock: Arc<Mutex<()>>,
     now: Clock,
 }
@@ -442,6 +442,7 @@ impl SecretRequests {
         let salt = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
         // Beside the store's own files so the same owner-only directory rules apply (v1 :150-151).
         let store_dir = store.directory().map(Path::to_path_buf);
+        let consume_lock = store.consume_lock();
         let files_dir = store_dir.as_ref().map(|dir| dir.join("files"));
         let service = Self {
             store,
@@ -450,7 +451,7 @@ impl SecretRequests {
             admission: ReadAdmission::new(),
             salt,
             files_dir,
-            consume_lock: lock_for(store_dir.as_deref()),
+            consume_lock,
             now,
         };
         service.sweep();
@@ -1105,30 +1106,14 @@ impl SecretRequests {
                 "Could not sweep expired secret refs"
             ),
         }
+        // Temporary copies a crashed or failed write left behind (final review 2).
+        removed += self.store.remove_stale_temporaries(now);
         let files_removed = self
             .files_dir
             .as_deref()
             .map_or(0, |dir| sweep_files(dir, now));
         (removed, files_removed)
     }
-}
-
-/// The consume lock for a store directory, shared by every service on it in this process (one
-/// GOAT server per machine and data dir, docs/DECISIONS.md). A store without a directory gets its own.
-fn lock_for(dir: Option<&Path>) -> Arc<Mutex<()>> {
-    static LOCKS: std::sync::OnceLock<Mutex<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>> =
-        std::sync::OnceLock::new();
-    let Some(dir) = dir else {
-        return Arc::new(Mutex::new(()));
-    };
-    let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    LOCKS
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .entry(key)
-        .or_default()
-        .clone()
 }
 
 /// Removes the reservation of a fill that did not finish (failed or dropped).
@@ -1195,17 +1180,24 @@ fn sweep_files(dir: &Path, now: i64) -> usize {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
+        let partial = name.ends_with(".partial");
         let hex = name.strip_suffix(".partial").unwrap_or(name);
         if hex.len() != 32 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             continue;
         }
+        // A partial copy is left only by a write that ended badly: gone after a minute, not a day.
+        let keep_for = if partial {
+            super::store::STALE_TEMPORARY_MS
+        } else {
+            SECRET_REF_TTL_MS
+        };
         let modified = entry
             .metadata()
             .and_then(|m| m.modified())
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64);
-        if modified.is_some_and(|mtime| now - mtime <= SECRET_REF_TTL_MS) {
+        if modified.is_some_and(|mtime| now - mtime <= keep_for) {
             continue;
         }
         if std::fs::remove_file(entry.path()).is_ok() {

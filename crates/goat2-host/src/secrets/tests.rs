@@ -42,6 +42,7 @@ struct MemoryStore {
     published_sets_fail_from: Option<usize>,
     sets: AtomicUsize,
     directory: Option<PathBuf>,
+    lock: Arc<Mutex<()>>,
 }
 
 impl MemoryStore {
@@ -60,6 +61,16 @@ impl MemoryStore {
 }
 
 impl SecretStore for MemoryStore {
+    fn remove_present(&self, name: &str) -> Result<bool, StoreError> {
+        if self.remove_fails {
+            return Err(StoreError::Remove(std::io::Error::other("read-only")));
+        }
+        // One map lock: of two concurrent callers, at most one sees the value.
+        Ok(self.values.lock().unwrap().remove(name).is_some())
+    }
+    fn consume_lock(&self) -> Arc<Mutex<()>> {
+        self.lock.clone()
+    }
     fn directory(&self) -> Option<&Path> {
         self.directory.as_deref()
     }
@@ -209,6 +220,7 @@ impl Harness {
             published_sets_fail_from: options.published_sets_fail_from,
             sets: AtomicUsize::new(0),
             directory: options.directory.clone(),
+            lock: Arc::default(),
         });
         let ledger = Arc::new(FakeLedger {
             request: Mutex::new(SecretRequest {
@@ -1882,4 +1894,156 @@ async fn a_fill_error_carrying_the_value_is_redacted_in_debug() {
     let text = format!("{failed:?} {failed:#?}");
     assert!(!text.contains("test-password"), "{text}");
     assert!(matches!(failed, UseError::Fill(ref p) if p == "test-password"));
+}
+
+// Final review 2 regressions (cd17202).
+
+fn ledger_for(kind: SecretRequestKind, site_origin: Option<&str>) -> Arc<FakeLedger> {
+    Arc::new(FakeLedger {
+        request: Mutex::new(SecretRequest {
+            request_id: request_id(),
+            kind,
+            label: "Sign in".into(),
+            reason: "Needed to sign in.".into(),
+            placeholder: None,
+            delivery: None,
+            status: SecretRequestStatus::Pending,
+            site_origin: site_origin.map(Into::into),
+            requested_by: thread(),
+            device: None,
+        }),
+        asker_active: true,
+        recorded: Mutex::new(Vec::new()),
+        failed_records: AtomicUsize::new(0),
+        closed_first: false,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_services_on_one_store_without_a_directory_hand_a_ref_out_once() {
+    for _ in 0..30 {
+        let store = Arc::new(MemoryStore::default());
+        let ledger = ledger_for(SecretRequestKind::Secret, None);
+        let open = || {
+            Arc::new(
+                SecretRequests::new(store.clone(), ledger.clone(), None, Arc::new(|| START))
+                    .unwrap(),
+            )
+        };
+        let (first, second) = (open(), open());
+        first
+            .answer(SecretRequestAnswerInput {
+                thread_id: thread(),
+                request_id: request_id(),
+                answer: save("ghp_secret"),
+            })
+            .await
+            .unwrap();
+        let secret_ref = first.saved_ref(&thread(), &request_id()).unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let uses: Vec<_> = [first, second]
+            .into_iter()
+            .map(|service| {
+                let (secret_ref, barrier) = (secret_ref.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    service.consume(&secret_ref, SCOPE).is_ok()
+                })
+            })
+            .collect();
+        let handed_out = uses
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .filter(|ok| *ok)
+            .count();
+        assert_eq!(handed_out, 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_services_on_one_store_without_a_directory_reserve_a_login_once() {
+    for _ in 0..30 {
+        let store = Arc::new(MemoryStore::default());
+        let ledger = ledger_for(SecretRequestKind::Login, Some(ORIGIN));
+        let open = || {
+            Arc::new(
+                SecretRequests::new(store.clone(), ledger.clone(), None, Arc::new(|| START))
+                    .unwrap(),
+            )
+        };
+        let (first, second) = (open(), open());
+        first
+            .answer(SecretRequestAnswerInput {
+                thread_id: thread(),
+                request_id: request_id(),
+                answer: login("test-user", "test-password", None),
+            })
+            .await
+            .unwrap();
+        let secret_ref = first.saved_ref(&thread(), &request_id()).unwrap();
+        let fills = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let tasks: Vec<_> = [first, second]
+            .into_iter()
+            .map(|service| {
+                let (secret_ref, fills, barrier) =
+                    (secret_ref.clone(), fills.clone(), barrier.clone());
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    let me = thread();
+                    let _ = service
+                        .use_login(target(&secret_ref, &me, ORIGIN), |_| async {
+                            fills.fetch_add(1, Ordering::SeqCst);
+                            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                            Ok::<_, ()>(LoginDelivery::Complete)
+                        })
+                        .await;
+                })
+            })
+            .collect();
+        for task in tasks {
+            task.await.unwrap();
+        }
+        assert_eq!(fills.load(Ordering::SeqCst), 1, "the login was filled once");
+    }
+}
+
+#[tokio::test]
+async fn the_sweep_removes_temporary_copies_an_interrupted_write_left() {
+    let directory = temp_dir();
+    let root = directory.path().join("secrets");
+    let store = Arc::new(FileSecretStore::open(&root).unwrap());
+    // What a crash between the temp write and its link or rename (or a failed unlink) leaves.
+    let temp = root.join(format!(
+        "secret-request-{}.bin.{}.tmp",
+        "a".repeat(32),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&temp, b"CANARY-left-in-temp").unwrap();
+    let files = root.join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    let partial = files.join(format!("{}.partial", "b".repeat(32)));
+    std::fs::write(&partial, b"CANARY-left-in-partial").unwrap();
+    let mtime = std::fs::metadata(&temp)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let clock = Arc::new(AtomicI64::new(mtime + 30_000));
+    let now = clock.clone();
+    let service = SecretRequests::new(
+        store,
+        Arc::new(FakeLedgerHandle::new()),
+        None,
+        Arc::new(move || now.load(Ordering::SeqCst)),
+    )
+    .unwrap();
+    // A write still in progress (half a minute old) is left alone.
+    assert!(temp.exists() && partial.exists());
+    clock.store(mtime + 61_000, Ordering::SeqCst);
+    let (values, file_entries) = service.sweep();
+    assert_eq!((values, file_entries), (1, 1));
+    assert!(!temp.exists() && !partial.exists());
 }
