@@ -860,10 +860,7 @@ mod tests {
         let epoch = host.store.thread_epoch(&id).unwrap();
         for _ in 0..3 {
             host.store
-                .append(
-                    &id,
-                    vec![LogEvent::ThreadChanged(Box::new(ThreadChanged::default()))],
-                )
+                .append(&id, vec![LogEvent::ThreadChanged(Box::default())])
                 .unwrap();
         }
         let mut ws = connect(&url).await;
@@ -928,7 +925,7 @@ mod tests {
             .append(
                 &id,
                 (0..129)
-                    .map(|_| LogEvent::ThreadChanged(Box::new(ThreadChanged::default())))
+                    .map(|_| LogEvent::ThreadChanged(Box::default()))
                     .collect(),
             )
             .unwrap();
@@ -954,7 +951,7 @@ mod tests {
             .store
             .append(
                 &ThreadId::from("t"),
-                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged::default()))],
+                vec![LogEvent::ThreadChanged(Box::default())],
             )
             .unwrap();
         host.lines
@@ -1016,10 +1013,7 @@ mod tests {
         let (_dir, host, url) = setup().await;
         let id = ThreadId::from("t");
         host.store
-            .append(
-                &id,
-                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged::default()))],
-            )
+            .append(&id, vec![LogEvent::ThreadChanged(Box::default())])
             .unwrap();
         // The store writes a checkpoint after every run.finished (seq 6 here).
         let run: goat2_contracts::RunId = "run_1".into();
@@ -1046,10 +1040,7 @@ mod tests {
             )
             .unwrap();
         host.store
-            .append(
-                &id,
-                vec![LogEvent::ThreadChanged(Box::new(ThreadChanged::default()))],
-            )
+            .append(&id, vec![LogEvent::ThreadChanged(Box::default())])
             .unwrap();
         let checkpoint = host.store.latest_checkpoint_seq(&id).unwrap().unwrap();
         let mut ws = connect(&url).await;
