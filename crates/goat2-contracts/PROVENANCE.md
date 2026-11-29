@@ -153,3 +153,8 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 - `HostPressure.level`, `.since`, `.reasons`, `.loadPerCore`, `.eventLoopDelayMs`: same file lines 27-37; GOAT 2 caps reasons at 16 and validates the numeric and timestamp fields.
 - `HostDiskPressure.level`, `.since`, `.availableBytes`, `.totalBytes`: same file lines 39-53; GOAT 2 omits `path` to keep data-directory paths off frames.
 - `HostAdmission` and the `subscribe_host_status` / `host_status` frames are new GOAT 2 contracts for the dynamic admission decision; no host classification or admission behavior is added here.
+
+- G9 owner gap: `ThreadChanged.providerInstanceId` persists a pre-start instance change
+  together with model selection. The no-switch-after-start behavior follows v1
+  `apps/web/src/components/ChatView.logic.ts:910-935` at `916b5ccc1b2`:
+  `deriveLockedProvider` leaves the provider unlocked until the thread has started.

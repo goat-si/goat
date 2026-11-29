@@ -5834,6 +5834,17 @@
             "null"
           ]
         },
+        "providerInstanceId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProviderInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Host-written with modelSelection only while the thread has never started."
+        },
         "runtimeMode": {
           "anyOf": [
             {

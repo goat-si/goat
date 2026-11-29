@@ -2,6 +2,7 @@
 import type { FollowUpMode } from "./FollowUpMode.ts";
 import type { ForkedFrom } from "./ForkedFrom.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
+import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { RuntimeMode } from "./RuntimeMode.ts";
 import type { SettledOverride } from "./SettledOverride.ts";
 import type { ThreadWorkspace } from "./ThreadWorkspace.ts";
@@ -10,7 +11,11 @@ import type { TitleSource } from "./TitleSource.ts";
 /**
  * `thread.changed`: only the fields that changed are present.
  */
-export type ThreadChanged = { title?: string, modelSelection?: ModelSelection, runtimeMode?: RuntimeMode, followUpMode?: FollowUpMode,
+export type ThreadChanged = { title?: string, modelSelection?: ModelSelection,
+/**
+ * Host-written with modelSelection only while the thread has never started.
+ */
+providerInstanceId?: ProviderInstanceId, runtimeMode?: RuntimeMode, followUpMode?: FollowUpMode,
 /**
  * v1 `archivedAt`: a timestamp archives the thread, `null` unarchives it.
  */

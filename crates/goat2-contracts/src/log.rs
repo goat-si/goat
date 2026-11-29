@@ -12,7 +12,9 @@ use crate::card::{
     EngineConfig, EngineDriver, EngineRef, FollowUpMode, ParentRef, RequestKind, ThreadCard,
     ThreadKind,
 };
-use crate::ids::{BotId, Epoch, InputId, ItemId, ProjectId, RequestId, RunId, ThreadId};
+use crate::ids::{
+    BotId, Epoch, InputId, ItemId, ProjectId, ProviderInstanceId, RequestId, RunId, ThreadId,
+};
 use crate::limits::LOG_FORMAT_VERSION;
 use crate::model::{ModelSelection, RuntimeMode};
 use crate::subscribe::ThreadCursor;
@@ -186,6 +188,10 @@ pub struct ThreadChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub model_selection: Option<ModelSelection>,
+    /// Host-written with modelSelection only while the thread has never started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_instance_id: Option<ProviderInstanceId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub runtime_mode: Option<RuntimeMode>,
