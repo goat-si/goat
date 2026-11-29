@@ -515,6 +515,9 @@ async fn child_cap_depth_and_child_wake_order() {
 #[tokio::test]
 async fn stop_holds_queue_stops_wait_children_and_keeps_async_children() {
     let t = setup(manual()).await;
+    // The Part 1 queue rule on a bot thread (v1 queues behind a running turn); steering a
+    // person's message into a bot turn is covered in bot_runtime.rs.
+    t.fake.without_steering();
     let bot = main_bot(&t);
     send(&t, &bot, "s-1", "work", InputMode::Followup).await;
     eventually("bot running", || running(&t, &bot)).await;
@@ -1991,6 +1994,9 @@ async fn part2_fields_carry_what_the_host_knows() {
                 summary: "Which branch?".into(),
                 detail: Some(long),
                 options: Vec::new(),
+                recommended: None,
+                questions: Vec::new(),
+                expires_at: None,
                 client_request_id: None,
             },
         )
@@ -6867,6 +6873,9 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
                 summary: "Which branch?".into(),
                 detail: None,
                 options: Vec::new(),
+                questions: Vec::new(),
+                recommended: None,
+                expires_at: None,
                 client_request_id: None,
             },
         )
@@ -6917,6 +6926,9 @@ async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
                 summary: "Which branch?".into(),
                 detail: None,
                 options: Vec::new(),
+                questions: Vec::new(),
+                recommended: None,
+                expires_at: None,
                 client_request_id: None,
             },
         )
@@ -6969,6 +6981,9 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
                         summary: "Which branch?".into(),
                         detail: None,
                         options: Vec::new(),
+                        questions: Vec::new(),
+                        recommended: None,
+                        expires_at: None,
                         client_request_id: None,
                     },
                 )

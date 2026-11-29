@@ -588,6 +588,11 @@ impl CardsSeen {
     }
 
     /// True when this card (or removal) is newer than what the thread was last sent at.
+    /// The subscriber already has this card version (a [CardUpdate::Refreshed] re-send of it).
+    fn has(&self, thread: &ThreadId, card_seq: u64) -> bool {
+        card_seq <= self.by_thread.get(thread).copied().unwrap_or(self.floor)
+    }
+
     fn fresh(&mut self, thread: &ThreadId, card_seq: u64) -> bool {
         let seen = self.by_thread.get(thread).copied().unwrap_or(self.floor);
         if card_seq <= seen {
@@ -694,7 +699,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                 &full,
                 HostFrame::CardChanged {
                     sub_id: sub_id.clone(),
-                    card: Box::new(card),
+                    card: Box::new(host.serve_card(card)),
                 },
             );
         }
@@ -734,6 +739,15 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
         }
         match rx.recv().await {
             Ok(CardUpdate::Changed(card)) if seen.fresh(&card.id, card.card_seq) => {
+                send(
+                    &tx,
+                    HostFrame::CardChanged {
+                        sub_id: sub_id.clone(),
+                        card: Box::new(host.serve_card((*card).clone())),
+                    },
+                );
+            }
+            Ok(CardUpdate::Refreshed(card)) if seen.has(&card.id, card.card_seq) => {
                 send(
                     &tx,
                     HostFrame::CardChanged {

@@ -90,6 +90,8 @@ pub struct HostOptions {
     pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
     pub pressure_settings: crate::pressure::Settings,
     pub pressure_interval: Duration,
+    /// Receipt guard timers for a person's messages to a bot (v1 20 s / 55 s).
+    pub bot_guards: crate::bot::guards::GuardOptions,
 }
 
 impl HostOptions {
@@ -125,6 +127,7 @@ impl HostOptions {
             pressure_sampler: None,
             pressure_settings: crate::pressure::Settings::default(),
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
+            bot_guards: crate::bot::guards::GuardOptions::default(),
         }
     }
 }
@@ -296,6 +299,7 @@ pub(crate) struct Inner {
     start_seq: std::sync::atomic::AtomicU64,
     starts_settled: tokio::sync::Notify,
     pub bots: Mutex<Vec<BotProfile>>,
+    pub bot: crate::bot::BotState,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
     /// clientRequestId: a repeat waits for the running one's reply.
@@ -445,6 +449,7 @@ impl Host {
                 start_seq: std::sync::atomic::AtomicU64::new(0),
                 starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
+                bot: crate::bot::BotState::default(),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
                 command_lock: tokio::sync::Mutex::new(()),
@@ -561,7 +566,8 @@ impl Host {
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
         self.spawn_cursor_flusher();
-        commands::load_bots(self)?;
+        crate::bot::registry::load_bots(self)?;
+        crate::bot::start(self);
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
         crate::thread_actions::timers::start(self);
@@ -911,6 +917,8 @@ impl Host {
     }
 
     pub(crate) fn publish(&self, id: &ThreadId, appended: &Appended) {
+        crate::bot::attention::noted(self, id, &appended.lines);
+        crate::bot::alerts::noted(self, id, &appended.lines);
         if let Some(live) = self.inner.live.lock().expect("live").get(id) {
             for line in &appended.lines {
                 let _ = live.tx.send(ThreadLive::Line(Arc::new(line.clone())));
@@ -993,6 +1001,16 @@ impl Host {
             usage: Box::new(usage),
             updated_at: crate::util::now_rfc3339(),
         });
+    }
+
+    /// An item of the thread is streaming text now.
+    pub(crate) fn is_streaming(&self, id: &ThreadId) -> bool {
+        self.inner
+            .live
+            .lock()
+            .expect("live")
+            .get(id)
+            .is_some_and(|l| !l.streaming.is_empty())
     }
 
     pub(crate) fn stream_done(&self, id: &ThreadId, item_id: &ItemId) {
@@ -1308,6 +1326,11 @@ impl Host {
             .lock()
             .expect("tokens")
             .retain(|_, g| &g.thread_id != id);
+    }
+
+    /// The bot profiles now.
+    pub(crate) fn bots_snapshot(&self) -> Vec<BotProfile> {
+        self.inner.bots.lock().expect("bots").clone()
     }
 
     pub(crate) fn bot(&self, id: &BotId) -> Option<BotProfile> {

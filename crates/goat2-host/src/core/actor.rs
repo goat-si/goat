@@ -101,6 +101,8 @@ pub struct Resolution {
     pub option_id: Option<String>,
     pub text: Option<String>,
     pub answers: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Who answered, for an agent's own ask (None = the person in the app).
+    pub answered_by: Option<String>,
 }
 
 pub enum Msg {
@@ -310,6 +312,8 @@ struct Actor {
     /// (v1 keeps background subagents alive).
     live_subagents: std::collections::HashMap<String, LiveSubagent>,
     tx: mpsc::UnboundedSender<Msg>,
+    /// A new engine session of a bot thread: its first turn carries the brief.
+    brief_due: Option<goat2_contracts::EngineRef>,
 }
 
 pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> {
@@ -350,6 +354,7 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         last_run_end: None,
         continuations: Vec::new(),
         tx: tx.clone(),
+        brief_due: None,
     };
     let task = tokio::spawn(async move {
         actor.close_stale_session_signins();
@@ -1007,8 +1012,7 @@ impl Actor {
             .store
             .card(&self.id)
             .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
-        let mode = input
-            .mode
+        let mode = crate::bot::input_mode(&self.host, &card, &input.from, input.mode)
             .unwrap_or_else(|| input_mode_for(card.follow_up_mode.clone()));
         // A person's input or a parent's `thread.send` releases a Stop hold (v1: the next send
         // releases it); child results and answers do not.
@@ -1045,6 +1049,7 @@ impl Actor {
             events
         })?;
         self.starts_admitted |= starts_run;
+        crate::bot::input_accepted(&self.host, &card, &input_id, &input.from);
         self.host.runtime_update(&self.id, |rt| rt.busy = true);
         let queued = QueuedInput {
             input_id: input_id.clone(),
@@ -1130,6 +1135,7 @@ impl Actor {
                     run.steered.push(q.input_id.clone());
                     run.steers.accepted += 1;
                 }
+                crate::bot::inputs_bound(&self.host, &run_id, std::slice::from_ref(&q.input_id));
                 Ok(Some(run_id))
             }
             SteerResult::Declined { .. } => {
@@ -1552,14 +1558,23 @@ impl Actor {
             }
             return;
         }
-        if self.session.is_some() {
-            self.begin_run(permit, None).await;
-            return;
-        }
         let Some(card) = self.host.inner.store.card(&self.id) else {
             self.phase = Phase::Idle;
             return;
         };
+        // A bot whose profile or notes changed since its session was briefed starts a fresh
+        // engine session (v1 channelBotSessionRotation.ts).
+        let rotate = crate::bot::rotation_due(&self.host, &card, card.engine_ref.as_ref());
+        if let Some(why) = rotate
+            && self.session.is_some()
+        {
+            self.stop_session(&format!("bot session rotation: {why}"))
+                .await;
+        }
+        if self.session.is_some() {
+            self.begin_run(permit, None).await;
+            return;
+        }
         // Nothing starts once the host is shutting down; an admitted start is tracked by the
         // host until it is registered or its engine is shut down.
         let Some(start) = self.host.admit_start() else {
@@ -1572,7 +1587,11 @@ impl Actor {
         let spec = SessionSpec {
             thread_id: self.id.clone(),
             engine: card.engine.clone(),
-            resume: card.engine_ref.clone(),
+            resume: if rotate.is_some() {
+                None
+            } else {
+                card.engine_ref.clone()
+            },
             mcp: McpEndpoint {
                 url: self.host.inner.mcp_url.get().cloned().unwrap_or_default(),
                 bearer_token: token,
@@ -1670,6 +1689,15 @@ impl Actor {
         }
         match result {
             Ok(handle) => {
+                let before = self
+                    .host
+                    .inner
+                    .store
+                    .card(&self.id)
+                    .and_then(|c| c.engine_ref);
+                if before.as_ref() != Some(&handle.engine_ref) {
+                    self.brief_due = Some(handle.engine_ref.clone());
+                }
                 let session: Arc<dyn EngineSession> = Arc::from(handle.session);
                 if !self
                     .host
@@ -1844,16 +1872,22 @@ impl Actor {
         let settings = TurnSettings {
             run_id: Some(run_id.clone()),
             model_selection: card.engine.model_selection.clone(),
-            runtime_mode: card.engine.runtime_mode,
+            runtime_mode: card.engine.runtime_mode.clone(),
         };
-        let host = &self.host;
-        let inputs = engine_inputs(
-            &host.inner.store,
-            card.side_chat_of.as_ref(),
-            &batch,
-            |parent| live_answers(host, parent),
-        )
-        .await;
+        let mut inputs = {
+            let host = &self.host;
+            engine_inputs(
+                &host.inner.store,
+                card.side_chat_of.as_ref(),
+                &batch,
+                |parent| live_answers(host, parent),
+            )
+            .await
+        };
+        let brief = self.brief_due.take().and_then(|engine_ref| {
+            crate::bot::apply_brief(&self.host, &card, &engine_ref, &mut inputs)
+                .map(|b| (engine_ref, b))
+        });
         let (pgen, slot) = (self.pgen, permit.slot());
         // The TurnStarted promise covers start_turn only; a continuation start publishes early.
         if continuation.is_none() && session.reports_turn_started() {
@@ -1919,6 +1953,10 @@ impl Actor {
                 self.append(events);
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
+                crate::bot::inputs_bound(&self.host, &run_id, &input_ids);
+                if let Some((_, brief)) = brief {
+                    crate::bot::brief_taken(&self.host, brief);
+                }
                 self.phase = Phase::Running(ActiveRun {
                     run_id,
                     turn_id,
@@ -1932,6 +1970,9 @@ impl Actor {
                 });
             }
             TurnStartResult::RefusedUnowned { reason } => {
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
                 // A start onto a native turn GOAT never owned fails closed: the inputs leave the
                 // queue and are never retried (v1 CodexTurnStartGuard.ts:113-172).
                 let run_id_for_report = run_id.clone();
@@ -1980,6 +2021,9 @@ impl Actor {
                 self.maybe_start();
             }
             TurnStartResult::Declined { reason } => {
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
                 // Declined before anything ran: the inputs wait behind a resend request (resend or
                 // drop), so they are not retried in a loop; nothing reached the engine.
                 // Written like a start that failed (no input.delivered declined): a declined
@@ -2016,6 +2060,9 @@ impl Actor {
             }
             TurnStartResult::Unknown { reason } => {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
+                if let Some((engine_ref, _)) = brief {
+                    self.brief_due = Some(engine_ref);
+                }
                 self.phase = Phase::Running(ActiveRun {
                     run_id,
                     turn_id: String::new(),
@@ -2173,7 +2220,7 @@ impl Actor {
                         blob: None,
                     })));
                 }
-                events.push(LogEvent::RequestOpened(RequestOpened {
+                let opened = RequestOpened {
                     opened_at: None,
                     request_id,
                     run_id: Some(run_id),
@@ -2191,8 +2238,17 @@ impl Actor {
                     expires_at: None,
                     secret: None,
                     handoff: None,
-                }));
+                };
+                events.push(LogEvent::RequestOpened(opened.clone()));
                 self.append(events);
+                // A worker's question goes to the thread that started it first (O-1).
+                if self.parent.is_some() {
+                    tokio::spawn(crate::bot::routing::opened(
+                        self.host.clone(),
+                        self.id.clone(),
+                        opened,
+                    ));
+                }
             }
             EngineEvent::RequestClosed { key } => {
                 let mut request = match &mut self.phase {
@@ -2752,6 +2808,11 @@ impl Actor {
                 .after_run(&self.id, &card.engine.cwd, &run.run_id);
         }
         self.append(events);
+        if let Some(rt) = self.host.runtime_of(&self.id)
+            && let Some(kind) = rt.kind
+        {
+            crate::bot::run_finished(&self.host, kind, &self.id, &run.run_id, &rt.last_answer);
+        }
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;
             rt.run_slot = None;
@@ -3002,45 +3063,51 @@ impl Actor {
             .find(|q| q.request_id == r.request_id)
             .cloned()
             .ok_or_else(|| Refusal::new(Reason::RequestNotFound, "request is not open"))?;
-        let allowed = match &request.kind {
-            RequestKind::Resend => {
-                matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
-            }
-            RequestKind::Decision => {
-                matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
-            }
-            RequestKind::Approval => matches!(
-                r.outcome,
-                RequestOutcome::Accept
-                    | RequestOutcome::AcceptForSession
-                    | RequestOutcome::Decline
-                    | RequestOutcome::Cancel
-            ),
-            RequestKind::Signin => matches!(
-                r.outcome,
-                RequestOutcome::Accept
-                    | RequestOutcome::AcceptForSession
-                    | RequestOutcome::AcceptAlways
-                    | RequestOutcome::Answered
-                    | RequestOutcome::Cancel
-                    | RequestOutcome::Decline
-            ),
-            RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
-            // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop, the
-            // deadline and the asking turn ending are the host's own closes (lane P3-V stage 0).
-            RequestKind::Handoff => {
-                matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
-            }
-            // A secret is answered through answer_secret_request, and a usage limit is closed by
-            // the host when it clears (step 3h-2); resolve_request takes neither.
-            RequestKind::Secret | RequestKind::UsageLimit => false,
-            RequestKind::Question => {
-                matches!(
+        // An agent's own ask closes `expired` only once its expiresAt passed (the host's
+        // expiry timer, v1 DecisionInbox.expire); nobody answers it that way early.
+        let expiring = r.outcome == RequestOutcome::Expired
+            && crate::bot::asks::is_agent_ask(&request)
+            && crate::bot::asks::expired(&request);
+        let allowed = expiring
+            || match &request.kind {
+                RequestKind::Resend => {
+                    matches!(r.outcome, RequestOutcome::Resend | RequestOutcome::Dropped)
+                }
+                RequestKind::Decision => {
+                    matches!(r.outcome, RequestOutcome::Decided | RequestOutcome::Cancel)
+                }
+                // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop,
+                // the deadline and the asking turn ending are the host's own closes (P3-V).
+                RequestKind::Handoff => {
+                    matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
+                }
+                RequestKind::Approval => matches!(
                     r.outcome,
-                    RequestOutcome::Answered | RequestOutcome::Cancel | RequestOutcome::Decline
-                )
-            }
-        };
+                    RequestOutcome::Accept
+                        | RequestOutcome::AcceptForSession
+                        | RequestOutcome::Decline
+                        | RequestOutcome::Cancel
+                ),
+                RequestKind::Signin => matches!(
+                    r.outcome,
+                    RequestOutcome::Accept
+                        | RequestOutcome::AcceptForSession
+                        | RequestOutcome::AcceptAlways
+                        | RequestOutcome::Answered
+                        | RequestOutcome::Cancel
+                        | RequestOutcome::Decline
+                ),
+                RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
+                // A secret is answered through answer_secret_request, and a usage limit is closed by
+                // the host when it clears (step 3h-2); resolve_request takes neither.
+                RequestKind::Secret | RequestKind::UsageLimit => false,
+                RequestKind::Question => {
+                    matches!(
+                        r.outcome,
+                        RequestOutcome::Answered | RequestOutcome::Cancel | RequestOutcome::Decline
+                    )
+                }
+            };
         if !allowed {
             return Err(Refusal::new(
                 Reason::InvalidRequest,
@@ -3141,6 +3208,7 @@ impl Actor {
             }
         } else if request.item_id.is_some()
             && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
+            && !crate::bot::asks::is_agent_ask(&request)
             && r.outcome != RequestOutcome::Cancel
         {
             return Err(Refusal::new(
@@ -3155,21 +3223,36 @@ impl Actor {
             text: r.text.clone(),
             answers: r.answers.clone(),
         };
-        // An agent's own question (MCP request.ask): the answer comes back as an input, written
-        // in the same append as the resolution (one write; lane A's tail repair can still keep a
+        // An agent's own ask (MCP request.ask / decision.request): the answer, or that it was
+        // withdrawn or expired, comes back as an input in v1's delivery format, written in the
+        // same append as the resolution (one write; lane A's tail repair can still keep a
         // complete prefix of a torn append, so all-or-nothing is lane A's store contract).
-        let answer_input = if request.item_id.is_none()
-            && request.kind != RequestKind::Resend
-            && r.outcome != RequestOutcome::Cancel
+        let answer_input = if crate::bot::asks::is_agent_ask(&request)
+            && !matches!(request.kind, RequestKind::Resend | RequestKind::Signin)
         {
-            let answer = match (&chosen, &r.text) {
-                (Some(option), _) => format!("chose \"{}\" ({})", option.label, option.id),
-                (None, Some(text)) => text.clone(),
-                (None, None) => format!("{:?}", r.outcome).to_lowercase(),
+            let questions = match &request.item_id {
+                Some(item) => crate::bot::asks::questions_of(&self.host, &self.id, item),
+                None => Vec::new(),
             };
+            let answer = (!matches!(r.outcome, RequestOutcome::Cancel | RequestOutcome::Expired))
+                .then(|| match (&chosen, &r.answers, &r.text) {
+                    (Some(option), _, _) => option.label.clone(),
+                    (None, Some(answers), _) if !questions.is_empty() => {
+                        crate::bot::asks::answers_text(&questions, answers, r.text.as_deref())
+                    }
+                    (None, _, Some(text)) => text.clone(),
+                    (None, _, None) => format!("{:?}", r.outcome).to_lowercase(),
+                });
+            let text = crate::bot::asks::delivery_text(
+                &request,
+                &self.id,
+                answer.as_deref(),
+                r.answered_by.as_deref(),
+                expiring,
+            );
             Some(NewInput {
                 from: InputSource::System,
-                text: format!("[answer to \"{}\"] {answer}", request.summary),
+                text,
                 attachments: Vec::new(),
                 mode: Some(InputMode::Followup),
                 client_request_id: format!("answer:{}", r.request_id),

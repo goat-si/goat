@@ -160,6 +160,10 @@ struct Shared {
     auth_respond_answer: Option<(Option<String>, goat2_contracts::ProviderAuthPhase)>,
     install: Option<goat2_contracts::ProviderInstallState>,
     install_updates: Option<mpsc::UnboundedSender<goat2_contracts::ProviderInstallState>>,
+    turn_texts: HashMap<ThreadId, Vec<String>>,
+    capabilities: Option<goat2_contracts::ProviderCapabilities>,
+    /// Items `read_item` answers, by engine item id (none = Unsupported).
+    readable: HashMap<String, TurnItem>,
 }
 
 /// The fake engine factory. Clone it to keep a control handle.
@@ -180,6 +184,27 @@ impl FakeEngine {
     /// Make every later answer_request fail with an error that names the key.
     pub fn fail_answers(&self, fail: bool) {
         self.shared.lock().expect("fake").fail_answers = fail;
+    }
+
+    /// Let `read_item` answer this item for its engine item id.
+    pub fn put_readable(&self, engine_item_id: &str, item: TurnItem) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .readable
+            .insert(engine_item_id.to_owned(), item);
+    }
+
+    /// Report these capability flags instead of Codex's.
+    pub fn set_capabilities(&self, capabilities: goat2_contracts::ProviderCapabilities) {
+        self.shared.lock().expect("fake").capabilities = Some(capabilities);
+    }
+
+    /// Codex's flags with active steering off (an engine that cannot steer).
+    pub fn without_steering(&self) {
+        let mut caps = super::codex::codex_capabilities();
+        caps.turns.supports_active_steering = false;
+        self.set_capabilities(caps);
     }
 
     pub fn set_script(&self, script: FakeScript) {
@@ -383,6 +408,17 @@ impl FakeEngine {
         self.shared.lock().expect("fake").install_updates.clone()
     }
 
+    /// The text of every turn the engine accepted for a thread (inputs joined by newlines).
+    pub fn turn_texts(&self, thread_id: &ThreadId) -> Vec<String> {
+        self.shared
+            .lock()
+            .expect("fake")
+            .turn_texts
+            .get(thread_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// The turn currently running in a thread's fake process.
     pub fn active_turn(&self, thread_id: &ThreadId) -> Option<String> {
         self.shared
@@ -523,7 +559,12 @@ struct FakeSession {
 impl EngineFactory for FakeEngine {
     /// The fake stands in for Codex, so it reports v1's Codex capabilities.
     fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
-        super::codex::codex_capabilities()
+        self.shared
+            .lock()
+            .expect("fake")
+            .capabilities
+            .clone()
+            .unwrap_or_else(super::codex::codex_capabilities)
     }
 
     async fn probe(&self) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
@@ -768,6 +809,16 @@ impl EngineSession for FakeSession {
                         },
                     });
                 }
+                let text = inputs
+                    .iter()
+                    .map(|i| i.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                shared
+                    .turn_texts
+                    .entry(self.thread_id.clone())
+                    .or_default()
+                    .push(text);
             }
             (result, shared.script.clone(), started)
         };
@@ -864,6 +915,17 @@ impl EngineSession for FakeSession {
             input_ids: ids(&inputs),
         });
         result
+    }
+
+    async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .readable
+            .get(&locator.item_id)
+            .cloned()
+            .ok_or_else(|| EngineError::Unsupported("read_item".into()))
     }
 
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult {
