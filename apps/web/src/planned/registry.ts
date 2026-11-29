@@ -25,6 +25,13 @@ export const PLANNED = {
   "panel-diff": { state: "planned", what: "Review the thread's changes (P3-D)" },
   "panel-pull-requests": { state: "planned", what: "The thread's pull requests (P3-G)" },
   "panel-device": { state: "planned", what: "Watch an iOS Simulator or Android Emulator" },
+  // Settings › Machines (Paper M1, owner 2026-11-30): drawn as the board shows them; the owning lanes wire them.
+  "machines-run-agents": { state: "planned", what: "Choose whether this Mac runs agents (R-L)" },
+  "machines-connect": { state: "planned", what: "Let phones and computers pair with this Mac (R-D)" },
+  "machines-phone-notifications": { state: "planned", what: "Send bot activity to your phone (R-A)" },
+  "machines-pairing": { state: "planned", what: "Pair and revoke devices (R-A)" },
+  "machines-add": { state: "planned", what: "Add a machine over SSH or a pairing link (R-D)" },
+  "machines-details": { state: "planned", what: "Port, routes, webhooks and the MCP URL of this machine (R-L)" },
 } as const satisfies Record<string, { state: PlannedState; what: string }>;
 export type PlannedId = keyof typeof PLANNED;
 export const plannedTooltip = (id: PlannedId) => `${PLANNED[id].what} · not built yet`;

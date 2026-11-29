@@ -105,7 +105,7 @@ const GRID: CSSProperties = { alignItems: "center", boxSizing: "border-box", dis
 
 function MachinesTable(props: {
   readonly view: Goat2FleetView; readonly live: boolean;
-  readonly selected: string | null; readonly onSelect: (id: string) => void; readonly onOpenSettings: () => void;
+  readonly selected: string | null; readonly onSelect: (id: string) => void; readonly onOpenSettings: (machineId: string) => void;
 }) {
   const { view, live } = props;
   return (
@@ -142,7 +142,7 @@ function MachinesTable(props: {
                   <div role="cell"><Bar value={percent(sample.disk.totalBytes - sample.disk.availableBytes, sample.disk.totalBytes)} dim={!answering} /></div>
                 </>}
               <div role="cell" style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10, justifyContent: "end" }}>
-                <button type="button" onClick={(event) => { event.stopPropagation(); props.onOpenSettings(); }}
+                <button type="button" onClick={(event) => { event.stopPropagation(); props.onOpenSettings(machine.id); }}
                   style={{ all: "unset", cursor: "pointer", borderRadius: 6, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", boxSizing: "border-box", paddingBlock: 4, paddingInline: 8, whiteSpace: "nowrap", ...text(12, 16, MUTED) }}>
                   Settings…
                 </button>
@@ -221,7 +221,7 @@ export interface FleetScreenProps {
   readonly onTab: (tab: FleetTab) => void;
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
-  readonly onOpenSettings: () => void;
+  readonly onOpenSettings: (machineId: string) => void;
 }
 
 /** One adapter per mounted screen, so heat hysteresis and the cached view follow the screen's life. */

@@ -24,6 +24,7 @@ import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settin
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, setV1Location, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
 import { FleetMode } from "./fleet/FleetMode.tsx";
+import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
@@ -237,6 +238,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               </V1Boundary>} />
           : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
             ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<NotificationsSettingsMain />} />
+          : ui.settingsPath === SETTINGS_MACHINES_PATH
+            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null}
+                main={<MachinesSettingsMain machineId={ui.settingsSearch?.machine ?? null} onSelect={(machine) => setUi({ settingsSearch: { machine } })} />} />
           : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
             ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
             : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}

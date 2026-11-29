@@ -23,7 +23,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyA
     { path: SETTINGS_GOAT_BOT_PATH, label: "Bots", icon: MessageCircleIcon, live: true },
     { path: "/settings/integrations", label: "Skills & MCP", icon: BlocksIcon, live: false },
   ] },
-  { label: "Machines", sections: [{ path: "/settings/machines", label: "Machines", icon: ServerIcon, live: false }] },
+  { label: "Machines", sections: [{ path: "/settings/machines", label: "Machines", icon: ServerIcon, live: true }] },
   { label: "Data", sections: [
     { path: "/settings/memory", label: "Memory", icon: BrainIcon, live: false },
     { path: "/settings/archived", label: "Archived threads", icon: ArchiveIcon, live: false },

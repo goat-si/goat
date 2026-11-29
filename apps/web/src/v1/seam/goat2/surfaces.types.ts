@@ -504,7 +504,8 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onTab: (tab: V1FleetTab) => void;
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
-  readonly onOpenSettings: () => void;
+  /** A machine row's "Settings…": Settings › Machines on that machine. */
+  readonly onOpenSettings: (machineId: string) => void;
 }>;
 /** The Machines sidebar beside Fleet (Paper M7): search, Overview, This Mac, Your machines, Cloud, Machine settings…. */
 export declare const V1FleetSidebar: ComponentType<{

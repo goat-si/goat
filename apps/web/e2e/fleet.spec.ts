@@ -71,3 +71,21 @@ test("a refusal after a snapshot shows its reason and the machine as last known"
   // The last-known running count is dimmed like the bars (slice D1).
   await expect(page.locator("[data-fleet-running]")).toHaveCSS("opacity", "0.55");
 });
+
+test("Settings › Machines (Paper M1): a Fleet row's Settings… opens this machine's page", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1");
+  await page.getByTitle("Fleet").click();
+  await page.locator("[data-fleet-screen]").getByRole("button", { name: "Settings…" }).click();
+  const settings = page.locator('[data-settings-page="machines"]');
+  await expect(settings.getByRole("heading", { name: "This device" })).toBeVisible();
+  await expect(settings.getByRole("status")).toHaveText("Online · This Mac · GOAT 0.0.0+demo");
+  await expect(settings).toContainText("Running2");
+  await expect(settings).toContainText("Memory free7 GBof 16 GB");
+  await expect(settings).toContainText("Load31%per core");
+  // Controls other lanes own are drawn and disabled with the Planned tooltip.
+  await expect(settings.getByRole("switch").first()).toHaveAttribute("aria-disabled", "true");
+  await expect(settings.getByRole("button", { name: /Pair and revoke devices/ }).first()).toBeDisabled();
+  await expect(settings.getByRole("button", { name: /Add a machine over SSH/ })).toBeDisabled();
+  await page.screenshot({ path: join(out, "settings-machines-m1.png") });
+});
