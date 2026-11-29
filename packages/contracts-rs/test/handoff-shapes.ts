@@ -1,4 +1,5 @@
 import type { HandoffTarget, RequestHandoff } from "../src/index.js";
+import { isKnownHandoffTarget } from "../src/index.js";
 
 // Lane P3-V stage 0: a known target kind needs its id; the branded unknown branch cannot stand in.
 // @ts-expect-error a browser target requires tabId
@@ -12,4 +13,23 @@ const ok: RequestHandoff = {
   title: "Finish a step in Sign in",
   location: "The agent's browser tab on this environment.",
 };
-void [browser, desktop, crossed, ok];
+
+// Consumers narrow through the guard, then by kind.
+function describe(target: HandoffTarget): string {
+  if (isKnownHandoffTarget(target)) {
+    if (target.kind === "browser") {
+      const tab: string = target.tabId;
+      return `tab ${tab}`;
+    }
+    const control: string = target.controlId;
+    return `desktop ${control}`;
+  }
+  // A newer build's target: shown generically.
+  const kind: string = target.kind;
+  return `unknown ${kind}`;
+}
+
+// An unknown kind read from JSON is a HandoffTarget and round-trips unchanged.
+const parsed = JSON.parse('{"kind":"phone","deviceId":"phone-1"}') as HandoffTarget;
+const again: HandoffTarget = JSON.parse(JSON.stringify(parsed)) as HandoffTarget;
+void [browser, desktop, crossed, ok, describe(ok.target), describe(again)];

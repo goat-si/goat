@@ -1972,7 +1972,7 @@
               "not": {
                 "pattern": "://"
               },
-              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
               "type": "string"
             }
           },
@@ -1992,7 +1992,7 @@
               "not": {
                 "pattern": "://"
               },
-              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
               "type": "string"
             },
             "kind": {
@@ -2010,7 +2010,7 @@
     },
     "HandoffTargetUnknown": {
       "additionalProperties": true,
-      "description": "A target kind from a newer build, kept as written. Its TypeScript `kind` is branded (as the\nC5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.",
+      "description": "A target kind from a newer build: read-only. It round-trips when read, but this build never\nwrites one (the store refuses it, 3h-1 rule), so no unknown content is ever stored by it. Its TypeScript `kind` is branded (as the\nC5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.",
       "properties": {
         "kind": {
           "minLength": 1,
@@ -4313,7 +4313,7 @@
           "not": {
             "pattern": "://"
           },
-          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
           "type": "string"
         },
         "target": {
@@ -4325,7 +4325,7 @@
           "not": {
             "pattern": "://"
           },
-          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
           "type": "string"
         }
       },

@@ -6763,4 +6763,17 @@ async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
         reason(take(id.clone(), "handoff:1", "k4")).await,
         "request_not_found"
     );
+    // The key is still reserved with the take over's arguments: another command reusing it is a
+    // conflict, in either order.
+    let other = |key: &str| ClientFrame::UnsettleThread {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+    };
+    assert_eq!(reason(other("k4")).await, "idempotency_conflict");
+    assert_eq!(reason(other("k5")).await, "not_available");
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k5")).await,
+        "idempotency_conflict"
+    );
 }

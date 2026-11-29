@@ -107,3 +107,27 @@ fn a_handoff_closes_on_each_of_its_outcomes() {
         assert_eq!(out.card.open_asks, 0, "{outcome:?}");
     }
 }
+
+#[test]
+fn a_handoff_target_of_a_newer_kind_is_never_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    let (store, _) = open(dir.path());
+    store
+        .create_thread(Some(t.clone()), created("s", "/w"))
+        .unwrap();
+    let unknown: RequestHandoff = serde_json::from_value(serde_json::json!({
+        "target": {"kind": "phone", "deviceId": "phone-1"},
+        "title": "Finish a step on your phone",
+        "location": "The phone paired with this environment.",
+    }))
+    .unwrap();
+    let error = store
+        .append(
+            &t,
+            vec![handoff_request("h", RequestKind::Handoff, Some(unknown))],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("handoff.target.kind"), "{error}");
+}

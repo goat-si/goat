@@ -33,11 +33,11 @@ use crate::serde_util::is_ecmascript_whitespace;
 /// includes U+0085 and excludes U+FEFF).
 const ES_SPACE: &str = "\t\n\u{b}\u{c}\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
 
-/// One trimmed, non-blank line without "://" (value-free: never a URL). Shared by the text types.
+/// One trimmed, non-blank line (no CR, LF, U+2028 or U+2029 inside) without "://" (value-free: never a URL). Shared by the text types.
 fn check_line(raw: &str, max: usize) -> Result<String, &'static str> {
     let value = raw.trim_matches(is_ecmascript_whitespace);
     if value.is_empty()
-        || value.contains(['\r', '\n'])
+        || value.contains(['\r', '\n', '\u{2028}', '\u{2029}'])
         || value.contains("://")
         || value.encode_utf16().count() > max
     {
@@ -48,8 +48,10 @@ fn check_line(raw: &str, max: usize) -> Result<String, &'static str> {
 
 fn line_schema(max: usize) -> schemars::Schema {
     // Optional surrounding ECMAScript whitespace (serde trims it), then a non-space first and last
-    // character and no line break; "://" refused.
-    let pattern = format!("^[{ES_SPACE}]*[^{ES_SPACE}](?:[^\r\n]*[^{ES_SPACE}])?[{ES_SPACE}]*$");
+    // character and no line break (CR, LF, U+2028, U+2029); "://" refused.
+    let pattern = format!(
+        "^[{ES_SPACE}]*[^{ES_SPACE}](?:[^\r\n\u{2028}\u{2029}]*[^{ES_SPACE}])?[{ES_SPACE}]*$"
+    );
     schemars::json_schema!({
         "type": "string",
         "minLength": 1,
@@ -156,7 +158,8 @@ pub enum HandoffTargetKnown {
 
 const KNOWN_TARGET_KINDS: [&str; 2] = ["browser", "desktop"];
 
-/// A target kind from a newer build, kept as written. Its TypeScript `kind` is branded (as the
+/// A target kind from a newer build: read-only. It round-trips when read, but this build never
+/// writes one (the store refuses it, 3h-1 rule), so no unknown content is ever stored by it. Its TypeScript `kind` is branded (as the
 /// C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[schemars(transform = unknown_target_schema)]
@@ -283,7 +286,7 @@ mod tests {
     /// "://" guard, one line, bounds).
     #[test]
     fn text_rules_agree_between_serde_and_schema() {
-        let cases: [(&str, bool); 16] = [
+        let cases: [(&str, bool); 18] = [
             ("Finish a step in Sign in", true),
             ("  padded  ", true),
             ("\u{feff}x\u{feff}", true),
@@ -297,6 +300,8 @@ mod tests {
             ("a\nb", false),
             ("a\r\nb", false),
             ("a\u{2028}", true),
+            ("a\u{2028}b", false),
+            ("a\u{2029}b", false),
             ("see https://evil.example", false),
             ("x://y", false),
             ("file:/no-double-slash", true),
@@ -308,6 +313,26 @@ mod tests {
                 schema_valid::<HandoffTitle>(&json!(text)),
                 ok,
                 "schema {text:?}"
+            );
+            assert_eq!(
+                HandoffLocation::parse(text).is_ok(),
+                ok,
+                "location serde {text:?}"
+            );
+            assert_eq!(
+                schema_valid::<HandoffLocation>(&json!(text)),
+                ok,
+                "location schema {text:?}"
+            );
+            assert_eq!(
+                HandoffTargetId::parse(text).is_ok(),
+                ok,
+                "id serde {text:?}"
+            );
+            assert_eq!(
+                schema_valid::<HandoffTargetId>(&json!(text)),
+                ok,
+                "id schema {text:?}"
             );
         }
         assert!(HandoffTitle::parse(&"t".repeat(200)).is_ok());

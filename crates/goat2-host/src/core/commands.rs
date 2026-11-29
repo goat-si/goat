@@ -27,6 +27,10 @@ use crate::util::new_id;
 pub struct DedupeEntry {
     pub args: Option<Value>,
     pub reply: CommandReply,
+    /// A state-free command (`handoff_take_over`): the key is reserved with its arguments, so
+    /// another command reusing it is a conflict, but an identical repeat runs again instead of
+    /// replaying `reply`.
+    pub rerun: bool,
 }
 
 /// A command running without the command lock: its arguments and, once it answered, its reply.
@@ -205,16 +209,6 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             "secret answers are not available yet",
         ));
     }
-    // A take over is state-free and repeatable: it skips the dedupe cache and checks the request
-    // on every call, so a repeat after the request closed says so (lane P3-V stage 0).
-    if let Command::HandoffTakeOver {
-        thread_id,
-        request_id,
-        ..
-    } = &frame
-    {
-        return handoff_take_over(host, thread_id, request_id);
-    }
     let Some(key) = frame.client_request_id().map(str::to_owned) else {
         return Err(command_error(Reason::InvalidRequest, "not a command frame"));
     };
@@ -226,17 +220,20 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     }
     let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
-    if let Some(entry) = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned() {
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+    if let Some(entry) = cached {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
             return Err(command_error(
                 Reason::IdempotencyConflict,
                 "clientRequestId was already used with different arguments",
             ));
         }
-        return entry.reply.map(|mut v| {
-            v.deduped = Some(true);
-            v
-        });
+        if !entry.rerun {
+            return entry.reply.map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
     }
     // The same key still running without the lock: its reply, once it has one (it is recorded
     // before the lock was let go, so a repeat never runs the command again).
@@ -269,6 +266,29 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     }
     // A registry search or install can take minutes (index fetch, npm, a download): it runs
     // without the lock, so other commands are not held behind it.
+    // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
+    // arguments for conflict checks, but the reply is never replayed, so each call checks the
+    // request again (a repeat after it closed says so).
+    if let Command::HandoffTakeOver {
+        thread_id,
+        request_id,
+        ..
+    } = &frame
+    {
+        let reply = handoff_take_over(host, thread_id, request_id);
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        if dedupe.len() >= DEDUPE_KEEP {
+            dedupe.clear();
+        }
+        dedupe.entry(key).or_insert(DedupeEntry {
+            args: Some(args),
+            reply: reply.clone(),
+            rerun: true,
+        });
+        drop(dedupe);
+        drop(guard);
+        return reply;
+    }
     let unlocked = matches!(
         frame,
         Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
@@ -308,6 +328,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             DedupeEntry {
                 args: Some(args),
                 reply: reply.clone(),
+                rerun: false,
             },
         );
     }
@@ -1217,6 +1238,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
     for (key, thread_id, input_id) in found {
         dedupe.entry(key).or_insert(DedupeEntry {
             args: None,
+            rerun: false,
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id),
                 input_id: Some(input_id),
