@@ -1795,15 +1795,20 @@ pub enum AgentSurfaceErrorCode {
 
 /// `command_result.error`, the v1 `AgentSurfaceError` shape.
 ///
-/// Reasons the host uses (code / reason): `not_found` / `thread_not_found`, `request_not_found`,
-/// `bot_not_found`, `attachment_not_found` (`create_asset_url`); `permission_denied` / `not_allowed`;
-/// `conflict` / `steer_refused` (a steer
-/// refused at admission, nothing sent), `idempotency_conflict` (same `clientRequestId`, different
-/// arguments), `notes_changed` (stale notes revision); `failed_precondition` / `not_queued` (the input left the queue, or
-/// `reorder_queued` did not list exactly the queued inputs); `resource_exhausted` / `child_budget`,
-/// `payload_too_large`; `conflict` / `stale_run` (the thread received another run before
-/// settlement, v1 Orchestrator.ts:2801-2806); `unavailable` / `not_available` (the command's host module has not
-/// landed yet); `invalid_request` / `invalid_request`; `internal` / `internal`.
+/// Reasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:
+/// - `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`
+///   (`create_asset_url`), `provider_not_found`;
+/// - `permission_denied` / `not_allowed`;
+/// - `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),
+///   `restart_required`, `driver_unavailable`;
+/// - `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the
+///   input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the
+///   thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`
+///   (stale notes revision; planned, not sent yet);
+/// - `resource_exhausted` / `child_budget`;
+/// - `invalid_request` / `invalid_request`, `payload_too_large`;
+/// - `unavailable` / `not_available` (the command's host module has not landed yet);
+/// - `internal` / `internal`.
 ///
 /// `workspace_read_file`, `workspace_write_file` and `workspace_asset_url` refuse with a v1
 /// `ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a
