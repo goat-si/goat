@@ -1,9 +1,10 @@
 // Seam for v1 apps/web/src/state/entities.ts (goat 916b5ccc1b2), shared by lanes F and P2-M. The provider screens read
 // projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no
-// v1 projects, and P2-M does not wire thread shells: both lists are empty.
+// v1 projects of its own (lane F lists the host projects and the no-project folder), and P2-M does not wire thread shells.
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
 import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedThreadRef, ThreadId } from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { useListedProjects } from "../goat2/newThreadDraft";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { useContext, useMemo } from "react";
 import { useHostSelector } from "../../../host/HostProvider.tsx";
@@ -34,11 +35,13 @@ export interface Goat2ThreadShell {
   readonly pullRequests: EnvironmentThreadShell["pullRequests"];
 }
 
-export function useProjects(): ReadonlyArray<Goat2ProjectShell> {
-  return [];
+/** Lane F (owner new-thread brief part 1): the host's projects (subscribe_projects, published by thread mode) and the
+ * no-project folder, as v1 EnvironmentProjects (seam goat2/newThreadDraft.ts), for the draft hero's project picker. */
+export function useProjects(): ReadonlyArray<EnvironmentProject> {
+  return useListedProjects();
 }
 
-export function useThreadShells(): ReadonlyArray<Goat2ThreadShell> {
+export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return [];
 }
 

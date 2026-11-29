@@ -37,6 +37,18 @@ export declare const ThreadSidebarList: ComponentType<{
   /** The host's projects (subscribe_projects) for the header's project scope; empty until the host serves them. */
   readonly projects?: ReadonlyArray<import("@goat2/contracts-rs").Project>;
 }>;
+/** The new thread's hero: v1's draft hero (DraftHeroHeadline) with its project picker (owner new-thread brief part 1). */
+export declare const NewThreadHero: ComponentType;
+/** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
+export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
+/** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
+export declare function useNewThreadTarget(): {
+  readonly cwd: string | undefined;
+  readonly projectTitle: string;
+  readonly modelSelection: { readonly instanceId: string; readonly model: string; readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> } | null;
+  /** The project and its default model by value: changes only when either really changes. */
+  readonly modelKey: string;
+};
 /** The thread sidebar's top row from v1 (SidebarThreadHeader + SidebarProjectScope): search, project filter, new thread.
  * Its search text and project scope are shared with ThreadSidebarList, which lists the results and applies the scope. */
 export declare const ThreadSidebarHeader: ComponentType<{
