@@ -1,6 +1,8 @@
 {
   "waiting": 0,
-  "running": 1,
+  "running": {
+    "sentinel": "invalid"
+  },
   "goatRunning": true,
   "unexpected": true
 }

@@ -1,0 +1,26 @@
+{
+  "root": "fleet_machine_work",
+  "input": {
+    "running": 2,
+    "attention": 1,
+    "agents": [
+      {
+        "instanceId": "codex",
+        "running": 2,
+        "attention": 1
+      }
+    ],
+    "future": true
+  },
+  "output": {
+    "running": 2,
+    "attention": 1,
+    "agents": [
+      {
+        "instanceId": "codex",
+        "running": 2,
+        "attention": 1
+      }
+    ]
+  }
+}

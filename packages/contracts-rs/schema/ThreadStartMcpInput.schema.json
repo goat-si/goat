@@ -1,6 +1,6 @@
 {
   "$defs": {
-    "MachineRef": {
+    "ClosedMachineRef": {
       "additionalProperties": false,
       "properties": {
         "name": {
@@ -50,7 +50,7 @@
       ]
     },
     "machine": {
-      "$ref": "#/$defs/MachineRef",
+      "$ref": "#/$defs/ClosedMachineRef",
       "description": "Absent selects this host. An offline target remains queued in the UI; no automatic resend."
     },
     "mode": {

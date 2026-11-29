@@ -178,7 +178,6 @@
       "type": "string"
     },
     "MachineRef": {
-      "additionalProperties": false,
       "properties": {
         "name": {
           "maxLength": 256,

@@ -126,6 +126,7 @@ pub fn this_device(
             },
             sample,
             cached: None,
+            work: None,
         }],
     }
 }

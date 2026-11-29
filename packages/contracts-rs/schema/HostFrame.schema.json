@@ -2182,8 +2182,36 @@
       ],
       "type": "object"
     },
+    "FleetAgentWork": {
+      "description": "One provider instance's share of host-maintained work counters.",
+      "properties": {
+        "attention": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "instanceId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        },
+        "running": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "instanceId",
+        "running",
+        "attention"
+      ],
+      "type": "object"
+    },
     "FleetMachine": {
-      "additionalProperties": false,
       "properties": {
         "cached": {
           "type": [
@@ -2203,6 +2231,10 @@
         },
         "status": {
           "$ref": "#/$defs/MachineStatus"
+        },
+        "work": {
+          "$ref": "#/$defs/FleetMachineWork",
+          "description": "Host-maintained counts, never computed by a UI walk over threads."
         }
       },
       "required": [
@@ -2210,8 +2242,37 @@
       ],
       "type": "object"
     },
+    "FleetMachineWork": {
+      "description": "Counts maintained by the host. Each thread counts once: attention wins over running.\nAttention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.\nAgent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.\nAgents are sorted by running descending, then instanceId ascending; at most 32 are sent.",
+      "properties": {
+        "agents": {
+          "items": {
+            "$ref": "#/$defs/FleetAgentWork"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "attention": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "running",
+        "attention",
+        "agents"
+      ],
+      "type": "object"
+    },
     "FleetSnapshot": {
-      "additionalProperties": false,
       "properties": {
         "machines": {
           "items": {
@@ -2727,7 +2788,6 @@
       ]
     },
     "HostSample": {
-      "additionalProperties": false,
       "properties": {
         "admission": {
           "$ref": "#/$defs/HostAdmission"
@@ -3345,7 +3405,6 @@
       ]
     },
     "MachineRef": {
-      "additionalProperties": false,
       "properties": {
         "name": {
           "maxLength": 256,
@@ -3384,7 +3443,6 @@
       ]
     },
     "MachineStatus": {
-      "additionalProperties": false,
       "properties": {
         "directRoute": {
           "anyOf": [

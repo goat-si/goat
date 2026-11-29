@@ -100,6 +100,7 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        #[schemars(with = "ClosedMachineRef")]
         machine: crate::MachineRef,
     },
     /// Set the remote machine stream interest; R-D applies the level and connection policy.
@@ -112,6 +113,7 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        #[schemars(with = "ClosedMachineRef")]
         machine: crate::MachineRef,
         level: MachineInterest,
     },
@@ -839,10 +841,10 @@ pub enum ClientFrame {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "closed_optional_machine_ref"
         )]
         #[ts(optional)]
-        #[schemars(with = "crate::MachineRef")]
+        #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
         /// Required for ordinary threads. A side chat can inherit its parent's selection.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1962,11 +1964,47 @@ macro_rules! closed_frame {
     };
 }
 
+// Commands have a closed nested machine reference even though wire records are open.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ClosedMachineRef {
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    node_id: String,
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(
+            pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029][^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+        )
+    )]
+    name: String,
+}
+fn closed_machine_ref<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<crate::MachineRef, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        node_id: String,
+        name: String,
+    }
+    let raw = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    serde_json::from_value(serde_json::json!({"nodeId":raw.node_id,"name":raw.name}))
+        .map_err(|_| serde::de::Error::custom("invalid client frame"))
+}
+pub(crate) fn closed_optional_machine_ref<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::MachineRef>, D::Error> {
+    closed_machine_ref(d).map(Some)
+}
 closed_frame!(closed_open_machine, (String, String, crate::MachineRef), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, machine: crate::MachineRef
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));
 closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, MachineInterest), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, machine: crate::MachineRef, level: MachineInterest
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);

@@ -1,5 +1,7 @@
 {
-  "cpuPercent": 10,
+  "cpuPercent": {
+    "sentinel": "invalid"
+  },
   "memoryUsedBytes": 100,
   "memoryTotalBytes": 200,
   "loadPerCore": 1.0,

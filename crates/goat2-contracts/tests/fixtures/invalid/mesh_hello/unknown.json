@@ -1,5 +1,7 @@
 {
-  "protocolVersion": 1,
+  "protocolVersion": {
+    "sentinel": "invalid"
+  },
   "minProtocolVersion": 1,
   "capabilities": [
     "fleet"

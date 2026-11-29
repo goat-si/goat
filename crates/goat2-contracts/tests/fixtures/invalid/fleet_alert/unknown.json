@@ -2,8 +2,7 @@
   "kind": "connection",
   "tone": "warning",
   "machine": {
-    "nodeId": "node-1",
-    "name": "Mac"
+    "sentinel": "invalid"
   },
   "key": "node-1:connection",
   "label": "Mac",
