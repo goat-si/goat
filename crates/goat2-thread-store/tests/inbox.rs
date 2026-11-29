@@ -358,3 +358,37 @@ fn cached_usage_limit_is_excluded_from_open_asks_at_start() {
         1
     );
 }
+
+/// A reader's snapshot comes from the latest checkpoint; one written by a build older than
+/// `openResends` lacks the count, and the snapshot derives it from the checkpoint's fold
+/// (lane A review LOW).
+#[test]
+fn a_reader_snapshot_from_an_older_checkpoint_counts_resends() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    {
+        let (store, _) = open(dir.path());
+        resend_and_question(&store, &t);
+    }
+    // Blank the count in the checkpoint line, keeping its length (whitespace is valid JSON).
+    let path = log_path(dir.path(), "t");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut out = String::new();
+    let mut blanked = false;
+    for line in text.split_inclusive('\n') {
+        if line.contains("\"type\":\"checkpoint\"") && line.contains(",\"openResends\":1") {
+            out.push_str(&line.replacen(",\"openResends\":1", &" ".repeat(16), 1));
+            blanked = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    assert!(blanked, "the run's checkpoint carries openResends");
+    assert_eq!(out.len(), text.len());
+    std::fs::write(&path, out).unwrap();
+    let (store, _) = open(dir.path());
+    let read = store.read(&t, None).unwrap();
+    let snapshot = read.snapshot.expect("a checkpoint snapshot");
+    assert!(snapshot.from_checkpoint);
+    assert_eq!(snapshot.card.open_resends, Some(1));
+}

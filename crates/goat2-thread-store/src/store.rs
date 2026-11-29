@@ -1059,7 +1059,10 @@ impl Store {
             match (parsed, &mut state) {
                 (Parsed::Event(line), None) => match &line.event {
                     LogEvent::Checkpoint(cp) if line::checkpoint_is_complete(bytes) => {
-                        state = Some((cp.card.clone(), cp.fold.clone()));
+                        // A checkpoint from an older build can lack a derived count.
+                        let (mut card, fold) = (cp.card.clone(), cp.fold.clone());
+                        fold::refresh_counts(&mut card, &fold);
+                        state = Some((card, fold));
                         Ok(true)
                     }
                     LogEvent::ThreadCreated(created) if line.seq == 1 => {
@@ -2426,11 +2429,16 @@ impl Store {
             return Ok((Some(Self::current_snapshot(slot)), Vec::new()));
         }
         collected.reverse();
-        let snapshot = checkpoint.map(|(seq, cp)| Snapshot {
-            seq,
-            card: cp.card,
-            fold: cp.fold,
-            from_checkpoint: true,
+        let snapshot = checkpoint.map(|(seq, cp)| {
+            // A checkpoint from an older build can lack a derived count (step 3h-2 openResends).
+            let mut card = cp.card;
+            fold::refresh_counts(&mut card, &cp.fold);
+            Snapshot {
+                seq,
+                card,
+                fold: cp.fold,
+                from_checkpoint: true,
+            }
         });
         Ok((snapshot, collected))
     }
