@@ -24,7 +24,7 @@ import { useRightPanelStore, type RightPanelSurface } from "../../rightPanelStor
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { MAX_TERMINALS_PER_GROUP } from "../../types";
 import { setTerminalsVisible } from "../state/terminal";
-import { useThreadTerminals } from "../state/threadTerminals";
+import { adoptDrawerTerminalIds, useThreadTerminals } from "../state/threadTerminals";
 import {
   TerminalMoveAction, moveDrawerTerminalToPanel, movePanelTerminalToDrawer, usePanelTerminalIds, useReconcilePanelTerminals,
 } from "../goat2/terminal/terminalMove";
@@ -129,15 +129,17 @@ export function PersistentThreadTerminalDrawer({
     });
   };
 
+  // The saved layout's terminals keep their host watch while the drawer is mounted, finished ones included.
+  const keptKey = layout.terminalIds.join("\0");
+  useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
+
   // The server owns the IDs. Keep v1's order and split layout for the IDs it still serves, minus the ones a panel tab
-  // holds (v1 drawerTerminalSessions). Runs for each host list, also one the registry made before this drawer mounted.
+  // holds, and adopt only live terminals (adoptDrawerTerminalIds). Runs for each host list, also one the registry made
+  // before this drawer mounted.
   const adoptList = useEffectEvent((next: ReadonlyArray<TerminalSummary>) => {
     const first = autoOpen.current;
     autoOpen.current = false;
-    const existing = currentLayout(threadRef).terminalIds;
-    const existingIds = new Set(existing);
-    const serverIds = new Set(next.map(({ terminalId }) => terminalId).filter((id) => !panelIds.has(id)));
-    const ids = [...existing.filter((id) => serverIds.has(id)), ...[...serverIds].filter((id) => !existingIds.has(id))];
+    const ids = adoptDrawerTerminalIds(currentLayout(threadRef).terminalIds, next, panelIds);
     useTerminalUiStateStore.getState().reconcileTerminalIds(threadRef, ids);
     if (visible && first && ids.length === 0) launch();
     else if (visible && first) focusActiveDrawerTerminal(threadRef);
@@ -243,6 +245,9 @@ export function PersistentThreadTerminalPanel({
   const activeTerminalId = terminalIds.includes(surface.activeTerminalId) ? surface.activeTerminalId : (terminalIds[0] ?? "");
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const owner = `panel:${surface.id}:${useId()}`;
+  // The tab's terminals keep their host watch while it is mounted, finished ones included (a tab never adopts).
+  const keptKey = surface.terminalIds.join("\0");
+  useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
   const shownKey = visible ? terminalIds.join("\0") : "";
   useLayoutEffect(() => {
     setTerminalsVisible(threadId, owner, shownKey === "" ? [] : shownKey.split("\0"));
