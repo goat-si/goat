@@ -518,6 +518,9 @@ fn repair_text(repair: &Repair) -> String {
 fn strip_wire_only(card: &mut ThreadCard) {
     card.machine = None;
     card.fenced = None;
+    card.children.needs_you = 0;
+    card.children.failed = 0;
+    card.children.done = 0;
 }
 
 fn card_doc(card: &ThreadCard, fold: &Fold) -> Result<String> {
@@ -529,6 +532,31 @@ fn card_doc(card: &ThreadCard, fold: &Fold) -> Result<String> {
 #[cfg(test)]
 mod rc2_machine_tests {
     use super::*;
+
+    #[test]
+    fn card_document_strips_new_child_counts() {
+        let mut file: CardFile = serde_json::from_str(include_str!(
+            "../../goat2-contracts/tests/fixtures/card_file/example.json"
+        ))
+        .unwrap();
+        file.card.children.needs_you = 2;
+        file.card.children.failed = 3;
+        file.card.children.done = 4;
+        let doc = card_doc(&file.card, &file.fold).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&doc).unwrap();
+        for key in ["needsYou", "failed", "done"] {
+            assert!(json["card"]["children"].get(key).is_none());
+        }
+        let saved: CardFile = serde_json::from_str(&doc).unwrap();
+        assert_eq!(
+            (
+                saved.card.children.needs_you,
+                saved.card.children.failed,
+                saved.card.children.done
+            ),
+            (0, 0, 0)
+        );
+    }
 
     #[test]
     fn card_document_does_not_persist_wire_machine() {

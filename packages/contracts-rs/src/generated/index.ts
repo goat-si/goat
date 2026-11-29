@@ -246,6 +246,7 @@ export type * from "./ProviderRetry.ts";
 export type * from "./ProviderSetup.ts";
 export type * from "./ProviderUsageSnapshot.ts";
 export type * from "./ProviderUsageWindow.ts";
+export type * from "./ProviderWireUsage.ts";
 export type * from "./PullRequestActor.ts";
 export type * from "./PullRequestChecksState.ts";
 export type * from "./PullRequestDetailTab.ts";
