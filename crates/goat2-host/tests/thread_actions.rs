@@ -1024,6 +1024,15 @@ async fn a_person_s_message_ends_the_snooze_whatever_its_request_id() {
     send_text(&t, &id, "continuation:not-really").await;
     assert_eq!(card(&t, &id).snoozed_until, None);
 }
+/// Wait until the wall clock is past the millisecond of `at` (an RFC 3339 card time), so the
+/// next log line's time is strictly later.
+async fn past(at: Option<&str>) {
+    let at = parse_ms(at.expect("a card time")).expect("RFC 3339");
+    while now_ms() <= at {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
 #[tokio::test]
 async fn the_host_s_snooze_wake_follows_the_card_s_own_times() {
     let dir = tempfile::tempdir().unwrap();
@@ -1062,10 +1071,13 @@ async fn the_host_s_snooze_wake_follows_the_card_s_own_times() {
         card(&t, &id).needs_you_at.is_some()
     })
     .await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    // The rules compare millisecond times strictly (v1 too): each next step waits until the
+    // clock is past the previous one's millisecond, never a fixed sleep.
+    past(card(&t, &id).needs_you_at.as_deref()).await;
     let snoozed = snooze(id.clone()).await;
     assert!(effective_snoozed(&snoozed, now_ms()));
     // A failure after the snooze wakes it.
+    past(snoozed.snoozed_at.as_deref()).await;
     t.fake.crash(&id, "boom");
     eventually("failed", || card(&t, &id).status == ThreadStatus::Failed).await;
     let failed = card(&t, &id);
@@ -1075,8 +1087,8 @@ async fn the_host_s_snooze_wake_follows_the_card_s_own_times() {
     // A question asked after the snooze wakes it.
     let id = start_thread(&t, "times-question-after", Some("go")).await;
     eventually("running", || running(&t, &id)).await;
-    snooze(id.clone()).await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    let snoozed = snooze(id.clone()).await;
+    past(snoozed.snoozed_at.as_deref()).await;
     ask(&id, "after");
     eventually("question on the card", || {
         card(&t, &id).needs_you_at.is_some()
@@ -1105,7 +1117,7 @@ async fn a_question_asked_after_the_snooze_wakes_it_even_with_an_older_one_open(
     };
     ask("a");
     eventually("question A", || card(&t, &id).open_asks == 1).await;
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    past(card(&t, &id).needs_you_at.as_deref()).await;
     let snoozed = t
         .host
         .organize(
@@ -1120,7 +1132,7 @@ async fn a_question_asked_after_the_snooze_wakes_it_even_with_an_older_one_open(
         effective_snoozed(&snoozed, now_ms()),
         "A was asked before the snooze"
     );
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    past(snoozed.snoozed_at.as_deref()).await;
     ask("b");
     eventually("question B", || card(&t, &id).open_asks == 2).await;
     assert!(
