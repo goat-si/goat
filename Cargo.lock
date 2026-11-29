@@ -1077,6 +1077,7 @@ dependencies = [
  "goat2-engine-codex",
  "goat2-engine-sdk",
  "goat2-fleet",
+ "goat2-secret-redaction",
  "goat2-thread-store",
  "ignore",
  "jsonschema",
@@ -1130,6 +1131,15 @@ dependencies = [
  "thiserror",
  "tokio",
  "tungstenite 0.28.0",
+]
+
+[[package]]
+name = "goat2-secret-redaction"
+version = "0.0.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
