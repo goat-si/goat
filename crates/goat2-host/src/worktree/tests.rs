@@ -1395,3 +1395,75 @@ mod review_round_4 {
         );
     }
 }
+
+mod review_round_5 {
+    //! The finding of review round 5 on 013933123c.
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn finding_1_stderr_is_redacted_as_it_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("git");
+        // a key opening, then far more body than the kept stderr tail, then a failure
+        std::fs::write(
+            &fake,
+            "#!/bin/sh\necho '-----BEGIN RSA PRIVATE KEY-----' >&2\ni=0; while [ $i -lt 40000 ]; do echo 'MIIEsecretbodyMIIEsecretbodyMIIEsecretbodyMIIEsecretbody' >&2; i=$((i+1)); done\necho 'fatal: password: hunter2' >&2\nexit 128\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                crate::worktree::git::GitOptions {
+                    allow_non_zero_exit: true,
+                    timeout: Some(std::time::Duration::from_secs(60)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out.stderr.contains("MIIEsecretbody"),
+            "the kept tail is redacted"
+        );
+        assert!(!out.stderr.contains("hunter2"));
+        let err = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                crate::worktree::git::GitOptions {
+                    timeout: Some(std::time::Duration::from_secs(60)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !err.detail.contains("MIIEsecretbody") && !err.detail.contains("hunter2"),
+            "{}",
+            err.detail
+        );
+        // a single line past the per-line scan limit with an opening in it
+        let long = dir.path().join("git-long");
+        std::fs::write(
+            &long,
+            "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\\\0' y >&2; echo ' -----BEGIN RSA PRIVATE KEY-----' >&2\necho MIIEsecretbody >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&long, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = Git::new(&long)
+            .run(
+                "t",
+                dir.path(),
+                &["x"],
+                crate::worktree::git::GitOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(!err.detail.contains("MIIEsecretbody"), "{}", err.detail);
+    }
+}

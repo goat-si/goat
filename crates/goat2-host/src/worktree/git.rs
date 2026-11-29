@@ -559,9 +559,13 @@ impl LineSplitter {
 struct Stream {
     buf: Vec<u8>,
     cap: usize,
+    /// Stderr: keeps its tail, redacted as it streams.
     keep_tail: bool,
     truncated: bool,
     lines: LineSplitter,
+    /// PEM blocks open across stderr lines, so a key whose opening scrolls out of the kept tail
+    /// still has its body masked.
+    open_keys: Vec<String>,
 }
 
 impl Stream {
@@ -572,31 +576,76 @@ impl Stream {
             keep_tail,
             truncated: false,
             lines: LineSplitter::new(PARTIAL_LINE_CAP),
+            open_keys: Vec::new(),
         }
     }
     fn push(&mut self, chunk: &[u8], sink: Option<LineSink<'_>>) {
         if self.keep_tail {
-            self.buf.extend_from_slice(chunk);
-            if self.buf.len() > 2 * self.cap {
-                let cut = self.buf.len() - self.cap;
-                self.buf.drain(..cut);
-                self.truncated = true;
-            }
-        } else {
-            let room = self.cap.saturating_sub(self.buf.len());
-            if chunk.len() > room {
-                self.truncated = true;
-            }
-            self.buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            // Stderr explains failures and reaches threads and reports: it is kept only as
+            // redacted lines (every byte passes the redactor before anything is dropped).
+            let Self {
+                buf,
+                cap,
+                truncated,
+                lines,
+                open_keys,
+                ..
+            } = self;
+            lines.push(chunk, &mut |l| {
+                if let Some(sink) = sink {
+                    sink(l);
+                }
+                keep_redacted(buf, *cap, truncated, open_keys, l);
+            });
+            return;
         }
+        let room = self.cap.saturating_sub(self.buf.len());
+        if chunk.len() > room {
+            self.truncated = true;
+        }
+        self.buf.extend_from_slice(&chunk[..chunk.len().min(room)]);
         if let Some(sink) = sink {
             self.lines.push(chunk, &mut |l| sink(l));
         }
     }
     fn finish(&mut self, sink: Option<LineSink<'_>>) {
+        if self.keep_tail {
+            let Self {
+                buf,
+                cap,
+                truncated,
+                lines,
+                open_keys,
+                ..
+            } = self;
+            lines.emit(&mut |l| {
+                if let Some(sink) = sink {
+                    sink(l);
+                }
+                keep_redacted(buf, *cap, truncated, open_keys, l);
+            });
+            return;
+        }
         if let Some(sink) = sink {
             self.lines.emit(&mut |l| sink(l));
         }
+    }
+}
+
+fn keep_redacted(
+    buf: &mut Vec<u8>,
+    cap: usize,
+    truncated: &mut bool,
+    open_keys: &mut Vec<String>,
+    line: &str,
+) {
+    let redacted = super::redact::redact_log_line(line, open_keys);
+    buf.extend_from_slice(redacted.as_bytes());
+    buf.push(b'\n');
+    if buf.len() > 2 * cap {
+        let cut = buf.len() - cap;
+        buf.drain(..cut);
+        *truncated = true;
     }
 }
 
