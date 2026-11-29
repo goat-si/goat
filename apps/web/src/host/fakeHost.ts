@@ -345,7 +345,11 @@ export class FakeHost implements Transport {
       return;
     }
     const result = this.run(frame);
-    this.results.set(clientRequestId, { args: key, result });
+    // Like goat2-host (core/commands.rs dedupe, e2a1add82a9): a refusal for a passing condition that applied
+    // nothing (the session's terminal UI holding the thread) keeps the request id reserved for these arguments
+    // but reruns on a retry with the same id, so Resend works once the terminal UI closes.
+    const passing = !result.ok && result.error?.message === TUI_HOLDS;
+    this.results.set(clientRequestId, { args: key, result, ...(passing ? { rerun: true } : {}) });
     this.emit({ ...result, reqId } as CommandResult);
   }
 
