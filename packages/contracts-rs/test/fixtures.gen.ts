@@ -785,6 +785,15 @@ export const client_frame__terminal_open = {
   "type": "terminal_open"
 } satisfies ClientFrame;
 
+export const client_frame__terminal_open_tui = {
+  "clientRequestId": "example",
+  "cols": 120,
+  "reqId": "example",
+  "rows": 30,
+  "threadId": "example",
+  "type": "terminal_open_tui"
+} satisfies ClientFrame;
+
 export const client_frame__terminal_resize = {
   "cols": 120,
   "rows": 30,

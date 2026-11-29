@@ -1,0 +1,8 @@
+{
+  "clientRequestId": "example",
+  "cols": 120,
+  "reqId": "example",
+  "rows": 30,
+  "threadId": "example",
+  "type": "terminal_open_tui"
+}

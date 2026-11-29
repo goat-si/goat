@@ -5,13 +5,11 @@
           <div style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '4px', overflow: 'visible', paddingBottom: '10px', paddingTop: '6px', width: '44px' }}>
             <div style={{ alignItems: 'center', backgroundColor: '#F3F3F3', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '30px', justifyContent: 'center', position: 'relative', width: '30px' }}>
               <div style={{ boxSizing: 'border-box', flexShrink: '0', height: '17px', width: '17px' }}>
-                <svg width="17" height="17" viewBox="0 0 40 40" overflow="visible" xmlns="http://www.w3.org/2000/svg" style={{ overflow: 'visible' }}>
-                  <path transform="translate(-1.60 -6.42) scale(1.8)" d="M2.809 13.261 A4.65 4.65 0 0 1 11.1 9.054 L9.397 11.233 A3.45 3.45 0 0 0 2.809 13.261 Z M 21.191 13.261 A 4.65 4.65 0 0 0 12.9 9.054 L 14.603 11.233 A 3.45 3.45 0 0 1 21.191 13.261 Z" fill="#18181B" stroke="#18181B" strokeWidth="0.9" strokeLinejoin="round" />
-                  <path d="M20.00 11.60 C20.50 11.60 21.00 11.63 21.50 11.68 C22.00 11.74 22.49 11.82 22.98 11.94 C23.47 12.05 23.95 12.19 24.43 12.35 C24.90 12.52 25.36 12.71 25.81 12.93 C26.26 13.14 26.71 13.39 27.13 13.65 C27.55 13.92 27.96 14.21 28.35 14.52 C28.75 14.84 29.12 15.17 29.48 15.52 C29.83 15.88 30.16 16.25 30.48 16.65 C30.79 17.04 31.08 17.45 31.35 17.87 C31.61 18.29 31.86 18.74 32.07 19.19 C32.29 19.64 32.48 20.10 32.65 20.57 C32.81 21.05 32.95 21.53 33.06 22.02 C33.18 22.51 33.26 23.00 33.32 23.50 C33.37 24.00 33.40 24.50 33.40 25.00 C33.40 25.50 33.37 26.00 33.32 26.50 C33.26 27.00 33.18 27.49 33.06 27.98 C32.95 28.47 32.81 28.95 32.65 29.43 C32.48 29.90 32.29 30.36 32.07 30.81 C31.86 31.26 31.61 31.71 31.35 32.13 C31.08 32.55 30.79 32.96 30.48 33.35 C30.16 33.75 29.83 34.12 29.48 34.48 C29.12 34.83 28.75 35.16 28.35 35.48 C27.96 35.79 27.55 36.08 27.13 36.35 C26.71 36.61 26.26 36.86 25.81 37.07 C25.36 37.29 24.90 37.48 24.43 37.65 C23.95 37.81 23.47 37.95 22.98 38.06 C22.49 38.18 22.00 38.26 21.50 38.32 C21.00 38.37 20.50 38.40 20.00 38.40 C19.50 38.40 19.00 38.37 18.50 38.32 C18.00 38.26 17.51 38.18 17.02 38.06 C16.53 37.95 16.05 37.81 15.57 37.65 C15.10 37.48 14.64 37.29 14.19 37.07 C13.74 36.86 13.29 36.61 12.87 36.35 C12.45 36.08 12.04 35.79 11.65 35.48 C11.25 35.16 10.88 34.83 10.52 34.48 C10.17 34.12 9.84 33.75 9.52 33.35 C9.21 32.96 8.92 32.55 8.65 32.13 C8.39 31.71 8.14 31.26 7.93 30.81 C7.71 30.36 7.52 29.90 7.35 29.43 C7.19 28.95 7.05 28.47 6.94 27.98 C6.82 27.49 6.74 27.00 6.68 26.50 C6.63 26.00 6.60 25.50 6.60 25.00 C6.60 24.50 6.63 24.00 6.68 23.50 C6.74 23.00 6.82 22.51 6.94 22.02 C7.05 21.53 7.19 21.05 7.35 20.57 C7.52 20.10 7.71 19.64 7.93 19.19 C8.14 18.74 8.39 18.29 8.65 17.87 C8.92 17.45 9.21 17.04 9.52 16.65 C9.84 16.25 10.17 15.88 10.52 15.52 C10.88 15.17 11.25 14.84 11.65 14.52 C12.04 14.21 12.45 13.92 12.87 13.65 C13.29 13.39 13.74 13.14 14.19 12.93 C14.64 12.71 15.10 12.52 15.57 12.35 C16.05 12.19 16.53 12.05 17.02 11.94 C17.51 11.82 18.00 11.74 18.50 11.68 C19.00 11.63 19.50 11.60 20.00 11.60Z" fill="#18181B" />
-                  <ellipse cx="20" cy="12.20" rx="3.2" ry="2.6" fill="#18181B" />
-                  <rect x="13.8" y="20.5" width="3.2" height="6.6" rx="1.6" fill="#FFFFFF" />
-                  <rect x="23" y="20.5" width="3.2" height="6.6" rx="1.6" fill="#FFFFFF" />
-                  <path d="M17.6 31.6 L20 29.2 L22.4 31.6" fill="none" stroke="#FFFFFF" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                <svg width="17" height="17" viewBox="2 2 20 20" xmlns="http://www.w3.org/2000/svg" style={{ display: 'inline-block', overflow: 'visible' }}>
+                  <path d="M5.5 13 a6.5 7.1 0 1 1 13 0 a6.5 7.1 0 1 1 -13 0 Z M6.2 10.4 C5.7 11.2 4.9 12.1 4 12.4 C3.5 12.55 2.95 12.4 2.75 11.9 C2.55 11.4 2.75 10.6 3.1 10 C3.7 9 4.9 8.1 6 7.6 C6.8 7.25 7.6 7.05 8.6 7.1 Z M15.4 7.1 C16.4 7.05 17.2 7.25 18 7.6 C19.1 8.1 20.3 9 20.9 10 C21.25 10.6 21.45 11.4 21.25 11.9 C21.05 12.4 20.5 12.55 20 12.4 C19.1 12.1 18.3 11.2 17.8 10.4 Z M8.3 7.8 C8.1 6.2 8.3 4.7 9 3.6 C9.8 4.5 10.5 5.6 10.9 6.9 Z M13.1 6.9 C13.5 5.6 14.2 4.5 15 3.6 C15.7 4.7 15.9 6.2 15.7 7.8 Z" fill="#2E2E30" />
+                  <g transform="translate(0 0) scale(1 1)">
+                    <path d="M8.104 11.361 A0.9 0.9 0 0 1 9.894 11.549 L9.696 13.439 A0.9 0.9 0 0 1 7.906 13.251 Z M14.106 11.549 A0.9 0.9 0 0 1 15.896 11.361 L16.094 13.251 A0.9 0.9 0 0 1 14.304 13.439 Z" fill="#FFFFFF" />
+                  </g>
                 </svg>
               </div>
               <div style={{ backgroundColor: '#0D0D0D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', height: '13px', minWidth: '13px', paddingInline: '3px', position: 'absolute', right: '-4px', textAlign: 'center', top: '-3px' }}>
@@ -421,6 +419,12 @@
                   </div>
                 </div>
                 <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex' }}>
+                  <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>
+                    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
+                      <path d="M18 10L13 10" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
+                      <path d="M2 6.95C2 6.067 2 5.626 2.069 5.258C2.375 3.64 3.64 2.375 5.258 2.069C5.626 2 6.067 2 6.95 2C7.336 2 7.53 2 7.716 2.017C8.517 2.092 9.277 2.407 9.896 2.921C10.04 3.04 10.176 3.176 10.45 3.45L11 4C11.816 4.816 12.224 5.224 12.712 5.495C12.98 5.645 13.265 5.763 13.56 5.847C14.098 6 14.675 6 15.828 6H16.202C18.834 6 20.151 6 21.006 6.769C21.085 6.84 21.16 6.915 21.23 6.994C22 7.849 22 9.166 22 11.798V14C22 17.771 22 19.657 20.828 20.828C19.657 22 17.771 22 14 22H10C6.229 22 4.343 22 3.172 20.828C2 19.657 2 17.771 2 14V6.95Z" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
+                    </svg>
+                  </div>
                   <div style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', width: '28px' }}>
                     <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0' }}>
                       <path d="M22 10.5V12C22 16.714 22 19.071 20.535 20.535C19.071 22 16.714 22 12 22C7.286 22 4.929 22 3.464 20.535C2 19.071 2 16.714 2 12C2 7.286 2 4.929 3.464 3.464C4.929 2 7.286 2 12 2H13.5" fill="none" stroke="#747474" strokeWidth="1.75" strokeLinecap="round" />
@@ -434,52 +438,6 @@
               <div style={{ boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexDirection: 'column', flexGrow: '1', flexShrink: '1', gap: '1px', paddingInline: '8px' }}>
                 <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'space-between', marginLeft: '2px', marginRight: '2px', paddingInline: '8px' }}>
                   <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: 'inline-block', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px', whiteSpace: 'pre' }}>
-                    Pinned
-                  </div>
-                </div>
-                <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
-                  <div style={{ backgroundColor: '#E8E8E8', borderRadius: '6px', boxShadow: '#ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px', boxSizing: 'border-box', overflow: 'clip' }}>
-                    <div style={{ boxSizing: 'border-box', height: '54px', paddingBlock: '8px', paddingInline: '10px' }}>
-                      <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px' }}>
-                        <svg width="14" height="14" xmlns="http://www.w3.org/2000/svg" viewBox="100 100 411 411" style={{ flexShrink: '0', opacity: '0.6', display: 'inline-block' }}>
-                          <path fillRule="evenodd" clipRule="evenodd" d="M252.794 108.802C289.191 99.048 326.265 110.305 351.148 135.135C385.113 126.072 422.85 134.862 449.492 161.505C476.136 188.149 484.925 225.888 475.862 259.85V259.854C500.696 284.735 511.95 321.81 502.198 358.207C492.447 394.602 464.161 421.084 430.215 430.217C421.083 464.162 394.603 492.448 358.206 502.199C321.812 511.951 284.734 500.693 259.852 475.864C225.887 484.927 188.15 476.137 161.507 449.495C134.864 422.851 126.073 385.111 135.136 351.149C110.304 326.266 99.05 289.192 108.801 252.795C118.552 216.4 146.84 189.918 180.784 180.785C189.917 146.841 216.396 118.553 252.794 108.802ZM374.292 407.145C374.292 411.271 372.092 415.086 368.517 417.148L283.723 466.102C302.487 480.585 327.555 486.459 352.217 479.852C386.997 470.532 410.068 439.312 410.555 405.006V317.717C410.555 315.08 409.125 312.621 406.843 311.303L374.292 292.509V407.145ZM251.868 415.897C248.296 417.959 243.893 417.959 240.317 415.897L155.526 366.942C152.366 390.436 159.811 415.08 177.866 433.136H177.863C203.325 458.594 241.896 462.962 271.85 446.232L347.449 402.586C349.735 401.268 351.148 398.8 351.148 396.163V358.579L251.868 415.897ZM368.602 220.628C366.319 219.309 363.474 219.318 361.191 220.637L328.641 239.431L427.921 296.749C431.496 298.811 433.697 302.627 433.697 306.752V404.661C455.622 395.654 473.244 376.881 479.851 352.218C489.169 317.442 473.668 281.85 444.201 264.274L368.602 220.628ZM177.303 206.34C155.377 215.348 137.756 234.122 131.148 258.783C121.832 293.561 137.331 329.153 166.799 346.727L242.398 390.373C244.68 391.692 247.525 391.684 249.807 390.366L282.357 371.572L183.078 314.253C179.504 312.189 177.303 308.375 177.303 304.251V206.34ZM259.849 279.145V331.858L305.5 358.213L351.15 331.858V279.145L305.5 252.789L259.849 279.145ZM327.276 144.9C308.512 130.418 283.445 124.543 258.782 131.15C224.002 140.471 200.931 171.691 200.445 205.995V293.286C200.445 295.923 201.875 298.381 204.158 299.7L236.707 318.493V203.856C236.707 199.731 238.909 195.916 242.483 193.853L327.276 144.9ZM433.137 177.867C407.675 152.407 369.103 148.038 339.149 164.769L263.55 208.415C261.265 209.734 259.852 212.202 259.852 214.838V252.423L359.132 195.105C362.703 193.041 367.108 193.041 370.682 195.105L455.473 244.06C458.635 220.567 451.189 195.922 433.135 177.867H433.137Z" fill="#000000" />
-                        </svg>
-                        <div style={{ boxSizing: 'border-box', color: '#0D0D0DE6', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', flexShrink: '1', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                          Refactor billing webhooks
-                        </div>
-                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
-                          <path d="M2 22L6.653 17.342M19.072 8.036L15.989 4.95C13.882 2.841 12.829 1.786 11.697 2.036C10.566 2.286 10.053 3.686 9.027 6.486L8.332 8.382C8.059 9.128 7.922 9.502 7.676 9.79C7.565 9.92 7.44 10.036 7.302 10.135C6.994 10.357 6.611 10.462 5.845 10.674C4.119 11.149 3.256 11.387 2.93 11.952C2.79 12.196 2.717 12.473 2.718 12.755C2.723 13.407 3.356 14.041 4.622 15.308L8.738 19.429C10.012 20.704 10.65 21.342 11.305 21.343C11.582 21.343 11.853 21.272 12.093 21.135C12.663 20.81 12.902 19.94 13.381 18.201C13.591 17.437 13.696 17.054 13.917 16.747C14.014 16.612 14.126 16.489 14.251 16.381C14.537 16.133 14.908 15.993 15.65 15.715L17.567 14.994C20.336 13.954 21.721 13.434 21.965 12.305C22.209 11.176 21.163 10.13 19.072 8.036Z" fill="none" stroke="rgb(93 93 93 / 65%)" strokeWidth="1.75" strokeLinecap="round" />
-                        </svg>
-                      </div>
-                      <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '16px', marginTop: '2px' }}>
-                        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', flexShrink: '1', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
-                          api-server
-                        </div>
-                        <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', flexShrink: '0', gap: '6px', marginLeft: 'auto' }}>
-                          <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '4px' }}>
-                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
-                              <path d="M8 5C8 6.657 6.657 8 5 8C3.343 8 2 6.657 2 5C2 3.343 3.343 2 5 2C6.657 2 8 3.343 8 5Z" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" />
-                              <path d="M8 19.735C8 21.392 6.657 22.735 5 22.735C3.343 22.735 2 21.392 2 19.735C2 18.078 3.343 16.735 5 16.735C6.657 16.735 8 18.078 8 19.735Z" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" />
-                              <path d="M5 16.735L5 8" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" />
-                              <path d="M22 19.004C22 20.661 20.657 22.004 19 22.004C17.343 22.004 16 20.661 16 19.004C16 17.347 17.343 16.004 19 16.004C20.657 16.004 22 17.347 22 19.004Z" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" />
-                              <path d="M12 5L16.314 5.004C17.186 5.004 17.748 5.378 18.014 5.611C18.126 5.709 18.182 5.758 18.204 5.779C18.226 5.801 18.276 5.857 18.377 5.97C18.615 6.237 19 6.804 19 7.686L19 16M15 8L12 5L15 2" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
-                            </svg>
-                            <div style={{ boxSizing: 'border-box', color: '#2A6D59', display: 'inline-block', fontFamily: '"Inter", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
-                              #128
-                            </div>
-                          </div>
-                          <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '4px', minWidth: '0px' }}>
-                            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
-                              MBP
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'space-between', marginLeft: '2px', marginRight: '2px', paddingInline: '8px' }}>
-                  <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: 'inline-block', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px', whiteSpace: 'pre' }}>
                     Priority (2)
                   </div>
                   <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '2px' }}>
@@ -488,6 +446,15 @@
                         <circle cx="5" cy="12" r="2" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
                         <circle cx="12" cy="12" r="2" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
                         <circle cx="19" cy="12" r="2" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
+                      </svg>
+                    </div>
+                    <div style={{ alignItems: 'center', borderRadius: '4px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '20px', justifyContent: 'center', width: '20px' }}>
+                      <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
+                        <path d="M14 16L16.1 18.5L20 13.5" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                        <path d="M21 6L3 6" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
+                        <path d="M21 10L3 10" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
+                        <path d="M10 14H3" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
+                        <path d="M10 18H3" fill="none" stroke="#5D5D5D" strokeWidth="1.75" strokeLinecap="round" />
                       </svg>
                     </div>
                   </div>
@@ -568,6 +535,52 @@
                             </svg>
                             <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
                               Linux
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', justifyContent: 'space-between', marginLeft: '2px', marginRight: '2px', paddingInline: '8px' }}>
+                  <div style={{ boxSizing: 'border-box', color: '#0D0D0D', display: 'inline-block', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', fontWeight: 500, lineHeight: '16px', whiteSpace: 'pre' }}>
+                    Pinned
+                  </div>
+                </div>
+                <div style={{ boxSizing: 'border-box', paddingBlock: '2px' }}>
+                  <div style={{ backgroundColor: '#E8E8E8', borderRadius: '6px', boxShadow: '#ECECECB3 0px 0px 0px 1px inset, #0000000D 0px 1px 2px', boxSizing: 'border-box', overflow: 'clip' }}>
+                    <div style={{ boxSizing: 'border-box', height: '54px', paddingBlock: '8px', paddingInline: '10px' }}>
+                      <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '20px' }}>
+                        <svg width="14" height="14" xmlns="http://www.w3.org/2000/svg" viewBox="100 100 411 411" style={{ flexShrink: '0', opacity: '0.6', display: 'inline-block' }}>
+                          <path fillRule="evenodd" clipRule="evenodd" d="M252.794 108.802C289.191 99.048 326.265 110.305 351.148 135.135C385.113 126.072 422.85 134.862 449.492 161.505C476.136 188.149 484.925 225.888 475.862 259.85V259.854C500.696 284.735 511.95 321.81 502.198 358.207C492.447 394.602 464.161 421.084 430.215 430.217C421.083 464.162 394.603 492.448 358.206 502.199C321.812 511.951 284.734 500.693 259.852 475.864C225.887 484.927 188.15 476.137 161.507 449.495C134.864 422.851 126.073 385.111 135.136 351.149C110.304 326.266 99.05 289.192 108.801 252.795C118.552 216.4 146.84 189.918 180.784 180.785C189.917 146.841 216.396 118.553 252.794 108.802ZM374.292 407.145C374.292 411.271 372.092 415.086 368.517 417.148L283.723 466.102C302.487 480.585 327.555 486.459 352.217 479.852C386.997 470.532 410.068 439.312 410.555 405.006V317.717C410.555 315.08 409.125 312.621 406.843 311.303L374.292 292.509V407.145ZM251.868 415.897C248.296 417.959 243.893 417.959 240.317 415.897L155.526 366.942C152.366 390.436 159.811 415.08 177.866 433.136H177.863C203.325 458.594 241.896 462.962 271.85 446.232L347.449 402.586C349.735 401.268 351.148 398.8 351.148 396.163V358.579L251.868 415.897ZM368.602 220.628C366.319 219.309 363.474 219.318 361.191 220.637L328.641 239.431L427.921 296.749C431.496 298.811 433.697 302.627 433.697 306.752V404.661C455.622 395.654 473.244 376.881 479.851 352.218C489.169 317.442 473.668 281.85 444.201 264.274L368.602 220.628ZM177.303 206.34C155.377 215.348 137.756 234.122 131.148 258.783C121.832 293.561 137.331 329.153 166.799 346.727L242.398 390.373C244.68 391.692 247.525 391.684 249.807 390.366L282.357 371.572L183.078 314.253C179.504 312.189 177.303 308.375 177.303 304.251V206.34ZM259.849 279.145V331.858L305.5 358.213L351.15 331.858V279.145L305.5 252.789L259.849 279.145ZM327.276 144.9C308.512 130.418 283.445 124.543 258.782 131.15C224.002 140.471 200.931 171.691 200.445 205.995V293.286C200.445 295.923 201.875 298.381 204.158 299.7L236.707 318.493V203.856C236.707 199.731 238.909 195.916 242.483 193.853L327.276 144.9ZM433.137 177.867C407.675 152.407 369.103 148.038 339.149 164.769L263.55 208.415C261.265 209.734 259.852 212.202 259.852 214.838V252.423L359.132 195.105C362.703 193.041 367.108 193.041 370.682 195.105L455.473 244.06C458.635 220.567 451.189 195.922 433.135 177.867H433.137Z" fill="#000000" />
+                        </svg>
+                        <div style={{ boxSizing: 'border-box', color: '#0D0D0DE6', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', flexShrink: '1', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '14px', fontWeight: 500, lineHeight: '20px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                          Refactor billing webhooks
+                        </div>
+                        <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
+                          <path d="M2 22L6.653 17.342M19.072 8.036L15.989 4.95C13.882 2.841 12.829 1.786 11.697 2.036C10.566 2.286 10.053 3.686 9.027 6.486L8.332 8.382C8.059 9.128 7.922 9.502 7.676 9.79C7.565 9.92 7.44 10.036 7.302 10.135C6.994 10.357 6.611 10.462 5.845 10.674C4.119 11.149 3.256 11.387 2.93 11.952C2.79 12.196 2.717 12.473 2.718 12.755C2.723 13.407 3.356 14.041 4.622 15.308L8.738 19.429C10.012 20.704 10.65 21.342 11.305 21.343C11.582 21.343 11.853 21.272 12.093 21.135C12.663 20.81 12.902 19.94 13.381 18.201C13.591 17.437 13.696 17.054 13.917 16.747C14.014 16.612 14.126 16.489 14.251 16.381C14.537 16.133 14.908 15.993 15.65 15.715L17.567 14.994C20.336 13.954 21.721 13.434 21.965 12.305C22.209 11.176 21.163 10.13 19.072 8.036Z" fill="none" stroke="rgb(93 93 93 / 65%)" strokeWidth="1.75" strokeLinecap="round" />
+                        </svg>
+                      </div>
+                      <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '6px', height: '16px', marginTop: '2px' }}>
+                        <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: '-webkit-box', flexBasis: '0%', flexGrow: '1', flexShrink: '1', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', minWidth: '0px', overflow: 'hidden', textOverflow: 'ellipsis', WebkitBoxOrient: 'vertical', WebkitLineClamp: '1', whiteSpace: 'pre' }}>
+                          api-server
+                        </div>
+                        <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', flexShrink: '0', gap: '6px', marginLeft: 'auto' }}>
+                          <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '4px' }}>
+                            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" style={{ flexShrink: '0', display: 'inline-block' }}>
+                              <path d="M8 5C8 6.657 6.657 8 5 8C3.343 8 2 6.657 2 5C2 3.343 3.343 2 5 2C6.657 2 8 3.343 8 5Z" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" />
+                              <path d="M8 19.735C8 21.392 6.657 22.735 5 22.735C3.343 22.735 2 21.392 2 19.735C2 18.078 3.343 16.735 5 16.735C6.657 16.735 8 18.078 8 19.735Z" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" />
+                              <path d="M5 16.735L5 8" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" />
+                              <path d="M22 19.004C22 20.661 20.657 22.004 19 22.004C17.343 22.004 16 20.661 16 19.004C16 17.347 17.343 16.004 19 16.004C20.657 16.004 22 17.347 22 19.004Z" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" />
+                              <path d="M12 5L16.314 5.004C17.186 5.004 17.748 5.378 18.014 5.611C18.126 5.709 18.182 5.758 18.204 5.779C18.226 5.801 18.276 5.857 18.377 5.97C18.615 6.237 19 6.804 19 7.686L19 16M15 8L12 5L15 2" fill="none" stroke="#2A6D59" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                            <div style={{ boxSizing: 'border-box', color: '#2A6D59', display: 'inline-block', fontFamily: '"Inter", system-ui, sans-serif', fontFeatureSettings: '"tnum"', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
+                              #128
+                            </div>
+                          </div>
+                          <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'inline-flex', gap: '4px', minWidth: '0px' }}>
+                            <div style={{ boxSizing: 'border-box', color: '#5D5D5D', display: 'inline-block', fontFamily: '"Inter", system-ui, sans-serif', fontSize: '12px', lineHeight: '16px', whiteSpace: 'pre' }}>
+                              MBP
                             </div>
                           </div>
                         </div>
