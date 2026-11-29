@@ -22,6 +22,7 @@ import { InboxScreen, InboxSidebarRow, useInboxSummary } from "./inbox/InboxScre
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
 import { V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
+import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
@@ -34,6 +35,7 @@ export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;
 export const V1BotFace: typeof Api.V1BotFace = BotFaceForCards;
 export const V1BotFaceAt: typeof Api.V1BotFaceAt = BotFaceDrawing;
 export const V1InboxScreen: typeof Api.V1InboxScreen = InboxScreen;
+export const V1BotMarkdown: typeof Api.V1BotMarkdown = BotMarkdown;
 export const V1InboxSidebarRow: typeof Api.V1InboxSidebarRow = InboxSidebarRow;
 export const useV1InboxSummary: typeof Api.useV1InboxSummary = useInboxSummary;
 export const setGoat2InboxSource: typeof Api.setGoat2InboxSource = setInboxSource;

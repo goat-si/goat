@@ -88,7 +88,7 @@ pub(crate) fn create_thread(
         ThreadKind::Bot | ThreadKind::Unknown(_) => FollowUpMode::Followup,
         ThreadKind::Worker | ThreadKind::User => FollowUpMode::Steer,
     };
-    let appended = host.inner.store.create(
+    let appended = host.create(
         &id,
         ThreadCreated {
             kind: t.kind,
@@ -101,7 +101,6 @@ pub(crate) fn create_thread(
             follow_up_mode,
         },
     )?;
-    host.publish(&id, &appended);
     Ok(appended.card)
 }
 
@@ -257,11 +256,12 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
-    // A registry search or install can take minutes (index fetch, npm, a download): it runs
-    // without the lock, so other commands are not held behind it.
+    // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
         frame,
-        Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
+        Command::SearchAcpRegistry { .. }
+            | Command::PrepareAcpRegistryAgent { .. }
+            | Command::TerminalOpenTui { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -363,6 +363,24 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 async fn execute(host: &Host, frame: Command) -> CommandReply {
     let store = host.inner.store.clone();
     match frame {
+        Command::TerminalOpenTui {
+            thread_id,
+            cols,
+            rows,
+            ..
+        } => {
+            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
+                return Err(command_error(Reason::InvalidRequest, problem));
+            }
+            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply))
+                .await
+                .map_err(refusal)?;
+            Ok(CommandValue {
+                thread_id: Some(thread_id),
+                terminal: Some(crate::terminal::ws::summary(info)),
+                ..Default::default()
+            })
+        }
         Command::SendInput {
             client_request_id,
             thread_id,
@@ -577,24 +595,19 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             order_key,
             ..
         } => {
-            let card = host
-                .inner
-                .store
-                .card(&thread_id)
-                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-            if card.pinned_at.is_some() {
-                Ok(thread_value(&thread_id))
-            } else {
-                change(
-                    host,
-                    &thread_id,
-                    ThreadChanged {
-                        pinned_at: Some(Some(crate::util::now_rfc3339())),
-                        pin_order_key: order_key.map(Some),
-                        ..Default::default()
-                    },
-                )
-            }
+            // v1 thread.pin also brings a settled thread back and ends a snooze (P5-T), decided
+            // on the card it commits on (the auto-settle sweep may settle in between).
+            change_on_card(host, &thread_id, |card| {
+                // v1 Orchestrator.ts:2709-2727 refuses thread.pin on an archived thread.
+                if card.archived_at.is_some() {
+                    return Err(format!("Thread {} is archived.", card.id));
+                }
+                Ok(crate::thread_actions::pin_change(
+                    card,
+                    order_key.clone(),
+                    crate::thread_actions::now_ms(),
+                ))
+            })
         }
         Command::UnpinThread { thread_id, .. } => {
             let card = host
@@ -990,6 +1003,37 @@ async fn accept_url_auth(
     ask(host, &link.thread_id, |tx| Msg::Resolve(resolution, tx))
         .await
         .is_ok()
+}
+
+/// A `thread.changed` decided on the thread's current card and committed only on that card;
+/// decided again on a newer one. `Ok(None)` from `decide` = nothing to write; `Err(message)` refuses
+/// (`not_allowed`).
+// CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
+// [change]).
+#[allow(clippy::result_large_err)]
+fn change_on_card(
+    host: &Host,
+    thread_id: &ThreadId,
+    decide: impl Fn(&ThreadCard) -> Result<Option<ThreadChanged>, String>,
+) -> CommandReply {
+    if host.inner.store.card(thread_id).is_none() {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    }
+    // Decided and appended as one step with the card read (no other write lands between).
+    let mut refused = None;
+    host.append_decided(thread_id, |card| match decide(card) {
+        Ok(Some(changed)) => vec![LogEvent::ThreadChanged(Box::new(changed))],
+        Ok(None) => Vec::new(),
+        Err(refusal) => {
+            refused = Some(refusal);
+            Vec::new()
+        }
+    })
+    .map_err(store_error)?;
+    match refused {
+        Some(refusal) => Err(command_error(Reason::NotAllowed, refusal)),
+        None => Ok(thread_value(thread_id)),
+    }
 }
 
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified into the
