@@ -19,6 +19,9 @@ use crate::util::now_rfc3339;
 pub const STALL_THRESHOLD: Duration = Duration::from_millis(100);
 const TICK: Duration = Duration::from_millis(50);
 const KEEP: usize = 1024;
+/// `stalls.ndjson` is rotated past this size, keeping one older file (`stalls.ndjson.1`), so
+/// with the Codex diagnostics log the host's own logs stay under 100 MB.
+pub const LOG_MAX_BYTES: u64 = 48 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct StallRecorder {
@@ -28,20 +31,29 @@ pub struct StallRecorder {
 struct Inner {
     path: PathBuf,
     recent: Mutex<VecDeque<(Instant, u64)>>,
-    file: Mutex<Option<fs::File>>,
+    max_bytes: u64,
+    /// The open log and how many bytes it holds.
+    file: Mutex<Option<(fs::File, u64)>>,
 }
 
 impl StallRecorder {
     pub fn open(data_dir: &Path) -> std::io::Result<Self> {
+        Self::open_capped(data_dir, LOG_MAX_BYTES)
+    }
+
+    /// [StallRecorder::open] with another rotation size (tests).
+    pub fn open_capped(data_dir: &Path, max_bytes: u64) -> std::io::Result<Self> {
         let dir = data_dir.join("logs");
         fs::create_dir_all(&dir)?;
         let path = dir.join("stalls.ndjson");
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let len = file.metadata()?.len();
         Ok(Self {
             inner: Arc::new(Inner {
                 path,
                 recent: Mutex::new(VecDeque::new()),
-                file: Mutex::new(Some(file)),
+                max_bytes,
+                file: Mutex::new(Some((file, len))),
             }),
         })
     }
@@ -63,8 +75,32 @@ impl StallRecorder {
                 recent.pop_front();
             }
         }
-        if let Some(file) = self.inner.file.lock().expect("stall").as_mut() {
-            let _ = writeln!(file, "{line}");
+        let mut slot = self.inner.file.lock().expect("stall");
+        if let Some((file, len)) = slot.as_mut() {
+            let text = format!("{line}\n");
+            if file.write_all(text.as_bytes()).is_ok() {
+                *len += text.len() as u64;
+            }
+            if *len > self.inner.max_bytes {
+                // Keep one older file. The open handle then points at the older file, so the
+                // log reopens at its path; if that fails the log stops (it must never grow the
+                // older file without bound). A log deleted from outside (rename finds nothing)
+                // also reopens instead of writing to the deleted file forever. Any other failed
+                // rename keeps writing to the current file.
+                let older = self.inner.path.with_extension("ndjson.1");
+                let reopen = match fs::rename(&self.inner.path, &older) {
+                    Ok(()) => true,
+                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                };
+                if reopen {
+                    *slot = OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&self.inner.path)
+                        .ok()
+                        .map(|fresh| (fresh, 0));
+                }
+            }
         }
     }
 
@@ -117,6 +153,22 @@ impl StallRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_rotates_and_keeps_one_older_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec = StallRecorder::open_capped(dir.path(), 1000).unwrap();
+        for i in 0..200 {
+            rec.record("actor", 150, json!({ "n": i }));
+        }
+        let logs = dir.path().join("logs");
+        let current = fs::metadata(logs.join("stalls.ndjson")).unwrap().len();
+        let older = fs::metadata(logs.join("stalls.ndjson.1")).unwrap().len();
+        // Each file holds at most the cap plus the line that crossed it.
+        assert!(current <= 1200, "{current}");
+        assert!(older <= 1200, "{older}");
+        assert_eq!(fs::read_dir(&logs).unwrap().count(), 2);
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn ticker_records_a_blocked_runtime() {

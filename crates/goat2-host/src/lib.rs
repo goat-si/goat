@@ -17,5 +17,6 @@ pub mod server;
 pub mod stall;
 pub mod store;
 pub mod terminal;
+pub mod thread_actions;
 pub mod util;
 pub mod ws;

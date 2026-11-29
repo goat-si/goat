@@ -27,7 +27,7 @@ worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState,
  */
 deduped?: boolean,
 /**
- * `terminal_open`: the terminal started.
+ * `terminal_open` / `terminal_open_tui`: the terminal started.
  */
 terminal?: TerminalSummary,
 /**

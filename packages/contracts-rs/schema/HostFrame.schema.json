@@ -1204,7 +1204,7 @@
               "type": "null"
             }
           ],
-          "description": "`terminal_open`: the terminal started."
+          "description": "`terminal_open` / `terminal_open_tui`: the terminal started."
         },
         "terminals": {
           "description": "`terminal_list`: the thread's terminals.",

@@ -1561,7 +1561,46 @@
       "type": "object"
     },
     {
-      "description": "A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and\n`terminal_close` are idempotent by nature; only `terminal_open` dedupes its `clientRequestId`.",
+      "description": "Hand an idle thread's engine session to its interactive CLI in a terminal.\nAnswer: `command_result` with `terminal`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cols": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "rows": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "terminal_open_tui",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "cols",
+        "rows"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and\n`terminal_close` are idempotent by nature; the open commands dedupe their `clientRequestId`.",
       "properties": {
         "clientRequestId": {
           "type": "string"
