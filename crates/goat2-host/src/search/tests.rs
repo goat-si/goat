@@ -81,6 +81,7 @@ fn run_finished(run: &str) -> LogEvent {
         outcome: RunOutcome::Completed,
         reason: None,
         token_usage: None,
+        stopped_by: None,
     })
 }
 
