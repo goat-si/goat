@@ -1,6 +1,6 @@
 //! Signed, thread-bound handles for live work started through the MCP dispatcher.
-use super::{idempotency_mismatch, keys, storage_failed};
-use crate::api::{ErrorCode, SurfaceResult};
+use super::{Settle, idempotency_mismatch, keys, settlement, storage_failed};
+use crate::api::{ErrorCode, HandoffObservation, McpHost, SurfaceResult};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
@@ -43,14 +43,39 @@ struct Payload {
 }
 
 #[derive(Clone, Debug)]
-struct Snapshot {
+pub(super) struct Snapshot {
     state: &'static str,
     result: Option<SurfaceResult>,
-    finished_at: Option<i64>,
+    observed_at: i64,
+    pub(super) settle: Option<Settle>,
 }
 struct Record {
     kind: Kind,
     tx: watch::Sender<Snapshot>,
+    issued_at: i64,
+}
+
+/// A keyed operation is not observed terminal until its durable key has settled.
+async fn finish(
+    tx: &watch::Sender<Snapshot>,
+    gate: &Option<Arc<tokio::sync::Notify>>,
+    state: &'static str,
+    result: Option<SurfaceResult>,
+    settle: Settle,
+) {
+    if let Some(gate) = gate {
+        let mut pending = tx.borrow().clone();
+        pending.observed_at = keys::now_ms();
+        pending.settle = Some(settle);
+        tx.send_replace(pending);
+        gate.notified().await;
+    }
+    tx.send_replace(Snapshot {
+        state,
+        result,
+        observed_at: keys::now_ms(),
+        settle: Some(settle),
+    });
 }
 
 #[derive(Clone)]
@@ -94,7 +119,7 @@ fn not_found() -> SurfaceResult {
 }
 fn expired() -> SurfaceResult {
     SurfaceResult::err(
-        ErrorCode::FailedPrecondition,
+        ErrorCode::Expired,
         "expired",
         "This operation is older than GOAT keeps its records. Read the work directly.",
         false,
@@ -186,7 +211,12 @@ impl OperationRegistry {
     pub(super) async fn ready(&self) -> Result<(), SurfaceResult> {
         self.key().await.map(|_| ())
     }
-    async fn issue(&self, kind: Kind, id: Uuid, caller: &str) -> Result<String, SurfaceResult> {
+    async fn issue(
+        &self,
+        kind: Kind,
+        id: Uuid,
+        caller: &str,
+    ) -> Result<(String, i64), SurfaceResult> {
         let (secret, environment) = self.key().await?;
         let payload = Payload {
             k: kind,
@@ -199,9 +229,12 @@ impl OperationRegistry {
             URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).map_err(|_| storage_failed())?);
         let mut mac = HmacSha256::new_from_slice(&secret).map_err(|_| storage_failed())?;
         mac.update(body.as_bytes());
-        Ok(format!(
-            "op1.{body}.{}",
-            URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+        Ok((
+            format!(
+                "op1.{body}.{}",
+                URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+            ),
+            payload.t,
         ))
     }
     async fn resolve(&self, token: &str, caller: &str) -> Result<Payload, SurfaceResult> {
@@ -225,7 +258,10 @@ impl OperationRegistry {
         if payload.e != environment || payload.p != digest(format!("thread:{caller}").as_bytes()) {
             return Err(not_found());
         }
-        if keys::now_ms().saturating_sub(payload.t) > RETENTION_MS {
+        let now = keys::now_ms();
+        if now.saturating_sub(payload.t) > RETENTION_MS {
+            let mut records = self.records.lock().expect("operation registry");
+            Self::prune_records(&mut records, now);
             return Err(expired());
         }
         Ok(payload)
@@ -236,7 +272,9 @@ impl OperationRegistry {
         if !matches!(snapshot.state, "succeeded" | "failed" | "cancelled") {
             r["pollAfterMs"] = json!(POLL_MS);
         }
-        if let Some(SurfaceResult::NeedsHuman { handoff, .. }) = &snapshot.result {
+        if snapshot.state == "waiting_human"
+            && let Some(SurfaceResult::NeedsHuman { handoff, .. }) = &snapshot.result
+        {
             r["handoffId"] = json!(handoff.handoff_id);
         }
         r
@@ -251,13 +289,7 @@ impl OperationRegistry {
     fn subscribe(&self, payload: &Payload) -> Result<Option<watch::Receiver<Snapshot>>, ()> {
         let mut records = self.records.lock().expect("operation registry");
         let now = keys::now_ms();
-        records.retain(|_, record| {
-            record
-                .tx
-                .borrow()
-                .finished_at
-                .is_none_or(|at| now.saturating_sub(at) <= RETENTION_MS)
-        });
+        Self::prune_records(&mut records, now);
         let id = Uuid::parse_str(&payload.n).map_err(|_| ())?;
         match records.get(&id) {
             Some(record) if record.kind != payload.k => Err(()),
@@ -265,82 +297,168 @@ impl OperationRegistry {
             None => Ok(None),
         }
     }
-    pub(super) async fn start<F>(&self, kind: Kind, caller: &str, future: F) -> SurfaceResult
+    fn prune_records(records: &mut HashMap<Uuid, Record>, now: i64) {
+        records.retain(|_, record| {
+            // The token expires from issuance, even if the work keeps making observations.
+            let expires_at = record.issued_at.saturating_add(RETENTION_MS);
+            record.tx.borrow().observed_at <= expires_at && now <= expires_at
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn expire_records_for_test(&self, issued_at: i64, now: i64) -> usize {
+        let mut records = self.records.lock().expect("operation registry");
+        for record in records.values_mut() {
+            record.issued_at = issued_at;
+        }
+        Self::prune_records(&mut records, now);
+        records.len()
+    }
+
+    pub(super) async fn start<F>(
+        &self,
+        kind: Kind,
+        caller: &str,
+        host: Arc<dyn McpHost>,
+        gate: Option<Arc<tokio::sync::Notify>>,
+        future: F,
+    ) -> (SurfaceResult, Option<watch::Receiver<Snapshot>>)
     where
         F: Future<Output = SurfaceResult> + Send + 'static,
     {
         let id = Uuid::new_v4();
-        let token = match self.issue(kind, id, caller).await {
+        let (token, issued_at) = match self.issue(kind, id, caller).await {
             Ok(token) => token,
-            Err(e) => return e,
+            Err(e) => return (e, None),
         };
         let queued = Snapshot {
             state: "queued",
             result: None,
-            finished_at: None,
+            observed_at: keys::now_ms(),
+            settle: None,
         };
-        let (tx, _) = watch::channel(queued.clone());
+        let (tx, rx) = watch::channel(queued.clone());
         {
             let mut records = self.records.lock().expect("operation registry");
-            let now = keys::now_ms();
-            records.retain(|_, record| {
-                record
-                    .tx
-                    .borrow()
-                    .finished_at
-                    .is_none_or(|at| now.saturating_sub(at) <= RETENTION_MS)
-            });
+            Self::prune_records(&mut records, keys::now_ms());
             records.insert(
                 id,
                 Record {
                     kind,
                     tx: tx.clone(),
+                    issued_at,
                 },
             );
         }
+        // Expiry must release an idle registry too, without aborting the underlying work.
+        let records = Arc::downgrade(&self.records);
+        tokio::spawn(async move {
+            let expires_at = issued_at.saturating_add(RETENTION_MS).saturating_add(1);
+            loop {
+                let remaining = expires_at.saturating_sub(keys::now_ms());
+                if remaining <= 0 {
+                    if let Some(records) = records.upgrade() {
+                        let mut records = records.lock().expect("operation registry");
+                        Self::prune_records(&mut records, keys::now_ms());
+                    }
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(remaining as u64)).await;
+            }
+        });
         let operation = Self::reference(&token, kind, &queued);
+        let thread = goat2_contracts::ThreadId::from(caller);
         tokio::spawn(async move {
             tx.send_replace(Snapshot {
                 state: "running",
                 result: None,
-                finished_at: None,
+                observed_at: keys::now_ms(),
+                settle: None,
             });
-            let result = tokio::spawn(future).await;
-            let (state, result) = match result {
-                Ok(result) => {
-                    let state = match &result {
-                        SurfaceResult::Ok { .. } => "succeeded",
-                        SurfaceResult::Error { error }
-                            if error.code == ErrorCode::UnknownOutcome =>
-                        {
-                            "unknown"
-                        }
-                        SurfaceResult::Error { .. } => "failed",
-                        SurfaceResult::NeedsHuman { .. } => "waiting_human",
-                    };
-                    let bounded = serde_json::to_vec(&result)
-                        .ok()
-                        .filter(|bytes| bytes.len() <= keys::MAX_RESULT_BYTES)
-                        .map(|_| result);
-                    if bounded.is_some() {
-                        (state, bounded)
-                    } else {
-                        ("unknown", None)
-                    }
+            let mut result = match tokio::spawn(future).await {
+                Ok(result) => result,
+                Err(_) => {
+                    finish(&tx, &gate, "unknown", None, Settle::Unknown).await;
+                    return;
                 }
-                Err(_) => ("unknown", None),
             };
-            tx.send_replace(Snapshot {
-                state,
-                result,
-                finished_at: matches!(state, "succeeded" | "failed" | "cancelled")
-                    .then(keys::now_ms),
-            });
+            loop {
+                if serde_json::to_vec(&result)
+                    .ok()
+                    .is_none_or(|bytes| bytes.len() > keys::MAX_RESULT_BYTES)
+                {
+                    finish(&tx, &gate, "unknown", None, Settle::Unknown).await;
+                    return;
+                }
+                if let SurfaceResult::NeedsHuman { handoff, .. } = &result {
+                    let handoff_id = handoff.handoff_id.clone();
+                    tx.send_replace(Snapshot {
+                        state: "waiting_human",
+                        result: Some(result.clone()),
+                        observed_at: keys::now_ms(),
+                        settle: None,
+                    });
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_millis(POLL_MS)).await;
+                        if keys::now_ms().saturating_sub(issued_at) > RETENTION_MS {
+                            finish(&tx, &gate, "unknown", None, Settle::Unknown).await;
+                            return;
+                        }
+                        match host.handoff_read(&thread, &handoff_id).await {
+                            Ok(HandoffObservation::Pending) => {
+                                tx.send_replace(Snapshot {
+                                    state: "waiting_human",
+                                    result: Some(result.clone()),
+                                    observed_at: keys::now_ms(),
+                                    settle: None,
+                                });
+                            }
+                            Ok(HandoffObservation::Cancelled) => {
+                                if let SurfaceResult::NeedsHuman { handoff, .. } = &mut result {
+                                    handoff.state = "cancelled".into();
+                                }
+                                finish(&tx, &gate, "cancelled", Some(result), Settle::Complete)
+                                    .await;
+                                return;
+                            }
+                            Ok(HandoffObservation::Unknown) => {
+                                if let SurfaceResult::NeedsHuman { handoff, .. } = &mut result {
+                                    handoff.state = "resolved".into();
+                                }
+                                finish(&tx, &gate, "unknown", Some(result), Settle::Unknown).await;
+                                return;
+                            }
+                            Ok(HandoffObservation::Result(next)) => {
+                                result = *next;
+                                break;
+                            }
+                            Err(error) => {
+                                finish(&tx, &gate, "unknown", Some(error.into()), Settle::Unknown)
+                                    .await;
+                                return;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let settle = settlement(&result);
+                let state = match &result {
+                    SurfaceResult::Ok { .. } => "succeeded",
+                    SurfaceResult::Error { .. } if settle == Settle::Unknown => "unknown",
+                    SurfaceResult::Error { .. } => "failed",
+                    SurfaceResult::NeedsHuman { .. } => unreachable!(),
+                };
+                finish(&tx, &gate, state, Some(result), settle).await;
+                return;
+            }
         });
-        SurfaceResult::Ok {
-            value: json!({"accepted":true}),
-            meta: Some(json!({"operation":operation})),
-        }
+        (
+            SurfaceResult::Ok {
+                value: json!({"accepted":true}),
+                meta: Some(json!({"operation":operation})),
+            },
+            Some(rx),
+        )
     }
     pub(super) async fn read(&self, caller: &str, token: &str) -> SurfaceResult {
         let payload = match self.resolve(token, caller).await {
@@ -352,7 +470,8 @@ impl OperationRegistry {
             Ok(None) => Snapshot {
                 state: "unknown",
                 result: None,
-                finished_at: None,
+                observed_at: keys::now_ms(),
+                settle: Some(Settle::Unknown),
             },
             Err(()) => return not_found(),
         };
@@ -377,7 +496,8 @@ impl OperationRegistry {
                     &Snapshot {
                         state: "unknown",
                         result: None,
-                        finished_at: None,
+                        observed_at: keys::now_ms(),
+                        settle: Some(Settle::Unknown),
                     },
                 ));
             }

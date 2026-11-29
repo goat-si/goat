@@ -17,6 +17,7 @@ struct Fake {
     /// thread.start settles its own key (as a P5-M operation producer would).
     settles_own: bool,
     gate: tokio::sync::Notify,
+    handoffs: std::sync::Mutex<HashMap<String, api::HandoffObservation>>,
 }
 #[async_trait]
 impl McpHost for Fake {
@@ -72,6 +73,36 @@ impl McpHost for Fake {
         }
         if a.task == "blocked" {
             self.gate.notified().await;
+        }
+        if a.task == "gated_retry" && count == 0 {
+            self.gate.notified().await;
+            return SurfaceResult::err(
+                ErrorCode::Unavailable,
+                "provider_unavailable",
+                "Nothing ran",
+                true,
+            );
+        }
+        if a.task == "gated_uncertain" {
+            self.gate.notified().await;
+            return SurfaceResult::err(ErrorCode::Internal, "append_failed", "Partly done", false);
+        }
+        if a.task == "handoff" {
+            self.handoffs
+                .lock()
+                .unwrap()
+                .insert(c.thread_id.to_string(), api::HandoffObservation::Pending);
+            return SurfaceResult::NeedsHuman {
+                handoff: api::Handoff {
+                    handoff_id: "handoff-1".into(),
+                    kind: "approval".into(),
+                    title: "Approve".into(),
+                    state: "open".into(),
+                    expires_at: None,
+                    target_path: "thread.start".into(),
+                },
+                next: None,
+            };
         }
         if a.task == "uncertain" {
             return SurfaceResult::err(ErrorCode::Internal, "append_failed", "Partly done", false);
@@ -133,6 +164,24 @@ impl McpHost for Fake {
         SurfaceResult::ok(
             json!({"htmlRender":{"attachmentId":format!("html-{n}"),"title":a.title}}),
         )
+    }
+
+    async fn handoff_read(
+        &self,
+        thread: &ThreadId,
+        id: &str,
+    ) -> Result<api::HandoffObservation, api::SurfaceError> {
+        if id == "handoff-1"
+            && let Some(status) = self.handoffs.lock().unwrap().get(thread.as_str()).cloned()
+        {
+            return Ok(status);
+        }
+        Err(api::SurfaceError::new(
+            ErrorCode::NotFound,
+            "not_found",
+            "Missing handoff",
+            false,
+        ))
     }
     async fn thread_organize(
         &self,
