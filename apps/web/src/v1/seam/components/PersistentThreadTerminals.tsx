@@ -7,7 +7,6 @@
 // Each place shows its own open and close failures (and both the list failure); terminal tabs drop terminals the host
 // no longer lists (useReconcilePanelTerminals).
 import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat/contracts";
-import { resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import type { TerminalSummary } from "../../../host/wire.ts";
@@ -24,7 +23,7 @@ import { useRightPanelStore, type RightPanelSurface } from "../../rightPanelStor
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { MAX_TERMINALS_PER_GROUP } from "../../types";
 import { setTerminalsVisible } from "../state/terminal";
-import { adoptDrawerTerminalIds, useThreadTerminals } from "../state/threadTerminals";
+import { adoptDrawerTerminalIds, terminalLabelsOf as labelsOf, useThreadTerminals } from "../state/threadTerminals";
 import {
   TerminalMoveAction, moveDrawerTerminalToPanel, movePanelTerminalToDrawer, usePanelTerminalIds, useReconcilePanelTerminals,
 } from "../goat2/terminal/terminalMove";
@@ -47,10 +46,6 @@ interface Props {
 
 const currentLayout = (threadRef: ScopedThreadRef) =>
   selectThreadTerminalUiState(useTerminalUiStateStore.getState().terminalUiStateByThreadKey, threadRef);
-
-const labelsOf = (summaries: ReadonlyArray<TerminalSummary> | null) => new Map(summaries?.map((summary) => [
-  summary.terminalId, resolveTerminalSessionLabel(summary.terminalId, { label: summary.title }),
-]));
 
 /** v1's split / new / close chords for the focused terminal's owner (v1 useChatTerminalActions.ts:347-372). */
 function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindings: ResolvedKeybindingsConfig, actions: {

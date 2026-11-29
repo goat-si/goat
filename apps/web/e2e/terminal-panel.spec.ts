@@ -18,6 +18,12 @@ const frames = (page: Page) => page.evaluate(() => (window as TerminalTestWindow
 const painted = (page: Page, owner: Owner, text: string) => page.evaluate(([who, value]) =>
   Boolean((window as TerminalTestWindow).__terminalPaints?.some((line) => line.startsWith(`${who}:`) && line.includes(value!))), [owner, text]);
 const clearPaints = (page: Page) => page.evaluate(() => { (window as TerminalTestWindow).__terminalPaints!.length = 0; });
+/** The label the drawer's terminal sidebar shows for its active terminal (v1 TerminalGroup row). */
+const activeDrawerLabel = async (page: Page) =>
+  (await page.locator('[data-terminal-owner="drawer"]:visible .group\\/tab.bg-accent button span.truncate').textContent())!;
+const panelTab = (page: Page, name: string) => page.getByRole("tab", { name, exact: true });
+const closePanelTab = (page: Page, name: string) =>
+  page.locator("[data-right-panel-tabbar]").getByRole("button", { name: `Close ${name}`, exact: true });
 
 async function openThread(page: Page) {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -66,6 +72,8 @@ test("header toggle opens the drawer; a split pane moves to a right-panel tab an
   await expect.poll(() => painted(page, "drawer", "before-move-echo")).toBe(true);
   const subscription = (await frames(page)).filter((frame) => frame.type === "subscribe_terminal" && frame.terminalId === moved);
   expect(subscription).toHaveLength(1);
+  const label = await activeDrawerLabel(page);
+  expect(label).toBe("Demo Terminal");
 
   // 3. Move the pane to a right-panel tab. Output the host writes in the same task as the click is not lost.
   await clearPaints(page);
@@ -76,6 +84,9 @@ test("header toggle opens the drawer; a split pane moves to a right-panel tab an
   await expect(inputsOf(page, "right-panel")).toHaveCount(1);
   await expect(inputsOf(page, "drawer")).toHaveCount(1);
   await expect(page.locator("[data-right-panel-tabbar]")).toBeVisible();
+  // The tab is named as the drawer named the same session (v1 ChatView.tsx:902-910), never by its host address.
+  await expect(panelTab(page, label)).toBeVisible();
+  await expect(panelTab(page, moved)).toHaveCount(0);
   await expect.poll(() => painted(page, "right-panel", "before-move-echo")).toBe(true);
   await expect.poll(() => painted(page, "right-panel", "during-move-output")).toBe(true);
 
@@ -121,30 +132,34 @@ test("header toggle opens the drawer; a split pane moves to a right-panel tab an
 const listed = (page: Page) => page.evaluate(() =>
   (window as TerminalTestWindow).__goat2Fake!.terminals.list("t-copy").filter(({ live }) => live).map(({ terminalId }) => terminalId));
 
-/** Opens the drawer, splits it to two terminals and moves the second one to a right-panel tab; returns its id. */
-async function moveSecondTerminalToPanel(page: Page): Promise<string> {
+/** Opens the drawer, splits it to two terminals and moves the second one to a right-panel tab; returns its id and the
+ * label the drawer showed for it, which its tab carries. */
+async function moveSecondTerminalToPanel(page: Page): Promise<{ moved: string; label: string }> {
   await openThread(page);
   await page.locator("[data-terminal-drawer-toggle]").click();
   await expect(inputsOf(page, "drawer")).toHaveCount(1);
   await page.locator('[data-terminal-owner="drawer"]:visible').getByRole("button", { name: /^Split Terminal Horizontally/ }).click();
   await expect(inputsOf(page, "drawer")).toHaveCount(2);
   const moved = (await listed(page))[1]!;
+  const label = await activeDrawerLabel(page);
   await page.getByRole("button", { name: "Move terminal to right panel" }).click();
   await expect(inputsOf(page, "right-panel")).toHaveCount(1);
   await expect(inputsOf(page, "drawer")).toHaveCount(1);
-  return moved;
+  await expect(panelTab(page, label)).toBeVisible();
+  await expect(panelTab(page, moved)).toHaveCount(0);
+  return { moved, label };
 }
 
 // v1 useRightPanelSurfaceClose: closing a terminal tab asks, then closes the tab's host terminals.
 test("closing a terminal tab asks first; cancel keeps it, confirm closes its host terminal", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const moved = await moveSecondTerminalToPanel(page);
+  const { moved, label } = await moveSecondTerminalToPanel(page);
   const [kept] = await listed(page);
   const dialogs: string[] = [];
 
   page.once("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
-  await page.getByRole("button", { name: `Close ${moved}` }).click();
+  await closePanelTab(page, label).click();
   await expect.poll(() => dialogs.length).toBe(1);
   expect(dialogs[0]).toContain('Close terminal "Demo Terminal"?');
   await expect(inputsOf(page, "right-panel")).toHaveCount(1);
@@ -152,7 +167,7 @@ test("closing a terminal tab asks first; cancel keeps it, confirm closes its hos
   expect((await frames(page)).filter((frame) => frame.type === "terminal_close")).toHaveLength(0);
 
   page.once("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.accept(); });
-  await page.getByRole("button", { name: `Close ${moved}` }).click();
+  await closePanelTab(page, label).click();
   await expect.poll(() => listed(page)).toEqual([kept]);
   expect(dialogs).toHaveLength(2);
   expect((await frames(page)).filter((frame) => frame.type === "terminal_close").map((frame) => frame.terminalId)).toEqual([moved]);
@@ -167,9 +182,9 @@ test("closing a terminal tab asks first; cancel keeps it, confirm closes its hos
 test("close all closes the terminal tabs' host terminals without the single-tab question (v1)", async ({ page }) => {
   const dialogs: string[] = [];
   page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
-  const moved = await moveSecondTerminalToPanel(page);
+  const { moved, label } = await moveSecondTerminalToPanel(page);
   const [kept] = await listed(page);
-  await page.getByRole("tab", { name: moved }).click({ button: "right" });
+  await panelTab(page, label).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Close all" }).click();
   await expect.poll(() => listed(page)).toEqual([kept]);
   expect((await frames(page)).filter((frame) => frame.type === "terminal_close").map((frame) => frame.terminalId)).toEqual([moved]);
@@ -179,8 +194,8 @@ test("close all closes the terminal tabs' host terminals without the single-tab 
 });
 
 test("a terminal tab whose terminal the host no longer lists closes", async ({ page }) => {
-  const moved = await moveSecondTerminalToPanel(page);
-  await expect(page.getByRole("tab", { name: moved })).toBeVisible();
+  const { moved, label } = await moveSecondTerminalToPanel(page);
+  await expect(panelTab(page, label)).toBeVisible();
   // Close the drawer so the fresh fake host after the reload gets no terminal of its own, then load the page again with
   // a new fake host (the address bar no longer carries ?fake=): the tab is still stored on this device, the host lists
   // no terminal.
@@ -190,7 +205,8 @@ test("a terminal tab whose terminal the host no longer lists closes", async ({ p
   if (!(await fresh.isVisible())) await page.getByTestId("sidebar-settled-shelf-toggle").click();
   await fresh.click();
   await expect.poll(() => frames(page).then((all) => all.some((frame) => frame.type === "terminal_list"))).toBe(true);
-  await expect(page.getByRole("tab", { name: moved })).toHaveCount(0);
+  await expect(panelTab(page, label)).toHaveCount(0);
+  await expect(panelTab(page, moved)).toHaveCount(0);
   await expect(page.locator("[data-right-panel-tabbar]")).toHaveCount(0);
   expect(await listed(page)).toEqual([]);
 });

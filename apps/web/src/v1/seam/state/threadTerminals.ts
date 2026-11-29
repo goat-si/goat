@@ -13,6 +13,7 @@
 // (adoptDrawerTerminalIds), and a finished terminal keeps its host watch only while a place holds it (keep): a shell that
 // exited on its own in the drawer layout or a tab stays readable there, as in v1.
 import { useLayoutEffect, useSyncExternalStore } from "react";
+import { resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
 import type { HostClient } from "../../../host/client.ts";
 import type { TerminalSummary } from "../../../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";
@@ -210,11 +211,12 @@ export class ThreadTerminals {
   }
 
   /** terminal_close, asked from place; closed runs once the host has closed it (the lifted viewport may also report its
-   * exit later). */
-  async close(terminalId: string, place: TerminalPlace, closed: () => void): Promise<void> {
+   * exit later), failed once the host refused it (the failure is then place's error). */
+  async close(terminalId: string, place: TerminalPlace, closed: () => void, failed?: () => void): Promise<void> {
     if (this.closing.has(terminalId) || !this.state.summaries?.some((entry) => entry.terminalId === terminalId)) return;
     this.closing.add(terminalId);
     this.setError(place, null);
+    let refused = false;
     try {
       terminalCommandValue(await this.client.terminalClose(terminalId));
       this.closedHere.add(terminalId);
@@ -224,10 +226,24 @@ export class ThreadTerminals {
       closed();
     } catch (failure) {
       this.setError(place, message(failure));
+      refused = true;
     } finally {
       this.closing.delete(terminalId);
     }
+    if (refused) failed?.();
   }
+
+  /** v1 useThreadTerminalActions closeTerminalSession's fallback after a failed close: type exit into the terminal. */
+  async typeExit(terminalId: string): Promise<void> {
+    await this.client.writeTerminal(terminalId, "exit\n");
+  }
+}
+
+/** Each listed terminal's label, as v1 names its terminal tabs and drawer rows (ChatView.tsx:902-910). */
+export function terminalLabelsOf(summaries: ReadonlyArray<TerminalSummary> | null): Map<string, string> {
+  return new Map(summaries?.map((summary) => [
+    summary.terminalId, resolveTerminalSessionLabel(summary.terminalId, { label: summary.title }),
+  ]));
 }
 
 /** The drawer's terminal ids after a host list (v1 PersistentThreadTerminals reconcile): the saved layout's ids the host
