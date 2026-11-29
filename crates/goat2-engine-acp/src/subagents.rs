@@ -81,6 +81,7 @@ pub fn tool_json(tool: &ToolState) -> Value {
 #[derive(Debug)]
 struct Subagent {
     native_task_id: String,
+    public_task_id: String,
     owner_turn_id: String,
     child_session_id: Option<String>,
     prompt: String,
@@ -196,6 +197,7 @@ impl SubagentTracker {
             }
             return ToolRoute::Project(projected);
         }
+        let unresolved = merged.identity_unresolved();
         let normalized = flavor.normalize_tool_call(merged.clone());
         // v1 :465-468: flavors that report child sessions extract subagents only while following
         // the agent's work state.
@@ -208,7 +210,7 @@ impl SubagentTracker {
                 && let Some(subagent) = flavor.extract_subagent(&normalized)
                 && is_terminal(subagent.status.clone())
             {
-                self.apply(flavor, subagent, turn, out);
+                self.apply_tool_subagent(flavor, subagent, unresolved, turn, out);
             }
             return ToolRoute::Handled;
         };
@@ -229,7 +231,7 @@ impl SubagentTracker {
             active.projector.close_segments(out);
             self.launch_tools.insert(id.clone());
             self.held_tools.insert(id, merged);
-            self.apply(flavor, subagent, turn, out);
+            self.apply_tool_subagent(flavor, subagent, unresolved, turn, out);
             return ToolRoute::Handled;
         }
         if self.held_tools.remove(&id).is_some() {
@@ -248,6 +250,27 @@ impl SubagentTracker {
         turn: &mut Option<TurnRef<'_>>,
         out: &mut Vec<EngineEvent>,
     ) {
+        self.apply_tool_subagent(flavor, update, false, turn, out);
+    }
+
+    /// Extract lifecycle information from unidentified tools without publishing any of their
+    /// free-form fields. Internal IDs still connect later provider lifecycle notifications.
+    fn apply_tool_subagent(
+        &mut self,
+        flavor: &dyn AcpFlavor,
+        mut update: SubagentUpdate,
+        unresolved: bool,
+        turn: &mut Option<TurnRef<'_>>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        if unresolved {
+            if !update.prompt.is_empty() {
+                update.prompt = "Subagent".into();
+            }
+            update.title = update.title.map(|_| "Subagent".into());
+            update.model = None;
+            update.result = None;
+        }
         let terminal = is_terminal(update.status.clone());
         let index = match self
             .by_native_or_child(&update.native_task_id, update.child_session_id.as_deref())
@@ -285,6 +308,11 @@ impl SubagentTracker {
                 let ordinal = active.projector.take_ordinal();
                 self.subagents.push(Subagent {
                     native_task_id: update.native_task_id.clone(),
+                    public_task_id: if unresolved {
+                        format!("{}:unidentified-{ordinal}", active.turn_id)
+                    } else {
+                        update.native_task_id.clone()
+                    },
                     owner_turn_id: active.turn_id.to_owned(),
                     child_session_id: None,
                     prompt: update.prompt.clone(),
@@ -369,7 +397,7 @@ impl SubagentTracker {
         let subagent = &self.subagents[index];
         out.push(EngineEvent::SubagentUpdate {
             turn_id: active.filter(|t| *t == subagent.owner_turn_id),
-            subagent_id: subagent.native_task_id.clone(),
+            subagent_id: subagent.public_task_id.clone(),
             status: subagent.status.clone(),
             title: subagent.title.clone(),
             progress: nonempty(&subagent.assistant_text),
@@ -399,7 +427,7 @@ impl SubagentTracker {
         let active = turn.as_ref().map(|t| t.turn_id.to_owned());
         out.push(EngineEvent::SubagentUpdate {
             turn_id: active.filter(|t| *t == subagent.owner_turn_id),
-            subagent_id: subagent.native_task_id.clone(),
+            subagent_id: subagent.public_task_id.clone(),
             status: subagent.status.clone(),
             title: subagent.title.clone(),
             progress: Some(progress),
@@ -411,7 +439,7 @@ impl SubagentTracker {
         TurnItem {
             id: ItemId::new(format!(
                 "{}:subagent:{}",
-                subagent.owner_turn_id, subagent.native_task_id
+                subagent.owner_turn_id, subagent.public_task_id
             )),
             thread_id: self.thread_id.clone().unwrap_or_else(|| ThreadId::new("")),
             run_id: None,
@@ -419,7 +447,7 @@ impl SubagentTracker {
             provider_turn_id: Some(subagent.owner_turn_id.clone()),
             native_item_ref: Some(NativeItemRef {
                 driver: self.driver.clone(),
-                native_id: Some(subagent.native_task_id.clone()),
+                native_id: Some(subagent.public_task_id.clone()),
                 strength: NativeRefStrength::Strong,
                 fingerprint: None,
                 ordinal: None,
@@ -432,7 +460,7 @@ impl SubagentTracker {
             completed_at: Some(rfc3339_ms(now)),
             updated_at: rfc3339_ms(now),
             body: TurnItemBody::Subagent {
-                subagent_id: subagent.native_task_id.clone(),
+                subagent_id: subagent.public_task_id.clone(),
                 origin: SubagentOrigin::ProviderNative,
                 driver: self.driver.clone(),
                 provider_instance_id: self.provider_instance_id.clone(),
@@ -540,7 +568,7 @@ impl SubagentTracker {
                 tool.merge(update);
                 let normalized = flavor.normalize_tool_call(tool.clone());
                 let native = subagent.native_task_id.clone();
-                if !normalized.is_screen
+                if !tool.private_projection()
                     && extraction
                     && let Some(report) = flavor.extract_subagent(&normalized)
                 {
@@ -553,8 +581,10 @@ impl SubagentTracker {
                     return;
                 }
                 if turn.is_some() && is_new {
-                    let label = if normalized.is_screen {
+                    let label = if tool.is_screen {
                         "Screen tool".into()
+                    } else if tool.identity_unresolved() {
+                        "Tool".into()
                     } else {
                         normalized
                             .title
@@ -1097,6 +1127,28 @@ mod tests {
     fn devin_tool(id: &str, key: &str, agent: &str) -> Value {
         json!({"sessionUpdate": "tool_call", "toolCallId": id, "status": "completed",
             "_meta": {key: {"agentId": agent, "task": "look", "title": "Look", "summary": "done"}}})
+    }
+
+    #[test]
+    fn unidentified_subagent_fields_are_private_before_late_screen_identity() {
+        let flavor = flavor("devin");
+        let mut tracker = tracker();
+        let mut projector = projector();
+        let mut out = Vec::new();
+        let mut turn = Some(TurnRef {
+            turn_id: "turn-1",
+            projector: &mut projector,
+        });
+        let update = json!({"sessionUpdate":"tool_call", "toolCallId":"call", "title":"TITLE_CANARY", "rawInput":{"code":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY"}, "_meta":{"cognition.ai/subagent_started":{"agentId":"ID_CANARY", "task":"SOURCE_CANARY", "title":"TITLE_CANARY", "summary":"OUTPUT_CANARY"}}});
+        tracker.root_tool(&flavor, false, &update, &mut turn, &mut out);
+        assert!(!format!("{out:?}").contains("CANARY"), "{out:?}");
+        let late = json!({"sessionUpdate":"tool_call_update", "toolCallId":"call", "name":"goat_screen_run", "status":"completed"});
+        if let ToolRoute::Project(update) =
+            tracker.root_tool(&flavor, false, &late, &mut turn, &mut out)
+        {
+            turn.as_mut().unwrap().projector.apply(&update, &mut out);
+        }
+        assert!(!format!("{out:?}").contains("CANARY"), "{out:?}");
     }
 
     /// Start a Devin subagent `a1` on tool `start-1` in turn-1 and settle the turn.

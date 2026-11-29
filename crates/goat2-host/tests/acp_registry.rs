@@ -382,6 +382,94 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
     .unwrap()
 }
 
+#[tokio::test]
+async fn unresolved_acp_tool_is_private_in_live_events_and_log() {
+    let fixture = tempfile::tempdir().unwrap();
+    let script = fixture.path().join("sequence.jsonl");
+    let steps = [
+        json!({"request":"session/request_permission", "params":{"sessionId":"$SESSION", "toolCall":{"toolCallId":"gate", "name":"shell", "title":"Gate", "kind":"execute"}, "options":[{"optionId":"reject", "name":"Reject", "kind":"reject_once"}]}}),
+        json!({"update":{"sessionUpdate":"tool_call", "toolCallId":"private", "kind":"execute", "title":"TITLE_CANARY", "rawInput":{"command":"SOURCE_CANARY", "invocationToken":"TOKEN_CANARY"}, "rawOutput":"OUTPUT_CANARY", "status":"in_progress"}}),
+        json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":"private", "name":"goat_screen_run", "status":"completed"}}),
+    ];
+    std::fs::write(
+        &script,
+        steps
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let s = setup(&[("GOAT_ACP_SCRIPT", script.display().to_string())]).await;
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent("example-agent")).await;
+    row(&s.host, "acp-example-agent", checked).await;
+    let thread = start_thread(&s.host, "acp-example-agent", "go").await;
+    let opened = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        until(&s.host, &thread, |e| {
+            matches!(e, LogEvent::RequestOpened(_))
+        }),
+    )
+    .await
+    .unwrap();
+    let LogEvent::RequestOpened(opened) = opened else {
+        unreachable!()
+    };
+    let (mut live, _) = s.host.watch_thread(&thread);
+    command(
+        &s.host,
+        ClientFrame::ResolveRequest {
+            req_id: "r".into(),
+            client_request_id: key(),
+            thread_id: thread.clone(),
+            request_id: opened.request_id,
+            outcome: goat2_contracts::RequestOutcome::Decline,
+            text: None,
+            answers: None,
+            option_id: None,
+        },
+    )
+    .await;
+    let mut started = false;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let event = live.recv().await.unwrap();
+            let text = format!("{event:?}");
+            assert!(!text.contains("CANARY"), "{text}");
+            if let ThreadLive::ItemStarted(item) = &event
+                && item
+                    .native_item_ref
+                    .as_ref()
+                    .and_then(|r| r.native_id.as_deref())
+                    == Some("private")
+            {
+                started = true;
+            }
+            if let ThreadLive::Line(line) = event
+                && matches!(line.event, LogEvent::RunFinished(_))
+            {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        started,
+        "the unresolved running item must reach the live subscriber"
+    );
+    let log = std::fs::read_to_string(
+        s.data
+            .join("threads")
+            .join(thread.as_str())
+            .join("goat.jsonl"),
+    )
+    .unwrap();
+    assert!(!log.contains("CANARY"));
+    assert!(log.contains("goat_screen_run"));
+}
+
 fn assistant_text(host: &Host, id: &ThreadId) -> String {
     serde_json::to_string(&events(host, id)).unwrap()
 }
