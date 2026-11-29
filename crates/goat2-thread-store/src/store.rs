@@ -337,12 +337,133 @@ struct Shared {
     /// cardSeq of the latest deletion in this process (0: none). A cursor before it is reset.
     last_deletion_seq: u64,
     subs: Vec<SyncSender<CardUpdate>>,
+    /// Per thread, what its parent's child counts need (card + fold facts). Memory only: rebuilt
+    /// from the index docs at open, updated whenever a card is put.
+    summaries: HashMap<ThreadId, ChildSummary>,
+    /// parent -> its local children.
+    kids: HashMap<ThreadId, HashSet<ThreadId>>,
+    /// While `open` loads the cards: parents' counts are updated in place, without a new cardSeq.
+    loading: bool,
+}
+
+/// What a parent's `ChildCounts` need from one thread (contract doc on ChildCounts, lane C C5-6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ChildSummary {
+    parent: Option<ThreadId>,
+    active: bool,
+    queued: bool,
+    needs_you: bool,
+    archived: bool,
+    last: Option<RunOutcome>,
+}
+
+impl ChildSummary {
+    fn of(card: &ThreadCard, fold: &Fold) -> Self {
+        Self {
+            parent: card.parent.as_ref().map(|p| p.thread_id.clone()),
+            active: fold.active_run_id.is_some(),
+            queued: !fold.queued_inputs.is_empty(),
+            needs_you: card.open_asks + card.open_resends.unwrap_or(0) > 0,
+            archived: card.archived_at.is_some(),
+            last: fold.last_run_outcome.clone(),
+        }
+    }
 }
 
 impl Shared {
     fn publish(&mut self, card: &mut ThreadCard) {
         self.assign_seq(card);
         self.announce(card);
+    }
+
+    /// The child counts of `parent`, from its local children's summaries.
+    fn counts_for(&self, parent: &ThreadId) -> ChildCounts {
+        let mut c = ChildCounts::default();
+        for id in self.kids.get(parent).into_iter().flatten() {
+            let Some(s) = self.summaries.get(id) else {
+                continue;
+            };
+            c.total += 1;
+            if s.active && !s.archived {
+                c.running += 1;
+            }
+            if s.needs_you && !s.archived {
+                c.needs_you += 1;
+            }
+            if !s.active && !s.queued && s.last == Some(RunOutcome::Completed) {
+                c.done += 1;
+            }
+            if !s.active && s.last == Some(RunOutcome::Failed) {
+                c.failed += 1;
+            }
+        }
+        c
+    }
+
+    /// Put a thread's card in the card set: its own child counts are filled in, its summary is
+    /// noted, and its parent's counts are refreshed. `publish` assigns a new cardSeq and tells
+    /// card subscribers; otherwise the card replaces the held one quietly, never lowering its
+    /// cardSeq.
+    fn put(&mut self, card: &mut ThreadCard, fold: &Fold, publish: bool) {
+        card.children = self.counts_for(&card.id);
+        if publish {
+            self.publish(card);
+        } else {
+            if let Some(held) = self.cards.get(&card.id) {
+                card.card_seq = card.card_seq.max(held.card_seq);
+            }
+            self.cards.insert(card.id.clone(), card.clone());
+        }
+        let summary = ChildSummary::of(card, fold);
+        let old = self.summaries.insert(card.id.clone(), summary.clone());
+        if old.as_ref() == Some(&summary) {
+            return;
+        }
+        let old_parent = old.and_then(|s| s.parent);
+        if old_parent != summary.parent
+            && let Some(p) = &old_parent
+        {
+            if let Some(set) = self.kids.get_mut(p) {
+                set.remove(&card.id);
+            }
+            self.refresh_parent(p);
+        }
+        if let Some(p) = &summary.parent {
+            self.kids
+                .entry(p.clone())
+                .or_default()
+                .insert(card.id.clone());
+            self.refresh_parent(p);
+        }
+    }
+
+    /// A thread left the store: drop it from its parent's counts.
+    fn forget(&mut self, id: &ThreadId) {
+        self.cards.remove(id);
+        if let Some(parent) = self.summaries.remove(id).and_then(|s| s.parent) {
+            if let Some(set) = self.kids.get_mut(&parent) {
+                set.remove(id);
+            }
+            self.refresh_parent(&parent);
+        }
+    }
+
+    /// Recompute a parent's counts; republish its card at a new cardSeq only when they changed.
+    fn refresh_parent(&mut self, parent: &ThreadId) {
+        let counts = self.counts_for(parent);
+        let Some(held) = self.cards.get(parent) else {
+            return;
+        };
+        if held.children == counts {
+            return;
+        }
+        let mut card = held.clone();
+        card.children = counts;
+        if self.loading {
+            self.cards.insert(parent.clone(), card);
+        } else {
+            self.publish(&mut card);
+        }
     }
 
     fn assign_seq(&mut self, card: &mut ThreadCard) {
@@ -522,9 +643,8 @@ fn repair_text(repair: &Repair) -> String {
 fn strip_wire_only(card: &mut ThreadCard) {
     card.machine = None;
     card.fenced = None;
-    card.children.needs_you = 0;
-    card.children.failed = 0;
-    card.children.done = 0;
+    // Derived from the local children in memory (Shared::counts_for), never persisted.
+    card.children = ChildCounts::default();
 }
 
 fn card_doc(card: &ThreadCard, fold: &Fold) -> Result<String> {
@@ -657,6 +777,9 @@ impl Store {
                 cards: HashMap::new(),
                 last_deletion_seq: 0,
                 subs: Vec::new(),
+                summaries: HashMap::new(),
+                kids: HashMap::new(),
+                loading: true,
             }),
             crashed: std::sync::atomic::AtomicBool::new(false),
             logs_opened: std::sync::atomic::AtomicU64::new(0),
@@ -724,7 +847,12 @@ impl Store {
                             let epoch = shared.epoch.clone();
                             shared.index.set_meta("epoch", epoch.as_str())?;
                         }
-                        lock(&store.shared).cards.clear();
+                        {
+                            let mut shared = lock(&store.shared);
+                            shared.cards.clear();
+                            shared.summaries.clear();
+                            shared.kids.clear();
+                        }
                         store
                             .slots
                             .write()
@@ -837,7 +965,12 @@ impl Store {
 
         store.sweep_trash()?;
 
-        report.threads = lock(&store.shared).cards.len();
+        {
+            let mut shared = lock(&store.shared);
+            // From here on a parent whose child counts change is republished at a new cardSeq.
+            shared.loading = false;
+            report.threads = shared.cards.len();
+        }
         report.logs_opened = store.logs_opened.load(std::sync::atomic::Ordering::Relaxed);
         timings.total_ms = ms(t_total);
         report.timings = timings;
@@ -910,15 +1043,13 @@ impl Store {
         let mut card = slot.card.clone();
         {
             let mut shared = lock(&self.shared);
-            if card.card_seq == 0 || card.card_seq >= shared.next_card_seq {
-                // Cards keep their stored cardSeq; new or out-of-range ones get the next one.
-                shared.publish(&mut card);
-            } else {
-                shared.cards.insert(id.clone(), card.clone());
-            }
+            // Cards keep their stored cardSeq; new or out-of-range ones get the next one.
+            let publish = card.card_seq == 0 || card.card_seq >= shared.next_card_seq;
+            shared.put(&mut card, &slot.fold, publish);
             shared.next_card_seq = shared.next_card_seq.max(card.card_seq + 1);
         }
         slot.card.card_seq = card.card_seq;
+        slot.card.children = card.children;
         self.slots
             .write()
             .unwrap_or_else(|p| p.into_inner())
@@ -1442,7 +1573,7 @@ impl Store {
                 .write()
                 .unwrap_or_else(|p| p.into_inner())
                 .remove(id);
-            lock(&self.shared).cards.remove(id);
+            lock(&self.shared).forget(id);
             self.finish_missing_folder_delete(id)?;
             report.removed_deleted.push(id.to_string());
             return Ok(());
@@ -1743,8 +1874,14 @@ impl Store {
             let mut shared = lock(&self.shared);
             let row = index_doc(&slot.card, &slot.fold)?;
             shared.index.upsert(&[(&slot.card, active, active, row)])?;
-            if let Some(card) = shared.cards.get_mut(&slot.id) {
-                *card = slot.card.clone();
+            // Through put, never a plain overwrite: the slot's card can be behind the held
+            // one (a parent republished for a child's change keeps its slot card), so the held
+            // cardSeq must not go down, the counts are derived again and the thread's summary
+            // (and so its parent's counts) follows what was just cached. Only a card already in
+            // the set: a create shows up at its announce.
+            if shared.cards.contains_key(&slot.id) {
+                let Slot { card, fold, .. } = slot;
+                shared.put(card, fold, false);
             }
         }
         slot.durable_dirty = active;
@@ -1875,7 +2012,10 @@ impl Store {
             reached.wait();
             release.wait();
         }
-        lock(&self.shared).publish(&mut installed.card);
+        {
+            let installed = &mut *installed;
+            lock(&self.shared).put(&mut installed.card, &installed.fold, true);
+        }
         Ok(installed.card.clone())
     }
 
@@ -2423,7 +2563,7 @@ impl Store {
         if lines.is_empty() {
             return Ok(Appended {
                 lines,
-                card: slot.card.clone(),
+                card: self.with_counts(slot.card.clone()),
                 fold: slot.fold.clone(),
             });
         }
@@ -2474,13 +2614,9 @@ impl Store {
         };
         slot.card = card;
         slot.fold = fold_state;
-        if card_changed {
-            let mut shared = lock(&self.shared);
-            shared.publish(&mut slot.card);
-        } else {
-            lock(&self.shared)
-                .cards
-                .insert(slot.id.clone(), slot.card.clone());
+        {
+            let slot = &mut *slot;
+            lock(&self.shared).put(&mut slot.card, &slot.fold, card_changed);
         }
         if write_through {
             // The log is the source; a failed cache write keeps the row dirty and is retried.
@@ -2567,7 +2703,7 @@ impl Store {
             return Ok(None);
         }
         self.ensure_ready(&mut slot)?;
-        Ok(Some(slot.card.clone()))
+        Ok(Some(self.with_counts(slot.card.clone())))
     }
 
     /// The fold of one thread (queued / held inputs, active run, open requests), caught up like
@@ -2691,13 +2827,24 @@ impl Store {
         Ok((read, rx))
     }
 
-    fn current_snapshot(slot: &Slot) -> Snapshot {
+    fn current_snapshot(&self, slot: &Slot) -> Snapshot {
         Snapshot {
             seq: slot.card.applied_seq,
-            card: slot.card.clone(),
+            card: self.with_counts(slot.card.clone()),
             fold: slot.fold.clone(),
             from_checkpoint: false,
         }
+    }
+
+    /// A card leaving the store carries its current child counts (derived in memory, never
+    /// stored with the card) and the newest cardSeq it was published at.
+    fn with_counts(&self, mut card: ThreadCard) -> ThreadCard {
+        let shared = lock(&self.shared);
+        card.children = shared.counts_for(&card.id);
+        if let Some(held) = shared.cards.get(&card.id) {
+            card.card_seq = card.card_seq.max(held.card_seq);
+        }
+        card
     }
 
     /// Lines with seq > `after` while within the replay limits. `None` when over the limits.
@@ -2785,7 +2932,7 @@ impl Store {
             Ok(true)
         })?;
         if over {
-            return Ok((Some(Self::current_snapshot(slot)), Vec::new()));
+            return Ok((Some(self.current_snapshot(slot)), Vec::new()));
         }
         collected.reverse();
         let snapshot = checkpoint.map(|(seq, cp)| {
@@ -2793,6 +2940,7 @@ impl Store {
             let mut card = cp.card;
             strip_wire_only(&mut card);
             fold::refresh_counts(&mut card, &cp.fold);
+            let card = self.with_counts(card);
             Snapshot {
                 seq,
                 card,
@@ -3187,7 +3335,7 @@ impl Store {
             {
                 first_error = Some(e);
             }
-            shared.cards.remove(id);
+            shared.forget(id);
             let seq = shared.next_card_seq;
             shared.next_card_seq += 1;
             shared.last_deletion_seq = seq;

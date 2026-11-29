@@ -589,9 +589,10 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::ChildStarted(e) => {
+            // The bot's own record of its children (the host reports unreported ones at restart).
+            // The card's ChildCounts are derived by the store from the children themselves.
             if !fold.running_child_ids.contains(&e.child_thread_id) {
                 fold.running_child_ids.push(e.child_thread_id.clone());
-                card.children.total += 1;
             }
         }
         LogEvent::ChildReported(e) => {
@@ -610,7 +611,6 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 /// kind `resend`) -> needs_you; active run -> running; queued inputs -> queued; last run failed ->
 /// failed; else idle.
 pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
-    card.children.running = fold.running_child_ids.len() as u32;
     refresh_counts(card, fold);
     if let Some(request) = fold.open_requests.last() {
         card.status = ThreadStatus::NeedsYou;

@@ -34,6 +34,10 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
         old_shape.latest_run_completed_at = None;
         old_shape.latest_run_outcome = None;
         old_shape.last_snooze_wake_at = None;
+        // Child counts are derived from local child threads now (none in this sample), never
+        // read from the stored card or the parent's child.* lines.
+        assert_eq!(card.children, ChildCounts::default());
+        old_shape.children = file.card.children;
         assert!(
             same_card(&old_shape, &file.card),
             "card.json present: {with_card_json}"
@@ -53,6 +57,7 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
     old_shape.latest_run_completed_at = None;
     old_shape.latest_run_outcome = None;
     old_shape.last_snooze_wake_at = None;
+    old_shape.children = file.card.children;
     assert!(same_card(&old_shape, &file.card));
     assert!(card.last_activity_at.is_some());
     assert!(card.latest_run_completed_at.is_some());

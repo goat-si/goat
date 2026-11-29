@@ -332,11 +332,14 @@ fn child_starts_are_checked_and_counted_once_while_running() {
         .append(&p, vec![child_reported("c1", &parent.epoch)])
         .unwrap()
         .card;
+    // The card counts the local child thread itself (it has no active run), not the parent's
+    // child.* lines (lane C C5-6).
     assert_eq!((card.children.running, card.children.total), (0, 1));
-    // Documented residual: a second start of a reported child with a valid parent link is the
-    // host's bug (one start per child); the store counts it again.
+    // A second start of a reported child is still accepted into the parent's record (the host's
+    // bug if it happens), but it no longer double-counts on the card.
     let card = store.append(&p, vec![child_started("c1")]).unwrap().card;
-    assert_eq!((card.children.running, card.children.total), (1, 2));
+    assert_eq!((card.children.running, card.children.total), (0, 1));
+    assert_eq!(store.fold(&p).unwrap().unwrap().running_child_ids.len(), 1);
 }
 
 #[test]
