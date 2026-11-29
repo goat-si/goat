@@ -426,6 +426,8 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             | Command::WorkspaceWriteFile { .. }
             | Command::GetTurnItem { .. }
             | Command::CreateAssetUrl { .. }
+            // Waits up to stop_agents_wait for runs to end: never under the command lock.
+            | Command::StopAgents { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -453,9 +455,11 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     // A detail read (get_turn_item) keeps only its key and arguments: its reply can be 256 KiB or
     // more and a later repeat must read again (a session may have started), as handoff_take_over
     // (lane E review on 92d40ef).
+    // stop_agents is never replayed either (C5-12): a repeat re-reads the state, and its run
+    // fence means it never stops a later run.
     let read_only = matches!(
         frame,
-        Command::GetTurnItem { .. } | Command::CreateAssetUrl { .. }
+        Command::GetTurnItem { .. } | Command::CreateAssetUrl { .. } | Command::StopAgents { .. }
     );
     let executed = execute(host, frame, arrived).await;
     let _guard = match guard {
@@ -913,6 +917,16 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 ..thread_value(&thread_id)
             })
         }
+        // C5-12: each target fenced by its run; waits up to stop_agents_wait for the runs to end.
+        Command::StopAgents {
+            thread_id, targets, ..
+        } => {
+            let results = super::stop_agents::stop_agents(host, &thread_id, targets).await?;
+            Ok(CommandValue {
+                stop_agents: Some(results),
+                ..thread_value(&thread_id)
+            })
+        }
         Command::ResumeQueue { thread_id, .. } => {
             ask(host, &thread_id, Msg::ResumeQueue).await?;
             Ok(thread_value(&thread_id))
@@ -1360,7 +1374,6 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         | Command::MarkRead { .. }
         | Command::RetryThread { .. }
         | Command::DeleteThread { .. }
-        | Command::StopAgents { .. }
         | Command::ChangeThreadWorkspace { .. }
         | Command::HandoffWorktree { .. } => Err(Refused::passing(
             Reason::NotAvailable,

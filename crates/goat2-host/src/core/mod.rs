@@ -11,6 +11,7 @@ pub mod mcp_ops;
 pub mod sched;
 pub mod settle;
 pub(crate) mod side_chat;
+mod stop_agents;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -78,6 +79,9 @@ pub struct HostOptions {
     /// How long refresh_providers waits for the providers state when it is busy and no list
     /// was published yet (default the per-provider probe bound); past it, an error.
     pub refresh_busy_within: Duration,
+    /// How long `stop_agents` waits for its stopped runs to end before it answers stopping
+    /// (C5-12: 10 s per command, all targets at once).
+    pub stop_agents_wait: Duration,
     /// Settle a thread after this long without activity (v1 `sidebarAutoSettleAfterDays`,
     /// default 7 days, settingsAppearance.ts:37); `None` turns automatic settlement off.
     pub auto_settle_after: Option<Duration>,
@@ -123,6 +127,7 @@ impl HostOptions {
             subagent_item_grace: Duration::from_secs(60),
             refresh_answer_within: crate::providers::REFRESH_ANSWER_WITHIN,
             refresh_busy_within: crate::providers::PROBE_DEADLINE,
+            stop_agents_wait: Duration::from_secs(10),
             auto_settle_after: Some(Duration::from_millis(
                 (crate::thread_actions::rules::DEFAULT_AUTO_SETTLE_AFTER_DAYS
                     * crate::thread_actions::rules::DAY_MS) as u64,
@@ -822,6 +827,41 @@ impl Host {
             .entry(id.clone())
             .or_default()
             .clone()
+    }
+
+    /// Interrupt one run of a thread (stop_agents; P5-M's v1 `thread.interrupt`), fenced in the
+    /// thread's actor: with `args.run_id` only that run (another active run, or none, answers
+    /// already_finished and does nothing), else the active run (or nothing_to_interrupt). It
+    /// never stops the run's wait-mode children: their waits end with the run, they keep
+    /// running. `hold_queue` holds the queue as the Stop button does (released by
+    /// resume_queue or a send that releases a Stop hold); false leaves it, so the next queued
+    /// input starts. The caller authorizes (a parent's child, the person's own thread).
+    pub async fn interrupt_thread(
+        &self,
+        args: crate::api::InterruptArgs,
+        hold_queue: bool,
+    ) -> Result<crate::api::InterruptOutcome, actor::Refusal> {
+        if args.stop_cascade {
+            return Err(actor::Refusal::new(
+                crate::api::Reason::NotAvailable,
+                "stopCascade is not available for an interrupt",
+            ));
+        }
+        let crate::api::InterruptArgs {
+            thread_id,
+            run_id,
+            reason,
+            stopped_by,
+            ..
+        } = args;
+        commands::ask(self, &thread_id, |reply| actor::Msg::Interrupt {
+            run_id,
+            hold: hold_queue,
+            reason,
+            stopped_by,
+            reply,
+        })
+        .await
     }
 
     /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s

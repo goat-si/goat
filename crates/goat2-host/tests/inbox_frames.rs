@@ -16,7 +16,7 @@ use tokio_tungstenite::tungstenite::Message;
 const SENTINEL: &str = "SENTINEL-3h2-do-not-echo";
 
 #[tokio::test]
-async fn stop_agents_refusal_is_deduplicated_and_never_echoes() {
+async fn stop_agents_for_a_missing_parent_is_refused_keyed_and_never_echoes() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = HostConfig {
         data_dir: dir.path().to_path_buf(),
@@ -51,13 +51,10 @@ async fn stop_agents_refusal_is_deduplicated_and_never_echoes() {
         ws.send(Message::text(f.to_string())).await.unwrap();
         replies.push(until(&mut ws, &mut all, |f| f["reqId"] == req).await);
     }
+    // C5-12: a parent that does not exist answers thread_not_found and stops nothing; the key
+    // keeps its arguments (a repeat runs again, other arguments conflict).
     assert_eq!(replies[0]["ok"], false);
-    assert_eq!(replies[0]["error"]["code"], "unavailable");
-    assert_eq!(replies[0]["error"]["reason"], "not_available");
-    assert_eq!(
-        replies[0]["error"]["message"],
-        "this command is not available in this host build yet"
-    );
+    assert_eq!(replies[0]["error"]["reason"], "thread_not_found");
     assert_eq!(replies[1]["error"], replies[0]["error"]);
     assert_eq!(replies[2]["error"]["reason"], "idempotency_conflict");
     // A target with a field the contract does not know is a malformed frame, never echoed.
@@ -68,7 +65,7 @@ async fn stop_agents_refusal_is_deduplicated_and_never_echoes() {
         "targets":[{"kind":"thread","threadId":"child","expectedRunId":"run-c"}]});
     ws.send(Message::text(ping.to_string())).await.unwrap();
     let after = until(&mut ws, &mut all, |f| f["reqId"] == "r5").await;
-    assert_eq!(after["error"]["reason"], "not_available");
+    assert_eq!(after["error"]["reason"], "thread_not_found");
     assert!(!format!("{all:?}").contains(SENTINEL));
 }
 

@@ -279,6 +279,52 @@ pub struct ThreadWaitArgs {
     pub timeout_ms: Option<u64>,
 }
 
+/// [crate::core::Host::interrupt_thread]: interrupt one run of a thread (stop_agents; P5-M's
+/// v1 `thread.interrupt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InterruptArgs {
+    pub thread_id: ThreadId,
+    /// Only this run; another active run, or none, answers already_finished and does nothing.
+    /// Absent: the active run, or nothing_to_interrupt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    /// Recorded on the run's run.finished when it ends interrupted; nothing when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Who stopped it, recorded as run.finished stoppedBy when the run ends interrupted
+    /// (stop_agents: the person; P5-M's agent-initiated thread.interrupt: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<goat2_contracts::StoppedBy>,
+    /// The full Stop (hold plus stopping wait-mode children): not built yet, refused.
+    #[serde(default)]
+    pub stop_cascade: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptStatus {
+    Interrupted,
+    AlreadyFinished,
+    NothingToInterrupt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptOutcome {
+    pub status: InterruptStatus,
+    /// interrupted: the run interrupted. already_finished: the thread's active run now (a
+    /// replacement), if any; it was left alone. nothing_to_interrupt: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<RunId>,
+    pub stop_cascade: bool,
+    /// Wait-mode children stopped with it: none (an interrupt never cascades; their waits end
+    /// with the run and they keep running).
+    pub children_stopped: Vec<ThreadId>,
+}
+
 /// `thread.stop`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

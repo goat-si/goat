@@ -127,6 +127,16 @@ pub enum Msg {
     /// A terminal of this host may have finished, or the hold's fallback re-check is due: queued
     /// work waiting for the session's terminal UI tries again.
     TuiReleased,
+    /// One run, fenced ([Host::interrupt_thread]): interrupts the active run when it is
+    /// `run_id` (or any active run when `run_id` is none), never its wait-mode children; with
+    /// `hold` the queue is held as a Stop holds it.
+    Interrupt {
+        run_id: Option<RunId>,
+        hold: bool,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+        reply: Reply<crate::api::InterruptOutcome>,
+    },
     /// `hold`: the Stop button (holds the queue). Without hold: `thread.stop` from a parent.
     Stop {
         hold: bool,
@@ -189,6 +199,7 @@ impl std::fmt::Debug for Msg {
             Msg::OpenTui(..) => "open_tui",
             Msg::TuiReleased => "tui_released",
             Msg::Stop { .. } => "stop",
+            Msg::Interrupt { .. } => "interrupt",
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::Resolve(..) => "resolve",
             Msg::Queue(..) => "queue",
@@ -234,6 +245,18 @@ struct ActiveRun {
     /// yet: nothing is steered into it, and a person's send starts the next run once it ends
     /// (v1 Orchestrator.ts:5563-5571, no steer into a run a Stop reached).
     stopping: bool,
+    /// Interrupted on its own ([Host::interrupt_thread]): its wait-mode children are not stopped
+    /// when it ends, only released from their waits.
+    no_cascade: bool,
+    /// Why and by whom it was interrupted ([Host::interrupt_thread]), written on its
+    /// run.finished when it ends interrupted. Boxed: rare, and Phase stays small.
+    interrupted_by: Option<Box<InterruptedBy>>,
+}
+
+/// [ActiveRun::interrupted_by].
+struct InterruptedBy {
+    reason: Option<String>,
+    stopped_by: Option<goat2_contracts::StoppedBy>,
 }
 
 struct Session {
@@ -735,6 +758,16 @@ impl Actor {
             Msg::OpenTui(size, reply) => {
                 let result = self.open_tui(size).await;
                 let _ = reply.send(result);
+            }
+            Msg::Interrupt {
+                run_id,
+                hold,
+                reason,
+                stopped_by,
+                reply,
+            } => {
+                let outcome = self.interrupt(run_id, hold, reason, stopped_by).await;
+                let _ = reply.send(Ok(outcome));
             }
             Msg::Stop { hold, reply } => {
                 let stopped = self.stop(hold).await;
@@ -1994,6 +2027,8 @@ impl Actor {
                     usage: None,
                     steered: Vec::new(),
                     stopping: false,
+                    no_cascade: false,
+                    interrupted_by: None,
                     steers: RunSteers::default(),
                 });
             }
@@ -2091,6 +2126,8 @@ impl Actor {
                     usage: None,
                     steered: Vec::new(),
                     stopping: false,
+                    no_cascade: false,
+                    interrupted_by: None,
                     steers: RunSteers::default(),
                 });
                 self.finish_run(RunOutcome::KnownUnknown, Some(reason))
@@ -2803,8 +2840,22 @@ impl Actor {
         }
         self.retry_undeclined_signin_keys().await;
         events.extend(self.close_signins(&run.signins, "the run ended"));
+        let reason = match (&outcome, reason) {
+            (RunOutcome::Interrupted, None) => {
+                run.interrupted_by.as_ref().and_then(|i| i.reason.clone())
+            }
+            (_, reason) => reason,
+        };
+        // stoppedBy only on an interrupted end (the store refuses it on any other outcome).
+        let stopped_by = match outcome {
+            RunOutcome::Interrupted => run
+                .interrupted_by
+                .as_ref()
+                .and_then(|i| i.stopped_by.clone()),
+            _ => None,
+        };
         events.push(LogEvent::RunFinished(RunFinished {
-            stopped_by: None,
+            stopped_by,
             run_id: run.run_id.clone(),
             outcome: outcome.clone(),
             reason,
@@ -2848,7 +2899,10 @@ impl Actor {
             }
         });
         drop(fenced);
-        if matches!(
+        if run.no_cascade {
+            // Interrupted on its own: the waits on its children end with it, the children run on.
+            self.host.drop_waiters_of(&run.run_id);
+        } else if matches!(
             outcome,
             RunOutcome::Interrupted | RunOutcome::Failed | RunOutcome::KnownUnknown
         ) {
@@ -3032,6 +3086,67 @@ impl Actor {
             );
         }
         self.host.drop_waiters_of(run_id);
+    }
+
+    /// [Host::interrupt_thread] in the actor, one message, so the fence and the interrupt are
+    /// atomic against a new run starting. Only a running run (one with a run id) can match.
+    async fn interrupt(
+        &mut self,
+        run_id: Option<RunId>,
+        hold: bool,
+        reason: Option<String>,
+        stopped_by: Option<goat2_contracts::StoppedBy>,
+    ) -> crate::api::InterruptOutcome {
+        use crate::api::{InterruptOutcome, InterruptStatus};
+        let active = match &self.phase {
+            Phase::Running(run) => Some(run.run_id.clone()),
+            _ => None,
+        };
+        let matches = match (&run_id, &active) {
+            (Some(wanted), Some(active)) => wanted == active,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if !matches {
+            return InterruptOutcome {
+                status: if run_id.is_some() {
+                    InterruptStatus::AlreadyFinished
+                } else {
+                    InterruptStatus::NothingToInterrupt
+                },
+                // Not held, not stopped: the caller sees the replacement run, if any.
+                run_id: active,
+                stop_cascade: false,
+                children_stopped: Vec::new(),
+            };
+        }
+        if hold {
+            self.held = true;
+        }
+        let Phase::Running(run) = &mut self.phase else {
+            unreachable!("matched a running run");
+        };
+        run.stopping = true;
+        run.no_cascade = true;
+        // The first interrupt's reason and stopper win.
+        if run.interrupted_by.is_none() {
+            run.interrupted_by = Some(Box::new(InterruptedBy {
+                reason: reason.clone(),
+                stopped_by,
+            }));
+        }
+        let (run_id, turn_id) = (run.run_id.clone(), run.turn_id.clone());
+        if turn_id.is_empty() {
+            self.finish_run(RunOutcome::Interrupted, reason).await;
+        } else {
+            self.interrupt_or_fence(&turn_id).await;
+        }
+        InterruptOutcome {
+            status: InterruptStatus::Interrupted,
+            run_id: Some(run_id),
+            stop_cascade: false,
+            children_stopped: Vec::new(),
+        }
     }
 
     async fn stop(&mut self, hold: bool) -> Option<RunId> {
