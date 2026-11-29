@@ -109,11 +109,18 @@ impl CursorRelay {
         }
     }
 
-    /// When the next held snapshot is due; `None` when nothing is held (sleep, no timer).
+    /// When the flusher must wake next: a held snapshot falls due, or an ended target's slot
+    /// expires (its tick after the final frame) and can be dropped. `None` when neither: sleep,
+    /// no timer.
     pub fn next_deadline(&self) -> Option<Instant> {
+        let gap = self.min_gap;
         self.slots
             .values()
-            .filter_map(|s| s.held.as_ref().map(|(_, due)| *due))
+            .filter_map(|s| match (&s.held, &s.shown, s.last_sent) {
+                (Some((_, due)), _, _) => Some(*due),
+                (None, None, Some(sent)) => Some(sent + gap),
+                _ => None,
+            })
             .min()
     }
 
@@ -377,6 +384,24 @@ mod tests {
                 .any(|f| f.snapshot.phase == AgentCursorPhase::Hidden)
         );
         assert_eq!(surface_after(&frames).unwrap().identity.run_id.0, "b");
+    }
+
+    #[test]
+    fn an_ended_slot_asks_the_flusher_to_wake_once_and_is_then_dropped() {
+        let mut relay = CursorRelay::new(CURSOR_FRAME_GAP);
+        let t0 = Instant::now();
+        relay.push(thread(), snap("tab", 1, AgentCursorPhase::Moving, 0.2), t0);
+        let end = relay.push(
+            thread(),
+            snap("tab", 2, AgentCursorPhase::Hidden, 0.2),
+            t0 + CURSOR_FRAME_GAP,
+        );
+        assert_eq!(end.len(), 1, "the end goes out now");
+        // Nothing is held, yet the flusher must wake once to drop the ended slot.
+        assert_eq!(relay.next_deadline(), Some(t0 + CURSOR_FRAME_GAP * 2));
+        assert!(relay.flush_due(t0 + CURSOR_FRAME_GAP * 2).is_empty());
+        assert!(relay.slots.is_empty());
+        assert_eq!(relay.next_deadline(), None, "then no timer at rest");
     }
 
     #[test]
