@@ -271,9 +271,54 @@ struct SourceInner {
     /// Instance ids whose detached probe ended (the host refreshes them to show its result).
     probe_done: tokio::sync::broadcast::Sender<String>,
     /// One forced index reload at a time ([SourceInner::reload_index]), holding the refresh
-    /// request ([goat2_engine_api::ProbeOptions::refresh]) the last one ran for: the other
-    /// probes of that refresh share it.
-    index_reload: tokio::sync::Mutex<Option<u64>>,
+    /// requests ([goat2_engine_api::ProbeOptions::refresh]) whose reload finished: the other
+    /// probes of those refreshes share it.
+    index_reload: Arc<tokio::sync::Mutex<IndexReloads>>,
+    /// Test seam: lets a test pause the index reload inside an invalidation.
+    #[cfg(test)]
+    invalidation_gate: InvalidationGate,
+}
+
+/// Test seam of [SourceInner::reload_index]: before each agent's invalidation it tells
+/// `entered` and waits for `gate`, which a test holds to pause the reload there.
+#[cfg(test)]
+#[derive(Default)]
+struct InvalidationGate {
+    entered: tokio::sync::Notify,
+    gate: tokio::sync::Mutex<()>,
+}
+
+#[cfg(test)]
+impl InvalidationGate {
+    async fn pass(&self) {
+        self.entered.notify_one();
+        drop(self.gate.lock().await);
+    }
+}
+
+/// How many finished refresh requests [IndexReloads] remembers. Refreshes overlap only a few at
+/// a time (one per `refresh_providers` command), so a probe of a refresh this many reloads
+/// old is long gone; if one came, it would only reload once more.
+const REMEMBERED_REFRESHES: usize = 64;
+
+/// The refresh requests whose index reload finished, oldest first, at most
+/// [REMEMBERED_REFRESHES].
+#[derive(Default)]
+struct IndexReloads {
+    done: std::collections::VecDeque<u64>,
+}
+
+impl IndexReloads {
+    fn finished(&self, refresh: u64) -> bool {
+        self.done.contains(&refresh)
+    }
+
+    fn finish(&mut self, refresh: u64) {
+        if self.done.len() == REMEMBERED_REFRESHES {
+            self.done.pop_front();
+        }
+        self.done.push_back(refresh);
+    }
 }
 
 /// The instance environment variables a credentials sign-in keeps (the host's secrets file).
@@ -315,7 +360,9 @@ impl RegistrySource {
                 host_environment,
                 environment_store: OnceLock::new(),
                 probe_done: tokio::sync::broadcast::channel(64).0,
-                index_reload: tokio::sync::Mutex::new(None),
+                index_reload: Arc::default(),
+                #[cfg(test)]
+                invalidation_gate: InvalidationGate::default(),
             }),
         }
     }
@@ -493,30 +540,50 @@ impl SourceInner {
     /// probe has no periodic index refresh; without this the cached index would stay). The
     /// probes of one refresh (`refresh`, [goat2_engine_api::ProbeOptions::refresh]) share one
     /// reload, whether a probe waited behind it or came after it ended; a later refresh reloads
-    /// again. (Comparing a reload count read before the lock could not tell them apart: when the
-    /// first probe's reload ended without yielding, the next probe of the same refresh fetched
-    /// again.) A failed fetch keeps the cached index (v1 ignores it there).
-    /// When the index changed, every agent's resolved launch is dropped, as after a prepare.
-    async fn reload_index(&self, refresh: Option<u64>) {
-        let mut last = self.index_reload.lock().await;
-        if refresh.is_some() && *last == refresh {
+    /// again. Refreshes may overlap (A, B, A): every finished refresh is remembered
+    /// ([IndexReloads]), so each one fetches once. (Comparing a reload count read before the
+    /// lock could not tell them apart: when the first probe's reload ended without yielding, the
+    /// next probe of the same refresh fetched again.) A failed fetch keeps the cached index (v1
+    /// ignores it there). When the index changed, every agent's resolved launch is dropped, as
+    /// after a prepare.
+    ///
+    /// The reload runs in its own task holding the reload lock, and marks its refresh finished
+    /// only after the last invalidation: a probe cancelled while it waits leaves the reload
+    /// running, and the next probe of that refresh waits for it instead of skipping the
+    /// invalidations it had not reached.
+    async fn reload_index(self: &Arc<Self>, refresh: Option<u64>) {
+        let reloads = Arc::clone(&self.index_reload).lock_owned().await;
+        if refresh.is_some_and(|refresh| reloads.finished(refresh)) {
             return;
         }
-        self.catalog.invalidate_index().await;
-        // A failed fetch is not shown, as in v1 at 916b5ccc1b2: the probe path drops the error
-        // of its refreshIndex (driver.ts:433-438 Effect.ignore; :575-580 orElseSucceed false), and
-        // the row keeps what the cached index says.
-        let changed = self
-            .catalog
-            .refresh_index(None, None)
-            .await
-            .unwrap_or(false);
-        *last = refresh;
-        if changed {
-            let agents: Vec<_> = lock(&self.agents).values().cloned().collect();
-            for agent in agents {
-                agent.forget_resolved().await;
+        let source = Arc::clone(self);
+        let reload = tokio::spawn(async move {
+            let mut reloads = reloads;
+            source.catalog.invalidate_index().await;
+            // A failed fetch is not shown, as in v1 at 916b5ccc1b2: the probe path drops the
+            // error of its refreshIndex (driver.ts:433-438 Effect.ignore; :575-580 orElseSucceed
+            // false), and the row keeps what the cached index says.
+            let changed = source
+                .catalog
+                .refresh_index(None, None)
+                .await
+                .unwrap_or(false);
+            if changed {
+                let agents: Vec<_> = lock(&source.agents).values().cloned().collect();
+                for agent in agents {
+                    #[cfg(test)]
+                    source.invalidation_gate.pass().await;
+                    agent.forget_resolved().await;
+                }
             }
+            if let Some(refresh) = refresh {
+                reloads.finish(refresh);
+            }
+        });
+        if let Err(error) = reload.await
+            && error.is_panic()
+        {
+            std::panic::resume_unwind(error.into_panic());
         }
     }
 }
@@ -1556,5 +1623,125 @@ mod tests {
             "a later refresh reloads the index"
         );
         assert_eq!(later.message, refreshed.message);
+    }
+
+    /// A registry source on the in-memory index, its agent list as served.
+    fn counting_source(
+        dir: &Path,
+        agents: serde_json::Value,
+    ) -> (RegistrySource, Arc<CountingIndex>) {
+        let index = Arc::new(CountingIndex {
+            body: Mutex::new(serde_json::json!({"version": "1.0.0", "agents": agents}).to_string()),
+            fetches: Default::default(),
+        });
+        let source = RegistrySource::with_transports(
+            dir,
+            CatalogOptions {
+                registry_url: Some("https://registry.test/registry.json".into()),
+                ..CatalogOptions::under(dir)
+            },
+            Arc::new(SharedIndex(Arc::clone(&index))),
+            Arc::new(Offline),
+            HostContext {
+                environment: BTreeMap::new(),
+                ..HostContext::current()
+            },
+        );
+        (source, index)
+    }
+
+    fn listed_agent(id: &str, version: &str) -> serde_json::Value {
+        serde_json::json!({"id": id, "name": id, "version": version, "description": "test",
+            "authors": ["Example"], "distribution": {"npx": {"package": format!("@example/{id}@{version}")}}})
+    }
+
+    /// Review P2 of b445d5ca361 (pool lanes cc-01 and cc-02): refreshes may overlap, so a probe
+    /// of refresh A that runs after refresh B reloaded (order A, B, A) shares A's reload instead
+    /// of fetching again; a new refresh still fetches.
+    #[tokio::test]
+    async fn overlapping_refreshes_each_reload_the_index_once() {
+        use goat2_engine_api::ProbeOptions;
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempfile::tempdir().unwrap();
+        let (source, index) = counting_source(
+            dir.path(),
+            serde_json::json!([listed_agent("example-agent", "1.0.0")]),
+        );
+        let refresh_a = ProbeOptions::default().with_refresh_models(true);
+        let refresh_b = ProbeOptions::default().with_refresh_models(true);
+        assert_ne!(refresh_a.refresh(), refresh_b.refresh());
+        source.inner.reload_index(refresh_a.refresh()).await;
+        assert_eq!(index.fetches.load(SeqCst), 1);
+        source.inner.reload_index(refresh_b.refresh()).await;
+        assert_eq!(index.fetches.load(SeqCst), 2);
+        source.inner.reload_index(refresh_a.refresh()).await;
+        assert_eq!(
+            index.fetches.load(SeqCst),
+            2,
+            "refresh A already reloaded the index"
+        );
+        source.inner.reload_index(refresh_b.refresh()).await;
+        assert_eq!(index.fetches.load(SeqCst), 2);
+        let refresh_c = ProbeOptions::default().with_refresh_models(true);
+        source.inner.reload_index(refresh_c.refresh()).await;
+        assert_eq!(index.fetches.load(SeqCst), 3, "a new refresh reloads");
+    }
+
+    /// Review P2 of b445d5ca361: a probe cancelled while its reload drops the agents' resolved
+    /// launches does not leave the rest stale; a probe of the same refresh finishes them.
+    #[tokio::test]
+    async fn a_cancelled_reload_still_invalidates_every_agent() {
+        use goat2_engine_api::ProbeOptions;
+        use std::sync::atomic::Ordering::SeqCst;
+        let dir = tempfile::tempdir().unwrap();
+        let (source, index) = counting_source(
+            dir.path(),
+            serde_json::json!([
+                listed_agent("agent-one", "1.0.0"),
+                listed_agent("agent-two", "1.0.0")
+            ]),
+        );
+        let engines = [source.factory("agent-one"), source.factory("agent-two")];
+        let plain = ProbeOptions::default();
+        let target = ProviderTarget {
+            instance_id: "a".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+        };
+        engines[0]
+            .probe_instance_with(&target, &plain)
+            .await
+            .unwrap();
+        assert_eq!(index.fetches.load(SeqCst), 1);
+        // Each agent holds state an index change drops (its advertised sign-in methods).
+        for engine in &engines {
+            lock(&engine.methods).insert("a".into(), ("binding".into(), Vec::new()));
+        }
+        *lock(&index.body) = serde_json::json!({"version": "1.0.0", "agents": [
+            listed_agent("agent-one", "2.0.0"), listed_agent("agent-two", "2.0.0")]})
+        .to_string();
+        let refresh = ProbeOptions::default().with_refresh_models(true);
+        let gate = &source.inner.invalidation_gate;
+        let held = gate.gate.lock().await;
+        {
+            let mut first = std::pin::pin!(source.inner.reload_index(refresh.refresh()));
+            tokio::select! {
+                biased;
+                () = gate.entered.notified() => {}
+                () = &mut first => panic!("the reload passed the held gate"),
+            }
+            // The probe is cancelled inside the first invalidation.
+        }
+        drop(held);
+        source.inner.reload_index(refresh.refresh()).await;
+        assert_eq!(index.fetches.load(SeqCst), 2, "one fetch for the refresh");
+        for engine in &engines {
+            assert!(
+                lock(&engine.methods).is_empty(),
+                "{} kept what the old index resolved",
+                engine.agent_id()
+            );
+        }
     }
 }
