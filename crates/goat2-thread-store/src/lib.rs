@@ -17,6 +17,7 @@ mod index;
 mod known;
 mod line;
 mod log;
+mod segment;
 mod store;
 mod syncgroup;
 

@@ -271,3 +271,43 @@ fn a_declined_start_holds_its_inputs_and_drop_empties_the_queue() {
     assert!(held(&out.fold).is_empty());
     assert_eq!(replay(dir.path(), "t").1, out.fold);
 }
+
+#[test]
+fn a_start_failure_with_a_pending_steer_holds_both_behind_one_request() {
+    // Review 22: the host's start-failure request and a steer still in its send window end in one
+    // resend:<runId> hold with both inputs.
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("s", "/w"))
+        .unwrap();
+    let out = store
+        .append(
+            &t,
+            vec![
+                input("i1", "first"),
+                input_mode("i2", "steer", InputMode::Steer),
+                started("r1", &["i1"]),
+                LogEvent::InputSteering(InputSteering {
+                    input_id: InputId::new("i2"),
+                    run_id: RunId::new("r1"),
+                }),
+                start_failed_resend("r1"),
+                finished("r1", RunOutcome::Failed),
+            ],
+        )
+        .unwrap();
+    assert_eq!(held(&out.fold), vec!["i1", "i2"]);
+    assert!(queued(&out.fold).is_empty());
+    assert!(out.fold.pending_steers.is_empty());
+    let resend: Vec<_> = out
+        .fold
+        .open_requests
+        .iter()
+        .filter(|r| r.kind == RequestKind::Resend)
+        .collect();
+    assert_eq!(resend.len(), 1);
+    assert_eq!(resend[0].summary, SUMMARY);
+    assert_eq!(replay(dir.path(), "t").1, out.fold);
+}

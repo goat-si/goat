@@ -78,7 +78,8 @@ one folder per thread), so these are rule ports, not code lifts.
 | `unknown` runs never auto-resent | `apps/server/src/scheduledTasks/ScheduledTaskRuns.ts:338`, `apps/server/src/fleet/admission/PlacementAttempts.ts:321` | A dispatch without recorded acceptance is `unknown` and waits for a person (rerun only on request) |
 
 New in GOAT 2 (no v1 source): per-thread `goat.jsonl` / `card.json` / `blobs/` layout, dirty-mark index
-protocol, tail repair, `cards.sqlite` rebuild from folders.
+protocol, tail repair, `cards.sqlite` rebuild from folders, and `goat.jsonl` compaction into sealed
+zstd segments (PRD perf finding 9, owner GO 2026-11-29; v1 keeps events in SQLite and has no equivalent).
 Research for the write path (Aside, 2026-11-28): Linux fsync(2) <https://man7.org/linux/man-pages/man2/fsync.2.html>,
 Apple fsync(2), Rust std `library/std/src/sys/fs/unix.rs` (F_FULLFSYNC), LWN <https://lwn.net/Articles/457667/>,
 SQLite <https://www.sqlite.org/atomiccommit.html>, <https://www.sqlite.org/pragma.html#pragma_synchronous>,
