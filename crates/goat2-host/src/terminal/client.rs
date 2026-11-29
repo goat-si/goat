@@ -85,6 +85,22 @@ pub struct HcClient {
     _tasks: Arc<Tasks>,
 }
 
+/// A client handle that does not keep the connection open.
+#[derive(Clone)]
+pub struct WeakHcClient {
+    inner: std::sync::Weak<Inner>,
+    tasks: std::sync::Weak<Tasks>,
+}
+
+impl WeakHcClient {
+    pub fn upgrade(&self) -> Option<HcClient> {
+        Some(HcClient {
+            inner: self.inner.upgrade()?,
+            _tasks: self.tasks.upgrade()?,
+        })
+    }
+}
+
 impl std::fmt::Debug for HcClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HcClient")
@@ -169,6 +185,13 @@ impl HcClient {
 
     pub fn is_closed(&self) -> bool {
         self.inner.closed.load(Ordering::Acquire)
+    }
+
+    pub fn downgrade(&self) -> WeakHcClient {
+        WeakHcClient {
+            inner: Arc::downgrade(&self.inner),
+            tasks: Arc::downgrade(&self._tasks),
+        }
     }
 
     /// One JSON-RPC call on channel 0.

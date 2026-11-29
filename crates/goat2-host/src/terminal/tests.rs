@@ -486,3 +486,51 @@ async fn real_hc_keeps_history_across_a_host_restart_and_never_touches_foreign_t
     run(&["kill", "jun-own"]);
     run(&["server", "stop"]);
 }
+
+#[test]
+fn only_core_ids_are_addresses() {
+    for good in [
+        "t1",
+        "t9",
+        "t10",
+        "t9z",
+        "t10b",
+        "t1zz",
+        "box/t3",
+        "can-desktop/t9z",
+    ] {
+        assert!(super::service::check_address(good).is_ok(), "{good}");
+    }
+    for bad in [
+        "t0", "t", "t7a", "t1l", "tt", "jun-own", "T7", "/t7", "box/", "a/b/t1", "Box/t1", "t07",
+    ] {
+        assert!(super::service::check_address(bad).is_err(), "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn label_events_return_credit_so_ownership_keeps_being_followed() {
+    let core = FakeCore::start(vec![record("t1", json!({}), "live")]).await;
+    let terminals = TerminalService::new(config(&core));
+    let info = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let mut sub = terminals
+        .subscribe(&info.address, None, 1024, 80, 24)
+        .await
+        .unwrap();
+    // 300 KiB of label events about someone else's terminal: more than the core's 256 KiB window.
+    let big = "x".repeat(4096);
+    for _ in 0..75 {
+        core.relabel("t1", json!({"note": big}));
+    }
+    // Revocation still arrives after them.
+    core.relabel(&info.address, json!({}));
+    assert_eq!(until_exited(&mut sub.events).await["reason"], "not_owned");
+    assert!(
+        core.log().iter().any(|l| l == "credit events"),
+        "{:?}",
+        core.log()
+    );
+}

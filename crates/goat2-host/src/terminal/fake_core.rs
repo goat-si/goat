@@ -145,6 +145,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                     let (c, r) = frame::parse_resize(&f.payload).unwrap();
                     st.log.push(format!("resize {address} {c}x{r}"));
                 }
+                frame::CREDIT if address.is_empty() => st.log.push("credit events".into()),
                 frame::CREDIT => st.log.push(format!("credit {address}")),
                 _ => {}
             }
