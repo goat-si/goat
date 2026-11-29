@@ -84,7 +84,7 @@ pub enum LogEvent {
     #[serde(rename = "run.accepted")]
     RunAccepted(RunAccepted),
     #[serde(rename = "item.completed")]
-    ItemCompleted(ItemCompleted),
+    ItemCompleted(Box<ItemCompleted>),
     #[serde(rename = "request.opened")]
     RequestOpened(RequestOpened),
     #[serde(rename = "request.resolved")]
