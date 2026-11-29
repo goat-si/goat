@@ -722,7 +722,11 @@ impl McpHost for Host {
         }
         let opened = RequestOpened {
             request_id: request_id.clone(),
-            run_id: Some(caller.run_id.clone()),
+            // An agent's own ask is thread-level (runId null), like P2-E's decision asks: it stays
+            // answerable after a restart, and it is no evidence that the current run reached the
+            // engine (the call may come from an older turn the driver is still waiting out, or
+            // land while start_turn has not answered).
+            run_id: None,
             item_id: None,
             kind: kind.clone(),
             summary: summary.clone(),

@@ -6613,3 +6613,62 @@ async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
         "held for resend or drop"
     );
 }
+
+#[tokio::test]
+async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
+    // Lane A: the ask opens runless, so restart settlement sees no evidence that the run reached
+    // the engine and holds its input for resend or drop.
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let bot = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            t.fake.set_script(FakeScript {
+                turn_start_ms: 5000,
+                ..manual()
+            });
+            let bot = main_bot(&t);
+            send(&t, &bot, "crash-window", "work", InputMode::Followup).await;
+            eventually("the engine process started", || {
+                t.fake
+                    .calls()
+                    .iter()
+                    .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+            })
+            .await;
+            let me = caller(&t, &bot).await;
+            let asked = t
+                .host
+                .request_ask(
+                    &me,
+                    goat2_host::api::RequestAskArgs {
+                        kind: goat2_host::api::AskKind::Question,
+                        summary: "Which branch?".into(),
+                        detail: None,
+                        options: Vec::new(),
+                        client_request_id: None,
+                    },
+                )
+                .await;
+            assert!(
+                matches!(asked, SurfaceResult::NeedsHuman { .. }),
+                "{asked:?}"
+            );
+            bot
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        held_texts(&t, &bot),
+        vec!["work".to_owned()],
+        "held for resend or drop"
+    );
+    assert!(resend_open(&t, &bot).is_some());
+    let fold = t.host.store().fold(&bot).unwrap();
+    assert!(
+        fold.open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Question && r.run_id.is_none()),
+        "the agent's question is still open"
+    );
+}
