@@ -142,6 +142,9 @@ pub enum Msg {
         /// The host's record of this start (`Host::admit_start`), settled when it is handled.
         start: u64,
         result: Result<EngineHandle, String>,
+        /// The instance's usage epoch read before its settings were (rate limits from a
+        /// session started under older settings or another account are dropped).
+        usage_epoch: u64,
     },
     Engine {
         pgen: u64,
@@ -224,6 +227,8 @@ struct Session {
     /// The engine driver this session runs (from its EngineRef at start): recorded on each
     /// run.accepted.
     driver: goat2_contracts::EngineDriver,
+    /// The instance's usage epoch when this session's settings were read.
+    usage_epoch: u64,
 }
 
 /// An armed end-of-turn settle (v1 ThreadSettlementAfterRun.ts `make` / `settleAfterRun`).
@@ -792,8 +797,9 @@ impl Actor {
                 pgen,
                 start,
                 result,
+                usage_epoch,
             } => {
-                self.on_started(pgen, start, result).await;
+                self.on_started(pgen, start, result, usage_epoch).await;
                 self.pending_starts -= 1;
             }
             Msg::Engine { pgen, event } => {
@@ -1633,12 +1639,16 @@ impl Actor {
                 // Waited for a slot past the fence: the engine is never launched.
                 host.settle_start(start);
                 let _ = tx.send(Msg::Started {
+                    usage_epoch: 0,
                     pgen,
                     start,
                     result: Err("the host is shutting down".to_owned()),
                 });
                 return;
             }
+            // Read before the settings: a write in between makes this session's rate limits stale
+            // (dropped), never the other way round.
+            let usage_epoch = host.inner.providers.usage_epoch(&instance);
             // The thread's provider instance picks the driver (the factory registry).
             let result = match host.inner.providers.factory_for_start(&instance) {
                 Ok((factory, target)) => {
@@ -1658,6 +1668,7 @@ impl Actor {
                 }
                 host.settle_start(start);
                 let _ = tx.send(Msg::Started {
+                    usage_epoch,
                     pgen,
                     start,
                     result: Err("the host is shutting down".to_owned()),
@@ -1665,6 +1676,7 @@ impl Actor {
                 return;
             }
             let _ = tx.send(Msg::Started {
+                usage_epoch,
                 pgen,
                 start,
                 result,
@@ -1673,7 +1685,13 @@ impl Actor {
         self.host.start_task(start, task.abort_handle());
     }
 
-    async fn on_started(&mut self, pgen: u64, start: u64, result: Result<EngineHandle, String>) {
+    async fn on_started(
+        &mut self,
+        pgen: u64,
+        start: u64,
+        result: Result<EngineHandle, String>,
+        usage_epoch: u64,
+    ) {
         // Every way out settles the start, after any engine shutdown below has finished.
         let _settle = SettleStart(self.host.clone(), start);
         if pgen != self.pgen {
@@ -1713,6 +1731,7 @@ impl Actor {
                     pgen,
                     session,
                     driver: handle.engine_ref.driver.clone(),
+                    usage_epoch,
                 });
                 let mut events = handle.events;
                 let tx = self.tx.clone();
@@ -2304,6 +2323,9 @@ impl Actor {
             }
             // Session-level: kept whether or not a run is going (never gated by TurnStarted).
             EngineEvent::ProviderUsage { usage } => {
+                let Some(epoch) = self.session.as_ref().map(|s| s.usage_epoch) else {
+                    return;
+                };
                 let instance = self
                     .host
                     .inner
@@ -2313,7 +2335,7 @@ impl Actor {
                 self.host
                     .inner
                     .providers
-                    .record_usage(instance.as_ref(), usage);
+                    .record_usage(&self.host, instance.as_ref(), epoch, usage);
             }
             EngineEvent::AuthRequired {
                 key,
