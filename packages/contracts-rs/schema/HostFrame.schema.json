@@ -390,6 +390,26 @@
       ],
       "type": "object"
     },
+    "AssetUrl": {
+      "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`): a same-origin path on the host's\n127.0.0.1 port with a signed token. Re-mint before `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
+      "properties": {
+        "expiresAt": {
+          "description": "Unix time in milliseconds.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "relativeUrl": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relativeUrl",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
     "AssistantDelivery": {
       "anyOf": [
         {
@@ -1088,6 +1108,17 @@
             "null"
           ]
         },
+        "assetUrl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`create_asset_url`: the minted URL."
+        },
         "authState": {
           "anyOf": [
             {
@@ -1144,6 +1175,39 @@
               "type": "null"
             }
           ]
+        },
+        "mcpCallTool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppCallToolResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mcp_app_request` `call_tool`."
+        },
+        "mcpReadResource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppReadResourceResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mcp_app_request` `read_resource`."
+        },
+        "mcpToolInfo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppToolInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mcp_app_request` `tool_info`."
         },
         "notes": {
           "anyOf": [
@@ -2891,6 +2955,63 @@
         "v",
         "seq",
         "at"
+      ],
+      "type": "object"
+    },
+    "McpAppCallToolResult": {
+      "description": "v1 `McpAppCallToolResult`.",
+      "properties": {
+        "_meta": true,
+        "content": {
+          "items": true,
+          "type": "array"
+        },
+        "isError": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "structuredContent": true
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "McpAppReadResourceResult": {
+      "description": "v1 `McpAppReadResourceResult`.",
+      "properties": {
+        "contents": {
+          "items": true,
+          "type": "array"
+        }
+      },
+      "required": [
+        "contents"
+      ],
+      "type": "object"
+    },
+    "McpAppToolInfo": {
+      "description": "v1 `McpAppToolInfo`.",
+      "properties": {
+        "callable": {
+          "type": "boolean"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": true
+      },
+      "required": [
+        "callable",
+        "readOnly"
       ],
       "type": "object"
     },

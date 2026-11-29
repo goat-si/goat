@@ -559,6 +559,10 @@ export class FakeHost implements Transport {
       case "change_thread_workspace":
       case "handoff_worktree":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      // P3-R serves these in the real host (html-render and McpApp rows); the demo host does not.
+      case "create_asset_url":
+      case "mcp_app_request":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "handoff_take_over":
       {
         // Checked like the real host (thread, open request, kind), then not available until a screen

@@ -1,0 +1,11 @@
+{
+  "type": "mcp_app_request",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t",
+  "itemId": "i",
+  "request": {
+    "op": "read_resource",
+    "uri": "ui://weather/card.html"
+  }
+}

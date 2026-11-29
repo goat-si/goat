@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 76] = [
+pub const ROOTS: [&str; 77] = [
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -51,6 +51,7 @@ pub const ROOTS: [&str; 76] = [
     "LogEvent",
     "LogHeader",
     "LogLine",
+    "McpAppRequestErrorReason",
     "Project",
     "ProjectCloneInput",
     "ProjectCloneResult",
@@ -223,6 +224,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SecretRequest>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
+        export::<McpAppRequestErrorReason>(&cfg)?;
         export::<WorktreesDirectoryStatus>(&cfg)?;
         export::<WorktreeMcpHandoffInput>(&cfg)?;
         export::<WorktreeMcpHandoffResult>(&cfg)?;
@@ -441,6 +443,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SecretRequest>(&mut files, "SecretRequest");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
+    schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");
     schema_file::<WorktreesDirectoryStatus>(&mut files, "WorktreesDirectoryStatus");
     schema_file::<WorktreeMcpHandoffInput>(&mut files, "WorktreeMcpHandoffInput");
     schema_file::<WorktreeMcpHandoffResult>(&mut files, "WorktreeMcpHandoffResult");
@@ -543,6 +546,7 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "secret_request",
         "secret_request_answer_input",
         "secret_request_failure_reason",
+        "mcp_app_request_error_reason",
         "worktrees_directory_status",
         "worktree_mcp_handoff_input",
         "worktree_mcp_handoff_result",
