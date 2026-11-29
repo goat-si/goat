@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use goat2_contracts::{ClientFrame, ModelSelection, ThreadKind};
+use goat2_host::api::WsHost;
 use goat2_host::config::{EngineChoice, HostConfig};
 use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
 
