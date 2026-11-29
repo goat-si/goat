@@ -383,6 +383,7 @@ export class HostClient {
   }
 
   async writeTerminal(terminalId: string, data: string) {
+    if (data.length === 0) return;
     this.requireTerminalConnection();
     const queued = this.terminalInput.get(terminalId);
     const chunkUnits = 32 * 1024;
