@@ -15,18 +15,15 @@
   background-color: #00bc7d;
 }
 
-/* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot; the title is bold instead. */
+/* Unread (SidebarThreadRow "done" status, a bg-info dot): no dot. The bold title comes from per-row rules the list
+   writes for its unread threads (ThreadSidebarList.tsx), whatever the status slot shows. */
 :where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.size-2.rounded-full.bg-info {
   display: none;
 }
-:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"]:has(span.size-2.rounded-full.bg-info) span[dir] {
-  font-weight: 600;
-}
 
-/* A launcher whose folded child needs you carries the blue lift dot on its own row, before the status the child lifted
-   (v1 withSidebarChildRequest), so a collapsed group is never silent. */
-:where([data-goat2-thread-list]) li[data-thread-item]:has(> [data-launch-group] > button > span[aria-hidden] > span.bg-warning)
-  > [data-testid="sidebar-row-card"] span.inline-flex.items-center.gap-1.font-medium::before {
+/* Needs you: a blue dot before the row's visible Approval / Input status (v1 shows only those two labels; its own
+   request or the one a folded child lifted, v1 withSidebarChildRequest), so a collapsed group is never silent. */
+:where([data-goat2-thread-list]) [data-testid="sidebar-row-card"] span.inline-flex.items-center.gap-1.font-medium:has(> span:last-child:not(.sr-only))::before {
   content: "";
   display: inline-block;
   flex-shrink: 0;

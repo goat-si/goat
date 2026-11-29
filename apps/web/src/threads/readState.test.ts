@@ -22,19 +22,19 @@ describe("thread read state", () => {
 });
 
 describe("overlapping reads", () => {
-  it("out-of-order refusals restore the last confirmed position, never an optimistic one", () => {
+  it("out-of-order refusals show the last confirmed position", () => {
     const v = new ReadVisits<number>();
-    const a = v.begin("t", 1); // optimistic 5
-    const b = v.begin("t", 5); // optimistic 7, baseline stays 1
+    const a = v.begin("t", 1);
+    const b = v.begin("t", 5);
     expect(v.settle("t", b, false, 7)).toEqual({ restore: true, position: 1 });
-    expect(v.settle("t", a, false, 5)).toEqual({ restore: false, position: undefined });
+    expect(v.settle("t", a, false, 5)).toEqual({ restore: true, position: 1 });
   });
-  it("an older refusal after a newer success changes nothing", () => {
+  it("an older refusal after a newer success keeps the newer position", () => {
     const v = new ReadVisits<number>();
     const a = v.begin("t", undefined);
     const b = v.begin("t", 5);
-    expect(v.settle("t", b, true, 7)).toEqual({ restore: false, position: undefined });
-    expect(v.settle("t", a, false, 5)).toEqual({ restore: false, position: undefined });
+    expect(v.settle("t", b, true, 7)).toEqual({ restore: true, position: 7 });
+    expect(v.settle("t", a, false, 5)).toEqual({ restore: true, position: 7 });
   });
   it("an older success after a newer refusal becomes the shown position", () => {
     const v = new ReadVisits<number>();
@@ -45,12 +45,24 @@ describe("overlapping reads", () => {
   });
   it("two successful visits settling in reverse order keep the newer position", () => {
     const v = new ReadVisits<number>();
+    const a = v.begin("t", 1);
+    const b = v.begin("t", 5);
+    expect(v.settle("t", b, true, 7)).toEqual({ restore: true, position: 7 });
+    expect(v.settle("t", a, true, 5)).toEqual({ restore: true, position: 7 });
+  });
+  it("while the newest visit is pending, older settlements change nothing", () => {
+    const v = new ReadVisits<number>();
+    const a = v.begin("t", 1);
+    v.begin("t", 5);
+    expect(v.settle("t", a, true, 5)).toEqual({ restore: false, position: undefined });
+  });
+  it("three visits: newest refused, middle confirmed while the oldest is pending, oldest refused", () => {
+    const v = new ReadVisits<number>();
     const a = v.begin("t", 1); // seq 5
     const b = v.begin("t", 5); // seq 7
-    expect(v.settle("t", b, true, 7)).toEqual({ restore: false, position: undefined });
-    expect(v.settle("t", a, true, 5)).toEqual({ restore: false, position: undefined });
-    // A later refusal falls back to the newest confirmed position.
-    const c = v.begin("t", 7);
-    expect(v.settle("t", c, false, 9)).toEqual({ restore: true, position: 7 });
+    const c = v.begin("t", 7); // seq 9
+    expect(v.settle("t", c, false, 9)).toEqual({ restore: true, position: 1 });
+    expect(v.settle("t", b, true, 7)).toEqual({ restore: true, position: 7 });
+    expect(v.settle("t", a, false, 5)).toEqual({ restore: true, position: 7 });
   });
 });

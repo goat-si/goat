@@ -318,6 +318,17 @@ test("an unread row is bold with no dot (blue is for needs-you only)", async ({ 
   expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
+test("rows that need you carry the blue dot (approval and question); an unread running row is bold", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const dotOf = (id: string) => page.locator('[data-sidebar-row="goat2-local:' + id + '"] span.inline-flex.font-medium').first().evaluate((el) => getComputedStyle(el, "::before").backgroundColor);
+  expect(await dotOf("t-auth")).toBe("rgb(1, 105, 204)"); // approval
+  expect(await dotOf("t-csv")).toBe("rgb(1, 105, 204)"); // question
+  await addChildCard(page, { id: "t-busy", title: "Busy again", parent: null, status: "running", latestAnswerExcerpt: "First answer.", unread: true });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-busy"]').and(page.getByTestId("sidebar-row-card"));
+  await expect(row).toBeVisible();
+  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+});
+
 test("Mark all as read takes unread finished threads out of Priority", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "", unread: true });

@@ -367,8 +367,14 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     });
   };
   const menuThread = menu ? shells.find((t) => keyOf(t) === menu.key) : undefined;
+  // Unread is a bold title (structure/71 O-4), whatever the row's status slot shows (running, waiting, failed...).
+  const unreadRules = shells
+    .filter((t) => cardByKey.get(keyOf(t))?.unread === true)
+    .map((t) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(keyOf(t)) + '"] span[dir] { font-weight: 600; }')
+    .join("\n");
   return (
     <DndContext>
+      {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
       <SortableContext items={[]}>
         <ul ref={attachList} role="presentation" data-goat2-thread-list="" className="relative flex flex-1 flex-col gap-px">
           {pinned.length > 0 ? (

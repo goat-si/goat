@@ -25,19 +25,21 @@ export function isThreadUnread(
 }
 
 /**
- * Overlapping reads of one thread (opening, leaving, Mark all read): each visit has a generation; the last confirmed
- * position is the baseline. A refusal restores the baseline only when it is the newest visit's; a confirmed visit becomes
- * the baseline (and is restored when a newer visit was already refused).
+ * Overlapping reads of one thread (opening, leaving, Mark all read). Each visit shows its position at once; while the
+ * newest visit is pending its position stays shown; once the newest has settled, the thread shows the newest confirmed
+ * position (an older success never replaces a newer one), whatever order the visits settle in.
  */
 export class ReadVisits<P> {
-  private readonly state = new Map<string, { gen: number; pending: number; baseline: P | undefined; confirmedGen: number }>();
+  private readonly state = new Map<string, { gen: number; latestPending: boolean; baseline: P | undefined; confirmedGen: number }>();
 
   begin(id: string, current: P | undefined): number {
-    const st = this.state.get(id) ?? { gen: 0, pending: 0, baseline: current, confirmedGen: 0 };
-    if (st.pending === 0) st.baseline = current;
+    const st = this.state.get(id);
+    if (!st) {
+      this.state.set(id, { gen: 1, latestPending: true, baseline: current, confirmedGen: 0 });
+      return 1;
+    }
     st.gen += 1;
-    st.pending += 1;
-    this.state.set(id, st);
+    st.latestPending = true;
     return st.gen;
   }
 
@@ -45,15 +47,11 @@ export class ReadVisits<P> {
   settle(id: string, gen: number, confirmed: boolean, applied: P): { readonly restore: boolean; readonly position: P | undefined } {
     const st = this.state.get(id);
     if (!st) return { restore: false, position: undefined };
-    st.pending -= 1;
-    if (confirmed) {
-      // An older success never replaces a newer confirmed position.
-      if (gen < st.confirmedGen) return { restore: false, position: undefined };
+    if (confirmed && gen > st.confirmedGen) {
       st.confirmedGen = gen;
       st.baseline = applied;
-      // Shown already unless a newer visit was refused and restored an older baseline.
-      return st.pending === 0 && gen !== st.gen ? { restore: true, position: applied } : { restore: false, position: undefined };
     }
-    return gen === st.gen ? { restore: true, position: st.baseline } : { restore: false, position: undefined };
+    if (gen === st.gen) st.latestPending = false;
+    return st.latestPending ? { restore: false, position: undefined } : { restore: true, position: st.baseline };
   }
 }
