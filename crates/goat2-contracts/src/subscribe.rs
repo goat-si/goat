@@ -366,6 +366,45 @@ pub enum ClientFrame {
         #[ts(optional)]
         option_id: Option<String>,
     },
+    /// Pin a thread (v1 `thread.pin`, orchestrationV2.ts:2994-2999; Orchestrator.ts:3126-3140):
+    /// written as `thread.changed {pinnedAt, pinOrderKey}`. Pinning a pinned thread changes nothing
+    /// (it keeps its time and key). `orderKey` is the client's sort key (v1 fractional index); the
+    /// host never invents one.
+    PinThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(
+            default,
+            with = "crate::serde_util::pin_order_key_opt",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional, as = "Option<String>")]
+        #[schemars(
+            with = "Option<String>",
+            length(min = 1, max = 128),
+            regex(pattern = r"\S")
+        )]
+        order_key: Option<String>,
+    },
+    /// Unpin a thread (v1 `thread.unpin`, orchestrationV2.ts:3000-3004): clears `pinnedAt` and
+    /// `pinOrderKey`; unpinning an unpinned thread changes nothing.
+    UnpinThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
+    /// Move a pinned thread (v1 `thread.pin.reorder`, orchestrationV2.ts:3005-3010): sets
+    /// `pinOrderKey`.
+    ReorderPinnedThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        #[serde(with = "crate::serde_util::pin_order_key")]
+        #[ts(as = "String")]
+        #[schemars(with = "String", length(min = 1, max = 128), regex(pattern = r"\S"))]
+        order_key: String,
+    },
     ArchiveThread {
         req_id: String,
         client_request_id: String,
@@ -464,6 +503,15 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ArchiveThread {
+                client_request_id, ..
+            }
+            | Self::PinThread {
+                client_request_id, ..
+            }
+            | Self::UnpinThread {
+                client_request_id, ..
+            }
+            | Self::ReorderPinnedThread {
                 client_request_id, ..
             }
             | Self::RenameThread {

@@ -316,6 +316,104 @@ test("back after starting a thread from New thread returns to where the person w
   await expect(page.locator("[data-timeline=t-billing]")).toBeVisible();
 });
 
+test("picking an existing thread from the New thread draft keeps the draft in history", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const bar = page.locator("[data-thread-titlebar]");
+  await page.getByLabel("New thread").click();
+  await expect(page.locator("[data-timeline]")).toHaveCount(0);
+  await page.locator("[data-thread-row=t-auth]").click();
+  await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
+  await bar.getByLabel("Go back").click();
+  await expect(page.locator("[data-timeline]")).toHaveCount(0);
+  await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
+  await bar.getByLabel("Go back").click();
+  await expect(page.locator("[data-timeline=t-billing]")).toBeVisible();
+});
+
+test("collapsed sidebar: no sidebar column, the main pane spans the workspace, its header starts after the controls", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const bar = page.locator("[data-thread-titlebar]");
+  await bar.getByLabel("Toggle main sidebar").click();
+  expect(await page.locator("[data-sidebar-col]").evaluate((e) => e.getBoundingClientRect().width)).toBe(0);
+  const controls = (await bar.boundingBox())!;
+  const header = page.locator("[data-topbar]");
+  const headerBox = (await header.boundingBox())!;
+  expect(headerBox.x).toBe(44);
+  const firstText = (await header.getByText("api-server").boundingBox())!;
+  expect(firstText.x).toBeGreaterThan(controls.x + controls.width);
+  await page.screenshot({ path: "e2e/out/1NEM-1-collapsed.png" });
+});
+
+test("history restores a bot's worker panel", async ({ page }) => {
+  await open(page, "25D-0");
+  await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();
+  await page.getByLabel("Back to Overview").click();
+  await expect(page.locator("[data-worker-panel]")).toHaveCount(0);
+  await page.goBack();
+  await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();
+  await page.goForward();
+  await expect(page.locator("[data-worker-panel]")).toHaveCount(0);
+});
+
+test("narrow window: the sidebar keeps v1's width rule against the viewport; no Navigation API = no back/forward", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, "navigation", { value: undefined, configurable: true }));
+  await open(page, "1NEM-1");
+  await page.setViewportSize({ width: 900, height: 700 });
+  const bar = page.locator("[data-thread-titlebar]");
+  await expect(bar.getByLabel("Toggle main sidebar")).toBeVisible();
+  await expect(bar.getByLabel("Go back")).toHaveCount(0);
+  const probeWidth = await page.locator("[data-thread-sidebar-width-probe]").evaluate((e) => e.getBoundingClientRect().width);
+  // v1 threadSidebarWidth.ts: min = max(168, header); max = max(min, viewport - rail - 640); width = clamp(256, min, max).
+  const expected = (viewport: number) => {
+    const min = Math.max(168, Math.ceil(47 + probeWidth));
+    const max = Math.max(min, viewport - 44 - 640);
+    return Math.min(max, Math.max(min, 256));
+  };
+  const colWidth = () => page.locator("[data-sidebar-col]").evaluate((e) => e.getBoundingClientRect().width);
+  expect(expected(900)).toBeLessThan(256);
+  await expect.poll(colWidth).toBe(expected(900));
+  // The main pane starts right after the sidebar column.
+  expect(await page.locator("[data-topbar]").evaluate((e) => e.getBoundingClientRect().left)).toBe(44 + expected(900));
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect.poll(colWidth).toBe(expected(1600));
+});
+
+test("a reload keeps its own history entry's place (the saved ui state may be another tab's)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.locator("[data-thread-row=t-auth]").click();
+  await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
+  // The scene's saved state opens t-billing; the entry's own place wins.
+  await page.reload();
+  await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("[data-timeline=t-billing]")).toBeVisible();
+  await page.goForward();
+  await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
+});
+
+test("history keeps a closed right panel closed, and closing it is not a step of its own", async ({ page }) => {
+  await open(page, "25D-0");
+  await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();
+  await page.getByLabel("Toggle right panel").click();
+  await expect(page.locator("[data-worker-panel]")).toHaveCount(0);
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  await expect(page.locator("[data-thread-titlebar]")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByLabel("Message Reviewer")).toBeVisible();
+  await expect(page.locator("[data-worker-panel]")).toHaveCount(0);
+  await page.getByLabel("Toggle right panel").click();
+  await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();
+});
+
+test("the GOAT logo opens GOAT's home without another bot's worker panel", async ({ page }) => {
+  await open(page, "25D-0");
+  await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  await page.locator("[data-thread-titlebar]").getByRole("link", { name: "Open GOAT Bot" }).click();
+  await expect(page.getByLabel("Message GOAT")).toBeVisible();
+  await expect(page.locator("[data-worker-panel]")).toHaveCount(0);
+});
+
 test("thread mode: open a thread from the rail and back to bots", async ({ page }) => {
   await open(page, "2R-1");
   await page.getByRole("button", { name: "Threads", exact: true }).click();

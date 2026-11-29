@@ -341,6 +341,21 @@ export const client_frame__mark_read = {
   "type": "mark_read"
 } satisfies ClientFrame;
 
+export const client_frame__pin_thread = {
+  "clientRequestId": "example",
+  "orderKey": "a0",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "pin_thread"
+} satisfies ClientFrame;
+
+export const client_frame__pin_thread_no_key = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "pin_thread"
+} satisfies ClientFrame;
+
 export const client_frame__pong = {
   "at": "2026-11-28T10:00:00Z",
   "type": "pong"
@@ -469,6 +484,14 @@ export const client_frame__rename_thread = {
   "type": "rename_thread"
 } satisfies ClientFrame;
 
+export const client_frame__reorder_pinned_thread = {
+  "clientRequestId": "example",
+  "orderKey": "a1",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "reorder_pinned_thread"
+} satisfies ClientFrame;
+
 export const client_frame__reorder_queued = {
   "clientRequestId": "example",
   "inputIds": [],
@@ -585,6 +608,13 @@ export const client_frame__subscribe_thread = {
   "subId": "example",
   "threadId": "example",
   "type": "subscribe_thread"
+} satisfies ClientFrame;
+
+export const client_frame__unpin_thread = {
+  "clientRequestId": "example",
+  "reqId": "example",
+  "threadId": "example",
+  "type": "unpin_thread"
 } satisfies ClientFrame;
 
 export const client_frame__unsubscribe = {
@@ -1928,6 +1958,18 @@ export const log_event__thread_changed = {
   "type": "thread.changed"
 } satisfies LogEvent;
 
+export const log_event__thread_changed_pinned = {
+  "pinOrderKey": "a0",
+  "pinnedAt": "2026-11-29T09:00:00Z",
+  "type": "thread.changed"
+} satisfies LogEvent;
+
+export const log_event__thread_changed_unpinned = {
+  "pinOrderKey": null,
+  "pinnedAt": null,
+  "type": "thread.changed"
+} satisfies LogEvent;
+
 export const log_event__thread_created = {
   "botId": null,
   "engine": {
@@ -2806,6 +2848,24 @@ export const log_line__run_started_acp_registry = {
 
 export const log_line__thread_changed = {
   "at": "2026-11-28T10:00:00Z",
+  "seq": 1,
+  "type": "thread.changed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__thread_changed_pinned = {
+  "at": "2026-11-28T10:00:00Z",
+  "pinOrderKey": "a0",
+  "pinnedAt": "2026-11-29T09:00:00Z",
+  "seq": 1,
+  "type": "thread.changed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__thread_changed_unpinned = {
+  "at": "2026-11-28T10:00:00Z",
+  "pinOrderKey": null,
+  "pinnedAt": null,
   "seq": 1,
   "type": "thread.changed",
   "v": 1
@@ -3824,6 +3884,40 @@ export const thread_card__full_resend = {
     "summary": "Choose"
   },
   "parent": null,
+  "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
+export const thread_card__pinned = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "needsYou": null,
+  "parent": null,
+  "pinOrderKey": "a0",
+  "pinnedAt": "2026-11-29T09:00:00Z",
   "projectId": null,
   "status": "idle",
   "title": "example",

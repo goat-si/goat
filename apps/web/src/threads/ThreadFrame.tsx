@@ -2,12 +2,14 @@
 // from GOAT v1 code and are a visual check only (docs/DECISIONS.md 2026-11-29), so the frame is GOAT 2 code until v1's
 // AppSidebarLayout is lifted. Change from the generated copy: the fixed title bar control (left 91px, top 6px, after the
 // traffic lights) is a slot for v1's sidebar controls (seam goat2/ThreadSidebarTopBar.tsx) instead of a drawn toggle, and the
-// sidebar column is sidebarWidth wide (v1 threadSidebarWidth.ts rule, seam useThreadSidebarWidth) instead of 256px.
+// sidebar column is sidebarWidth wide (v1 threadSidebarWidth.ts rule, seam useThreadSidebarWidth) instead of 256px; 0 while
+// collapsed, when the main pane spans the workspace and its header starts after the title bar controls (headerInset, like
+// v1's --workspace-collapsed-brand-inline-size).
 /* eslint-disable */
 import type { ReactNode } from "react";
 import type { El } from "../paper/parts.tsx";
 
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number }) {
+export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth, headerInset }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined }) {
   const mainLeft = `${44 + sidebarWidth}px`;
   return (
     <div data-frame="" data-thread-frame="" style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
@@ -18,7 +20,7 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu,
         <div style={{ backgroundColor: '#FFFFFF', bottom: '0px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', left: mainLeft, position: 'absolute', right: '0px', top: '40px' }}>
           {main}
         </div>
-        <div data-topbar="" style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: mainLeft, paddingInline: '20px', position: 'absolute', right: '0px', top: '0px' }}>
+        <div data-topbar="" style={{ alignItems: 'center', backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', height: '40px', left: mainLeft, paddingInline: '20px', ...(headerInset !== undefined ? { paddingLeft: `${headerInset}px` } : {}), position: 'absolute', right: '0px', top: '0px' }}>
           {header}
         </div>
         {lights}

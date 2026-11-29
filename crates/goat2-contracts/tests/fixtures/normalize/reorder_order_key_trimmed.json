@@ -1,0 +1,17 @@
+{
+  "root": "client_frame",
+  "input": {
+    "clientRequestId": "example",
+    "reqId": "example",
+    "threadId": "example",
+    "type": "reorder_pinned_thread",
+    "orderKey": " a1\t"
+  },
+  "output": {
+    "clientRequestId": "example",
+    "reqId": "example",
+    "threadId": "example",
+    "type": "reorder_pinned_thread",
+    "orderKey": "a1"
+  }
+}

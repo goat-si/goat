@@ -13,6 +13,8 @@ import type { ThreadCard } from "../host/wire.ts";
 import type { TranscriptEntry, WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
+import { replaceNextPlace } from "../ui-state/history.ts";
+import { needsYouCount } from "../requests/needsYouCount.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
@@ -35,7 +37,6 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
 // Thread frame geometry (ThreadFrame.tsx): the rail is 44px, the title bar controls start after the traffic lights, and
 // the sidebar column's width follows v1's rule (useThreadSidebarWidth: 256 by default, never narrower than that row).
 const RAIL = 44;
-const FRAME_WIDTH = 1440;
 const TITLEBAR_LEFT = 91;
 
 function useTicker(active: boolean) {
@@ -54,17 +55,8 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const working = cards.filter((c) => (c.status === "running" || c.status === "queued") && c.id !== ui.threadId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const rest = cards.filter((c) => !priority.includes(c) && !working.includes(c)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const selected = ui.threadId ? snap.state.cards[ui.threadId] ?? null : null;
-  // The bell's count (structure/71 §5, O-1..O-3): every item waiting on the person across all cards, bot threads
-  // included: open asks (card.openAsks, which leaves resend out) plus an unconfirmed message to resend; a child's ask
-  // is left out while its parent is a bot (routed to that bot first, O-1). Approximation until the host sends a
-  // counted field: a card with needsYou but no openAsks (older host) counts one.
-  const needsYouCount = Object.values(snap.state.cards).reduce((n, c) => {
-    if (c.archivedAt) return n;
-    if (c.parent && snap.state.cards[c.parent.threadId]?.kind === "bot") return n;
-    const asks = c.openAsks ?? (c.needsYou && c.needsYou.kind !== "resend" ? 1 : 0);
-    return n + asks + (c.needsYou?.kind === "resend" ? 1 : 0);
-  }, 0);
-  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, availableWidth: FRAME_WIDTH - RAIL, bellCount: needsYouCount });
+  const bellCount = needsYouCount(Object.values(snap.state.cards));
+  const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
   const [workingOpen, setWorkingOpen] = useState(true);
   const open = (id: string) => setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
   useTicker(working.length > 0);
@@ -106,11 +98,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     />
   ) : null;
   return (
-    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp} sidebarWidth={sidebarWidth.width}
+    <ThreadFrame rail={rail} lights={lights} sidebar={sidebar} stamp={stamp} sidebarWidth={ui.sidebarOpen ? sidebarWidth.width : 0} headerInset={ui.sidebarOpen ? undefined : sidebarWidth.collapsedInset}
       toggle={<V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>
         {sidebarWidth.probe}
-        <ThreadTitlebarControls sidebarOpen={ui.sidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main" })}
-          {...(ui.sidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: needsYouCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
+        <ThreadTitlebarControls sidebarOpen={ui.sidebarOpen} onToggleSidebar={toggleSidebar} onOpenGoat={() => setUi({ mode: "bots", botId: "main", panelThreadId: null })}
+          {...(ui.sidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: bellCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
       </V1Boundary>}
       menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")} panel={plannedProps("multiplexer")}
       header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
@@ -201,7 +193,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     }
     const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: "full-access", text });
     // The person may have opened another thread while this one was being created.
-    if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); onStarted(r.value.threadId); }
+    if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
   };
   const queued = card ? thread.queued : [];
   const banner = queued.length > 0 ? (
