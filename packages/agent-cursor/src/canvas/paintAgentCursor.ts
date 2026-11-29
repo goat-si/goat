@@ -10,14 +10,32 @@ import { cursorSpec } from "../spec.ts";
 const arrow = cursorSpec.arrow;
 const ripple = cursorSpec.phases.acting.ripple;
 const label = cursorSpec.label;
-/** The ripple's curve, read from the same CSS cubic-bezier string the DOM layer animates with. */
-const RIPPLE_CURVE = (() => {
-  const n = ripple.easing.match(/-?\d+(\.\d+)?/g)?.map(Number) ?? [];
-  if (!ripple.easing.startsWith("cubic-bezier(") || n.length !== 4) {
-    throw new Error(`cursorSpec ripple easing must be a cubic-bezier(), got ${ripple.easing}`);
+const NUMBER = String.raw`([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)`;
+const CUBIC_BEZIER = new RegExp(
+  `^cubic-bezier\\(\\s*${NUMBER}\\s*,\\s*${NUMBER}\\s*,\\s*${NUMBER}\\s*,\\s*${NUMBER}\\s*\\)$`,
+  "i",
+);
+
+/**
+ * Parses a CSS cubic-bezier(x1, y1, x2, y2) the way a browser accepts it: the whole string, CSS
+ * numbers (".58", "1e0"), and x1, x2 within [0, 1] (CSS Easing 1, cubic-bezier easing functions).
+ * Anything else throws, so the canvas never eases differently from the DOM's Web Animation.
+ */
+export function parseCubicBezier(text: string): [number, number, number, number] {
+  const m = CUBIC_BEZIER.exec(text.trim());
+  const n = m ? [m[1], m[2], m[3], m[4]].map(Number) : [];
+  const [x1, y1, x2, y2] = n;
+  if (
+    x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined ||
+    !n.every(Number.isFinite) || x1 < 0 || x1 > 1 || x2 < 0 || x2 > 1
+  ) {
+    throw new Error(`not a valid CSS cubic-bezier(): ${text}`);
   }
-  return n as [number, number, number, number];
-})();
+  return [x1, y1, x2, y2];
+}
+
+/** The ripple's curve, read from the same CSS cubic-bezier string the DOM layer animates with. */
+const RIPPLE_CURVE = parseCubicBezier(ripple.easing);
 const VERTICES: readonly (readonly [number, number])[] = (() => {
   const nums = arrow.path.match(/-?\d+(\.\d+)?/g)?.map(Number) ?? [];
   const out: [number, number][] = [];
