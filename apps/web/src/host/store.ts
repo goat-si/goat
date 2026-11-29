@@ -108,6 +108,15 @@ export function isToolOutputFrame(state: HostState, frame: HostFrame): boolean {
     (isToolOutputKind(frame.streamKind) || state.toolOutput[frame.threadId]?.[frame.itemId] !== undefined);
 }
 
+/** True when these lines finish the item (item.completed under its id). Called once per new streamed item. */
+function completedIn(lines: ReadonlyArray<LogLine>, itemId: string): boolean {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!;
+    if (l.type === "item.completed" && l.item.id === itemId) return true;
+  }
+  return false;
+}
+
 /** Who owns a stream that starts now, from the end of these lines: the open run's id; null when the last run line ends
  * a run (run.finished, or a checkpoint with no active run), so the stream belongs to an ended run; undefined when the
  * lines say nothing about runs. Scans back to the last run line only; called once per streamed item. */
@@ -227,9 +236,11 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (frame.offset === 0) {
         // The item's first delta (or a resync snapshot of it) ties it to the run open now. A snapshot that arrives after
         // its run already ended (a reconnect sends snapshots after the replayed lines) is dropped, and so is its later text.
+        // An item the log already finished is never live again: the host files a cut stream as item.completed before its
+        // run.finished (lane E), and a reconnect's snapshot taken before the replay can name it after a newer run started.
         const known = t.streamRuns?.[frame.itemId];
         const owner = known !== undefined ? known : streamOwnerOf(t.lines);
-        if (owner === null && known === undefined) {
+        if (known === undefined && (owner === null || completedIn(t.lines, frame.itemId))) {
           return none(withThread(state, frame.threadId, (v) => ({ ...v, endedStreams: { ...v.endedStreams, [frame.itemId]: true } })));
         }
         return none(withThread(state, frame.threadId, (v) => ({

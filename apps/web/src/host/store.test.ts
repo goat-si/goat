@@ -141,6 +141,19 @@ describe("text_append", () => {
     expect(later.outgoing).toEqual([]);
     expect(later.state.threads.t!.streaming).toEqual({});
   });
+  it("a reconnect snapshot of an item the replay already finished stays out, even with a newer run open (G12 review round 2)", () => {
+    // Captured while r1 streamed; r1 ended (the host filed the cut text as item.completed) and r2 started before the replay.
+    let s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: { ...item("t", "r1", "cut", "t", { type: "assistant_message", messageId: "m", text: "1 … 87", streaming: false }), status: "interrupted" } as import("./wire.ts").TurnItem })),
+      ev(line(3, "t", { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." })),
+      ev(line(4, "t", { type: "run.started", runId: "r2", inputIds: [], generation: 2, engineRef: null })));
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "cut", offset: 0, text: "1 … 87" });
+    expect(s.threads.t!.streaming).toEqual({});
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "new", offset: 0, text: "fresh" });
+    expect(s.threads.t!.streaming).toEqual({ new: "fresh" });
+    expect(s.threads.t!.streamRuns).toEqual({ new: "r2" });
+  });
   it("a replay that starts at a checkpoint with an active run ties its snapshots to that run (G12 review P2)", () => {
     const fold = { activeRunId: "r7", activeRunInputIds: [], activeRunReachedEngine: true, heldInputs: [], openRequests: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 1, runs: 7, items: 3 }, queuedInputs: [] };
     let s = run(withSub(), ev(line(40, "t", { type: "checkpoint", card: card("t", 1), fold } as unknown as Parameters<typeof line>[2])));
