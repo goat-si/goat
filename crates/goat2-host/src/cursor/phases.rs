@@ -134,8 +134,8 @@ fn fresh(r: &ScreenTargetRef, ended: bool) -> State {
 }
 
 /// Where events go. Runs after the state lock is released, one event at a time, in sequence
-/// order. A sink should not panic (push to a channel); if it does, that one event is dropped with
-/// a warning and delivery continues.
+/// order. A sink should not panic (push to a channel); if it does, that event's delivery is not
+/// guaranteed, a warning is logged and delivery continues.
 pub type CursorSink = Arc<dyn Fn(CursorPhaseEvent) + Send + Sync>;
 
 /// The transition state (v1 `ScreenCursorPhases` fields). Only reachable under [`Inner::state`].
@@ -143,6 +143,10 @@ struct PhaseState {
     targets: HashMap<TargetKey, State>,
     terminal_generations: HashMap<TargetKey, u64>,
     turn_generations: HashMap<TurnKey, (String, u64)>,
+    /// The latest start of each call on each target: a [`HostCallGuard`] settles only the start it
+    /// made, never a later start that reuses the same call key (after `end_cell` or `finish_turn`).
+    call_tokens: HashMap<(TargetKey, CallKey), u64>,
+    next_token: u64,
 }
 
 struct Inner {
@@ -238,7 +242,10 @@ impl PhaseState {
             state.sequence = 0;
         }
         let generation = state.owner.generation;
-        state.pending.insert(call, generation);
+        state.pending.insert(call.clone(), generation);
+        self.next_token += 1;
+        self.call_tokens
+            .insert((target_key(r), call), self.next_token);
         let turn_generation = active.map_or(0, |(_, g)| g).max(generation);
         self.turn_generations
             .insert(tkey, (r.id.clone(), turn_generation));
@@ -312,6 +319,8 @@ impl PhaseState {
             .retain(|(_, run, turn, _), _| !same(run, turn));
         self.turn_generations
             .retain(|(_, run, turn, _), _| !same(run, turn));
+        self.call_tokens
+            .retain(|((_, run, turn, _), _), _| !same(run, turn));
     }
 }
 
@@ -323,6 +332,8 @@ impl ScreenCursorPhases {
                     targets: HashMap::new(),
                     terminal_generations: HashMap::new(),
                     turn_generations: HashMap::new(),
+                    call_tokens: HashMap::new(),
+                    next_token: 0,
                 }),
                 dispatch: Dispatch::new(Arc::new(sink)),
             }),
@@ -393,22 +404,19 @@ impl ScreenCursorPhases {
     /// ref, or the same call already in flight) gets an inert guard, so dropping it never settles
     /// another guard's call.
     pub fn track(&self, r: &ScreenTargetRef, call: CallKey) -> HostCallGuard {
-        let armed = {
+        let token = {
             let mut state = self.state();
-            match state.started(r, call.clone()) {
-                Some(event) => {
-                    self.inner.dispatch.push(event);
-                    true
-                }
-                None => false,
-            }
+            state.started(r, call.clone()).map(|event| {
+                self.inner.dispatch.push(event);
+                state.call_tokens[&(target_key(r), call.clone())]
+            })
         };
         // The guard exists before the start event is delivered.
         let guard = HostCallGuard {
             phases: self.clone(),
             target: r.clone(),
             call,
-            armed,
+            token,
         };
         self.inner.dispatch.drain();
         guard
@@ -420,21 +428,30 @@ pub struct HostCallGuard {
     phases: ScreenCursorPhases,
     target: ScreenTargetRef,
     call: CallKey,
-    armed: bool,
+    /// The start this guard made; `None` when the host refused it (an inert guard).
+    token: Option<u64>,
 }
 
 impl Drop for HostCallGuard {
     fn drop(&mut self) {
-        if self.armed {
-            self.phases.host_call_settled(&self.target, &self.call);
-        }
+        let Some(token) = self.token else { return };
+        let (target, call) = (&self.target, &self.call);
+        self.phases.apply(|s| {
+            let key = (target_key(target), call.clone());
+            if s.call_tokens.get(&key) != Some(&token) {
+                return None; // a later start reused this call key; it is not ours to settle
+            }
+            s.call_tokens.remove(&key);
+            s.settled(target, call)
+        });
     }
 }
 
 /// Hands queued events to the sink one at a time, in queue order, by whichever caller is not
-/// already delivering. Each sink call is isolated: a panic drops that one event (with a warning)
-/// and delivery continues, so no event is stranded behind a failed one and a panic while already
-/// unwinding cannot abort the process.
+/// already delivering. Each sink call is isolated: after a sink panic (with unwinding, the default
+/// profile) delivery continues with the next event, so none is stranded behind a failed one and a
+/// panic while already unwinding does not abort. The panicking event may be partly delivered: the
+/// sink's effects before the panic stay.
 struct Dispatch {
     sink: CursorSink,
     queue: Mutex<VecDeque<CursorPhaseEvent>>,
@@ -469,8 +486,20 @@ impl Dispatch {
                 let next = self.queue().pop_front();
                 let Some(event) = next else { break };
                 let sink = &self.sink;
-                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(event))).is_err() {
-                    tracing::warn!("agent cursor sink panicked; that cursor event was dropped");
+                if let Err(payload) =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(event)))
+                {
+                    tracing::warn!(
+                        "agent cursor sink panicked; that event may not have been delivered"
+                    );
+                    // A payload whose destructor panics again is leaked rather than unwinding here.
+                    if let Err(again) =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                            drop(payload)
+                        }))
+                    {
+                        std::mem::forget(again);
+                    }
                 }
             }
             self.draining.store(false, Ordering::Release);
@@ -765,6 +794,22 @@ mod tests {
         assert!(
             seen.windows(2).all(|w| w[0] < w[1]),
             "out of order: {seen:?}"
+        );
+    }
+    #[test]
+    fn a_guard_never_settles_a_later_start_that_reuses_its_call_key() {
+        let (p, events) = recorder(phase);
+        let r = target("target", 1);
+        let call: CallKey = "c1\u{0}1".into();
+        let old = p.track(&r, call.clone());
+        p.end_cell(&r, "c1"); // the cut cell's call settles without its guard
+        let new = p.track(&r, call.clone()); // the same key starts again
+        drop(old); // must not settle the new start
+        assert_eq!(*events.lock().unwrap(), ["thinking", "resting", "thinking"]);
+        drop(new);
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["thinking", "resting", "thinking", "resting"]
         );
     }
 }
