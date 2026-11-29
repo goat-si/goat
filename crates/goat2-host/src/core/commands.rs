@@ -948,6 +948,8 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 BotRole::Member,
             )
             .map_err(store_error)?;
+            // A bot created after the catalog was published gets its model resolved too.
+            crate::bot::models::request(host);
             Ok(CommandValue {
                 bot_id: Some(profile.bot_id.clone()),
                 thread_id: Some(profile.session_thread_id.clone()),

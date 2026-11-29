@@ -332,3 +332,36 @@ async fn the_bot_default_model_follows_the_live_catalog() {
     .unwrap();
     assert_eq!(saved.default_model_selection.model, "gpt-6.2-astra");
 }
+
+#[tokio::test]
+async fn a_bot_created_after_the_catalog_gets_its_model_resolved() {
+    let t = setup().await;
+    t.fake.set_probe(Ok(serde_json::from_value(serde_json::json!({
+        "installed": true, "version": "1.0", "status": "ready",
+        "auth": { "status": "authenticated", "type": "chatgpt" },
+        "models": [
+            { "slug": "gpt-6.1-terra", "name": "GPT-6.1 Terra", "isCustom": false, "isDefault": true, "capabilities": null },
+            { "slug": "gpt-6.2-astra", "name": "GPT-6.2 Astra", "isCustom": false, "capabilities": null }
+        ],
+        "checkedAt": "2026-11-29T00:00:00Z"
+    })).unwrap()));
+    command(
+        &t,
+        serde_json::json!({"type": "refresh_providers", "reqId": "r", "clientRequestId": "rp-1"}),
+    )
+    .await
+    .unwrap();
+    let created = command(&t, serde_json::json!({
+        "type": "create_bot", "reqId": "r", "clientRequestId": "cb-late", "name": "Scout", "purpose": "research",
+        "face": {"shape": "round", "color": "#10A37F", "goat": false},
+        "modelSelection": {"instanceId": "codex", "model": "gpt-6-astra"},
+    })).await.unwrap();
+    let member = created.bot_id.unwrap();
+    eventually("the new bot's default resolved", || {
+        t.host
+            .bots()
+            .iter()
+            .any(|b| b.bot_id == member && b.default_model_selection.model == "gpt-6.2-astra")
+    })
+    .await;
+}

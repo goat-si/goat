@@ -164,15 +164,29 @@ pub(crate) fn reconcile(host: &Host) {
     }
 }
 
+/// [reconcile] under the host's command lock, so it never interleaves with update_bot,
+/// change_thread or create_bot (every model change of a bot is one serialized step).
+async fn reconcile_locked(host: &Host) {
+    let _commands = host.inner.command_lock.lock().await;
+    reconcile(host);
+}
+
+/// Reconcile once soon (a bot was created after the catalog was published).
+pub(crate) fn request(host: &Host) {
+    let h = host.clone();
+    let task = tokio::spawn(async move { reconcile_locked(&h).await });
+    host.track(&task);
+}
+
 /// Reconcile now and whenever the provider list changes.
 pub(crate) fn start(host: &Host) {
     // Subscribed first, so a list published during the first pass is not missed.
     let mut rx = host.inner.providers.subscribe();
-    reconcile(host);
     let h = host.clone();
     let task = tokio::spawn(async move {
+        reconcile_locked(&h).await;
         while rx.changed().await.is_ok() {
-            reconcile(&h);
+            reconcile_locked(&h).await;
         }
     });
     host.track(&task);
