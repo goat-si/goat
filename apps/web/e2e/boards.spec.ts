@@ -1131,19 +1131,19 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await expect(page.getByRole("button", { name: "New thread model: gpt-6-luna" })).toBeVisible();
   // The person's own pick survives the host re-sending the same projects (a reconnect sends them again).
   await page.getByRole("button", { name: "New thread model: gpt-6-luna" }).click();
-  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: "GPT-6.1 Terra · Codex · Personal", exact: true }).or(page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true })).first().click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: "GPT-6.1 Terra", exact: true }).click();
   await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
+  // Re-send the same projects with only the chosen project's title changed, so the re-send is observable on screen.
   await page.evaluate(() => {
     const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
     const at = "2026-11-29T00:00:00Z";
-    const p = (id: string, updatedAt: string, defaultModelSelection: unknown) => ({ id, title: id, workspaceRoot: "/Users/you/" + id, defaultModelSelection, scripts: [], createdAt: at, updatedAt, deletedAt: null });
-    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "2026-11-29T01:00:00Z", { instanceId: "codex", model: "gpt-6.1-terra" }), p("web-dashboard", "2026-11-29T00:30:00Z", { instanceId: "codex", model: "gpt-6-luna" })] });
+    const p = (id: string, title: string, updatedAt: string, defaultModelSelection: unknown) => ({ id, title, workspaceRoot: "/Users/you/" + id, defaultModelSelection, scripts: [], createdAt: at, updatedAt, deletedAt: null });
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "api-server", "2026-11-29T01:00:00Z", { instanceId: "codex", model: "gpt-6.1-terra" }), p("web-dashboard", "web-dashboard (renamed)", "2026-11-29T00:30:00Z", { instanceId: "codex", model: "gpt-6-luna" })] });
   });
-  // Give the re-sent projects time to reach the composer before checking the pick stayed.
-  await page.waitForTimeout(500);
+  await expect(hero.locator("[data-draft-project-trigger]")).toContainText("web-dashboard (renamed)");
   await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
   await page.getByRole("button", { name: "New thread model: gpt-6.1-terra" }).click();
-  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: "GPT-6 Luna", exact: true }).first().click();
+  await page.getByRole("dialog", { name: "Choose a model" }).getByRole("button", { name: "GPT-6 Luna", exact: true }).click();
   await page.getByLabel("Message", { exact: true }).fill("second");
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
