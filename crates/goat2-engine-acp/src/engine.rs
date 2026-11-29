@@ -3507,20 +3507,20 @@ impl AcpEngineFactory {
         match run.action() {
             SignInAction::Discover => Err(run.finish(SignInOutcome::Discovered(init.raw.clone()))),
             SignInAction::Logout => {
-                // v1 AcpSessionRuntime.ts:1970-1979: only an agent that advertises logout.
+                // v1 AcpSessionRuntime.ts:1970-1979: only an agent that advertises logout is
+                // asked; one that does not is reported as such (GOAT still forgets the sign-in).
                 let advertised = init
                     .raw
                     .pointer("/agentCapabilities/auth/logout")
                     .is_some_and(|v| !v.is_null());
-                let failed = if advertised {
-                    shared
-                        .request("logout", json!({}), self.timeouts.request)
-                        .await
-                        .err()
-                        .map(|e| e.message)
-                } else {
-                    Some("ACP agent does not advertise logout support".to_owned())
-                };
+                if !advertised {
+                    return Err(run.finish(SignInOutcome::LogoutUnsupported));
+                }
+                let failed = shared
+                    .request("logout", json!({}), self.timeouts.request)
+                    .await
+                    .err()
+                    .map(|e| e.message);
                 Err(match failed {
                     None => run.finish(SignInOutcome::SignedOut),
                     Some(message) => run.fail(failure_detail(

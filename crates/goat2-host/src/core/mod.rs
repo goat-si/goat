@@ -212,6 +212,38 @@ pub struct Host {
     pub(crate) inner: Arc<Inner>,
 }
 
+/// The providers' secrets file as the ACP registry's sign-in values store.
+struct SignInValues(std::sync::Weak<Inner>);
+
+impl SignInValues {
+    fn host(&self) -> Result<Host, String> {
+        let inner = self
+            .0
+            .upgrade()
+            .ok_or_else(|| "GOAT 2 is stopping.".to_owned())?;
+        Ok(Host { inner })
+    }
+}
+
+impl crate::engine::acp::SignInEnvironment for SignInValues {
+    fn store(
+        &self,
+        instance_id: &str,
+        values: std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let host = self.host()?;
+        host.inner
+            .providers
+            .store_sign_in_environment(&host, instance_id, values)
+    }
+    fn forget(&self, instance_id: &str) -> Result<Vec<String>, String> {
+        let host = self.host()?;
+        host.inner
+            .providers
+            .forget_sign_in_environment(&host, instance_id)
+    }
+}
+
 impl Host {
     /// Build the host with one engine factory, registered as the `codex` driver (tests, and the
     /// host until more drivers are built in). See [Host::open_with_factories].
@@ -310,17 +342,9 @@ impl Host {
         self.inner
             .providers
             .set_registry(Arc::new(registry.clone()));
-        // An env_var sign-in keeps its values as the instance's environment variables.
-        let keeping = Arc::downgrade(&self.inner);
-        registry.set_environment_store(Arc::new(move |instance_id, values| {
-            let inner = keeping
-                .upgrade()
-                .ok_or_else(|| "GOAT 2 is stopping.".to_owned())?;
-            let host = Host { inner };
-            host.inner
-                .providers
-                .store_sign_in_environment(&host, instance_id, values)
-        }));
+        // An env_var sign-in keeps its values as the instance's environment variables; a
+        // sign-out removes them.
+        registry.set_environment_store(Arc::new(SignInValues(Arc::downgrade(&self.inner))));
         let host = Arc::downgrade(&self.inner);
         // A probe that waited for consent ended: show its result.
         let finished = registry.probe_changes();

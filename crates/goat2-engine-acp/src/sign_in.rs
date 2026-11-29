@@ -33,10 +33,14 @@ use crate::probe::registry::ProbeAuthMethod;
 
 /// v1 providerAuthFlow.ts:80 `timeoutMs` default.
 pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
-/// v1 auth.ts:182-186: method discovery.
-pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
-/// v1 auth.ts:355-359: sign-out.
-pub const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(60);
+/// v1 auth.ts:182-186: method discovery (v1 30 s). Shorter here so it ends, with v1's message,
+/// before the GOAT 2 host's 30 s bound on a provider status check (`providers::PROBE_DEADLINE`)
+/// that lists the methods of an idle sign-in.
+pub const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(25);
+/// v1 auth.ts:355-359: sign-out (v1 60 s). Shorter here so it ends, with v1's message, before the
+/// GOAT 2 host's 30 s bound on a driver call a command waits on (`providers::DRIVER_CALL_DEADLINE`),
+/// leaving time to forget the sign-in afterwards.
+pub const SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(25);
 
 const NOT_ACTIVE: &str = "This sign-in is no longer active in this client.";
 const INTERACTION_GONE: &str = "This sign-in interaction is no longer available.";
@@ -49,6 +53,8 @@ const SUCCEEDED: &str = "Sign-in complete.";
 const CANCELLED: &str = "Sign-in cancelled.";
 const EXPIRED: &str = "Sign-in expired. Start again.";
 const START_FAILED: &str = "Could not start the selected ACP agent.";
+const UNSETTABLE_NAME: &str =
+    "This sign-in method asks for an environment variable GOAT 2 cannot set.";
 
 /// What one agent process does right after `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +73,9 @@ pub enum SignInOutcome {
     /// The raw `initialize` result.
     Discovered(Value),
     SignedOut,
+    /// The agent does not advertise ACP `logout` (v1 AcpSessionRuntime.ts:1970-1979): nothing
+    /// was asked of it.
+    LogoutUnsupported,
 }
 
 /// One sign-in step on an agent process, handed to the engine with
@@ -243,20 +252,56 @@ pub async fn discover_methods(
     }
 }
 
-/// v1 auth.ts:336-360: ACP `logout` on a fresh process.
+/// v1 auth.ts:336-360: ACP `logout` on a fresh process. `Ok(false)`: the agent does not
+/// advertise it (the caller still forgets what GOAT kept for the sign-in).
 pub async fn sign_out(
     factory: &AcpEngineFactory,
     target: &ProviderTarget,
     cwd: &Path,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let run = Arc::new(SignInRun::new(SignInAction::Logout));
-    tokio::time::timeout(
+    let outcome = tokio::time::timeout(
         SIGN_OUT_TIMEOUT,
         run_on_agent(factory, target, cwd, &BTreeMap::new(), run, None),
     )
     .await
-    .map_err(|_| "The ACP agent did not finish signing out in time.".to_owned())?
-    .map(|_| ())
+    .map_err(|_| "The ACP agent did not finish signing out in time.".to_owned())??;
+    Ok(!matches!(outcome, Some(SignInOutcome::LogoutUnsupported)))
+}
+
+/// Names a credentials step may ask for: well formed (the wire's environment variable name,
+/// at most 128 characters), never a name the host sets itself (`PATH`, `CODEX_HOME`,
+/// `CLAUDE_CONFIG_DIR`, `GOAT2_*`: goat2-host providers/settings.rs `reserved`) and never GOAT's
+/// own identity ([crate::probe::support::is_host_identity]). An agent's answer for any other
+/// name could never be kept, so such a step is never shown.
+pub fn settable_credential_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let well_formed = name.len() <= 128
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    well_formed
+        && !name.starts_with("GOAT2_")
+        && !name.starts_with("GOAT_")
+        && !name.eq_ignore_ascii_case("PATH")
+        && !matches!(name, "CODEX_HOME" | "CLAUDE_CONFIG_DIR")
+        && !crate::probe::support::is_host_identity(name)
+}
+
+/// The credentials step's fields: the agent's names once each, in its order; Err (a fixed
+/// message) when one of them cannot be set.
+pub fn credential_names(names: &[String]) -> Result<Vec<String>, String> {
+    let mut fields: Vec<String> = Vec::new();
+    for name in names {
+        if !settable_credential_name(name) {
+            return Err(UNSETTABLE_NAME.to_owned());
+        }
+        if !fields.contains(name) {
+            fields.push(name.clone());
+        }
+    }
+    Ok(fields)
 }
 
 /// v1 auth.ts:234-330 for one method. An env_var method first asks the person for its variables
@@ -273,8 +318,9 @@ pub async fn sign_in(
     let mut values = BTreeMap::new();
     let mut url_auth = None;
     if method.kind == "env_var" {
-        if !method.env_var_names.is_empty() {
-            values = flow.ask_credentials(&method.env_var_names).await?;
+        let names = credential_names(&method.env_var_names)?;
+        if !names.is_empty() {
+            values = flow.ask_credentials(&names).await?;
         }
     } else {
         url_auth = Some(flow.url_auth());
@@ -529,6 +575,11 @@ impl FlowHandle {
         true
     }
 
+    /// v1 providerAuthFlow.ts:301-302: the methods the agent advertised, read by the flow's work.
+    pub fn methods(&self, methods: Vec<ProviderAuthMethod>) {
+        self.publish(|flow| flow.state.methods = Some(methods));
+    }
+
     /// v1 `context.verifying` (providerAuthFlow.ts:335-344). Sent once.
     pub fn verifying(&self) {
         let mut flows = self.flows.lock();
@@ -701,5 +752,41 @@ mod tests {
             redact("bad key sk-1 here".into(), &["sk-1".into()]),
             "bad key <redacted> here"
         );
+    }
+
+    /// Final review of c36434a8a6, finding 4: a credentials step lists each name once and is
+    /// never built for a name the host could not keep or an agent could not get.
+    #[test]
+    fn credential_steps_ask_only_for_names_that_can_be_set() {
+        let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            credential_names(&names(&["MOCK_API_KEY", "_B2", "MOCK_API_KEY"])),
+            Ok(names(&["MOCK_API_KEY", "_B2"]))
+        );
+        for bad in [
+            "PATH",
+            "Path",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "GOAT2_HOST_TOKEN",
+            "GOAT2_DATA_DIR",
+            "GOAT_AGENT",
+            "T3CODE_X",
+            "CODEX_THREAD_ID",
+            "",
+            "1KEY",
+            "MY-KEY",
+            "KEY NAME",
+            " KEY",
+            "KÉY",
+            &"K".repeat(129),
+        ] {
+            assert_eq!(
+                credential_names(&names(&["OK_KEY", bad])),
+                Err(UNSETTABLE_NAME.to_owned()),
+                "{bad:?}"
+            );
+        }
+        assert!(settable_credential_name(&"K".repeat(128)));
     }
 }

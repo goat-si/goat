@@ -4,6 +4,11 @@
 //! the instance environment and the host environment). A changed binding reads as not signed in
 //! and is saved so; an `unauthenticated` probe or a sign-out clears it. The file
 //! (`<cacheDir>/acp-auth-<sha256(instanceId)>.json`, v1's name) holds only a digest and a flag.
+//!
+//! The host environment is hashed as agents receive it: without GOAT's own identity (an agent
+//! never gets it, and the desktop app gives the host a new `GOAT2_HOST_TOKEN` on every launch) and
+//! without an AppImage mount's runtime variables (v1 hashes `mergeProviderInstanceEnvironment`'s
+//! output, which `stripAppImageRuntimeEnv` scrubbed, provider-core instanceEnvironment.ts:13).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::settings::RegistrySettings;
+use crate::probe::support::is_host_identity;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Saved {
@@ -32,6 +38,69 @@ fn hash(value: &serde_json::Value) -> String {
     format!("{:x}", Sha256::digest(value.to_string().as_bytes()))
 }
 
+/// v1 `APPIMAGE_RUNTIME_ENV_KEYS` (shared appImageRuntimeEnv.ts:1).
+const APPIMAGE_RUNTIME_KEYS: [&str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
+
+/// v1 `stripAppImageRuntimeEnv` (shared appImageRuntimeEnv.ts:15-41): an AppImage mount's
+/// variables, and path entries under its mount, are left out.
+fn strip_appimage_runtime(env: &mut BTreeMap<String, String>) {
+    if !env.contains_key("APPIMAGE") && !env.contains_key("APPDIR") {
+        return;
+    }
+    let app_dir = env
+        .get("APPDIR")
+        .map(|d| d.trim_end_matches('/').to_owned());
+    for key in APPIMAGE_RUNTIME_KEYS {
+        env.remove(key);
+    }
+    let Some(app_dir) = app_dir.filter(|d| !d.is_empty()) else {
+        return;
+    };
+    let under = |segment: &str| {
+        segment == app_dir
+            || segment
+                .strip_prefix(app_dir.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    for (key, separators) in [
+        ("PATH", &[':'][..]),
+        ("LD_LIBRARY_PATH", &[':', ';'][..]),
+        ("XDG_DATA_DIRS", &[':'][..]),
+        ("GSETTINGS_SCHEMA_DIR", &[':'][..]),
+    ] {
+        let Some(value) = env.get(key) else { continue };
+        let segments: Vec<&str> = value.split(separators).collect();
+        let kept: Vec<&str> = segments.iter().copied().filter(|s| !under(s)).collect();
+        if kept.len() == segments.len() {
+            continue;
+        }
+        if kept.is_empty() {
+            env.remove(key);
+        } else {
+            // v1: a lone empty entry (the current directory) stays ":", since "" means none.
+            let next = if kept == [""] {
+                ":".to_owned()
+            } else {
+                kept.join(":")
+            };
+            env.insert(key.to_owned(), next);
+        }
+    }
+}
+
+/// The host environment as the binding sees it: what an agent of the host can receive.
+pub fn binding_environment(
+    process_environment: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = process_environment
+        .iter()
+        .filter(|(name, _)| !is_host_identity(name))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    strip_appimage_runtime(&mut env);
+    env
+}
+
 /// v1 `bindingFor` (authenticationState.ts:41-54). Cosmetic settings and models are left out.
 pub fn binding(
     settings: &RegistrySettings,
@@ -45,7 +114,7 @@ pub fn binding(
         "distribution": settings.distribution,
         "authMethodId": settings.auth_method_id,
         "environment": instance_environment,
-        "processEnvironment": process_environment,
+        "processEnvironment": binding_environment(process_environment),
     });
     if local {
         value["source"] = "local".into();
@@ -151,5 +220,63 @@ mod tests {
         assert!(!reopened.get(&other));
         // The changed binding was saved as signed out: the first one does not come back.
         assert!(!ConfirmedSignIn::open(dir.path(), "acp-a").get(&first));
+    }
+
+    /// Final review of c36434a8a6, finding 1: the desktop app starts the host with a new
+    /// `GOAT2_HOST_TOKEN` each launch; a confirmed sign-in survives it (agents never get it).
+    #[test]
+    fn a_confirmed_sign_in_survives_a_new_host_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = RegistrySettings {
+            agent_id: "a".into(),
+            ..RegistrySettings::default()
+        };
+        let host = |token: &str| {
+            BTreeMap::from([
+                ("PATH".to_owned(), "/usr/bin:/bin".to_owned()),
+                ("GOAT2_HOST_TOKEN".to_owned(), token.to_owned()),
+                ("GOAT_AGENT_THREAD".to_owned(), token.to_owned()),
+                ("CODEX_THREAD_ID".to_owned(), token.to_owned()),
+            ])
+        };
+        let env = BTreeMap::from([("K".to_owned(), "1".to_owned())]);
+        ConfirmedSignIn::open(dir.path(), "acp-a")
+            .set(&binding(&settings, &env, &host("first")), true);
+        let relaunched = ConfirmedSignIn::open(dir.path(), "acp-a");
+        assert!(relaunched.get(&binding(&settings, &env, &host("second"))));
+        // What an agent does get still binds the sign-in.
+        let mut moved = host("second");
+        moved.insert("PATH".into(), "/opt/bin".into());
+        assert!(!relaunched.get(&binding(&settings, &env, &moved)));
+    }
+
+    /// v1 stripAppImageRuntimeEnv: an AppImage mount (a new path per launch) is not part of the
+    /// binding; the rest of PATH is.
+    #[test]
+    fn appimage_runtime_variables_are_left_out() {
+        let env = |mount: &str| {
+            BTreeMap::from([
+                ("APPIMAGE".to_owned(), "/home/u/GOAT.AppImage".to_owned()),
+                ("APPDIR".to_owned(), format!("{mount}/")),
+                ("ARGV0".to_owned(), "GOAT".to_owned()),
+                ("OWD".to_owned(), mount.to_owned()),
+                (
+                    "PATH".to_owned(),
+                    format!("{mount}/usr/bin:/usr/bin:{mount}"),
+                ),
+                (
+                    "LD_LIBRARY_PATH".to_owned(),
+                    format!("{mount}/lib;{mount}/lib64"),
+                ),
+            ])
+        };
+        let seen = binding_environment(&env("/tmp/.mount_a1"));
+        assert_eq!(seen, binding_environment(&env("/tmp/.mount_b2")));
+        assert_eq!(
+            seen,
+            BTreeMap::from([("PATH".to_owned(), "/usr/bin".to_owned())])
+        );
+        let plain = BTreeMap::from([("PATH".to_owned(), "/a:/b".to_owned())]);
+        assert_eq!(binding_environment(&plain), plain);
     }
 }

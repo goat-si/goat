@@ -50,6 +50,9 @@ pub trait RegistryAgents: Send + Sync {
     fn valid_agent_id(&self, agent_id: &str) -> bool;
     /// The instance's sign-in waiting for the person's consent (v1 `auth.action`).
     fn url_auth_action(&self, instance_id: &str) -> Option<AcpRegistryUrlAuthAction>;
+    /// The setup flags of instance `instance_id` of agent `agent_id` (v1 builds one driver per
+    /// instance, so two instances of one agent never share them).
+    fn setup(&self, agent_id: &str, instance_id: &str) -> goat2_contracts::ProviderSetup;
 }
 
 /// v1 settings `providerInstances` entry.
@@ -70,6 +73,9 @@ pub struct ProviderInstance {
     /// Names of the instance's environment variables; their values live in the secrets file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub environment: Vec<String>,
+    /// Which of those a provider sign-in set (an API key): signing out removes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_in_environment: Vec<String>,
 }
 
 /// Names only: config values can be paths with a person's user name.
@@ -83,6 +89,7 @@ impl std::fmt::Debug for ProviderInstance {
             .field("display_name", &self.display_name)
             .field("config", &self.config.keys().collect::<Vec<_>>())
             .field("environment", &self.environment)
+            .field("sign_in_environment", &self.sign_in_environment)
             .finish()
     }
 }
@@ -221,8 +228,9 @@ impl Providers {
     }
 
     /// Keep a sign-in's values as the instance's environment variables (v1 keeps an env_var
-    /// method's key there): merged into the secrets file, names on the instance, both saved
-    /// atomically, values first. Never logged; the list shows the names only.
+    /// method's key there): merged into the secrets file, names on the instance (also as set by
+    /// a sign-in, for sign-out), both saved atomically, values first. Never logged; the list
+    /// shows the names only.
     pub fn store_sign_in_environment(
         &self,
         host: &Host,
@@ -235,6 +243,11 @@ impl Providers {
             let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id) else {
                 return Err(format!("No provider instance {instance_id}."));
             };
+            for name in values.keys() {
+                if !instance.sign_in_environment.contains(name) {
+                    instance.sign_in_environment.push(name.clone());
+                }
+            }
             let patch: Vec<goat2_contracts::ProviderEnvironmentPatch> = values
                 .into_iter()
                 .map(|(name, value)| goat2_contracts::ProviderEnvironmentPatch {
@@ -261,6 +274,46 @@ impl Providers {
         Ok(())
     }
 
+    /// Sign-out: remove the variables a sign-in set from the instance (secrets file and names),
+    /// saved as [Self::store_sign_in_environment] saves. Returns the names removed.
+    pub fn forget_sign_in_environment(
+        &self,
+        host: &Host,
+        instance_id: &str,
+    ) -> Result<Vec<String>, String> {
+        let removed = {
+            let mut state = self.state.lock().expect("providers");
+            let mut instances = state.instances.clone();
+            let Some(instance) = instances.iter_mut().find(|i| i.instance_id == instance_id) else {
+                return Err(format!("No provider instance {instance_id}."));
+            };
+            let removed = std::mem::take(&mut instance.sign_in_environment);
+            if removed.is_empty() {
+                return Ok(removed);
+            }
+            let mut values = state.secrets.get(instance_id).cloned().unwrap_or_default();
+            for name in &removed {
+                values.remove(name);
+            }
+            instance.environment.retain(|name| !removed.contains(name));
+            let mut secrets = state.secrets.clone();
+            if values.is_empty() {
+                secrets.remove(instance_id);
+            } else {
+                secrets.insert(instance_id.to_owned(), values);
+            }
+            settings::save_private(&self.secrets_path, &secrets)
+                .map_err(|_| "Could not remove the sign-in values.".to_owned())?;
+            save(&self.path, &instances)
+                .map_err(|_| "Could not save the provider instance.".to_owned())?;
+            state.secrets = secrets;
+            state.instances = instances;
+            removed
+        };
+        self.publish(host);
+        Ok(removed)
+    }
+
     /// The factory an instance runs on: its driver's, or for `acpRegistry` its agent's.
     fn factory_of(&self, instance: &ProviderInstance) -> Option<Arc<dyn EngineFactory>> {
         if instance.driver == ACP_REGISTRY {
@@ -268,6 +321,21 @@ impl Providers {
             return Some(self.registry.get()?.factory(agent_id));
         }
         self.factories.get(&instance.driver).cloned()
+    }
+
+    /// The instance's setup flags: a registry agent's per instance, else its driver's.
+    fn setup_of(
+        &self,
+        instance: &ProviderInstance,
+        factory: &dyn EngineFactory,
+    ) -> goat2_contracts::ProviderSetup {
+        match (instance.driver == ACP_REGISTRY, self.registry.get()) {
+            (true, Some(registry)) => registry.setup(
+                instance.acp_agent_id.as_deref().unwrap_or_default(),
+                &instance.instance_id,
+            ),
+            _ => factory.setup(),
+        }
     }
 
     /// True exactly once: the caller starts the initial probes.
@@ -375,7 +443,7 @@ impl Providers {
                 // Sign-in methods for an instance with no flow yet (v1 lists them idle).
                 // Bounded like the probe: a hanging driver never stalls the whole list.
                 let methods = match target {
-                    Some(target) if factory.setup().can_authenticate => {
+                    Some(target) if self.setup_of(i, factory).can_authenticate => {
                         tokio::time::timeout(PROBE_DEADLINE, factory.auth_methods(&target))
                             .await
                             .ok()
@@ -427,6 +495,12 @@ impl Providers {
         method_id: Option<String>,
     ) -> Result<ProviderAuthState, ProviderRefusal> {
         let (instance, factory) = self.lookup(instance_id)?;
+        // v1 auth.ts:238-239 (the registry driver).
+        if instance.driver == ACP_REGISTRY && !instance.enabled {
+            return Err(ProviderRefusal::Invalid(
+                "Enable this provider before signing in.".into(),
+            ));
+        }
         let running = self
             .state
             .lock()
@@ -556,15 +630,17 @@ impl Providers {
         let target = self
             .target_of(&instance)
             .map_err(ProviderRefusal::Internal)?;
-        let state = clean_auth(instance_id, bounded(factory.auth_logout(&target)).await?);
-        self.record_auth(host, instance_id, state.clone())?;
-        // Re-probed in a task: this answers a command and must not wait on a probe.
+        let result = bounded(factory.auth_logout(&target)).await;
+        // Re-probed in a task, also when the agent's own sign-out failed (the driver may have
+        // forgotten the sign-in anyway): this answers a command and must not wait on a probe.
         let probing = host.clone();
         let id = instance_id.to_owned();
         let task = tokio::spawn(async move {
             let _ = probing.inner.providers.refresh(&probing, Some(&id)).await;
         });
         host.track(&task);
+        let state = clean_auth(instance_id, result?);
+        self.record_auth(host, instance_id, state.clone())?;
         Ok(state)
     }
 
@@ -756,6 +832,9 @@ impl Providers {
             // Saved first: a failed save changes nothing.
             let mut instances = state.instances.clone();
             let existing = instances.iter().find(|i| i.instance_id == next.instance_id);
+            let signed_in_names = existing
+                .map(|i| i.sign_in_environment.clone())
+                .unwrap_or_default();
             next.config = settings::apply_config(
                 &next.driver,
                 next.instance_id == next.driver,
@@ -773,6 +852,11 @@ impl Providers {
             )
             .map_err(ProviderRefusal::Invalid)?;
             next.environment = values.keys().cloned().collect();
+            // Names a sign-in set stay marked while the instance still has them.
+            next.sign_in_environment = signed_in_names
+                .into_iter()
+                .filter(|name| values.contains_key(name))
+                .collect();
             match instances
                 .iter_mut()
                 .find(|i| i.instance_id == next.instance_id)
@@ -899,7 +983,7 @@ impl Providers {
                 display_name: instance.display_name.clone(),
                 enabled: instance.enabled,
                 acp_agent_id: instance.acp_agent_id.clone(),
-                setup: Some(factory.setup()),
+                setup: Some(self.setup_of(instance, factory.as_ref())),
                 capabilities: factory.capabilities(),
                 probe,
                 auth_flow: state.auth.get(&instance.instance_id).cloned(),
@@ -978,7 +1062,7 @@ async fn watch_auth(
             tracing::warn!(instance = %instance_id, "sign-in update for another instance dropped");
             continue;
         }
-        let succeeded = state.phase == ProviderAuthPhase::Succeeded;
+        let terminal = auth_terminal(&state.phase);
         // Stored only while this is still the instance's current flow (one lock). Once the flow
         // has a terminal state (e.g. the Cancelled that auth_cancel recorded), a running phase
         // the driver queued before it never brings the flow back.
@@ -988,7 +1072,10 @@ async fn watch_auth(
                 c.is_some_and(|a| a.flow_id == flow_id && !(running && auth_terminal(&a.phase)))
             })
             .unwrap_or(false);
-        if stored && succeeded {
+        // Every end of a flow checks the instance again: a success to show the sign-in, any
+        // other end because the flow may have stopped a probe that waited for consent, whose
+        // row would otherwise stay on "Checking" (final review of c36434a8a6, finding 3).
+        if stored && terminal {
             let _ = providers.refresh(&host, Some(&instance_id)).await;
         }
     }
@@ -1231,6 +1318,24 @@ async fn bounded<T>(
 /// The contract's sign-in URL rule (trimmed http(s)), as checked before serializing.
 fn valid_sign_in_url(url: &str) -> bool {
     goat2_contracts::serde_util::sign_in_url::check(url).is_ok()
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    /// Final review of c36434a8a6, finding 5: the ACP registry's discovery and sign-out end on
+    /// their own (with v1's messages, sign_in.rs) before the host gives up on the call.
+    #[test]
+    fn registry_sign_in_steps_end_before_the_host_deadlines() {
+        use goat2_engine_acp::sign_in::{DISCOVERY_TIMEOUT, SIGN_OUT_TIMEOUT};
+        let ends_first = [
+            (DISCOVERY_TIMEOUT, super::PROBE_DEADLINE),
+            (DISCOVERY_TIMEOUT, super::DRIVER_CALL_DEADLINE),
+            (SIGN_OUT_TIMEOUT, super::DRIVER_CALL_DEADLINE),
+        ];
+        for (step, host) in ends_first {
+            assert!(step < host, "{step:?} must end before {host:?}");
+        }
+    }
 }
 
 /// A driver's sign-in state with an unusable URL dropped (the phase stays): such a URL would

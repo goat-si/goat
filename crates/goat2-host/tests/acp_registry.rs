@@ -539,13 +539,13 @@ async fn accepting_a_session_sign_in_reaches_the_agent() {
     command(&s.host, add_agent("example-agent")).await;
     row(&s.host, "acp-example-agent", checked).await;
     let thread = start_thread(&s.host, "acp-example-agent", "sign me in").await;
-    let waiting = row(&s.host, "acp-example-agent", |e| {
-        e.probe.auth.action.is_some()
-            || events(&s.host, &thread)
-                .iter()
-                .any(|e| matches!(e, LogEvent::RunFinished(_)))
-    })
-    .await;
+    // Ends on whichever comes first: the sign-in on the row, or the run finishing without one.
+    let waiting = tokio::select! {
+        waiting = row(&s.host, "acp-example-agent", |e| e.probe.auth.action.is_some()) => waiting,
+        finished = until(&s.host, &thread, |e| matches!(e, LogEvent::RunFinished(_))) => {
+            panic!("the run finished before its sign-in reached the row: {finished:?}")
+        }
+    };
     let action = waiting
         .probe
         .auth
@@ -937,6 +937,280 @@ async fn cancelling_a_sign_in_ends_its_flow() {
     assert!(!dir.path().join("signed-in").exists());
 }
 
+fn logout(instance: &str) -> ClientFrame {
+    ClientFrame::ProviderAuthLogout {
+        req_id: "r".into(),
+        client_request_id: key(),
+        instance_id: instance.into(),
+    }
+}
+
+/// Sign in with the API key method; the row once the re-probe shows it signed in.
+async fn signed_in_with_key(s: &Setup) -> ServerProviderEntry {
+    signed_out_agent(s).await;
+    let flow_id = command(&s.host, auth_start("acp-example-agent", "api-key"))
+        .await
+        .auth_state
+        .unwrap()
+        .flow_id
+        .unwrap();
+    let waiting = row(&s.host, "acp-example-agent", |e| {
+        phase(e) == Some(ProviderAuthPhase::Waiting) || ended(e)
+    })
+    .await;
+    let Some(Some(goat2_contracts::ProviderAuthInteraction::Credentials { id, .. })) =
+        waiting.auth_flow.unwrap().interaction
+    else {
+        panic!("a credentials interaction");
+    };
+    command(
+        &s.host,
+        auth_respond("acp-example-agent", &flow_id, &id, API_KEY),
+    )
+    .await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    assert_eq!(phase(&done), Some(ProviderAuthPhase::Succeeded));
+    let after = row(&s.host, "acp-example-agent", |e| {
+        e.probe.auth.status == goat2_contracts::ServerProviderAuthStatus::Authenticated
+    })
+    .await;
+    assert!(
+        std::fs::read_to_string(s.data.join("provider-secrets.json"))
+            .unwrap()
+            .contains(API_KEY)
+    );
+    after
+}
+
+/// Final review of c36434a8a6, finding 2: signing out removes the key a credentials sign-in
+/// kept (secrets file, the instance's names, every later agent's environment) and the row is
+/// no longer signed in, for an agent that advertises ACP `logout` (asked too) and one that does
+/// not (v1 refused that sign-out and kept the key).
+#[tokio::test]
+async fn signing_out_removes_the_kept_key() {
+    for advertises_logout in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut scenario = sign_in_scenario(dir.path());
+        if advertises_logout {
+            scenario.push(("GOAT_ACP_LOGOUT", "1".into()));
+        }
+        let s = setup(&scenario).await;
+        let signed_in = signed_in_with_key(&s).await;
+        assert_eq!(signed_in.environment, ["MOCK_API_KEY"]);
+        let state = s
+            .host
+            .command(logout("acp-example-agent"))
+            .await
+            .unwrap_or_else(|e| panic!("logout (advertised: {advertises_logout}): {e:?}"))
+            .auth_state
+            .unwrap();
+        assert_eq!(state.phase, ProviderAuthPhase::Idle);
+        assert_eq!(state.message.as_deref(), Some("Signed out."));
+        // The re-probe that follows the sign-out.
+        let after = reprobed(&s.host, "acp-example-agent", &signed_in.probe.checked_at).await;
+        assert!(
+            after.environment.is_empty(),
+            "advertised: {advertises_logout}: {:?}",
+            after.environment
+        );
+        assert_eq!(
+            after.probe.auth.status,
+            goat2_contracts::ServerProviderAuthStatus::Unauthenticated,
+            "advertised: {advertises_logout}: {:?}",
+            after.probe
+        );
+        let secrets = std::fs::read_to_string(s.data.join("provider-secrets.json")).unwrap();
+        assert!(
+            !secrets.contains(API_KEY),
+            "advertised: {advertises_logout}"
+        );
+        let instances = std::fs::read_to_string(s.data.join("provider-instances.json")).unwrap();
+        assert!(!instances.contains("MOCK_API_KEY"), "{instances}");
+        // The re-probe's agent started without it.
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("env.log")).unwrap(),
+            json!({"MOCK_API_KEY": null}).to_string()
+        );
+        let requests = std::fs::read_to_string(dir.path().join("requests.log")).unwrap();
+        assert_eq!(
+            requests.contains(r#""method":"logout""#),
+            advertises_logout,
+            "{requests}"
+        );
+    }
+}
+
+/// Final review of c36434a8a6, finding 3: a sign-in that stopped a probe waiting for URL consent
+/// and then ended (here cancelled) checks the instance again, so its row leaves "Checking ACP
+/// Registry agent readiness...".
+#[tokio::test]
+async fn an_ended_sign_in_checks_the_instance_it_stopped_a_probe_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scenario = sign_in_scenario(dir.path());
+    scenario.retain(|(name, _)| *name != "GOAT_ACP_AUTH_REQUIRED");
+    scenario.push(("GOAT_ACP_URL_ELICITATION_ON_NEW", "1".into()));
+    scenario.push((
+        "GOAT_ACP_URL_ELICITATION_ONCE_PATH",
+        dir.path().join("once").display().to_string(),
+    ));
+    let s = setup(&scenario).await;
+    command(&s.host, prepare("example-agent")).await;
+    command(&s.host, add_agent("example-agent")).await;
+    let waiting = row(&s.host, "acp-example-agent", |e| {
+        e.probe.auth.action.is_some() || settled(e)
+    })
+    .await;
+    assert_eq!(
+        waiting.probe.message.as_deref(),
+        Some("Checking ACP Registry agent readiness...")
+    );
+    let flow_id = command(&s.host, auth_start("acp-example-agent", "api-key"))
+        .await
+        .auth_state
+        .unwrap()
+        .flow_id
+        .unwrap();
+    row(&s.host, "acp-example-agent", |e| {
+        phase(e) == Some(ProviderAuthPhase::Waiting) || ended(e)
+    })
+    .await;
+    command(&s.host, auth_cancel("acp-example-agent", &flow_id)).await;
+    let done = row(&s.host, "acp-example-agent", |e| settled(e) && ended(e)).await;
+    assert_eq!(phase(&done), Some(ProviderAuthPhase::Cancelled));
+}
+
+/// Final review of c36434a8a6, finding 4: an agent's credential names are asked for once each,
+/// and a method naming one GOAT 2 cannot set ends with a reason instead of a step nobody can
+/// answer.
+#[tokio::test]
+async fn credential_steps_ask_only_for_settable_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut scenario = sign_in_scenario(dir.path());
+    assert_eq!(scenario[0].0, "GOAT_ACP_AUTH_METHODS");
+    scenario[0].1 = json!([
+        {"id": "api-key", "name": "Use Mock API key", "type": "env_var",
+         "vars": [{"name": "MOCK_API_KEY"}, {"name": "MOCK_API_KEY"}]},
+        {"id": "path", "name": "Set the search path", "type": "env_var", "vars": [{"name": "PATH"}]},
+        {"id": "token", "name": "Host token", "type": "env_var",
+         "vars": [{"name": "MOCK_API_KEY"}, {"name": "GOAT2_HOST_TOKEN"}]}
+    ])
+    .to_string();
+    let s = setup(&scenario).await;
+    signed_out_agent(&s).await;
+    let flow_id = command(&s.host, auth_start("acp-example-agent", "api-key"))
+        .await
+        .auth_state
+        .unwrap()
+        .flow_id
+        .unwrap();
+    let waiting = row(&s.host, "acp-example-agent", |e| {
+        phase(e) == Some(ProviderAuthPhase::Waiting) || ended(e)
+    })
+    .await;
+    let Some(Some(goat2_contracts::ProviderAuthInteraction::Credentials { id, fields })) =
+        waiting.auth_flow.clone().unwrap().interaction
+    else {
+        panic!("a credentials interaction: {:?}", waiting.auth_flow);
+    };
+    let names: Vec<_> = fields.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["MOCK_API_KEY"]);
+    command(
+        &s.host,
+        auth_respond("acp-example-agent", &flow_id, &id, API_KEY),
+    )
+    .await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    assert_eq!(
+        phase(&done),
+        Some(ProviderAuthPhase::Succeeded),
+        "{:?}",
+        done.auth_flow
+    );
+    for method in ["path", "token"] {
+        let (frames, recording) = record_lists(&s.host);
+        let flow = command(&s.host, auth_start("acp-example-agent", method))
+            .await
+            .auth_state
+            .unwrap()
+            .flow_id;
+        let done = row(&s.host, "acp-example-agent", |e| {
+            (ended(e) || phase(e) == Some(ProviderAuthPhase::Waiting))
+                && e.auth_flow.as_ref().unwrap().flow_id == flow
+        })
+        .await;
+        recording.abort();
+        let state = done.auth_flow.unwrap();
+        assert_eq!(
+            state.phase,
+            ProviderAuthPhase::Failed,
+            "{method}: {state:?}"
+        );
+        assert_eq!(
+            state.message.as_deref(),
+            Some("This sign-in method asks for an environment variable GOAT 2 cannot set.")
+        );
+        let frames = frames.lock().unwrap().clone();
+        assert!(!frames.contains(r#""PATH""#), "{method}: no step was shown");
+        assert!(
+            !frames.contains("GOAT2_HOST_TOKEN"),
+            "{method}: no step was shown"
+        );
+    }
+}
+
+/// Final review of c36434a8a6, finding 6 (v1 auth.ts:238-239).
+#[tokio::test]
+async fn a_disabled_registry_instance_cannot_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(&sign_in_scenario(dir.path())).await;
+    signed_out_agent(&s).await;
+    let mut off = add_agent("example-agent");
+    if let ClientFrame::SetProviderInstance { enabled, .. } = &mut off {
+        *enabled = false;
+    }
+    command(&s.host, off).await;
+    let refused = s
+        .host
+        .command(auth_start("acp-example-agent", "agent-login"))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.message, "Enable this provider before signing in.");
+    let requests = std::fs::read_to_string(dir.path().join("requests.log")).unwrap_or_default();
+    assert!(
+        !requests.contains(r#""method":"authenticate""#),
+        "{requests}"
+    );
+}
+
+/// Final review of c36434a8a6, finding 7: setup flags are per instance (v1 builds one driver
+/// per instance): a second, never probed instance of the agent does not show the first one's.
+#[tokio::test]
+async fn setup_flags_belong_to_their_instance() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = setup(&sign_in_scenario(dir.path())).await;
+    let first = signed_out_agent(&s).await;
+    assert!(first.setup.as_ref().unwrap().can_authenticate);
+    let mut second = add_agent("example-agent");
+    if let ClientFrame::SetProviderInstance {
+        instance_id,
+        enabled,
+        ..
+    } = &mut second
+    {
+        *instance_id = "acp-example-agent-off".into();
+        *enabled = false;
+    }
+    command(&s.host, second).await;
+    let off = row(&s.host, "acp-example-agent-off", |_| true).await;
+    assert!(
+        !off.setup.as_ref().unwrap().can_authenticate,
+        "{:?}",
+        off.setup
+    );
+    let first = row(&s.host, "acp-example-agent", |_| true).await;
+    assert!(first.setup.as_ref().unwrap().can_authenticate);
+}
+
 /// Review of bc1835a62c, finding 2: after a restart a signed-out agent's URL sign-in is on the
 /// first list (v1 driverSnapshots.ts:108-120), which is not held for the probe; the action expires
 /// when the probe that holds it ends (v1 probe.ts:72, 60 s), and accepting it still reaches the
@@ -987,17 +1261,19 @@ async fn the_first_list_shows_a_probe_sign_in_at_once() {
     );
 }
 
-/// Milliseconds of an RFC 3339 UTC time with milliseconds (`2026-11-29T01:02:03.456Z`), enough to
-/// compare two of them on one day.
+/// Milliseconds since the epoch of an RFC 3339 time.
 fn chrono_like(t: &str) -> i64 {
-    let (date, time) = t.split_once('T').unwrap();
-    let day: i64 = date.rsplit('-').next().unwrap().parse().unwrap();
-    let time = time.trim_end_matches('Z');
-    let mut parts = time.split(':');
-    let h: i64 = parts.next().unwrap().parse().unwrap();
-    let m: i64 = parts.next().unwrap().parse().unwrap();
-    let sec: f64 = parts.next().unwrap().parse().unwrap();
-    ((day * 24 + h) * 60 + m) * 60_000 + (sec * 1000.0).round() as i64
+    chrono::DateTime::parse_from_rfc3339(t)
+        .unwrap_or_else(|e| panic!("{t:?} is not RFC 3339: {e}"))
+        .timestamp_millis()
+}
+
+#[test]
+fn chrono_like_spans_month_ends() {
+    assert_eq!(
+        chrono_like("2026-12-01T00:00:00.010Z") - chrono_like("2026-11-30T23:59:59.990Z"),
+        20
+    );
 }
 
 /// Review of bc1835a62c, finding 4: search and prepare run outside the command lock, yet a second

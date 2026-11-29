@@ -239,14 +239,19 @@ struct SourceInner {
     host_environment: BTreeMap<String, String>,
     /// Where an env_var sign-in's values are kept: the instance's environment variables in the
     /// host's provider settings (v1 keeps them there). Set by the host.
-    environment_store: OnceLock<EnvironmentStore>,
+    environment_store: OnceLock<Arc<dyn SignInEnvironment>>,
     /// Instance ids whose detached probe ended (the host refreshes them to show its result).
     probe_done: tokio::sync::broadcast::Sender<String>,
 }
 
-/// Saves sign-in values as instance `instance_id`'s environment variables (secrets file).
-pub type EnvironmentStore =
-    Arc<dyn Fn(&str, BTreeMap<String, String>) -> Result<(), String> + Send + Sync>;
+/// The instance environment variables a credentials sign-in keeps (the host's secrets file).
+pub trait SignInEnvironment: Send + Sync {
+    /// Keep `values` as instance `instance_id`'s environment variables and remember that a
+    /// sign-in set these names.
+    fn store(&self, instance_id: &str, values: BTreeMap<String, String>) -> Result<(), String>;
+    /// Sign-out: remove every variable a sign-in of the instance set; returns their names.
+    fn forget(&self, instance_id: &str) -> Result<Vec<String>, String>;
+}
 
 impl RegistrySource {
     /// v1's catalog layout under the data dir, on HTTPS transports.
@@ -297,7 +302,7 @@ impl RegistrySource {
     }
 
     /// Where env_var sign-ins keep their values (the host's provider secrets). Set once.
-    pub fn set_environment_store(&self, store: EnvironmentStore) {
+    pub fn set_environment_store(&self, store: Arc<dyn SignInEnvironment>) {
         let _ = self.inner.environment_store.set(store);
     }
 
@@ -373,20 +378,17 @@ impl RegistrySource {
         // Only a well-formed id gets a cached factory (v1 `agentId`, acpRegistry.ts): anything
         // else gets a throwaway one whose probe reports it, and never grows the cache.
         if !valid_agent_id(agent_id) {
-            return Arc::new(RegistryAgentEngine::new(
-                agent_id,
-                Arc::downgrade(&self.inner),
-            ));
+            return RegistryAgentEngine::new(agent_id, Arc::downgrade(&self.inner));
         }
         lock(&self.inner.agents)
             .entry(agent_id.to_owned())
-            .or_insert_with(|| {
-                Arc::new(RegistryAgentEngine::new(
-                    agent_id,
-                    Arc::downgrade(&self.inner),
-                ))
-            })
+            .or_insert_with(|| RegistryAgentEngine::new(agent_id, Arc::downgrade(&self.inner)))
             .clone()
+    }
+
+    /// The setup flags of instance `instance_id` of agent `agent_id` from its latest probe.
+    pub fn instance_setup(&self, agent_id: &str, instance_id: &str) -> ProviderSetup {
+        self.factory(agent_id).instance_setup(instance_id)
     }
 }
 
@@ -414,6 +416,9 @@ impl crate::providers::RegistryAgents for RegistrySource {
         instance_id: &str,
     ) -> Option<goat2_contracts::AcpRegistryUrlAuthAction> {
         RegistrySource::url_auth_action(self, instance_id)
+    }
+    fn setup(&self, agent_id: &str, instance_id: &str) -> ProviderSetup {
+        RegistrySource::instance_setup(self, agent_id, instance_id)
     }
 }
 
@@ -444,14 +449,17 @@ fn to_contract<T: serde::Serialize, U: serde::de::DeserializeOwned>(
 /// driver.ts:458-460 `allowInstall: false`), a session installs what is missing (v1 adapter.ts:350-361).
 pub struct RegistryAgentEngine {
     agent_id: String,
+    /// This engine, for the sign-in flows it starts (they outlive the command).
+    me: Weak<RegistryAgentEngine>,
     source: Weak<SourceInner>,
     capabilities: ProviderCapabilities,
     /// The agent's current launch. Every session, probe and sign-in that runs on it holds it, so
     /// one a newer prepare replaced (and its temp folder lease) goes away when the last of them
     /// ends.
     resolved: tokio::sync::Mutex<Option<Arc<RegistryAgentFactory>>>,
-    /// v1 setup flags from the agent's latest probe (driverSnapshots.ts:69-79).
-    setup: Mutex<ProviderSetup>,
+    /// v1 setup flags from each instance's latest probe (driverSnapshots.ts:69-79; v1 has one
+    /// driver per instance). The host reads them per instance ([Self::instance_setup]).
+    setup: Mutex<SetupFlags>,
     /// Sign-in methods each instance's agent advertised, with the environment binding they were
     /// read under (v1 auth.ts `knownMethods`, keyed by version and spawn fingerprint).
     methods: Mutex<HashMap<String, (String, Vec<ProbeAuthMethod>)>>,
@@ -468,7 +476,7 @@ pub struct RegistryAgentEngine {
 }
 
 impl RegistryAgentEngine {
-    fn new(agent_id: &str, source: Weak<SourceInner>) -> Self {
+    fn new(agent_id: &str, source: Weak<SourceInner>) -> Arc<Self> {
         // The agent's flavor flags (v1 adapter.ts:274-282 reads only the agent id for these).
         let capabilities = RegistryAgentFlavor::new(
             agent_id,
@@ -476,22 +484,19 @@ impl RegistryAgentEngine {
             false,
         )
         .capabilities();
-        Self {
+        Arc::new_cyclic(|me| Self {
             agent_id: agent_id.to_owned(),
+            me: me.clone(),
             source,
             capabilities,
             resolved: tokio::sync::Mutex::new(None),
-            setup: Mutex::new(ProviderSetup {
-                can_authenticate: false,
-                can_install: false,
-                documentation_url: None,
-            }),
+            setup: Mutex::new(SetupFlags::default()),
             methods: Mutex::new(HashMap::new()),
             flows: Arc::default(),
             confirmed: Mutex::new(HashMap::new()),
             detached: Arc::default(),
             probing: Mutex::new(HashMap::new()),
-        }
+        })
     }
 
     pub fn agent_id(&self) -> &str {
@@ -560,7 +565,7 @@ impl RegistryAgentEngine {
         &self,
         source: &SourceInner,
         target: &ProviderTarget,
-    ) -> Result<Vec<ProbeAuthMethod>, EngineError> {
+    ) -> Result<Vec<ProbeAuthMethod>, String> {
         let key = self.binding(source, &instance_env(target));
         let instance = target.instance_id.as_str();
         if let Some((seen, methods)) = lock(&self.methods).get(instance)
@@ -571,12 +576,34 @@ impl RegistryAgentEngine {
         let factory = self
             .resolve(source, false)
             .await
-            .map_err(|_| EngineError::Unavailable(PREPARE_FIRST.into()))?;
-        let methods = sign_in::discover_methods(&factory.factory, target, &source.data_dir)
-            .await
-            .map_err(EngineError::Unavailable)?;
+            .map_err(|_| PREPARE_FIRST.to_owned())?;
+        let methods = sign_in::discover_methods(&factory.factory, target, &source.data_dir).await?;
         lock(&self.methods).insert(instance.to_owned(), (key, methods.clone()));
         Ok(methods)
+    }
+
+    /// The instance's setup flags from its latest probe (none yet: it cannot sign in).
+    pub fn instance_setup(&self, instance_id: &str) -> ProviderSetup {
+        lock(&self.setup)
+            .per_instance
+            .get(instance_id)
+            .cloned()
+            .unwrap_or_else(not_set_up)
+    }
+}
+
+/// Setup flags per instance, and the ones noted last.
+#[derive(Default)]
+struct SetupFlags {
+    per_instance: HashMap<String, ProviderSetup>,
+    last: Option<ProviderSetup>,
+}
+
+fn not_set_up() -> ProviderSetup {
+    ProviderSetup {
+        can_authenticate: false,
+        can_install: false,
+        documentation_url: None,
     }
 }
 
@@ -664,7 +691,7 @@ impl EngineFactory for RegistryAgentEngine {
             )
         };
         let not_ready = |row: ProviderProbeResult| {
-            self.note_setup(false, None);
+            self.note_setup(target.instance_id.as_str(), false, None);
             Ok(row)
         };
         let documentation_url = match source.catalog.inspect(&settings, None).await {
@@ -792,8 +819,10 @@ impl EngineFactory for RegistryAgentEngine {
         }
     }
 
+    /// Without an instance: the flags of the instance probed last (the host asks per instance,
+    /// [crate::providers::RegistryAgents::setup]).
     fn setup(&self) -> ProviderSetup {
-        lock(&self.setup).clone()
+        lock(&self.setup).last.clone().unwrap_or_else(not_set_up)
     }
 
     /// v1 auth.ts:166-176 over the methods the instance's agent advertised.
@@ -803,14 +832,19 @@ impl EngineFactory for RegistryAgentEngine {
     ) -> Result<Vec<ProviderAuthMethod>, EngineError> {
         let source = self.source()?;
         Ok(sign_in::provider_auth_methods(
-            &self.known_methods(&source, target).await?,
+            &self
+                .known_methods(&source, target)
+                .await
+                .map_err(EngineError::Unavailable)?,
         ))
     }
 
-    /// v1 auth.ts:234-335 in v1's flow (providerAuthFlow.ts:264-396): the chosen method (else
-    /// the configured one, else the first) runs on a fresh agent process; an env_var method's
-    /// values are kept as the instance's environment variables once the agent opened a session
-    /// with them, and the sign-in is remembered for the probe (driver.ts:798-812).
+    /// v1 auth.ts:234-335 in v1's flow (providerAuthFlow.ts:264-396): `starting` at once with
+    /// the methods known so far; the flow's work then reads the agent's methods (:301-303),
+    /// runs the chosen one (else the configured one, else the first) on a fresh agent process,
+    /// keeps an env_var method's values as the instance's environment variables once the agent
+    /// opened a session with them, and remembers the sign-in for the probe (driver.ts:798-812).
+    /// The host refuses a disabled instance first (v1 auth.ts:238-239).
     async fn auth_start(
         &self,
         target: &ProviderTarget,
@@ -818,48 +852,59 @@ impl EngineFactory for RegistryAgentEngine {
         updates: tokio::sync::mpsc::UnboundedSender<ProviderAuthState>,
     ) -> Result<ProviderAuthState, EngineError> {
         let source = self.source()?;
-        let factory = self
-            .resolve(&source, false)
-            .await
-            .map_err(|_| EngineError::Unavailable(PREPARE_FIRST.into()))?;
-        let advertised = self.known_methods(&source, target).await?;
+        let engine = self
+            .me
+            .upgrade()
+            .ok_or_else(|| EngineError::Unavailable("the ACP registry has stopped".into()))?;
         // A probe waiting for this instance's URL consent ends: the sign-in replaces it (v1
-        // interrupts background probes for a foreground start, AcpRegistryRuntimeCoordinator.ts).
+        // interrupts background probes for a foreground start, AcpRegistryRuntimeCoordinator.ts);
+        // the host checks the instance again when the flow ends.
         if let Some(Detached::Running { abort, .. }) =
             lock(&self.detached).remove(target.instance_id.as_str())
         {
             abort.abort();
         }
-        let listed = sign_in::provider_auth_methods(&advertised);
-        let configured = registry_agent_settings(&self.agent_id).auth_method_id;
-        let chosen = method_id
-            .or_else(|| (!configured.is_empty()).then_some(configured))
-            .or_else(|| listed.first().map(|m| m.id.clone()));
-        let method = chosen
-            .filter(|id| listed.iter().any(|m| &m.id == id))
-            .and_then(|id| advertised.into_iter().find(|m| m.id == id));
-        let store = source.environment_store.get().cloned();
-        let confirmed = self.confirmed(&source, target.instance_id.as_str());
-        let settings = registry_agent_settings(&self.agent_id);
-        let host_environment = source.host_environment.clone();
-        let cwd = source.data_dir.clone();
+        let known = lock(&self.methods)
+            .get(target.instance_id.as_str())
+            .map(|(_, m)| sign_in::provider_auth_methods(m))
+            .unwrap_or_default();
         let target = target.clone();
         let instance = target.instance_id.clone();
         Ok(self
             .flows
-            .start(&instance, listed, updates, move |flow| async move {
+            .start(&instance, known, updates, move |flow| async move {
+                let advertised = engine.known_methods(&source, &target).await?;
+                let listed = sign_in::provider_auth_methods(&advertised);
+                flow.methods(listed.clone());
+                let configured = registry_agent_settings(&engine.agent_id).auth_method_id;
+                let chosen = method_id
+                    .or_else(|| (!configured.is_empty()).then_some(configured))
+                    .or_else(|| listed.first().map(|m| m.id.clone()));
+                let method = chosen
+                    .filter(|id| listed.iter().any(|m| &m.id == id))
+                    .and_then(|id| advertised.into_iter().find(|m| m.id == id));
                 let Some(method) = method else {
                     return Err("The provider did not advertise this sign-in method.".to_owned());
                 };
+                let factory = engine
+                    .resolve(&source, false)
+                    .await
+                    .map_err(|_| PREPARE_FIRST.to_owned())?;
                 let values =
-                    sign_in::sign_in(&factory.factory, &target, &cwd, &method, &flow).await?;
+                    sign_in::sign_in(&factory.factory, &target, &source.data_dir, &method, &flow)
+                        .await?;
                 let mut env = instance_env(&target);
                 if !values.is_empty() {
-                    let store = store.ok_or("This GOAT 2 host cannot keep sign-in values.")?;
-                    store(target.instance_id.as_str(), values.clone())?;
+                    let store = source
+                        .environment_store
+                        .get()
+                        .ok_or("This GOAT 2 host cannot keep sign-in values.")?;
+                    store.store(target.instance_id.as_str(), values.clone())?;
                     env.extend(values);
                 }
-                confirmed.set(&binding(&settings, &env, &host_environment), true);
+                engine
+                    .confirmed(&source, target.instance_id.as_str())
+                    .set(&engine.binding(&source, &env), true);
                 Ok(())
             }))
     }
@@ -887,23 +932,35 @@ impl EngineFactory for RegistryAgentEngine {
         self.flows.cancel(target.instance_id.as_str(), flow_id)
     }
 
-    /// v1 auth.ts:336-363 and providerAuthFlow.ts:488-530: a running sign-in ends, the agent
-    /// signs out (ACP `logout`, when it advertises it), and the remembered sign-in is cleared.
+    /// v1 auth.ts:336-363 and providerAuthFlow.ts:488-530: a running sign-in ends, the values a
+    /// credentials sign-in kept leave the instance's environment, the remembered sign-in is
+    /// cleared, and then the agent signs out (ACP `logout`) when it advertises it. Signing out
+    /// is always possible: the first three happen whatever the agent does (v1 refuses a sign-out
+    /// of an agent without ACP logout and keeps the key). The agent's logout runs on `target`,
+    /// so it still sees what it signed in with; its failure is the command's error.
     async fn auth_logout(&self, target: &ProviderTarget) -> Result<ProviderAuthState, EngineError> {
         let source = self.source()?;
-        self.flows.end(target.instance_id.as_str());
-        let factory = self
-            .resolve(&source, false)
-            .await
-            .map_err(|_| EngineError::Unavailable(PREPARE_FIRST.into()))?;
-        sign_in::sign_out(&factory.factory, target, &source.data_dir)
-            .await
-            .map_err(EngineError::Unavailable)?;
-        let env = instance_env(target);
-        self.confirmed(&source, target.instance_id.as_str())
+        let instance = target.instance_id.as_str();
+        self.flows.end(instance);
+        let forgotten = match source.environment_store.get() {
+            Some(store) => store.forget(instance),
+            None => Ok(Vec::new()),
+        };
+        let mut env = instance_env(target);
+        for name in forgotten.as_deref().unwrap_or_default() {
+            env.remove(name);
+        }
+        self.confirmed(&source, instance)
             .set(&self.binding(&source, &env), false);
+        forgotten.map_err(EngineError::Unavailable)?;
+        // An agent that cannot be resolved now (not installed) runs no logout.
+        if let Ok(factory) = self.resolve(&source, false).await {
+            sign_in::sign_out(&factory.factory, target, &source.data_dir)
+                .await
+                .map_err(EngineError::Unavailable)?;
+        }
         let methods = lock(&self.methods)
-            .get(target.instance_id.as_str())
+            .get(instance)
             .map(|(_, m)| sign_in::provider_auth_methods(m));
         Ok(ProviderAuthState {
             instance_id: target.instance_id.clone(),
@@ -948,6 +1005,7 @@ impl RegistryAgentEngine {
         // v1 driverSnapshots.ts:72-78: a probe session needs advertised methods; a failed one
         // only needs a registry agent id.
         self.note_setup(
+            target.instance_id.as_str(),
             row.installed
                 && match &status.probe {
                     Some(probe) => !probe.auth_methods.is_empty(),
@@ -970,12 +1028,22 @@ impl RegistryAgentEngine {
         row
     }
 
-    fn note_setup(&self, can_authenticate: bool, documentation_url: Option<String>) {
-        *lock(&self.setup) = ProviderSetup {
+    fn note_setup(
+        &self,
+        instance_id: &str,
+        can_authenticate: bool,
+        documentation_url: Option<String>,
+    ) {
+        let flags = ProviderSetup {
             can_authenticate,
             can_install: false,
             documentation_url,
         };
+        let mut setup = lock(&self.setup);
+        setup
+            .per_instance
+            .insert(instance_id.to_owned(), flags.clone());
+        setup.last = Some(flags);
     }
 }
 
