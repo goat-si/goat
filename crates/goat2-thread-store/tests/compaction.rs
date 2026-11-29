@@ -445,3 +445,28 @@ fn deletes_wait_for_compactions_of_different_threads() {
         assert!(!dir.path().join("threads").join(name).exists());
     }
 }
+
+#[test]
+fn a_damaged_segment_reads_as_corrupt_not_as_an_io_error() {
+    // Review 25: a checksum mismatch or broken frame is CorruptLog, so callers do not retry it.
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_with(dir.path(), SMALL, Faults::default());
+    fill(&store, 30);
+    let segs = segments(dir.path());
+    let path = dir.path().join("threads/t").join(&segs[0]);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    std::fs::write(&path, bytes).unwrap();
+    let t = tid("t");
+    let raw = store.read_raw(&t, 0, 5);
+    assert!(matches!(raw, Err(StoreError::CorruptLog { .. })), "{raw:?}");
+    let mut before = store.card(&t).unwrap().unwrap().applied_seq + 1;
+    let out = loop {
+        match store.read_page(&t, before, 50) {
+            Ok(page) if page.has_more => before = page.lines[0].seq,
+            other => break other,
+        }
+    };
+    assert!(matches!(out, Err(StoreError::CorruptLog { .. })), "{out:?}");
+}

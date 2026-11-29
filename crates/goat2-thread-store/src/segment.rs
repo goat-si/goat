@@ -149,17 +149,31 @@ pub fn write(
     Ok(Segment { first, last, path })
 }
 
-/// Call `f` for every line of a segment, oldest first, until it returns false.
+/// Call `f` for every line of a segment, oldest first, until it returns false. Data that does not
+/// decompress (a broken frame, a checksum mismatch) goes to `corrupt`; other I/O errors (the file
+/// cannot be opened or read) stay I/O errors.
 pub fn for_each_line<E: From<io::Error>>(
     seg: &Segment,
+    corrupt: impl Fn(String) -> E,
     mut f: impl FnMut(&[u8]) -> Result<bool, E>,
 ) -> Result<(), E> {
+    let classify = |e: io::Error| -> E {
+        if matches!(e.kind(), io::ErrorKind::Other | io::ErrorKind::InvalidData) {
+            corrupt(format!(
+                "segment {}-{} does not decompress: {e}",
+                seg.first, seg.last
+            ))
+        } else {
+            e.into()
+        }
+    };
     let file = File::open(&seg.path)?;
-    let mut reader = BufReader::new(zstd::stream::read::Decoder::new(file)?);
+    let decoder = zstd::stream::read::Decoder::new(file).map_err(classify)?;
+    let mut reader = BufReader::new(decoder);
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        let n = reader.read_until(b'\n', &mut buf)?;
+        let n = reader.read_until(b'\n', &mut buf).map_err(classify)?;
         if n == 0 {
             return Ok(());
         }
