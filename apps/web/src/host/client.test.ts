@@ -4,6 +4,7 @@ import { CLOSED_THREADS_KEPT, HostClient, type CacheStorage } from "./client.ts"
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
+import { deriveThreadCached } from "./HostProvider.tsx";
 import type { ClientFrame, CommandBody, HostFrame } from "./wire.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 
@@ -59,6 +60,29 @@ describe("client + fake host", () => {
     await tick(5);
     expect(client.getSnapshot().state.cardsCaughtUp).toBe(true);
     expect(client.getSnapshot().fromCache).toBe(false);
+  });
+  it("streamed answer text reaches the derived transcript on every delta while the line fold is reused", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const stop = client.watchThread("t-reviewer");
+    await tick(5);
+    const subId = [...(fake as unknown as { threadSubs: Map<string, string> }).threadSubs].find(([, id]) => id === "t-reviewer")![0];
+    const emit = (offset: number, text: string) => (fake as unknown as { emit: (f: unknown) => void }).emit({ type: "text_append", subId, threadId: "t-reviewer", itemId: "it-live", offset, text });
+    const view = () => client.getSnapshot().state.threads["t-reviewer"]!;
+    const before = deriveThreadCached(view());
+    emit(0, "Hel");
+    await tick(1);
+    const first = deriveThreadCached(view());
+    expect(first.entries.at(-1)).toMatchObject({ kind: "bot", text: "Hel", streaming: true });
+    emit(3, "lo");
+    await tick(1);
+    const second = deriveThreadCached(view());
+    expect(view().lines).toBe(view().lines);
+    expect(second.entries.at(-1)).toMatchObject({ kind: "bot", text: "Hello", streaming: true });
+    // Same lines: the finished entries are the same objects (no refold), only the live entry is new.
+    expect(second.entries.slice(0, -1)).toEqual(before.entries);
+    expect(second.entries[0]).toBe(before.entries[0]);
+    stop();
   });
   it("prunes transcripts restored from the cache to the 5 newest closed threads", () => {
     const world = demoWorld();

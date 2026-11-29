@@ -8,7 +8,7 @@ import { OfflineTransport, WebSocketTransport } from "./transport.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
 import { DEMO_NOW, demoWorld, withInterruptedRun, withPlanAndCompaction, withQueue } from "./demoWorld.ts";
-import { deriveThread, type DerivedThread, type ThreadView } from "./store.ts";
+import { deriveThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
 export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
@@ -104,16 +104,22 @@ export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T,
 }
 export function useClient(): HostClient { return useHostContext().client; }
 
-// deriveThread folds the finished log lines (and the checkpoint fold); streamed text is not part of it. The store keeps a
-// thread's lines array while text streams, so the fold is computed once per new line, not once per delta.
-const derivedByLines = new WeakMap<object, { fold: ThreadView["checkpointFold"]; derived: DerivedThread }>();
+// deriveThread folds the finished log lines (and the checkpoint fold), then appends live answer text. The store keeps a
+// thread's lines array while text streams, so the line fold is computed once per new line and cached by that array;
+// each delta only appends the current streaming entries to it (no refold).
+const foldByLines = new WeakMap<object, { fold: ThreadView["checkpointFold"]; base: DerivedThread; live: { streaming: object; derived: DerivedThread } | null }>();
 const derivedEmpty = deriveThread(undefined);
-function deriveThreadCached(view: ThreadView | undefined): DerivedThread {
+export function deriveThreadCached(view: ThreadView | undefined): DerivedThread {
   if (!view) return derivedEmpty;
-  const hit = derivedByLines.get(view.lines);
-  if (hit && hit.fold === view.checkpointFold) return hit.derived;
-  const derived = deriveThread(view);
-  derivedByLines.set(view.lines, { fold: view.checkpointFold, derived });
+  let hit = foldByLines.get(view.lines);
+  if (!hit || hit.fold !== view.checkpointFold) {
+    hit = { fold: view.checkpointFold, base: deriveThread({ ...view, streaming: {}, streamKinds: {} }), live: null };
+    foldByLines.set(view.lines, hit);
+  }
+  if (Object.keys(view.streaming).length === 0) return hit.base;
+  if (hit.live?.streaming === view.streaming) return hit.live.derived;
+  const derived = { ...hit.base, entries: [...hit.base.entries, ...streamingEntries(view)] };
+  hit.live = { streaming: view.streaming, derived };
   return derived;
 }
 
