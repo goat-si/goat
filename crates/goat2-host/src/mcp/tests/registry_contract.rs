@@ -144,6 +144,18 @@ fn validate(entries: &[Value]) -> Result<(), String> {
         {
             return Err(format!("{path}: invalid keyRequired"));
         }
+        // This checks the published schema; a future route's admission gate must also
+        // enforce the key before any effect, because metadata does not enforce runtime behavior.
+        if e["keyRequired"] == true
+            && (e["inputSchema"]["properties"]["clientRequestId"]["type"] != "string"
+                || !e["inputSchema"]["required"]
+                    .as_array()
+                    .is_some_and(|required| required.contains(&json!("clientRequestId"))))
+        {
+            return Err(format!(
+                "{path}: required clientRequestId must be a required string property"
+            ));
+        }
         match mode {
             Some("key") => {
                 let reconcile = e["reconcile"]
@@ -418,6 +430,10 @@ fn named_domain_store_requires_its_own_key_and_reconcile_read() {
     cancel["name"] = json!("goat_operation_cancel");
     cancel["idempotency"] = json!("domain");
     cancel["keyRequired"] = json!(true);
+    cancel["inputSchema"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("clientRequestId"));
     cancel["reconcile"] = json!("operation.read");
     cancel["idempotencyReason"] =
         json!("The operation_cancel durable store rereads current state.");
@@ -458,6 +474,31 @@ fn new_workspace_write_requires_a_key_and_a_registered_read() {
     );
     let index = entries.len() - 1;
     entries[index]["keyRequired"] = json!(true);
+    assert!(
+        validate(&entries)
+            .unwrap_err()
+            .contains("required clientRequestId")
+    );
+    entries[index]["inputSchema"]["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("clientRequestId"));
+    entries[index]["inputSchema"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("clientRequestId");
+    assert!(
+        validate(&entries)
+            .unwrap_err()
+            .contains("required clientRequestId")
+    );
+    entries[index]["inputSchema"]["properties"]["clientRequestId"] = json!({"type":"integer"});
+    assert!(
+        validate(&entries)
+            .unwrap_err()
+            .contains("required clientRequestId")
+    );
+    entries[index]["inputSchema"]["properties"]["clientRequestId"] = json!({"type":"string"});
     assert!(validate(&entries).is_ok());
     entries[index]["reconcile"] = json!("missing.read");
     assert!(
@@ -465,4 +506,24 @@ fn new_workspace_write_requires_a_key_and_a_registered_read() {
             .unwrap_err()
             .contains("missing reconcile")
     );
+}
+
+#[test]
+fn loader_rejects_cross_namespace_collisions_in_both_orders() {
+    use catalog::Source;
+    let first = || Source {
+        name: "first",
+        json: r#"[{"path":"path-a","name":"name-a"}]"#,
+    };
+    for second_json in [
+        r#"[{"path":"name-a","name":"name-b"}]"#,
+        r#"[{"path":"path-b","name":"path-a"}]"#,
+    ] {
+        let second = || Source {
+            name: "second",
+            json: second_json,
+        };
+        assert!(catalog::load(&[first(), second()]).is_err());
+        assert!(catalog::load(&[second(), first()]).is_err());
+    }
 }
