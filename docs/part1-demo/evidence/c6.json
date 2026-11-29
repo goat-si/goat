@@ -4,7 +4,7 @@
     "cards.sqlite"
   ],
   "storeOpen": {
-    "at": "2026-11-29T07:35:40.984Z",
+    "at": "2026-11-29T07:45:30.407Z",
     "kind": "store_open",
     "ms": 0,
     "threads": 3,
@@ -23,25 +23,54 @@
     "unsupported": [],
     "unindexed": [],
     "timings": {
-      "lockMs": 0.044333,
-      "indexOpenMs": 1.733,
+      "lockMs": 0.046667,
+      "indexOpenMs": 15.32625,
       "loadMs": 0.0,
-      "rebuildMs": 13.144416,
-      "recoverMs": 0.007834,
-      "settleMs": 0.004333,
-      "totalMs": 15.057375
+      "rebuildMs": 13.324792,
+      "recoverMs": 0.007917,
+      "settleMs": 0.004208,
+      "totalMs": 28.868708
     }
   },
   "cardsBefore": {
-    "thr_aab8419172da0c4cdc763ca9976ad8a1": {
-      "id": "thr_aab8419172da0c4cdc763ca9976ad8a1",
+    "thr_01d3e506896344bda1e02c7b31a9edb5": {
+      "id": "thr_01d3e506896344bda1e02c7b31a9edb5",
+      "kind": "bot",
+      "title": "GOAT",
+      "projectId": null,
+      "botId": "goat",
+      "parent": null,
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6-astra"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "<work>/c4/home"
+      },
+      "engineRef": null,
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "",
+      "children": {
+        "running": 0,
+        "total": 0
+      },
+      "followUpMode": "followup",
+      "archivedAt": null,
+      "updatedAt": "2026-11-29T07:45:25.595718Z",
+      "appliedSeq": 1
+    },
+    "thr_15630acbd22f442daa5282092a8e814c": {
+      "id": "thr_15630acbd22f442daa5282092a8e814c",
       "kind": "worker",
       "title": "Respond with the following text: fixture simple ok",
       "projectId": null,
       "botId": "goat",
       "parent": {
-        "threadId": "thr_bd906fb8fa3e4efbbe4f95b38551c12f",
-        "byItemId": "mcp:run_fefe085cc0bc4a369d461140ce9cce17:thread.start:part1-demo-worker"
+        "threadId": "thr_30190f9a11da4a05954e2e2c5707c677",
+        "byItemId": "mcp:run_8281805ebaac48ebace64c22693e7e2d:thread.start:part1-demo-worker"
       },
       "engine": {
         "providerInstanceId": "codex",
@@ -65,13 +94,13 @@
       },
       "followUpMode": "steer",
       "archivedAt": null,
-      "lastActivityAt": "2026-11-29T07:35:36.670412Z",
-      "latestRunCompletedAt": "2026-11-29T07:35:36.670412Z",
-      "updatedAt": "2026-11-29T07:35:36.670412Z",
+      "lastActivityAt": "2026-11-29T07:45:25.686958Z",
+      "latestRunCompletedAt": "2026-11-29T07:45:25.686958Z",
+      "updatedAt": "2026-11-29T07:45:25.686958Z",
       "appliedSeq": 8
     },
-    "thr_bd906fb8fa3e4efbbe4f95b38551c12f": {
-      "id": "thr_bd906fb8fa3e4efbbe4f95b38551c12f",
+    "thr_30190f9a11da4a05954e2e2c5707c677": {
+      "id": "thr_30190f9a11da4a05954e2e2c5707c677",
       "kind": "bot",
       "title": "part1 demo c4-parent",
       "projectId": null,
@@ -99,51 +128,51 @@
       },
       "followUpMode": "followup",
       "archivedAt": null,
-      "lastActivityAt": "2026-11-29T07:35:37.20048Z",
-      "latestRunCompletedAt": "2026-11-29T07:35:37.20048Z",
-      "updatedAt": "2026-11-29T07:35:37.20048Z",
+      "lastActivityAt": "2026-11-29T07:45:26.21691Z",
+      "latestRunCompletedAt": "2026-11-29T07:45:26.21691Z",
+      "updatedAt": "2026-11-29T07:45:26.21691Z",
       "appliedSeq": 17
-    },
-    "thr_f3b0fb1fc169485bb9abfa9ef7db94a6": {
-      "id": "thr_f3b0fb1fc169485bb9abfa9ef7db94a6",
-      "kind": "bot",
-      "title": "GOAT",
-      "projectId": null,
-      "botId": "goat",
-      "parent": null,
-      "engine": {
-        "providerInstanceId": "codex",
-        "modelSelection": {
-          "instanceId": "codex",
-          "model": "gpt-6-astra"
-        },
-        "runtimeMode": "full-access",
-        "cwd": "<work>/c4/home"
-      },
-      "engineRef": null,
-      "status": "idle",
-      "needsYou": null,
-      "latestAnswerExcerpt": "",
-      "children": {
-        "running": 0,
-        "total": 0
-      },
-      "followUpMode": "followup",
-      "archivedAt": null,
-      "updatedAt": "2026-11-29T07:35:36.584183Z",
-      "appliedSeq": 1
     }
   },
   "cardsAfter": {
-    "thr_aab8419172da0c4cdc763ca9976ad8a1": {
-      "id": "thr_aab8419172da0c4cdc763ca9976ad8a1",
+    "thr_01d3e506896344bda1e02c7b31a9edb5": {
+      "id": "thr_01d3e506896344bda1e02c7b31a9edb5",
+      "kind": "bot",
+      "title": "GOAT",
+      "projectId": null,
+      "botId": "goat",
+      "parent": null,
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6-astra"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "<work>/c4/home"
+      },
+      "engineRef": null,
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "",
+      "children": {
+        "running": 0,
+        "total": 0
+      },
+      "followUpMode": "followup",
+      "archivedAt": null,
+      "updatedAt": "2026-11-29T07:45:25.595718Z",
+      "appliedSeq": 1
+    },
+    "thr_15630acbd22f442daa5282092a8e814c": {
+      "id": "thr_15630acbd22f442daa5282092a8e814c",
       "kind": "worker",
       "title": "Respond with the following text: fixture simple ok",
       "projectId": null,
       "botId": "goat",
       "parent": {
-        "threadId": "thr_bd906fb8fa3e4efbbe4f95b38551c12f",
-        "byItemId": "mcp:run_fefe085cc0bc4a369d461140ce9cce17:thread.start:part1-demo-worker"
+        "threadId": "thr_30190f9a11da4a05954e2e2c5707c677",
+        "byItemId": "mcp:run_8281805ebaac48ebace64c22693e7e2d:thread.start:part1-demo-worker"
       },
       "engine": {
         "providerInstanceId": "codex",
@@ -167,13 +196,13 @@
       },
       "followUpMode": "steer",
       "archivedAt": null,
-      "lastActivityAt": "2026-11-29T07:35:36.670412Z",
-      "latestRunCompletedAt": "2026-11-29T07:35:36.670412Z",
-      "updatedAt": "2026-11-29T07:35:36.670412Z",
+      "lastActivityAt": "2026-11-29T07:45:25.686958Z",
+      "latestRunCompletedAt": "2026-11-29T07:45:25.686958Z",
+      "updatedAt": "2026-11-29T07:45:25.686958Z",
       "appliedSeq": 8
     },
-    "thr_bd906fb8fa3e4efbbe4f95b38551c12f": {
-      "id": "thr_bd906fb8fa3e4efbbe4f95b38551c12f",
+    "thr_30190f9a11da4a05954e2e2c5707c677": {
+      "id": "thr_30190f9a11da4a05954e2e2c5707c677",
       "kind": "bot",
       "title": "part1 demo c4-parent",
       "projectId": null,
@@ -201,39 +230,10 @@
       },
       "followUpMode": "followup",
       "archivedAt": null,
-      "lastActivityAt": "2026-11-29T07:35:37.20048Z",
-      "latestRunCompletedAt": "2026-11-29T07:35:37.20048Z",
-      "updatedAt": "2026-11-29T07:35:37.20048Z",
+      "lastActivityAt": "2026-11-29T07:45:26.21691Z",
+      "latestRunCompletedAt": "2026-11-29T07:45:26.21691Z",
+      "updatedAt": "2026-11-29T07:45:26.21691Z",
       "appliedSeq": 17
-    },
-    "thr_f3b0fb1fc169485bb9abfa9ef7db94a6": {
-      "id": "thr_f3b0fb1fc169485bb9abfa9ef7db94a6",
-      "kind": "bot",
-      "title": "GOAT",
-      "projectId": null,
-      "botId": "goat",
-      "parent": null,
-      "engine": {
-        "providerInstanceId": "codex",
-        "modelSelection": {
-          "instanceId": "codex",
-          "model": "gpt-6-astra"
-        },
-        "runtimeMode": "full-access",
-        "cwd": "<work>/c4/home"
-      },
-      "engineRef": null,
-      "status": "idle",
-      "needsYou": null,
-      "latestAnswerExcerpt": "",
-      "children": {
-        "running": 0,
-        "total": 0
-      },
-      "followUpMode": "followup",
-      "archivedAt": null,
-      "updatedAt": "2026-11-29T07:35:36.584183Z",
-      "appliedSeq": 1
     }
   },
   "differing": []

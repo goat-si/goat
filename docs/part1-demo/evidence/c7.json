@@ -1,18 +1,18 @@
 {
   "recording": "apps/server/src/orchestration-v2/testkit/fixtures/multi_turn/codex_transcript.ndjson (v1 916b5ccc), two user turns",
   "goat2": {
-    "thread": "thr_b2985d744bcb45e9b27240f7c2abad0f",
+    "thread": "thr_6700f6287de443c1afc623505017c779",
     "perTurnBytes": [
       4745.0,
-      3142.0
+      3125.0
     ],
     "afterTurn1": {
       "card.json": 1074,
       "goat.jsonl": 3671
     },
     "afterTurn2": {
-      "card.json": 1077,
-      "goat.jsonl": 6810
+      "card.json": 1071,
+      "goat.jsonl": 6799
     },
     "logLines": 15,
     "cardFlushed": [

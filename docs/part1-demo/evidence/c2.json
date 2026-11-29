@@ -1,25 +1,24 @@
 {
   "cap": 2,
   "snapshotWhenTwoRunOneWaits": {
-    "thr_93d591d438c44698a73c5b2bcd179534": {
-      "status": "running",
-      "appliedSeq": 3,
-      "cardSeq": 6
-    },
-    "thr_b4c1aa71ab5444639513a38eab9b4fba": {
-      "status": "running",
-      "appliedSeq": 3,
-      "cardSeq": 9
-    },
-    "thr_b63ddaac4c7f40fbadb54b1ce4fba79b": {
+    "thr_578c2cfa79db4b50bdffd82c08841c5b": {
       "status": "queued",
       "appliedSeq": 2,
       "cardSeq": 8
+    },
+    "thr_c949156869bf43ef82bce15645226e99": {
+      "status": "running",
+      "appliedSeq": 6,
+      "cardSeq": 10
+    },
+    "thr_f33091d859744b1e96a73be907dddc85": {
+      "status": "running",
+      "appliedSeq": 3,
+      "cardSeq": 9
     }
   },
   "streamedLogAtSnapshot": {
-    "thr_93d591d438c44698a73c5b2bcd179534": [],
-    "thr_b4c1aa71ab5444639513a38eab9b4fba": [
+    "thr_578c2cfa79db4b50bdffd82c08841c5b": [
       {
         "seq": 1,
         "type": "thread.created"
@@ -27,7 +26,23 @@
       {
         "seq": 2,
         "type": "input.accepted",
-        "inputId": "in_f978d51864a1452c845784b02de189f8",
+        "inputId": "in_adcada101c424fdfa3dbac02ec3bca50",
+        "mode": "steer",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      }
+    ],
+    "thr_c949156869bf43ef82bce15645226e99": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_347bc32bf2af4b7bae8e1a74c140b9fa",
         "mode": "steer",
         "from": {
           "kind": "user"
@@ -37,91 +52,98 @@
       {
         "seq": 3,
         "type": "run.started",
-        "runId": "run_43115fd50ab74159bdc4005f54de2f5f",
+        "runId": "run_3eb2fb0b6e3041d4bbe4450667c72bc9",
         "inputIds": [
-          "in_f978d51864a1452c845784b02de189f8"
+          "in_347bc32bf2af4b7bae8e1a74c140b9fa"
         ]
-      }
-    ],
-    "thr_b63ddaac4c7f40fbadb54b1ce4fba79b": [
-      {
-        "seq": 1,
-        "type": "thread.created"
       },
       {
-        "seq": 2,
-        "type": "input.accepted",
-        "inputId": "in_ed3d14c794bb4c65bb2000a2bc3894de",
-        "mode": "steer",
-        "from": {
-          "kind": "user"
-        },
-        "text": "Respond with the following text: fixture simple ok"
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_3eb2fb0b6e3041d4bbe4450667c72bc9"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_347bc32bf2af4b7bae8e1a74c140b9fa",
+        "runId": "run_3eb2fb0b6e3041d4bbe4450667c72bc9",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "item.completed",
+        "runId": "run_3eb2fb0b6e3041d4bbe4450667c72bc9",
+        "item": {
+          "type": "assistant_message",
+          "text": "fixture simple ok"
+        }
       }
-    ]
+    ],
+    "thr_f33091d859744b1e96a73be907dddc85": []
   },
   "heldAfter500ms": true,
   "maxRunningAtOnce": 2,
   "allCompleted": true,
   "statusTrail": [
     {
-      "ms": 45.997,
-      "thread": "thr_93d591d438c44698a73c5b2bcd179534",
+      "ms": 59.315,
+      "thread": "thr_c949156869bf43ef82bce15645226e99",
       "status": "idle"
     },
     {
-      "ms": 50.725,
-      "thread": "thr_93d591d438c44698a73c5b2bcd179534",
+      "ms": 64.944,
+      "thread": "thr_c949156869bf43ef82bce15645226e99",
       "status": "queued"
     },
     {
-      "ms": 57.137,
-      "thread": "thr_b4c1aa71ab5444639513a38eab9b4fba",
+      "ms": 71.901,
+      "thread": "thr_f33091d859744b1e96a73be907dddc85",
       "status": "idle"
     },
     {
-      "ms": 61.827,
-      "thread": "thr_b4c1aa71ab5444639513a38eab9b4fba",
+      "ms": 76.689,
+      "thread": "thr_f33091d859744b1e96a73be907dddc85",
       "status": "queued"
     },
     {
-      "ms": 83.341,
-      "thread": "thr_93d591d438c44698a73c5b2bcd179534",
+      "ms": 95.045,
+      "thread": "thr_c949156869bf43ef82bce15645226e99",
       "status": "running"
     },
     {
-      "ms": 83.527,
-      "thread": "thr_b63ddaac4c7f40fbadb54b1ce4fba79b",
+      "ms": 95.089,
+      "thread": "thr_578c2cfa79db4b50bdffd82c08841c5b",
       "status": "idle"
     },
     {
-      "ms": 92.947,
-      "thread": "thr_b63ddaac4c7f40fbadb54b1ce4fba79b",
+      "ms": 116.043,
+      "thread": "thr_578c2cfa79db4b50bdffd82c08841c5b",
       "status": "queued"
     },
     {
-      "ms": 100.108,
-      "thread": "thr_b4c1aa71ab5444639513a38eab9b4fba",
+      "ms": 116.822,
+      "thread": "thr_f33091d859744b1e96a73be907dddc85",
       "status": "running"
     },
     {
-      "ms": 633.981,
-      "thread": "thr_93d591d438c44698a73c5b2bcd179534",
+      "ms": 653.857,
+      "thread": "thr_c949156869bf43ef82bce15645226e99",
       "status": "idle"
     },
     {
-      "ms": 639.796,
-      "thread": "thr_b4c1aa71ab5444639513a38eab9b4fba",
+      "ms": 664.009,
+      "thread": "thr_f33091d859744b1e96a73be907dddc85",
       "status": "idle"
     },
     {
-      "ms": 651.791,
-      "thread": "thr_b63ddaac4c7f40fbadb54b1ce4fba79b",
+      "ms": 670.971,
+      "thread": "thr_578c2cfa79db4b50bdffd82c08841c5b",
       "status": "running"
     },
     {
-      "ms": 665.712,
-      "thread": "thr_b63ddaac4c7f40fbadb54b1ce4fba79b",
+      "ms": 683.007,
+      "thread": "thr_578c2cfa79db4b50bdffd82c08841c5b",
       "status": "idle"
     }
   ],
