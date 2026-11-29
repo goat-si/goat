@@ -108,17 +108,9 @@ export declare const BotModelSettings: ComponentType<{
   error?: string | null;
 }>;
 
-/** One message row of the v1 timeline, drawn by GOAT 2 until v1 MessagesTimeline is lifted (wp7). */
-export interface V1TimelineMessage {
-  readonly id: string;
-  readonly role: "user" | "assistant" | "system";
-  readonly text: string;
-  readonly streaming: boolean;
-  readonly createdAt: string;
-}
 /**
- * A GOAT 2 thread drawn with v1's timeline (lane F, wp6): the thread's log lines and streaming text become v1 rows;
- * work log, working and fold rows are v1's components, message rows come back through renderMessage.
+ * A GOAT 2 thread drawn by v1's own MessagesTimeline (lane F, wp7): the thread's log lines and streaming text become v1
+ * projected turn items; every row, markdown included, is v1's.
  */
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;

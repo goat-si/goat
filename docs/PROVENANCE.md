@@ -162,8 +162,14 @@ code-derived spec of these v1 files: `components/Sidebar.tsx` (Activity view: Pr
 (composer card, + / Full access / model / effort / stop), `chat/QueuedRunsControl.tsx` + `ComposerBanner.tsx`
 (Queued header, rows with grip / Edit / Steer / Delete), Solar Linear icons, `-apple-system` font.
 `scripts/paper-parts.py` turns those boards into `apps/web/src/paper/parts.tsx`; `apps/web/src/threads/ThreadMode.tsx`
-maps GOAT 2 data (cards, log lines, queue, commands) onto them. Dropped from v1 here: markdown rendering,
-attachments, virtualized lists, thread menus, pinning, PR/machine metadata (machines Planned).
+maps GOAT 2 data (cards, log lines, queue, commands) onto them. Since the owner decision of 2026-11-29 (docs/DECISIONS.md:
+the thread view renders from v1 components) the timeline is v1 code, not Paper parts: `ThreadMode.tsx` mounts the lifted
+v1 `MessagesTimeline` (LegendList virtualized list, message rows, `ChatMarkdown` with tables, code blocks, math and
+mermaid, work log, folds, Working/Worked for) through `seam/goat2/timeline/V1ThreadTimeline.tsx`; the boards
+(goat2 4efcf6e) are only the visual check. Still Paper parts until their slices: the sidebar list (structure/72) and the
+composer (ChatComposer / ComposerSurface / QueuedRunsControl); GOAT 2's outbox lines (unconfirmed / failed sends with
+Resend / Delete, no v1 counterpart) sit in the timeline's footer with the Paper user bubble. Not carried yet: attachments,
+thread menus, PR/machine metadata (machines Planned), find-in-thread, citations, checkpoints/revert.
 
 Icons (2026-11-29, owner): the boards draw icons as Paper stand-in shapes (solid squares and circles, a fixed blue "A"
 tile); the generated parts take an icon slot there and ThreadMode passes v1's icon. Thread row leading icon and the
@@ -240,33 +246,35 @@ per-(thread, process generation) MCP tokens, stall recorder (stall.rs), engine g
 ## apps/web/src/v1: GOAT v1 lift (lanes F and P2-M, 2026-11-29)
 
 Source: goat-si/goat `origin/dev` 916b5ccc1b2. Layout: v1 `apps/web/src/<X>` -> `apps/web/src/v1/<X>`, v1 `packages/<pkg>/src/<Y>` -> `apps/web/src/v1/packages/<pkg>/src/<Y>`.
-Every lifted file is **verbatim** (byte-identical, imports included). The exact file list is `scripts/v1-lift.d/*.txt` (base.txt and providers.txt P2-M, timeline.txt, contracts.txt and sidebar.txt lane F) plus the pure modules `scripts/v1-lift.py` lifts transitively (AUTO_LIFT); `python3 scripts/v1-lift.py --check` fails if any lifted file differs from v1. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
+Every lifted file is **verbatim** (byte-identical, imports included). The exact file list is `scripts/v1-lift.d/*.txt` (base.txt and providers.txt P2-M, timeline.txt, markdown.txt, contracts.txt and sidebar.txt lane F) plus the pure modules `scripts/v1-lift.py` lifts transitively (AUTO_LIFT); `python3 scripts/v1-lift.py --check` fails if any lifted file differs from v1. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
 
-Lifted: 759 files.
+Lifted: 870 files.
 
 | GOAT 2 path (under apps/web/src/v1/) | v1 path @916b5ccc | files | How |
 |---|---|---|---|
-| *.ts (top level) | apps/web/src/* | 26 | verbatim |
+| *.ts (top level) | apps/web/src/* | 34 | verbatim |
 | appearance/ | apps/web/src/appearance/ | 1 | verbatim |
 | assets/fonts/ | apps/web/src/assets/fonts/ | 1 | verbatim |
 | browser/ | apps/web/src/browser/ | 1 | verbatim |
 | cloud/ | apps/web/src/cloud/ | 1 | verbatim |
-| components/ | apps/web/src/components/ | 8 | verbatim |
-| components/chat/ | apps/web/src/components/chat/ | 63 | verbatim |
+| components/ | apps/web/src/components/ | 13 | verbatim |
+| components/chat/ | apps/web/src/components/chat/ | 129 | verbatim |
+| components/media/ | apps/web/src/components/media/ | 1 | verbatim |
 | components/pullRequest/ | apps/web/src/components/pullRequest/ | 2 | verbatim |
 | components/settings/ | apps/web/src/components/settings/ | 44 | verbatim |
+| components/sidebar/ | apps/web/src/components/sidebar/ | 1 | verbatim |
 | components/solar/ | apps/web/src/components/solar/ | 4 | verbatim |
-| components/ui/ | apps/web/src/components/ui/ | 37 | verbatim |
+| components/ui/ | apps/web/src/components/ui/ | 39 | verbatim |
 | desktop/ | apps/web/src/desktop/ | 1 | verbatim |
-| hooks/ | apps/web/src/hooks/ | 7 | verbatim |
-| lib/ | apps/web/src/lib/ | 18 | verbatim |
+| hooks/ | apps/web/src/hooks/ | 10 | verbatim |
+| lib/ | apps/web/src/lib/ | 25 | verbatim |
 | notes/ | apps/web/src/notes/ | 1 | verbatim |
-| packages/client-runtime/src/ | packages/client-runtime/src/ | 17 | verbatim |
+| packages/client-runtime/src/ | packages/client-runtime/src/ | 20 | verbatim |
 | packages/client-runtime/src/connection/ | packages/client-runtime/src/connection/ | 3 | verbatim |
 | packages/client-runtime/src/environment/ | packages/client-runtime/src/environment/ | 3 | verbatim |
 | packages/client-runtime/src/errors/ | packages/client-runtime/src/errors/ | 6 | verbatim |
 | packages/client-runtime/src/goatBot/ | packages/client-runtime/src/goatBot/ | 8 | verbatim |
-| packages/client-runtime/src/state/ | packages/client-runtime/src/state/ | 12 | verbatim |
+| packages/client-runtime/src/state/ | packages/client-runtime/src/state/ | 14 | verbatim |
 | packages/client-runtime/src/work-log/ | packages/client-runtime/src/work-log/ | 12 | verbatim |
 | packages/contracts/src/ | packages/contracts/src/ | 297 | verbatim |
 | packages/contracts/src/agentSurface/ | packages/contracts/src/agentSurface/ | 21 | verbatim |
@@ -281,7 +289,7 @@ Lifted: 759 files.
 | packages/provider-muse/src/ | packages/provider-muse/src/ | 2 | verbatim |
 | packages/provider-opencode/src/ | packages/provider-opencode/src/ | 2 | verbatim |
 | packages/provider-pi/src/ | packages/provider-pi/src/ | 4 | verbatim |
-| packages/shared/src/ | packages/shared/src/ | 71 | verbatim |
+| packages/shared/src/ | packages/shared/src/ | 87 | verbatim |
 | packages/source-control-azure-devops/src/shared/ | packages/source-control-azure-devops/src/shared/ | 2 | verbatim |
 | packages/source-control-bitbucket/src/shared/ | packages/source-control-bitbucket/src/shared/ | 2 | verbatim |
 | packages/source-control-core/src/shared/ | packages/source-control-core/src/shared/ | 2 | verbatim |
@@ -318,21 +326,57 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | base-ui/toast.ts | @base-ui/react/toast | Bridge (docs/PROVENANCE.md): stands in for @base-ui/react/toast inside src/v1; same exports, Toast.Portal wrapped. |
 | base-ui/tooltip.parts.ts | @base-ui/react/tooltip | Bridge (docs/PROVENANCE.md): @base-ui/react/tooltip parts with Portal mounted into the v1 portal root. The real package is imported by its file path so the alias map (which points @base-ui/react/tooltip here) cannot recurse. |
 | base-ui/tooltip.ts | @base-ui/react/tooltip | Bridge (docs/PROVENANCE.md): stands in for @base-ui/react/tooltip inside src/v1; same exports, Tooltip.Portal wrapped. |
+| browser/browserLinkTarget.ts | apps/web/src/browser/browserLinkTarget.ts | Lane F wp7. GOAT 2 has no in-app browser, so every link opens in the system browser (what v1 resolves when canOpenInApp is false). |
+| browser/openEnvironmentUrl.ts | apps/web/src/browser/openEnvironmentUrl.ts | Lane F wp7. GOAT 2 runs on this machine with no environment media routes: media URLs open as they are (v1's no-environment branch), and links open in the system browser through window.open, which the Dev app hands to the OS. |
+| browser/openFileInPreview.ts | apps/web/src/browser/openFileInPreview.ts | Lane F wp7. GOAT 2 has no preview browser: opening a file or URL in preview fails with v1's own BrowserPreviewUnavailableError (v1 then falls back to its other open paths). isBrowserPreviewFile and the error classes are v1's. |
+| browser/previewRuntime.ts | apps/web/src/browser/previewRuntime.ts | Lane F wp7. GOAT 2 has no preview browser. |
+| browser/useOpenLink.ts | apps/web/src/browser/useOpenLink.ts | Lane F wp7. Every link opens in the system browser (no in-app preview in GOAT 2). |
+| browserHistoryStore.ts | apps/web/src/browserHistoryStore.ts | Lane F wp7. No in-app browser history in GOAT 2. |
+| components/chat/AssistantCitationChip.tsx | apps/web/src/components/chat/AssistantCitationChip.tsx | Lane F wp7. GOAT 2 has no assistant citations yet; a citation link renders nothing. |
+| components/chat/AssistantSelectionToolbar.tsx | apps/web/src/components/chat/AssistantSelectionToolbar.tsx | Lane F wp7. No cite-to-composer in GOAT 2 yet. |
+| components/chat/ChangedFilesTree.tsx | apps/web/src/components/chat/ChangedFilesTree.tsx | Lane F wp7. GOAT 2 has no turn diffs yet (turnDiffSummaries is empty), so the changed-files card never shows. |
+| components/chat/ChatCanvasContext.ts | apps/web/src/components/chat/ChatCanvasContext.ts | Lane F wp7. GOAT 2's thread view has no canvas with a preview mini player; v1 reads null as no canvas. |
 | components/chat/ChatGptSharingControl.tsx | apps/web/src/components/chat/ChatGptSharingControl.tsx | Seam for v1 apps/web/src/components/chat/ChatGptSharingControl.tsx (goat 916b5ccc1b2): ChatGPT subscription sharing is a v1 OpenCodex feature GOAT 2 does not have. |
 | components/chat/ChatMarkdownMedia.tsx | apps/web/src/components/chat/ChatMarkdownMedia.tsx | Lane F. No GOAT 2 asset route yet: the image draws only a caller-supplied fallbackSrc. assetMediaActionsSource is v1's function minus the right-panel open-file action (no right panel in GOAT 2). |
+| components/chat/citationProcedure.ts | apps/web/src/components/chat/citationProcedure.ts | Lane F wp7. GOAT 2 has no assistant citations (no cited history to page in). The citation phase types and resolveCitationPhase are copied verbatim from v1 citationProcedure.ts:11-20, 87-105; v1's history loader is not carried. |
+| components/chat/CodexArtifactTemplateCard.tsx | apps/web/src/components/chat/CodexArtifactTemplateCard.tsx | Lane F wp7. No artifact templates in GOAT 2. |
+| components/chat/composerReply.tsx | apps/web/src/components/chat/composerReply.tsx | Lane F wp7. No reply-to-response in GOAT 2 (v1 offers it only when the environment advertises replyToResponse). replyHolderIsHeld is v1's. |
 | components/chat/ComposerVoiceButton.tsx | apps/web/src/components/chat/ComposerVoiceButton.tsx | Lane F. Voice input is not in GOAT 2; the lifted ComposerPrimaryActions draws it only when given voiceControl, which GOAT 2 never passes. Props type is v1's. |
 | components/chat/ComputerUseHistorySection.tsx | apps/web/src/components/chat/ComputerUseHistorySection.tsx | Lane F. Planned: computer-use history is a v1 environment command GOAT 2 does not have (Part 2). Renders nothing. |
 | components/chat/ComputerUseRunCard.tsx | apps/web/src/components/chat/ComputerUseRunCard.tsx | Lane F. Planned: GOAT 2 has no computer-use runs (Part 2); the row itself still draws the tool line. |
+| components/chat/copySnapshot.ts | apps/web/src/components/chat/copySnapshot.ts | Lane F wp7. No snapshot attachments in GOAT 2; v1's own unavailable error. |
+| components/chat/ExpandedImageDialog.tsx | apps/web/src/components/chat/ExpandedImageDialog.tsx | Lane F wp7. No GOAT 2 asset route yet, so there is no image to expand. |
 | components/chat/ExpandedImagePreview.tsx | apps/web/src/components/chat/ExpandedImagePreview.tsx | Lane F. v1's file also resolves markdown media through the environment; lifted code imports only ExpandedImageItem / ExpandedImagePreview, copied verbatim. |
 | components/chat/FileChangeInlineDiff.tsx | apps/web/src/components/chat/FileChangeInlineDiff.tsx | Lane F. Planned (Part 2: diffs by engine locator). The row renders it only when onOpenTurnDiff is set, which GOAT 2 leaves undefined, so it never draws today. |
 | components/chat/HandoffCard.tsx | apps/web/src/components/chat/HandoffCard.tsx | Lane F. v1 human handoffs (approvals routed across environments) are not in GOAT 2; the decisionInbox seam yields none, so the dock never mounts it. |
+| components/chat/HtmlRenderFrame.tsx | apps/web/src/components/chat/HtmlRenderFrame.tsx | Lane F wp7. No HTML renders in GOAT 2. |
+| components/chat/MarkdownFileLink.logic.ts | apps/web/src/components/chat/MarkdownFileLink.logic.ts | Lane F wp7. GOAT 2 has no file shell actions (open in editor, reveal) yet. |
+| components/chat/MarkdownFileLink.tsx | apps/web/src/components/chat/MarkdownFileLink.tsx | Lane F wp7. Opening workspace files is a Part 3 host feature: a file link shows its label as inline code text, with no chip actions. |
 | components/chat/markdownImageGallery.ts | apps/web/src/components/chat/markdownImageGallery.ts | Lane F. v1's module also imports media/connection runtime; workGroupImageGallery is pure and copied verbatim. |
+| components/chat/MarkdownThreadLink.tsx | apps/web/src/components/chat/MarkdownThreadLink.tsx | Lane F wp7. A thread link shows its label (thread chips need v1's thread lookup). |
+| components/chat/McpAppFrame.tsx | apps/web/src/components/chat/McpAppFrame.tsx | Lane F wp7. No MCP apps in GOAT 2. |
+| components/chat/SecretRequestCard.tsx | apps/web/src/components/chat/SecretRequestCard.tsx | Lane F wp7. Secret requests dock at the composer in GOAT 2 (structure/70); the timeline keeps the quiet ask line instead. |
+| components/chat/SkillInlineText.tsx | apps/web/src/components/chat/SkillInlineText.tsx | Lane F wp7. No skill chips in GOAT 2: the text stays as written. |
+| components/chat/SnapShotAttachmentDetails.tsx | apps/web/src/components/chat/SnapShotAttachmentDetails.tsx | Lane F wp7. No snapshot attachments in GOAT 2. The frame class is v1's. |
+| components/chat/tablePng.ts | apps/web/src/components/chat/tablePng.ts | Lane F wp7. Copying a table as an image needs v1's image pipeline (a compression worker); GOAT 2 reports it as not available, which v1 shows as a failed copy. |
+| components/chat/ThreadFindProvider.tsx | apps/web/src/components/chat/ThreadFindProvider.tsx | Lane F wp7. No find-in-thread bar in GOAT 2 yet: the timeline gets no find state (v1's null context). |
+| components/chat/TimelineEnvironmentRows.tsx | apps/web/src/components/chat/TimelineEnvironmentRows.tsx | Lane F wp7. No cloud runs or worktree setup in GOAT 2; those rows never come. |
+| components/chat/TurnMemoryDetails.tsx | apps/web/src/components/chat/TurnMemoryDetails.tsx | Lane F wp7. No turn memory in GOAT 2. |
+| components/chat/UserMessageContextChips.tsx | apps/web/src/components/chat/UserMessageContextChips.tsx | Lane F wp7. GOAT 2 user messages carry no composer context references yet. |
+| components/chat/UserVideoAttachment.tsx | apps/web/src/components/chat/UserVideoAttachment.tsx | Lane F wp7. No attachments in GOAT 2 messages yet. |
 | components/chat/V2ItemInspector.tsx | apps/web/src/components/chat/V2ItemInspector.tsx | Lane F. v1 fetches the full item from the environment; in GOAT 2 that is Part 2 (host fetches details lazily by engine locator). Until then the expanded row shows what the log line carries (command input + inline output, tool input + inline output). fileChangeDiffTarget copied verbatim. |
 | components/chat/V2LifecycleRow.tsx | apps/web/src/components/chat/V2LifecycleRow.tsx | Lane F. v1 draws subagent lifecycle rows from environment thread atoms; until lifted, SubagentNotificationLink returns v1's own fallback (the plain work entry row). HandoffTimelineRun re-exported from the lifted handoff module. |
-| components/ChatMarkdown.tsx | apps/web/src/components/ChatMarkdown.tsx | Lane F. Until v1 ChatMarkdown (1.6k lines: file links, previews, media, math, mermaid, environment stores) is lifted, renders the same props with v1's react-markdown 10.1.0 + remark-gfm and the caller's remark plugins, so the work log's thought previews behave as in v1. Raw HTML never parsed. |
+| components/chat/WorkflowOpeningBlock.tsx | apps/web/src/components/chat/WorkflowOpeningBlock.tsx | Lane F wp7. No workflows in GOAT 2. |
+| components/chatMarkdownFileLinks.ts | apps/web/src/components/chatMarkdownFileLinks.ts | Lane F wp7. No workspace file search in GOAT 2: a file link resolves to no match. |
+| components/chatMarkdownServerConfig.ts | apps/web/src/components/chatMarkdownServerConfig.ts | Lane F wp7. GOAT 2 has no v1 server config: no pull requests, no editors, no reveal-in-file-manager (v1's values for a missing config). |
 | components/clerk/GoatConnectSidebarSignIn.tsx | apps/web/src/components/clerk/GoatConnectSidebarSignIn.tsx | Seam for v1 apps/web/src/components/clerk/GoatConnectSidebarSignIn.tsx (goat 916b5ccc1b2): GOAT 2 has no cloud sign-in UI. |
+| components/files/AudioPreview.tsx | apps/web/src/components/files/AudioPreview.tsx | Lane F wp7. No audio previews in GOAT 2; the unmount context is v1's (AudioPreview.tsx:13). |
+| components/files/InlineAudioPreview.tsx | apps/web/src/components/files/InlineAudioPreview.tsx | Lane F wp7. No audio previews in GOAT 2. |
+| components/media/AttachmentImage.tsx | apps/web/src/components/media/AttachmentImage.tsx | Lane F wp7. No HEIC/TIFF decoding in GOAT 2: an attachment image is a plain img (v1's path for every other format). |
 | components/media/MediaActions.ts | apps/web/src/components/media/MediaActions.tsx | Lane F. Only the MediaActionSource type (used by the two seams above), copied verbatim. |
+| components/promptLinks/copyPromptLink.ts | apps/web/src/components/promptLinks/copyPromptLink.ts | Lane F wp7. No prompt links in GOAT 2 (v1 returns null when it cannot build one). |
 | components/ProviderUpdatesAction.tsx | apps/web/src/components/ProviderUpdatesAction.tsx | Seam for v1 apps/web/src/components/ProviderUpdatesAction.tsx (goat 916b5ccc1b2): GOAT 2 has no provider self-update in Part 2, so the action is not shown. |
+| components/pullRequest/PullRequestLinkPreview.tsx | apps/web/src/components/pullRequest/PullRequestLinkPreview.tsx | Lane F wp7. No pull request previews in GOAT 2: the plain link shows. |
 | components/settings/AcpSessionManagementSection.tsx | apps/web/src/components/settings/AcpSessionManagementSection.tsx | Seam for v1 apps/web/src/components/settings/AcpSessionManagementSection.tsx (goat 916b5ccc1b2): importing native ACP sessions is not in GOAT 2 Part 2. |
 | components/settings/ChatGptConnectionButton.tsx | apps/web/src/components/settings/ChatGptConnectionButton.tsx | Seam for v1 apps/web/src/components/settings/ChatGptConnectionButton.tsx (goat 916b5ccc1b2): ChatGPT connection is a v1 OpenCodex feature GOAT 2 does not have. |
 | components/settings/CodexSetupSection.tsx | apps/web/src/components/settings/CodexSetupSection.tsx | Seam for v1 apps/web/src/components/settings/CodexSetupSection.tsx (goat 916b5ccc1b2): v1 shows these only for managed Codex accounts (OpenCodex Home, setupMode "managed"); GOAT 2 Codex uses the signed-in codex CLI (setupMode "existing"), so they render nothing. Props are v1's (CodexSetupSection.types.ts). |
@@ -357,8 +401,11 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | composerDraftStore.ts | apps/web/src/composerDraftStore.ts | Seam for v1 apps/web/src/composerDraftStore.ts (goat 916b5ccc1b2), shared by lanes F and P2-M. v1's 4,000-line draft store is not carried: GOAT 2 keeps drafts in its own composer. DraftId keeps v1's schema (composerDraftStore.ts:138). The lifted TraitsPicker is always given onModelOptionsChange in GOAT 2, so it never writes options into a draft. Lane F adds v1's ComposerImageAttachment / ComposerFileAttachment types (verbatim) for the lifted composer context records. |
 | composerHandleContext.ts | apps/web/src/composerHandleContext.ts | Seam for v1 apps/web/src/composerHandleContext.ts (goat 916b5ccc1b2). v1 hands menus the chat composer's handle so a closing menu can refocus the editor; GOAT 2's composer is not the v1 ChatComposer, so there is no handle and menus keep their own focus return (v1 composerEventScope.ts:20-21 handles a null handle). |
 | connection/desktopLocal.ts | apps/web/src/connection/desktopLocal.ts | Seam for v1 apps/web/src/connection/desktopLocal.ts (goat 916b5ccc1b2): GOAT 2's one environment is its own local host, never a v1 desktop-local backend or WSL distro. |
+| contextMenuSource.ts | apps/web/src/contextMenuSource.ts | Lane F wp7. GOAT 2 has no native context menu bridge (v1 returns undefined without one); openContextMenuFromKeyboard is v1's (contextMenuSource.ts:31-50). |
 | diffPanelStore.ts | apps/web/src/diffPanelStore.ts | Lane F. v1's persisted diff panel store; GOAT 2 has no diff panel (Part 2). Only DiffPanelSourceItem / OpenTurnDiff types, copied verbatim. |
+| editorPreferences.ts | apps/web/src/editorPreferences.ts | Lane F wp7. No open-in-editor in GOAT 2: no preferred editor; opening fails with v1's own error. |
 | environments/primary/target.ts | apps/web/src/environments/primary/target.ts | Seam for v1 apps/web/src/environments/primary/target.ts (goat 916b5ccc1b2): GOAT 2 (Dev) always talks to the host its desktop shell started, which v1 calls a desktop-managed primary target. |
+| fileContextMenu.ts | apps/web/src/fileContextMenu.ts | Lane F wp7. No native file context menu in GOAT 2. |
 | fixture/V1Fixture.tsx | - | ?v1fixture: checks the v1 CSS scoping and portal root (e2e/v1fixture.spec.ts). A v1 Button, text-work-log text, an open Popover and an open Tooltip inside the boundary; identical plain elements outside it keep browser defaults. |
 | goat2/BotModelSettings.tsx | - | Settings > GOAT Bot, Model row (Paper board 1QYE-2): v1's settings section and row (components/settings settingsLayout.tsx) with the GOAT 2 model picker. v1's goat-bot page has more rows (reply style, notes); those belong to the bot runtime (lane P2-E) and arrive with it. The choice is sent with change_thread on the bot's thread. |
 | goat2/environment.ts | - | GOAT 2 runs one local host per app (docs/lanes/PART1.md fixed decisions), so the lifted v1 screens see exactly one environment: this machine, whose owner holds every scope. |
@@ -371,10 +418,13 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | goat2/surfaces.ts | - | @v1/surfaces: every lifted v1 surface GOAT 2 mounts, typed against surfaces.types.ts (see there). Also the typecheck entry of tsconfig.v1.json, so the v1 provider screens are checked even before a GOAT 2 frame mounts them. |
 | goat2/surfaces.types.ts | - | The typed boundary between GOAT 2 code and the lifted v1 tree (@v1/surfaces). GOAT 2's tsconfig resolves @v1/surfaces to this file, so its typecheck never walks v1 internals (v1 needs its own compiler options); vite resolves it to surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only, valid under both compiler setups. |
 | goat2/timeline/projectThread.test.ts | - (new) | Lane F wp6. vitest for the projection rules above, and for v1's own deriveTimelineEntries / deriveMessagesTimelineRows on the result. |
-| goat2/timeline/projectThread.ts | - (new) | Lane F wp6. GOAT 2 log lines -> v1 OrchestrationV2ProjectedTurnItem, decoded with v1's JSON codec (Schema.toCodecJson). Inputs show once delivered (queued, cancelled stay out; inputs before the replay's checkpoint come from its fold), system inputs become a quiet system_notice, engine echoes are deduped in either order, late items stay with their origin run, a run that ends interrupted/unknown gets v1's run_interrupt_result item and a failed one an error item (unless the engine sent one), both with the host's reason, streams become v1's in-progress item of their kind, and each ask (request.opened, runless included) is one quiet system_notice, 'Asked: <summary> · waiting', that request.resolved turns into the answer (src/host/askAnswer.ts, shared with the bot transcript; structure/70). Undecodable items are returned, never dropped. |
-| goat2/timeline/V1ThreadTimeline.tsx | apps/web/src/components/chat/MessagesTimeline.tsx (TimelineRowContent, TurnFoldTimelineRow), TimelineAssistantRows.tsx (ProposedPlanTimelineRow) | Lane F wp6. Draws a GOAT 2 thread with v1's timeline logic and lifted rows inside v1's row contexts. Carries v1's row switch for work-log, fold, working, plan and compaction rows, and v1's event-row branches for run ends and notices (run_interrupt_result as V2LifecycleRow's TimelineSystemDivider "Run interrupted", error and generic branches of V2EventTimelineRow), same markup and classes, until wp7 lifts MessagesTimeline.tsx, TimelineV2EventRow.tsx and V2LifecycleRow.tsx; message rows come back through renderMessage. Kinds not drawn until wp7 are logged once and marked; undecodable items get a visible error line. |
+| goat2/timeline/projectThread.ts | - (new) | Lane F wp6. GOAT 2 log lines -> v1 OrchestrationV2ProjectedTurnItem, decoded with v1's JSON codec (Schema.toCodecJson). Inputs show once delivered (queued, cancelled stay out; inputs before the replay's checkpoint come from its fold), system inputs become a quiet system_notice, engine echoes are deduped in either order, late items stay with their origin run, a run that ends interrupted/unknown gets v1's run_interrupt_result item and a failed one an error item (unless the engine sent one), both with the host's reason, streams become v1's in-progress item of their kind, and each ask (request.opened, runless included) is one quiet system_notice, 'Asked: <summary> · waiting', that request.resolved turns into the answer (src/host/askAnswer.ts, shared with the bot transcript; structure/70). Undecodable items are returned, never dropped. Split into projectGoat2Lines (memoized per new line) and withStreaming (per delta, decodes only streaming items). |
+| goat2/timeline/V1ThreadTimeline.tsx | apps/web/src/components/ChatView.tsx (ThreadTimeline / MessagesTimeline props), MessagesTimeline.browserHarness.tsx (baseProps defaults) | Lane F wp7 (owner 2026-11-29: the thread view renders from v1 components). Mounts the lifted v1 MessagesTimeline unchanged for a GOAT 2 thread: projectThread.ts turns log lines into v1 projected turn items, the lifted useIncrementalTimelineEntries builds the entries, and MessagesTimeline gets the props v1 ChatView would, with v1 "absent" values for features GOAT 2 lacks (checkpoints, revert, attachments, images, turn diffs, find, citations, worktree setup, cloud runs). Older pages go through v1 TimelineHistoryControl (read_page); GOAT 2 outbox rows and the undecodable-items line go in its footer. Perf: lines project once per new line and a streamed delta decodes only the streaming items, so v1 timelineStreamingRows/useStableRows patch only that row. |
+| hooks/usePullRequestLinking.ts | apps/web/src/hooks/usePullRequestLinking.ts | Lane F wp7. GOAT 2 threads link no pull requests yet. |
 | hooks/useSettings.ts | apps/web/src/hooks/useSettings.ts | Seam for v1 apps/web/src/hooks/useSettings.ts (goat 916b5ccc1b2): the settings hooks the lifted provider screens use. Server settings live behind the GOAT 2 provider port (server.updateSettings); client settings stay in this browser (localStorage), as v1's browser client does. v1's multi-environment shared-settings sync, project overrides and legacy migrations are not carried: GOAT 2 has one environment. |
+| hooks/useTheme.ts | apps/web/src/hooks/useTheme.ts | Lane F wp7. GOAT 2 draws in light only (v1 .dark variants never activate in the scoped CSS). |
 | hooks/useThreadRouteTarget.ts | apps/web/src/hooks/useThreadRouteTarget.ts | Seam for v1 apps/web/src/hooks/useThreadRouteTarget.ts (goat 916b5ccc1b2): GOAT 2 does not use v1's router, so toasts never scope themselves to a v1 thread route. The type is v1's (threadRoutes.ts:8-20). |
+| lib/openPullRequestLink.ts | apps/web/src/lib/openPullRequestLink.ts | Lane F wp7. No pull request panel in GOAT 2: pull request links are ordinary links (the handlers report that they did not handle the click). |
 | localApi.ts | apps/web/src/localApi.ts | Seam for v1 apps/web/src/localApi.ts (goat 916b5ccc1b2): the browser branch of v1 createBrowserLocalApi (localApi.ts:15-40). GOAT 2 (Dev) opens links in the system browser through the Electron window-open handler. |
 | npm-aliases.json | npm specifiers | Hand-written map of npm modules answered by the seam (@tanstack/react-router); merged into the alias map by vite-plugin-v1.ts and tsconfig.v1.paths.json. |
 | npm/tanstack-react-router.tsx | @tanstack/react-router | Seam for the npm module @tanstack/react-router, which lifted v1 files import (settingsLayout, ModelPickerProviderNotices, TimelineWorkEntryRow, lib/sentFromNavigation). Lane F added Link: the path is resolved with its params and handed to the GOAT 2 navigator. GOAT 2 has its own navigation (apps/web/src/ui-state), so this module answers v1's two hooks: useLocation reads the location the GOAT 2 frame sets, and useNavigate hands v1 paths to the GOAT 2 frame (setGoat2Navigator). |
@@ -383,26 +433,28 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | packages/client-runtime/src/state/runtime.ts | packages/client-runtime/src/state/runtime.ts | Seam for v1 packages/client-runtime/src/state/runtime.ts (goat 916b5ccc1b2): only the atom-command surface the lifted provider screens use. Bodies are copied from v1 (runtime.ts:136-156, 199-207, 352-383, 469-496). v1's RPC runtime, connection registry and schedulers are not carried: GOAT 2 commands run through seam/goat2/providerPort.ts. |
 | packages/client-runtime/src/state/shell.ts | packages/client-runtime/src/state/shell.ts | Lane F. v1 shell.ts is the environment shell runtime (connections, snapshots, rpc reducers); lifted code reads only the shell model types, re-exported from the lifted models.ts (as v1 does). |
 | packages/client-runtime/src/state/threadRequests.ts | packages/client-runtime/src/state/threadRequests.ts | Lane F. v1 builds pending requests from thread atoms; lifted code imports only ThreadPendingApproval / ThreadUserInputQuestion / ThreadPendingUserInput and the full-access override explanation (FULL_ACCESS_OVERRIDE_QUESTION, fullAccessOverrideExplanation), copied verbatim. |
+| remoteOpen.ts | apps/web/src/remoteOpen.ts | Lane F wp7. GOAT 2's host runs on this machine: opening is local (v1's local-exec state), never resolved for shell actions since GOAT 2 has none. |
+| rightPanelStore.ts | apps/web/src/rightPanelStore.ts | Lane F wp7. No right file panel in GOAT 2's thread view: opening a file there does nothing. |
+| shortcuts/dispatcher.ts | apps/web/src/shortcuts/dispatcher.ts | Lane F wp7. GOAT 2 has no v1 shortcut registry; an observer (the timeline's PageUp/PageDown/Home/End keys) is called for every keydown on the window, which is what v1's dispatcher does for observers. |
 | sidebarProjectGrouping.ts | apps/web/src/sidebarProjectGrouping.ts | Seam for v1 apps/web/src/sidebarProjectGrouping.ts (goat 916b5ccc1b2): settings scope needs only the project snapshot types, not v1's project store. |
+| state/assets.ts | apps/web/src/state/assets.ts | Lane F wp7. GOAT 2 has no asset route yet. |
 | state/decisionInbox.ts | apps/web/src/state/decisionInbox.ts | Lane F. v1's cross-environment decision inbox of handoffs: empty in GOAT 2, feed never away. GOAT 2 approvals, questions and bot decisions dock through the composer panels from request.opened (structure/70_needs_you_dock.md). |
 | state/entities.ts | apps/web/src/state/entities.ts | Seam for v1 apps/web/src/state/entities.ts (goat 916b5ccc1b2), shared by lanes F and P2-M (lane F adds useThreadShell -> null: a "read thread" row shows its unlinked label, v1's own fallback; Planned: GOAT 2 thread cards). The provider screens read projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no v1 projects, and P2-M does not wire thread shells: both lists are empty. |
 | state/environments.ts | apps/web/src/state/environments.ts | Seam for v1 apps/web/src/state/environments.ts (goat 916b5ccc1b2): the one GOAT 2 environment, the local host this app's desktop shell started (v1's primary target), connected once the host has sent its provider list. |
+| state/filesystem.ts | apps/web/src/state/filesystem.ts | Lane F wp7. GOAT 2 cannot read workspace files from the UI yet. |
+| state/preview.ts | apps/web/src/state/preview.ts | Lane F wp7. GOAT 2 has no preview browser. |
 | state/projects.ts | apps/web/src/state/projects.ts | Lane F. Only projectEnvironment.writeFile for the lifted ProposedPlanCard's Save to workspace, which v1 disables without a workspace root (GOAT 2 passes none); if called it fails with an explicit error. Planned: workspace file writes. |
 | state/queries.ts | apps/web/src/state/queries.ts | Lane F. v1 environment query atoms; only the TurnItemDetailSource type, copied verbatim. |
+| state/responseSubagents.ts | apps/web/src/state/responseSubagents.ts | Lane F wp7. GOAT 2 responses list no subagent threads yet. |
 | state/server.ts | apps/web/src/state/server.ts | Seam for v1 apps/web/src/state/server.ts + packages/client-runtime/src/state/server.ts (goat 916b5ccc1b2): the serverEnvironment members the lifted provider screens use, answered by the GOAT 2 provider port. Each command keeps v1's label, input shape ({environmentId, input}) and result schema; results are decoded with the lifted v1 schemas. |
 | state/session.ts | apps/web/src/state/session.ts | Seam for v1 apps/web/src/state/session.ts (goat 916b5ccc1b2): session grants for the one GOAT 2 environment. |
+| state/shell.ts | apps/web/src/state/shell.ts | Lane F wp7. GOAT 2 cannot open files in an editor yet. |
+| state/threads.ts | apps/web/src/state/threads.ts | Lane F wp7. GOAT 2 threads come from the host log (seam goat2/timeline), not v1 thread atoms: no deferred work to page in, no live subagent details. |
+| state/use-atom-query-runner.ts | apps/web/src/state/use-atom-query-runner.ts | Lane F wp7. The only query families v1 code runs here are GOAT 2 seams that always fail (assets, filesystem, project search); the runner answers with that failure without a registry. |
+| state/v2ItemSupport.ts | apps/web/src/state/v2ItemSupport.ts | Lane F wp7. No provider session details in GOAT 2: no fork from a response. |
 | terminal/ghostty/surface.ts | apps/web/src/terminal/ghostty/surface.ts | Seam for v1 apps/web/src/terminal/ghostty/surface.ts (goat 916b5ccc1b2). GOAT 2 has no in-app terminal in Part 2, so a terminal sign-in cannot be shown; creating the surface fails and v1's ProviderAuthTerminal says so ("Could not load the sign-in terminal. Cancel and retry sign-in."). |
+| uiStateStore.ts | apps/web/src/uiStateStore.ts | Lane F wp7. Only the changed-files expansion the lifted rows read; kept in memory (GOAT 2 ui-state is apps/web/src/ui-state). |
 | v1-entry.css | - | Seam rules for the v1 CSS (devlog 070 audit-3 residual), loaded right after the byte-identical v1 index.css, which |
-| sidebarProjectGrouping.ts | apps/web/src/sidebarProjectGrouping.ts | Seam for v1 apps/web/src/sidebarProjectGrouping.ts (goat 916b5ccc1b2): settings scope needs only the project snapshot types, not v1's project store. |
-| goat2/BotModelSettings.tsx | - | Settings > GOAT Bot, Model row (Paper board 1QYE-2): v1's settings section and row (components/settings settingsLayout.tsx) with the GOAT 2 model picker. v1's goat-bot page has more rows (reply style, notes); those belong to the bot runtime (lane P2-E) and arrive with it. The choice is sent with change_thread on the bot's thread. |
-| goat2/Goat2ModelPicker.tsx | - | GOAT 2's model picker: v1's ProviderModelPicker with the entries and model options derived exactly as v1's GOAT Bot picker derives them (components/goatBot/useGoatBotModel.ts:28-38 at goat 916b5ccc1b2) for GOAT 2's one environment. The GOAT 2 frame owns where the choice goes (change_thread on the thread, docs/part2/provider-wire.md). |
-| goat2/ProvidersSettingsScreen.tsx | - | GOAT 2's Settings > Providers page: v1's providers route body (routes/_chat.settings.providers.tsx at goat 916b5ccc1b2) for GOAT 2's one environment (no project scopes, so no projectIds), inside the toast providers v1's root mounts (routes/__root.tsx:164-168). v1's SettingsPageShell (breadcrumb header, close button) is app chrome GOAT 2's own top bar replaces (Paper board 1PBB-2), so the panel renders directly in the |
-| goat2/SettingsNavFrame.tsx | apps/web/src/components/settings/SettingsSidebarNav.tsx | Seam for v1 apps/web/src/components/settings/SettingsSidebarNav.tsx (goat 916b5ccc1b2): provide v1 sidebar context at the GOAT 2 surface boundary. |
-| goat2/i18n.tsx | - | v1's gt-react setup (apps/web/src/i18n/initializeI18n.ts + I18nProvider.tsx at goat 916b5ccc1b2) for the lifted surfaces. GOAT 2 is English first (owner rule), and English is v1's source text, so no translation chunk is loaded: v1's initializeGTSPA call with only its default locale, and its GTProvider with empty translations. |
-| components/sidebar/SidebarChrome.tsx | apps/web/src/components/sidebar/SidebarChrome.tsx | Seam for v1 apps/web/src/components/sidebar/SidebarChrome.tsx (goat 916b5ccc1b2): GOAT 2's own rail replaces the utility menu. |
-| components/settings/useAvailableSettingsSearchItems.ts | apps/web/src/components/settings/useAvailableSettingsSearchItems.ts | Seam for v1 apps/web/src/components/settings/useAvailableSettingsSearchItems.ts (goat 916b5ccc1b2): GOAT 2 exposes only the provider settings rows. |
-| components/settings/useSettingsSectionPrefetch.ts | apps/web/src/components/settings/useSettingsSectionPrefetch.ts | Seam for v1 apps/web/src/components/settings/useSettingsSectionPrefetch.ts (goat 916b5ccc1b2): GOAT 2 does not expose v1 route or environment prefetching. |
-| components/clerk/GoatConnectSidebarSignIn.tsx | apps/web/src/components/clerk/GoatConnectSidebarSignIn.tsx | Seam for v1 apps/web/src/components/clerk/GoatConnectSidebarSignIn.tsx (goat 916b5ccc1b2): GOAT 2 has no cloud sign-in UI. |
 
 ### Build wiring for the lifted tree (P2-M for lanes F and P2-M; devlog 070 Revision A2 and audit-3 residuals)
 
@@ -426,6 +478,9 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | apps/web/src/v1/seam/base-ui/portalRoot.ts + base-ui/<part>.ts, <part>.parts.ts (combobox, context-menu, dialog, menu, popover, select, toast, tooltip) | @base-ui/react/<part> (npm, v1 lock version) | v1 portals go to <body>; GOAT 2 scopes v1 CSS, so a Portal without a container (tooltip passes container={undefined}) mounts into one [data-v1][data-v1-portal] root under <body>: fixed, viewport-sized like body (shrink-to-fit popups keep their width), pointer-events none on the root itself. The real package is imported by file path (no alias recursion); named namespaces and Portal.Props/State types kept. Only parts that render a Portal are wrapped (scripts/v1-lift.py detects them). |
 | apps/web/src/main.tsx (v1-entry.css import, ?v1fixture) | - | v1 CSS loads with the app, so the 7 bot-home pixel baselines (maxDiffPixels 0) prove it leaks nothing; ?v1fixture mounts seam/fixture/V1Fixture.tsx for e2e/v1fixture.spec.ts (tokens inside, browser defaults outside, both popups painted inside the portal root). |
 | apps/web/e2e/baseline.spec.ts-snapshots/*.png | - | Recaptured on mac-studio from clean goat2_ui 6f79579 (the origin-Mac captures differ by font rasterization before any change). |
+| apps/web/vite.config.ts (React Compiler) | apps/web/vite.config.ts:408 react({ compiler: true }), apps/web/package.json oxc-transform-react ~0.152.0 | Lane F wp7 (PRD perf audit): the lifted v1 components allocate per render and rely on React Compiler memoization, so GOAT 2 turns it on the same way (same oxc-transform-react version). |
+| apps/web/vite-plugin-v1.ts optimizeDeps | apps/web/vite.config.ts optimizeDeps.include (v1 lists its CommonJS-reaching deps) | Lane F wp7. Deps only lifted v1 code reaches through the aliases (@legendapp/list/react, zustand/traditional, use-sync-external-store shims) are pre-bundled so the dev server serves ES modules; the production build converts CommonJS itself. |
+| scripts/v1-lift.py IMPORT_RE | - | Lane F wp7. Side-effect imports (import "x") are scanned too: TypeScript does not resolve them, so only the lift check catches a missing one (it missed @goat/client-runtime/assembly-highlighting, now lifted). |
 
 Global names (audit-3 residual): v1's @keyframes (fleet-*, goat-arrive, goat-mobile-*, goat-onboarding-signal, live-activity-focus*, live-tool-shine, preview-loading-progress, scroll-edge-fade, settings-search-target-pulse, sidebar-drag-label-reveal, status-ping, status-pulse, Tailwind's spin) and the Pretendard @font-face stay global. Checked against GOAT 2 CSS and inline styles (apps/web/src outside v1, packages/*): GOAT 2 defines and uses only goat2-spin and goat2-chip-spin and never names Pretendard, so nothing collides.
 

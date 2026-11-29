@@ -1,7 +1,7 @@
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
-import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport } from "./transport.ts";
@@ -67,23 +67,54 @@ export function useHostContext(): HostContextValue {
   if (!v) throw new Error("HostProvider missing");
   return v;
 }
+/** The whole snapshot: re-renders on every host change. Prefer useHostSelector. */
 export function useHost(): HostSnapshot {
   const { client } = useHostContext();
   return useSyncExternalStore(client.subscribe, client.getSnapshot);
+}
+
+/** One level deep equality: same keys with identical values (arrays compared item by item). */
+export function shallowEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) if (!Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  return true;
+}
+
+/**
+ * A slice of the host snapshot: the component re-renders only when the slice changes (shallow compare by default).
+ * The client already wakes listeners at most once per animation frame.
+ */
+export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
+  const { client } = useHostContext();
+  const last = useRef<{ snap: HostSnapshot; value: T } | null>(null);
+  const read = () => {
+    const snap = client.getSnapshot();
+    const prev = last.current;
+    if (prev && prev.snap === snap) return prev.value;
+    const value = select(snap);
+    if (prev && equal(prev.value, value)) { last.current = { snap, value: prev.value }; return prev.value; }
+    last.current = { snap, value };
+    return value;
+  };
+  return useSyncExternalStore(client.subscribe, read);
 }
 export function useClient(): HostClient { return useHostContext().client; }
 
 /** Subscribe to a thread while mounted; returns its derived view. */
 export function useThread(threadId: string | null): DerivedThread & { caughtUp: boolean; hasOlder: boolean } {
   const { client } = useHostContext();
-  const snap = useHost();
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
-  const view = threadId ? snap.state.threads[threadId] : undefined;
-  return { ...deriveThread(view), caughtUp: view?.caughtUp ?? false, hasOlder: view?.hasOlder ?? false };
+  const view = useThreadView(threadId);
+  const derived = useMemo(() => deriveThread(view), [view]);
+  return { ...derived, caughtUp: view?.caughtUp ?? false, hasOlder: view?.hasOlder ?? false };
 }
 
 /** The raw view of a thread (log lines, streaming text) for the v1 timeline; subscribe with useThread. */
 export function useThreadView(threadId: string | null): ThreadView | undefined {
-  const snap = useHost();
-  return threadId ? snap.state.threads[threadId] : undefined;
+  // Only this thread's changes re-render (the store replaces a thread's view only when that thread changes).
+  return useHostSelector((s) => (threadId ? s.state.threads[threadId] : undefined), Object.is);
 }

@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
-import { useClient, useHost, useHostContext, useThread, useThreadView } from "../host/HostProvider.tsx";
+import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
 import { ProjectAvatar, ThreadTitlebarControls, V1Boundary, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
@@ -47,15 +47,16 @@ function useTicker(active: boolean) {
 export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   ui: UiState; setUi: (p: Partial<UiState> | ((s: UiState) => Partial<UiState>)) => void; rail: ReactNode; lights: ReactNode; stamp: ReactNode; toggleSidebar: () => void;
 }) {
-  const snap = useHost();
+  // Only what the sidebar and header read (not streamed text): useHostSelector re-renders on these alone.
+  const snap = useHostSelector((s) => ({ cards: s.state.cards, cardsCaughtUp: s.state.cardsCaughtUp, fromCache: s.fromCache, connection: s.connection }));
   const { now } = useHostContext();
-  const cards = Object.values(snap.state.cards).filter((c) => c.kind !== "bot" && !c.archivedAt);
+  const cards = Object.values(snap.cards).filter((c) => c.kind !== "bot" && !c.archivedAt);
   const unread = (c: ThreadCard) => c.id !== ui.threadId && ui.readMarks[c.id] !== undefined && c.updatedAt > ui.readMarks[c.id]!;
   const priority = cards.filter((c) => c.status === "needs_you").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const working = cards.filter((c) => (c.status === "running" || c.status === "queued") && c.id !== ui.threadId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const rest = cards.filter((c) => !priority.includes(c) && !working.includes(c)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const selected = ui.threadId ? snap.state.cards[ui.threadId] ?? null : null;
-  const bellCount = needsYouCount(Object.values(snap.state.cards));
+  const selected = ui.threadId ? snap.cards[ui.threadId] ?? null : null;
+  const bellCount = needsYouCount(Object.values(snap.cards));
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
   const [workingOpen, setWorkingOpen] = useState(true);
   const open = (id: string) => setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
@@ -80,7 +81,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     <P.ThreadSidebarCol
       top={<>
         <div style={{ height: 40, flexShrink: 0 }} aria-hidden="true" />
-        {(!snap.state.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
+        {(!snap.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
       </>}
       search={<P.ThreadSidebarSearch search={plannedProps("search")} compose={btn("New thread", () => setUi({ threadId: null }), { title: "New thread" })} />}
       list={<P.ThreadList>
@@ -151,7 +152,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   useTicker(running);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const snap = useHost();
+  const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));
   const outbox = card ? snap.outbox.filter((o) => o.target.threadId === card.id) : [];
   const run = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);

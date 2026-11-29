@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeHost } from "./fakeHost.ts";
-import { HostClient } from "./client.ts";
+import { CLOSED_THREADS_KEPT, HostClient } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
 import { demoWorld, withQueue } from "./demoWorld.ts";
 import { botRows, deriveThread, workerThreads } from "./store.ts";
@@ -28,6 +28,25 @@ describe("client + fake host", () => {
     const d = deriveThread(client.getSnapshot().state.threads["t-reviewer"]);
     expect(d.openRequests[0]!.kind).toBe("decision");
     expect(d.entries.map((e) => e.kind)).toEqual(["user", "bot", "child", "ask"]);
+    stop();
+  });
+  it("keeps the transcripts of the 5 most recently closed threads only (perf budget)", async () => {
+    const { client } = setup();
+    await tick(5);
+    const ids = ["t-main", "t-reviewer", "t-auth", "t-csv", "t-cron", "t-copy", "t-billing"];
+    for (const id of ids) {
+      const stop = client.watchThread(id);
+      await tick(5);
+      expect(client.getSnapshot().state.threads[id]).toBeDefined();
+      stop();
+    }
+    const kept = Object.keys(client.getSnapshot().state.threads);
+    expect(CLOSED_THREADS_KEPT).toBe(5);
+    expect(kept.sort()).toEqual(ids.slice(-5).sort());
+    // Reopening a kept thread takes it off the closed list; it is not evicted while shown.
+    const stop = client.watchThread("t-auth");
+    for (const id of ["t-main", "t-reviewer", "t-ci", "t-release", "t-standup"]) { const s = client.watchThread(id); await tick(5); s(); }
+    expect(client.getSnapshot().state.threads["t-auth"]).toBeDefined();
     stop();
   });
   it("send-first: holds the message while offline", async () => {

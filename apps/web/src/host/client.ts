@@ -33,10 +33,15 @@ export interface HostSnapshot {
 let seq = 0;
 export const newId = () => `${Date.now().toString(36)}-${(++seq).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
+/** How many closed threads keep their transcript in memory (perf budget, PRD perf). */
+export const CLOSED_THREADS_KEPT = 5;
+
 export class HostClient {
   private transport: Transport;
   private snapshot: HostSnapshot;
   private listeners = new Set<() => void>();
+  /** Threads no view shows any more, oldest first (their lines are dropped past CLOSED_THREADS_KEPT). */
+  private closedThreads: string[] = [];
   private watched = new Map<string, number>();
   private pending = new Map<string, (r: CommandResult) => void>();
   private subCounter = 0;
@@ -73,8 +78,18 @@ export class HostClient {
   getSnapshot = () => this.snapshot;
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
 
+  private notifyScheduled = false;
   private set(patch: Partial<HostSnapshot>) {
     this.snapshot = { ...this.snapshot, ...patch };
+    // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
+    // getSnapshot always returns the latest state; only the listeners wait. Without requestAnimationFrame (tests),
+    // listeners run at once.
+    if (typeof requestAnimationFrame !== "function") { this.notify(); return; }
+    if (this.notifyScheduled) return;
+    this.notifyScheduled = true;
+    requestAnimationFrame(() => { this.notifyScheduled = false; this.notify(); });
+  }
+  private notify() {
     for (const cb of this.listeners) cb();
   }
   private setState(state: HostState) { this.set({ state }); }
@@ -199,6 +214,7 @@ export class HostClient {
   watchThread(threadId: string): () => void {
     const n = this.watched.get(threadId) ?? 0;
     this.watched.set(threadId, n + 1);
+    this.closedThreads = this.closedThreads.filter((id) => id !== threadId);
     if (n === 0) {
       const subId = `thread-${threadId}-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
@@ -212,7 +228,15 @@ export class HostClient {
       this.watched.delete(threadId);
       const t = this.snapshot.state.threads[threadId];
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
-      if (t) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } } });
+      if (!t) return;
+      // Closed threads keep their lines (reopening is instant) for the CLOSED_THREADS_KEPT most recently closed only.
+      this.closedThreads = [...this.closedThreads.filter((id) => id !== threadId), threadId];
+      const threads = { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } };
+      while (this.closedThreads.length > CLOSED_THREADS_KEPT) {
+        const evicted = this.closedThreads.shift()!;
+        if (!this.watched.has(evicted)) delete threads[evicted];
+      }
+      this.setState({ ...this.snapshot.state, threads });
     };
   }
 
