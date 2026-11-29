@@ -1300,6 +1300,17 @@ impl WsHost for Host {
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         Some(self.inner.terminals.clone())
     }
+
+    fn cards_caught_up(&self) {
+        // The search backfill of an incomplete index waits for the first cards frame (owner
+        // 2026-11-29); started once.
+        if let Some(index) = self.search_index() {
+            index.start_backfill(
+                Arc::downgrade(self.store()),
+                Arc::new(crate::search::LoadPressure),
+            );
+        }
+    }
 }
 
 #[cfg(test)]

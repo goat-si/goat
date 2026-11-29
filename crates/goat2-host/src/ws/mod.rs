@@ -335,6 +335,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             },
         },
     );
+    host.cards_caught_up();
     loop {
         match rx.recv().await {
             Ok(CardUpdate::Changed(card)) if seen.fresh(&card.id, card.card_seq) => {
@@ -667,11 +668,17 @@ mod tests {
         inject_line: std::sync::atomic::AtomicBool,
         stalled_ms: std::sync::atomic::AtomicU64,
         terminals: Option<Arc<crate::terminal::TerminalService>>,
+        /// Calls of [WsHost::cards_caught_up].
+        caught_up: std::sync::atomic::AtomicUsize,
     }
     #[async_trait]
     impl WsHost for Fake {
         fn ui_token(&self) -> String {
             "secret".into()
+        }
+        fn cards_caught_up(&self) {
+            self.caught_up
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         fn store(&self) -> Arc<dyn ThreadStore> {
             self.store.clone()
@@ -762,6 +769,7 @@ mod tests {
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals,
+            caught_up: std::sync::atomic::AtomicUsize::new(0),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -917,6 +925,22 @@ mod tests {
         assert_eq!(reset["type"], "cards_reset");
         // The store's reason for a cursor older than a deletion (lane A DESIGN.md cursor table).
         assert_eq!(reset["reason"], "thread_missing");
+    }
+
+    /// P5-S: background work held back from start-up (the search backfill) starts only once a
+    /// cards subscription sent its first frames, every card then `cards_caught_up`.
+    #[tokio::test]
+    async fn cards_caught_up_is_signalled_after_the_first_cards_frames() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        assert_eq!(host.caught_up.load(SeqCst), 0);
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        assert_eq!(read(&mut ws).await["type"], "card_changed");
+        assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
+        // The cards task queues the frames, then signals without awaiting in between, so on
+        // this single-threaded test runtime the signal is in before the client reads them.
+        assert_eq!(host.caught_up.load(SeqCst), 1);
     }
 
     /// Lane D, Part 1 demo criterion 2: cards are published after the store append, outside any

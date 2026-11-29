@@ -712,7 +712,23 @@ pub async fn start_with_engine(
         .iter()
         .map(|s| goat2_contracts::ThreadId::new(s.thread_id.clone()))
         .collect();
-    let store = Arc::new(store);
+    // Thread search (lane P5-S): every write indexes its own lines; the start-up catch-up below
+    // reads only threads the index is behind. An index that cannot open leaves search off.
+    let lane_a: Arc<dyn crate::store::ThreadStore> = Arc::new(store);
+    let search = match crate::search::SearchIndex::open(&data_dir) {
+        Ok(index) => Some(index),
+        Err(why) => {
+            tracing::warn!(%why, "thread search off");
+            None
+        }
+    };
+    let store: Arc<dyn crate::store::ThreadStore> = match &search {
+        Some(index) => Arc::new(crate::search::SearchingStore::new(
+            lane_a.clone(),
+            index.clone(),
+        )),
+        None => lane_a.clone(),
+    };
     // Bumped only once this host holds the store lock (a refused start changes nothing).
     // The generation outlives host.json (removed on a clean exit): `<dataDir>/generation`.
     let generation_path = data_dir.join("generation");
@@ -736,6 +752,10 @@ pub async fn start_with_engine(
     }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
+    if let Some(index) = search {
+        host.set_search(index.clone());
+        crate::search::catch_up_at_start(index, host.store().clone()).await;
+    }
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
     // under the data dir. The fake engine stands in for Codex alone and has none.
     if real_engine {

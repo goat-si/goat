@@ -1,0 +1,180 @@
+//! [SearchingStore]: the thread store with search indexing on every write, and the host's search
+//! entry points.
+
+use std::sync::Arc;
+
+use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadCreated, ThreadId};
+
+use super::{Progress, SearchError, SearchIndex, SearchRequest, SearchResult, SearchResults};
+use crate::store::{Appended, CardsAfter, StoreResult, ThreadStore};
+
+/// The thread store with search indexing on every write (see the module docs). Reads pass
+/// through unchanged.
+pub struct SearchingStore {
+    inner: Arc<dyn ThreadStore>,
+    index: Arc<SearchIndex>,
+}
+
+impl SearchingStore {
+    pub fn new(inner: Arc<dyn ThreadStore>, index: Arc<SearchIndex>) -> Self {
+        Self { inner, index }
+    }
+
+    pub fn index(&self) -> &Arc<SearchIndex> {
+        &self.index
+    }
+
+    pub fn inner(&self) -> &Arc<dyn ThreadStore> {
+        &self.inner
+    }
+
+    fn indexed(&self, id: &ThreadId, appended: StoreResult<Appended>) -> StoreResult<Appended> {
+        if let Ok(appended) = &appended {
+            self.index.appended(&*self.inner, id, appended);
+        }
+        appended
+    }
+
+    fn indexed_opt(
+        &self,
+        id: &ThreadId,
+        appended: StoreResult<Option<Appended>>,
+    ) -> StoreResult<Option<Appended>> {
+        if let Ok(Some(appended)) = &appended {
+            self.index.appended(&*self.inner, id, appended);
+        }
+        appended
+    }
+}
+
+impl ThreadStore for SearchingStore {
+    fn index_epoch(&self) -> goat2_contracts::Epoch {
+        self.inner.index_epoch()
+    }
+
+    fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
+        self.indexed(id, self.inner.create(id, created))
+    }
+
+    fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        self.indexed(id, self.inner.append(id, events))
+    }
+
+    fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &goat2_contracts::ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        self.indexed_opt(id, self.inner.append_if(id, expected, events))
+    }
+
+    fn append_decided(
+        &self,
+        id: &ThreadId,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        self.indexed_opt(id, self.inner.append_decided(id, build))
+    }
+
+    fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+        self.inner.card(id)
+    }
+
+    fn fold(&self, id: &ThreadId) -> Option<goat2_contracts::Fold> {
+        self.inner.fold(id)
+    }
+
+    fn cards(&self) -> Vec<ThreadCard> {
+        self.inner.cards()
+    }
+
+    fn cards_after(&self, after: Option<&goat2_contracts::CardCursor>) -> CardsAfter {
+        self.inner.cards_after(after)
+    }
+
+    fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+        self.inner.delete(id)?;
+        self.index.remove(id);
+        Ok(())
+    }
+
+    fn thread_epoch(&self, id: &ThreadId) -> Option<goat2_contracts::Epoch> {
+        self.inner.thread_epoch(id)
+    }
+
+    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.last_seq(id)
+    }
+
+    fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
+        self.inner.read_after(id, after)
+    }
+
+    fn read_page(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool)> {
+        self.inner.read_page(id, before, limit)
+    }
+
+    fn read_blob(&self, id: &ThreadId, blob: &goat2_contracts::BlobRef) -> StoreResult<Vec<u8>> {
+        self.inner.read_blob(id, blob)
+    }
+
+    fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
+        self.inner.latest_checkpoint_seq(id)
+    }
+
+    fn flush(&self) -> StoreResult<()> {
+        self.inner.flush()
+    }
+}
+
+/// The host's search entry points. The UI command frame and the `thread.search` MCP entry are
+/// lane C's types and P5-M's registration; until they land these are the entry points.
+impl crate::core::Host {
+    /// Serve searches from `index`. Set once, at start.
+    pub fn set_search(&self, index: Arc<SearchIndex>) {
+        let _ = self.inner.search.set(index);
+    }
+
+    pub fn search_index(&self) -> Option<&Arc<SearchIndex>> {
+        self.inner.search.get()
+    }
+
+    /// Run a search off the async runtime; None when search is off.
+    pub async fn search_threads(&self, req: SearchRequest) -> Option<SearchResult<SearchResults>> {
+        let index = self.search_index()?.clone();
+        Some(
+            tokio::task::spawn_blocking(move || index.search(&req))
+                .await
+                .unwrap_or_else(|e| Err(SearchError::Store(e.to_string()))),
+        )
+    }
+
+    /// Rebuild the index from the thread folders (maintenance, on demand); None when search is
+    /// off.
+    pub async fn rebuild_search(&self) -> Option<SearchResult<Progress>> {
+        let index = self.search_index()?.clone();
+        let store = self.store().clone();
+        Some(
+            tokio::task::spawn_blocking(move || index.rebuild(&*store))
+                .await
+                .unwrap_or_else(|e| Err(SearchError::Store(e.to_string()))),
+        )
+    }
+}
+
+/// Start-up catch-up, awaited before the host serves (off the async runtime). It reads only the
+/// threads the index is behind (usually the few the store settled at open), and nothing outlives
+/// the host holding the store lock.
+pub async fn catch_up_at_start(index: Arc<SearchIndex>, store: Arc<dyn ThreadStore>) {
+    match tokio::task::spawn_blocking(move || index.catch_up(&*store)).await {
+        Ok(Ok(report)) => tracing::info!(?report, "search index caught up"),
+        Ok(Err(why)) => tracing::warn!(%why, "search index catch-up failed"),
+        Err(why) => tracing::warn!(%why, "search index catch-up stopped"),
+    }
+}
