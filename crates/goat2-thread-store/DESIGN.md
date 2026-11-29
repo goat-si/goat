@@ -180,7 +180,10 @@ else stay queued. Host contract for a run the engine could not start (start fail
 start): append `request.opened {kind: resend, requestId: resend:<runId>, runId, summary}` and then
 `run.finished {failed}`, with no per-input declined deliveries, so its inputs wait for resend or drop
 instead of staying queued forever. The store refuses a resend request for the active run when it has
-no inputs left to hold, and a turn-declined delivery once that request is open. A resend request
+no inputs left to hold, and a turn-declined delivery once that request is open. A run with no inputs
+(its only input was cancelled while the engine started) writes no request; the host writes no run for
+it at all. A declined continuation is never resent and keeps its declined deliveries, with no
+request. Pending steers of a run that fails to start join the same hold. A resend request
 must use id `resend:<runId>` and name the active run, or repeat one that is already open (the host
 repeats the store's own request after `run.finished {unknown}`). request.resolved for a resend
 request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them.
