@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { NewThreadHero, NewThreadToolbar, ProjectAvatar, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer } from "@v1/surfaces";
+import { NewThreadCanvas, NewThreadHero, NewThreadToolbar, ProjectAvatar, ThreadSidebarHeader, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1SideChatCloseConfirm, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadRightPanel, V1ThreadTerminal, V1ThreadTimeline, sideChat, useNewThreadTarget, usePublishHostProjects, useThreadRightPanel, useThreadSidebarWidth, useThreadTerminalDrawer } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
@@ -258,7 +258,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "#8F8F8F", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
               {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
             </div>
-          : <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open}
+          : selected === null
+          ? <NewThreadCanvas key="new"><ThreadColumn card={null} onStarted={open} /></NewThreadCanvas>
+          : <ThreadColumn key={selected.id} card={selected} onStarted={open}
           {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
             // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).
             if (prompt === "") { sideChats.showSideChat(); return true; }

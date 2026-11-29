@@ -16,6 +16,8 @@ apps/web/src/components/chat/threadDetailsPanelStyles.ts
 apps/web/src/components/chat/threadDetailsCardLayout.ts
 apps/web/src/components/preview/previewMiniPlayerLayout.ts
 apps/web/src/components/chat/chatCanvasLayout.ts
+apps/web/src/components/chat/ChatCanvasContext.ts
+apps/web/src/components/chat/ChatCanvas.tsx
 apps/web/src/components/composerFooterLayout.ts
 apps/web/src/components/chat/restingComposerControlsMeasurement.ts
 apps/web/src/components/ui/group.tsx

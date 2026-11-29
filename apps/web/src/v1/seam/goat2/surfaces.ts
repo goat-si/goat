@@ -40,6 +40,7 @@ export const ThreadSidebarList: typeof Api.ThreadSidebarList = SidebarList;
 export const ThreadSidebarHeader: typeof Api.ThreadSidebarHeader = SidebarHeader;
 export const NewThreadHero: typeof Api.NewThreadHero = Hero;
 export { NewThreadToolbar } from "./NewThreadToolbar.tsx";
+export { NewThreadCanvas } from "./NewThreadCanvas.tsx";
 export const usePublishHostProjects: typeof Api.usePublishHostProjects = usePublishProjects;
 export const useNewThreadTarget: typeof Api.useNewThreadTarget = useNewTarget;
 export const V1ThreadComposer: typeof Api.V1ThreadComposer = ThreadComposer;

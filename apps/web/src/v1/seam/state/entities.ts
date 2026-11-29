@@ -4,7 +4,7 @@
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
 import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedProjectRef, type ScopedThreadRef, type ServerConfig, ThreadId } from "@goat/contracts";
 import type { EnvironmentProject, EnvironmentThread, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { useListedProjects } from "../goat2/newThreadDraft";
+import { GOAT2_SCRATCH_ROOT, useListedProjects } from "../goat2/newThreadDraft";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { useContext, useMemo } from "react";
 import { useHostSelector } from "../../../host/HostProvider.tsx";
@@ -57,9 +57,11 @@ export function useServerConfigs(): ReadonlyMap<
     readonly usageLimitSources?: ServerConfig["usageLimitSources"];
   }
 > {
-  return NO_SERVER_CONFIGS;
+  return GOAT2_SERVER_CONFIGS;
 }
-const NO_SERVER_CONFIGS = new Map();
+// Lane F (details card): this machine's config with only what GOAT 2 knows: no pull request capabilities (P3-W reads
+// them), and the no-project folder as v1's scratch root, so a No project draft gets no git rows (ThreadDetailsPanel.tsx:96-100).
+const GOAT2_SERVER_CONFIGS = new Map([[GOAT2_ENVIRONMENT_ID, { environment: { capabilities: {} }, scratchWorkspaceRoot: GOAT2_SCRATCH_ROOT }]]);
 
 // Lane F, gap G6: a thread's shell from its GOAT 2 card (seam goat2/sidebar/cardShell.ts), so the inbox and the timeline's
 // thread links show the thread's title. Inside the thread sidebar rows read none (seam goat2/sidebar/inThreadSidebar.ts).

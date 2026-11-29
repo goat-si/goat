@@ -41,6 +41,8 @@ export declare const ThreadSidebarList: ComponentType<{
 export declare const NewThreadHero: ComponentType;
 /** The new thread's v1 BranchToolbar under the composer (workspace mode, ref; owner new-thread brief part 1 slice 2). */
 export declare const NewThreadToolbar: ComponentType;
+/** The new thread's v1 chat canvas with the floating thread details card (workspace, Open in, scripts, Select ref). */
+export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNode }>;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */
 export declare function usePublishHostProjects(projects: ReadonlyArray<import("@goat2/contracts-rs").Project>, unavailable?: string | null): void;
 /** The new thread's start: the chosen project's folder (undefined without a project), its title and its default model. */
