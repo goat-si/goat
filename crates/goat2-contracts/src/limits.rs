@@ -63,6 +63,8 @@ pub const CHILD_WAKE_COALESCE_MS: u64 = 500;
 pub const REPLAY_MAX_EVENTS: usize = 128;
 /// Subscribers further behind than this many bytes get a checkpoint snapshot.
 pub const REPLAY_MAX_BYTES: usize = 1024 * 1024;
+/// Maximum UTF-16 units in a client frame request or subscription id.
+pub const CLIENT_FRAME_ID_MAX_UTF16: usize = 256;
 /// Largest client WebSocket message (and frame) the host accepts. Client frames carry text only;
 /// attachment bytes travel as blob references, so this bounds a pasted prompt.
 pub const WS_MAX_CLIENT_MESSAGE_BYTES: usize = 8 * 1024 * 1024;

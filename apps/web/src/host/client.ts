@@ -313,7 +313,7 @@ export class HostClient {
       const threads = { ...state.threads };
       for (const threadId of this.watched.keys()) {
         const prev = threads[threadId] ?? emptyThread(threadId, null);
-        threads[threadId] = { ...prev, subId: `thread-${threadId}-${++this.subCounter}`, caughtUp: false, pageReqId: null };
+        threads[threadId] = { ...prev, subId: `thread-${++this.subCounter}`, caughtUp: false, pageReqId: null };
       }
       state = { ...state, threads };
       this.setState(state);
@@ -561,7 +561,7 @@ export class HostClient {
     this.watched.set(threadId, n + 1);
     this.closedThreads = this.closedThreads.filter((id) => id !== threadId);
     if (n === 0) {
-      const subId = `thread-${threadId}-${++this.subCounter}`;
+      const subId = `thread-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
       const view = prev ? { ...prev, subId, caughtUp: false } : emptyThread(threadId, subId);
       this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: view } });

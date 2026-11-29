@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { CLIENT_FRAME_ID_MAX_UTF16 } from "@goat2/contracts-rs";
 import { FakeHost } from "./fakeHost.ts";
 import { CLOSED_THREADS_KEPT, HostClient, TOOL_OUTPUT_BATCH_MS, type CacheStorage } from "./client.ts";
 import { memoryStorage } from "./outbox.ts";
@@ -278,6 +279,28 @@ describe("cold start from the cache against the real host", () => {
     emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
     close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
   }
+
+  it("keeps thread subscription ids within the contract for long thread ids on watch and reconnect", () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const threadId = "t".repeat(1000);
+    transport.open();
+    const stop = client.watchThread(threadId);
+    transport.close();
+    transport.open();
+    const frames = transport.sent.filter((f) => f.type === "subscribe_thread");
+    expect(frames).toHaveLength(2);
+    expect(frames.map((frame) => frame.subId)).toEqual(["thread-2", "thread-4"]);
+    for (const frame of frames) {
+      expect(frame).toMatchObject({ type: "subscribe_thread", threadId, after: null });
+      expect(frame.subId.length).toBeGreaterThan(0);
+      expect(frame.subId.length).toBeLessThanOrEqual(CLIENT_FRAME_ID_MAX_UTF16);
+      expect(frame.subId).not.toContain(threadId);
+    }
+    expect(frames[0]!.subId).not.toBe(frames[1]!.subId);
+    stop();
+    expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: frames[1]!.subId });
+  });
 
   it("resumes a terminal with the last opaque cursor and grid and ignores stale output", () => {
     const transport = new ScriptedTransport();

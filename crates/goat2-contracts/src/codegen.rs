@@ -338,6 +338,7 @@ pub fn render_limits() -> String {
         CHILD_WAKE_COALESCE_MS,
         REPLAY_MAX_EVENTS,
         REPLAY_MAX_BYTES,
+        CLIENT_FRAME_ID_MAX_UTF16,
         PING_INTERVAL_SECS,
         AGENT_NICE,
         ENGINE_GROUP_MEMORY_LIMIT_BYTES,

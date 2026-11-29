@@ -5,7 +5,7 @@ use serde_json::json;
 fn long_identifiers_and_future_interest_follow_shared_limits_without_error_echo() {
     let long = "secret-sentinel".repeat(1000);
     for kind in ["open_machine", "set_machine_interest"] {
-        let mut frame = json!({"type":kind,"reqId":long,"clientRequestId":long,"machine":{"nodeId":"n","name":"Mac"}});
+        let mut frame = json!({"type":kind,"reqId":"r","clientRequestId":"c","machine":{"nodeId":"n","name":"Mac"}});
         if kind == "set_machine_interest" {
             frame["level"] = json!(long);
         }

@@ -1,0 +1,92 @@
+use goat2_contracts::ClientFrame;
+use serde_json::json;
+
+#[test]
+fn client_ids_are_nonempty_and_bounded_in_utf16() {
+    let schema = goat2_contracts::codegen::schema_value::<ClientFrame>();
+    let branches = schema["oneOf"].as_array().unwrap();
+    let mut checked = 0;
+    for branch in branches {
+        for field in ["reqId", "clientRequestId", "subId"] {
+            if let Some(property) = branch["properties"].get(field) {
+                let variant = &branch["properties"]["type"]["const"];
+                assert_eq!(property["minLength"], 1, "{variant} {field} minLength");
+                assert_eq!(property["maxLength"], 256, "{variant} {field} maxLength");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 100, "missing frame ID schemas: {checked}");
+    // These are the frames emitted by the web long-thread watch/reconnect regression.
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for sub_id in ["thread-2", "thread-4"] {
+        let frame = json!({"type":"subscribe_thread", "subId":sub_id, "threadId":"t".repeat(1000), "after":null});
+        assert!(validator.is_valid(&frame));
+        assert!(serde_json::from_value::<ClientFrame>(frame).is_ok());
+    }
+
+    for (frame, fields) in [
+        (
+            json!({"type":"retry_thread","reqId":"r","clientRequestId":"c","threadId":"t"}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"update_settings","reqId":"r","clientRequestId":"c","future":true}),
+            vec!["reqId", "clientRequestId"],
+        ),
+        (
+            json!({"type":"subscribe_providers","subId":"s"}),
+            vec!["subId"],
+        ),
+        (json!({"type":"subscribe_fleet","subId":"s"}), vec!["subId"]),
+    ] {
+        for field in fields {
+            for (id, valid) in [
+                ("".to_string(), false),
+                ("a".repeat(256), true),
+                ("a".repeat(257), false),
+                ("😀".repeat(128), true),
+                ("😀".repeat(129), false),
+            ] {
+                let mut input = frame.clone();
+                input[field] = json!(id);
+                let result = serde_json::from_value::<ClientFrame>(input);
+                assert_eq!(result.is_ok(), valid, "{field} {result:?}");
+                if let Err(error) = result {
+                    assert_eq!(error.to_string(), "invalid client frame");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn workspace_file_command_ids_obey_the_same_bounds() {
+    for kind in [
+        "workspace_read_file",
+        "workspace_write_file",
+        "workspace_asset_url",
+    ] {
+        let mut frame = json!({"type":kind, "reqId":"r", "clientRequestId":"c", "cwd":"/work/repo", "relativePath":"a.txt"});
+        if kind == "workspace_write_file" {
+            frame["contents"] = json!("x");
+        }
+        for field in ["reqId", "clientRequestId"] {
+            for (id, valid) in [
+                ("".to_string(), false),
+                ("a".repeat(256), true),
+                ("a".repeat(257), false),
+                ("😀".repeat(128), true),
+                ("😀".repeat(129), false),
+            ] {
+                let mut value = frame.clone();
+                value[field] = json!(id);
+                let result = serde_json::from_value::<ClientFrame>(value);
+                assert_eq!(result.is_ok(), valid, "{kind} {field}: {result:?}");
+                if let Err(error) = result {
+                    assert_eq!(error.to_string(), "invalid client frame");
+                }
+            }
+        }
+    }
+}

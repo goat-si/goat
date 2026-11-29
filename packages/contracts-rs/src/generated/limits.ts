@@ -20,6 +20,7 @@ export const COLLECT_WINDOW_MS = 500;
 export const CHILD_WAKE_COALESCE_MS = 500;
 export const REPLAY_MAX_EVENTS = 128;
 export const REPLAY_MAX_BYTES = 1048576;
+export const CLIENT_FRAME_ID_MAX_UTF16 = 256;
 export const PING_INTERVAL_SECS = 30;
 export const AGENT_NICE = 10;
 export const ENGINE_GROUP_MEMORY_LIMIT_BYTES = 8589934592;

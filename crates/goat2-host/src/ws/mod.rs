@@ -1552,6 +1552,21 @@ mod tests {
         assert_eq!(page["hasMore"], false);
     }
     #[tokio::test]
+    async fn oversized_request_id_gets_small_non_echoing_error() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        let id = "x".repeat(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES - 128);
+        write(
+            &mut ws,
+            json!({"type":"update_settings","reqId":id,"clientRequestId":"c"}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(reply["code"], "bad_frame");
+        assert!(reply.get("reqId").is_none());
+        assert!(reply.to_string().len() < 256);
+    }
+    #[tokio::test]
     async fn list_refs_answers_the_folders_refs_or_is_repo_false() {
         let (dir, _host, url) = setup().await;
         let repo = dir.path().join("repo");
