@@ -5,7 +5,7 @@
 // decisions, sign-in and resend asks, as the dock lists them), routed to the person (structure/71 I-9: parent-first
 // routing not carried yet), with the launching thread named (v1 from.parentThreadId / parentThreadTitle, which v1's
 // inbox shows as "Asked by an agent in"). A waiting thread whose log is not loaded yet (first watch, reconnect) counts
-// its card's open asks (plus a resend ask, at least one) until it loads, so the count stays per request while threads load; its items are
+// its card's open asks plus open resends (at least one) until it loads, so the count stays per request while threads load; its items are
 // listed once it loads (v1 shows "Loading decisions…" meanwhile).
 import type { DecisionFeed } from "@goat/contracts";
 import { dockRequests } from "../dock/requests.ts";
@@ -55,7 +55,8 @@ function loadedItems(threadId: string, thread: Goat2InboxThread, from: FeedItem[
   const key = JSON.stringify(from);
   const hit = byThread.get(thread);
   if (hit && hit.key === key) return hit.items;
-  const requests = dockRequests(thread.open, thread.items);
+  // A usage limit shows in the bot's needs-you strip only, never in the inbox (structure/71 §1).
+  const requests = dockRequests(thread.open.filter((r) => r.kind !== "usage_limit"), thread.items);
   const summaries = new Map(thread.open.map((r) => [r.requestId, r.summary] as const));
   const items = [...requests.approvals, ...requests.userInputs].map((request) =>
     feedItem(JSON.stringify(["pending", threadId, request.requestId]), from, summaries.get(request.requestId) ?? "", request.createdAt, threadId, request.requestId));

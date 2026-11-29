@@ -25,4 +25,7 @@ describe("needsYouCount (structure/71)", () => {
     expect(needsYouCount([card("o", { needsYou: { kind: "question", summary: "?" } as ThreadCard["needsYou"] })])).toBe(1);
     expect(needsYouCount([card("w", { status: "needs_you" })])).toBe(1);
   });
+  it("never counts a usage limit (structure/71 §1: the needs-you strip only)", () => {
+    expect(needsYouCount([card("u", { status: "needs_you", needsYou: { kind: "usage_limit", summary: "Limit reached" } as ThreadCard["needsYou"] })])).toBe(0);
+  });
 });
