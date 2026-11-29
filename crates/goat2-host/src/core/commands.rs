@@ -18,6 +18,7 @@ use crate::api::{
     CardUpdate, Command, CommandReply, CommandValue, Reason, StreamingItem, ThreadLive, WsHost,
     command_error,
 };
+use crate::providers::ProviderInstance;
 use crate::store::{StoreError, ThreadStore};
 use crate::thread_actions::OrganizeOp;
 use crate::util::new_id;
@@ -751,16 +752,38 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             runtime_mode,
             follow_up_mode,
             ..
-        } => change(
-            host,
-            &thread_id,
-            ThreadChanged {
-                model_selection,
-                runtime_mode,
-                follow_up_mode,
-                ..Default::default()
-            },
-        ),
+        } => {
+            let provider_instance_id = match &model_selection {
+                Some(selection) => provider_change(host, &thread_id, selection)?,
+                None => None,
+            };
+            let moving = provider_instance_id
+                .is_some()
+                .then(|| model_selection.clone())
+                .flatten();
+            let reply = change(
+                host,
+                &thread_id,
+                ThreadChanged {
+                    model_selection,
+                    provider_instance_id,
+                    runtime_mode,
+                    follow_up_mode,
+                    ..Default::default()
+                },
+            );
+            match (reply, moving) {
+                // The store refuses a move once the thread has an input or a run: one landed
+                // between the check above and this append. Answer as for a started thread.
+                (Err(err), Some(selection)) => {
+                    match provider_change(host, &thread_id, &selection) {
+                        Err(refusal) => Err(refusal),
+                        Ok(_) => Err(err),
+                    }
+                }
+                (reply, _) => reply,
+            }
+        }
         Command::EditQueued {
             thread_id,
             input_id,
@@ -1137,6 +1160,107 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     host.append(thread_id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .map_err(store_error)?;
     Ok(thread_value(thread_id))
+}
+
+/// Gap G9 (owner decision following v1 deriveLockedProvider, ChatView.logic.ts:910
+/// @916b5ccc1b2): a model on another provider instance moves the thread to that instance only
+/// before the thread's first input (the store refuses it later too); a started thread keeps its
+/// provider and the change is refused, since its engine starts through
+/// card.engine.providerInstanceId and would run the new model's name on the old driver.
+/// Same-instance model and effort changes stay allowed. Ok(Some(instance)) = write the move.
+#[allow(clippy::result_large_err)]
+fn provider_change(
+    host: &Host,
+    thread_id: &ThreadId,
+    selection: &goat2_contracts::ModelSelection,
+) -> Result<Option<goat2_contracts::ProviderInstanceId>, goat2_contracts::CommandError> {
+    let Some(card) = host.inner.store.card(thread_id) else {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
+    };
+    let current = card.engine.provider_instance_id.to_string();
+    let wanted = selection.instance_id.to_string();
+    if wanted == current {
+        return Ok(None);
+    }
+    let providers = &host.inner.providers;
+    let (from_instance, to_instance) = (providers.instance(&current), providers.instance(&wanted));
+    let driver = |instance: &Option<ProviderInstance>, id: &str| {
+        instance
+            .as_ref()
+            .map_or_else(|| id.to_owned(), |i| i.driver.clone())
+    };
+    let (from, to) = (
+        driver(&from_instance, &current),
+        driver(&to_instance, &wanted),
+    );
+    // Two instances of one driver: "Codex (Account 2)" by the name given in Settings > Providers,
+    // else by id; the driver's default instance (id = driver) is just "Codex".
+    let label = |instance: &Option<ProviderInstance>, id: &str, driver: &str| {
+        let shown = driver_display_name(driver);
+        match instance.as_ref().and_then(|i| i.display_name.as_deref()) {
+            Some(name) => format!("{shown} ({name})"),
+            None if id == driver => shown.to_owned(),
+            None => format!("{shown} ({id})"),
+        }
+    };
+    // The store's own condition (lane C, goat2_contracts_g9): no input and no run yet, and no
+    // engine session recorded.
+    let fold = host.inner.store.fold(thread_id);
+    let started = card.engine_ref.is_some()
+        || fold
+            .as_ref()
+            .is_none_or(|f| f.counters.inputs > 0 || f.counters.runs > 0);
+    if !started {
+        return match &to_instance {
+            None => Err(command_error(
+                Reason::InvalidRequest,
+                format!("No provider instance {wanted}."),
+            )),
+            // The same refusal its first start would give (Providers::start_target).
+            Some(instance) if !instance.enabled => Err(command_error(
+                Reason::InvalidRequest,
+                format!("provider {wanted} is turned off in settings"),
+            )),
+            Some(_) => Ok(Some(selection.instance_id.clone())),
+        };
+    }
+    let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
+        ("bot", "Create a new bot")
+    } else {
+        ("thread", "Start a new thread")
+    };
+    let message = if from == to {
+        format!(
+            "This {thing} runs on {}. {replacement} to use {}.",
+            label(&from_instance, &current, &from),
+            label(&to_instance, &wanted, &to)
+        )
+    } else {
+        format!(
+            "This {thing} runs on {}. {replacement} to use {}.",
+            driver_display_name(&from),
+            driver_display_name(&to)
+        )
+    };
+    Err(command_error(Reason::InvalidRequest, message))
+}
+
+/// v1 PROVIDER_DISPLAY_NAMES (packages/contracts/src/model.ts:196 @916b5ccc1b2); other kinds
+/// show as their slug.
+fn driver_display_name(driver: &str) -> &str {
+    match driver {
+        "antigravity" => "Antigravity",
+        "codex" => "Codex",
+        "claudeAgent" => "Claude",
+        "cursor" => "Cursor",
+        "grok" => "Grok",
+        "fx" => "fx",
+        "muse" => "Muse Code",
+        "acpRegistry" => "ACP Registry",
+        "pi" => "Pi",
+        "opencode" => "OpenCode",
+        other => other,
+    }
 }
 
 #[allow(clippy::result_large_err)]

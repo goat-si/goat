@@ -223,6 +223,11 @@ impl SearchIndex {
         lock(&self.backfill).progress = progress;
     }
 
+    /// The backfill's counts, whatever the completeness flag says.
+    pub(crate) fn backfill_progress(&self) -> Progress {
+        lock(&self.backfill).progress
+    }
+
     pub(crate) fn reset_backfill(&self) {
         let mut state = lock(&self.backfill);
         state.queue = None;

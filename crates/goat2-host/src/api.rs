@@ -128,6 +128,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         None
     }
+    /// The host's files service (lane P3-F): folder listings and open-folder watches. Every host
+    /// shares the process's one service; it watches nothing until a Files tab asks.
+    fn files(&self) -> Arc<crate::files::FilesService> {
+        crate::files::FilesService::shared()
+    }
     /// A cards subscription's first frames (every card, then `cards_caught_up`) went out. Work
     /// that must not touch the start-up budget starts here (the search backfill, P5-S).
     fn cards_caught_up(&self) {}

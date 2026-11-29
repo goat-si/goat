@@ -107,6 +107,7 @@
   "@goat/shared/composerContextClipboard": "apps/web/src/v1/packages/shared/src/composerContextClipboard.ts",
   "@goat/shared/composerContextLegacy": "apps/web/src/v1/packages/shared/src/composerContextLegacy.ts",
   "@goat/shared/composerContextReferences": "apps/web/src/v1/packages/shared/src/composerContextReferences.ts",
+  "@goat/shared/composerTrigger": "apps/web/src/v1/packages/shared/src/composerTrigger.ts",
   "@goat/shared/favicon": "apps/web/src/v1/packages/shared/src/favicon.ts",
   "@goat/shared/fileLinks": "apps/web/src/v1/packages/shared/src/fileLinks.ts",
   "@goat/shared/filePreview": "apps/web/src/v1/packages/shared/src/filePreview.ts",

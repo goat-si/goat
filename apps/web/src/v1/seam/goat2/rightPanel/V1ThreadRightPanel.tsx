@@ -21,7 +21,8 @@
 // - P3-T side chat tabs (PRD part3/side-chat.md): a "side-chat:<threadId>" surface draws sideChat(threadId), and
 //   closing one (its x, the tab menu's close others / to the right / all) goes through onCloseSideChats, which archives
 //   the side chat (asking first when it has a conversation) before its tab goes; other tabs close as in v1.
-//   onOpenSideChatThread opens a side chat as a full thread (for P3-W's tab menu item "Open as a full thread").
+//   onOpenSideChatThread (open a side chat as a full thread) is wired, but nothing calls it yet: the tab menu item
+//   "Open as a full thread" that will is P3-W's and not added.
 // - P3-T: a terminal tab draws the thread's terminals (PersistentThreadTerminalPanel, v1 ChatRightPanel terminal
 //   surface); "+" -> Terminal opens a host terminal into a new tab (v1 usePanelTerminalActions addTerminalSurface).
 //   Closing terminal tabs closes their host terminals, a single terminal tab after v1's confirmation
@@ -64,6 +65,7 @@ import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminal
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
+import { V1FilesSurface } from "../files/V1FilesSurface";
 
 /** The thread whose panel this is; the new-thread page keeps its own panel (v1 keeps one for its draft thread too). */
 export function rightPanelThreadRef(threadId: string | null): ScopedThreadRef {
@@ -117,7 +119,7 @@ export interface V1ThreadRightPanelProps {
   readonly sideChat?: ((threadId: string) => ReactNode) | null;
   /** P3-T: closes side chat tabs (archives their side chats); without it they close as any tab. */
   readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
-  /** P3-T: opens a side chat as a full thread (the tab menu's "Open as a full thread", P3-W). */
+  /** P3-T: opens a side chat as a full thread. Not called yet: P3-W's tab menu item "Open as a full thread" is not added. */
   readonly onOpenSideChatThread?: (threadId: string) => void;
   /** Ask in a Browser tab: puts the page into this thread's composer. Absent when there is no composer (Ask hidden). */
   readonly onAsk?: ((page: Goat2BrowserAskPage) => void) | undefined;
@@ -259,6 +261,14 @@ function PresentRightPanel(
       visible={open}
       surfaces={state.surfaces}
       onAsk={props.onAsk}
+    />
+  ) : activeSurface.kind === "files" && hasWorkspace ? (
+    // P3-F: the Files tab (tree at the right edge, file on the left). Every thread's Files tab has the id
+    // "files", so the thread scopes the tab's identity, and a new workspace mounts a fresh tree.
+    <V1FilesSurface
+      key={`${scopedThreadKey(ref)}:${activeSurface.id}:${props.cwd ?? ""}`}
+      cwd={props.cwd ?? ""}
+      surfaceId={`${scopedThreadKey(ref)}:${activeSurface.id}`}
     />
   ) : (
     <PlannedSurface surface={activeSurface} />

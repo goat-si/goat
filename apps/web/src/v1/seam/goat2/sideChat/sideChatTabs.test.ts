@@ -94,4 +94,28 @@ describe("rightPanelStore side chat tabs", () => {
     store.reconcileSideChatSurfaces(ref, [], new Set(["s2"]));
     expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref)).toMatchObject({ isOpen: false, surfaces: [] });
   });
+
+  it("places side chat tabs that arrive late in number order, keeping other tabs and a person's reorder in place", () => {
+    const store = useRightPanelStore.getState();
+    const ids = () => panel().surfaces.map((surface) => surface.id);
+    store.open(ref, "diff");
+    store.reconcileSideChatSurfaces(ref, [{ threadId: "s3", title: "Side 3" }], new Set());
+    store.open(ref, "files");
+    store.reconcileSideChatSurfaces(ref, [{ threadId: "s1", title: "Side 1" }, { threadId: "s3", title: "Side 3" }], new Set());
+    expect(ids()).toEqual(["diff", "side-chat:s1", "side-chat:s3", "files"]);
+    store.reconcileSideChatSurfaces(
+      ref,
+      [1, 2, 3, 5].map((n) => ({ threadId: "s" + n, title: "Side " + n })),
+      new Set(),
+    );
+    expect(ids()).toEqual(["diff", "side-chat:s1", "side-chat:s2", "side-chat:s3", "files", "side-chat:s5"]);
+    // A person moved Side 3 first; a late Side 4 goes before the next higher tab (Side 5), and nothing is reshuffled.
+    store.moveSurface(ref, "side-chat:s3", 0);
+    store.reconcileSideChatSurfaces(
+      ref,
+      [1, 2, 3, 4, 5].map((n) => ({ threadId: "s" + n, title: "Side " + n })),
+      new Set(),
+    );
+    expect(ids()).toEqual(["side-chat:s3", "diff", "side-chat:s1", "side-chat:s2", "files", "side-chat:s4", "side-chat:s5"]);
+  });
 });

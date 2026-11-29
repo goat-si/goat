@@ -329,6 +329,9 @@
       "@goat/shared/composerContextReferences": [
         "./src/v1/packages/shared/src/composerContextReferences.ts"
       ],
+      "@goat/shared/composerTrigger": [
+        "./src/v1/packages/shared/src/composerTrigger.ts"
+      ],
       "@goat/shared/favicon": [
         "./src/v1/packages/shared/src/favicon.ts"
       ],

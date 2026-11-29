@@ -1747,6 +1747,63 @@
       "type": "object"
     },
     {
+      "description": "List one folder of a workspace (lane P3-F; v1 `projects.listEntries` with `directoryPath`).\n`cwd` is the workspace root (absolute, `~` allowed); `directoryPath` is relative to it, `\"\"`\nfor the root. Answer: `command_result` with `workspaceListing`. Reading is idempotent.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "directoryPath": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "workspace_list_entries",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd",
+        "directoryPath"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Watch exactly these open folders of a workspace (lane P3-F). Sending it again with the same\n`subId` replaces the set; `unsubscribe` (or closing the connection) drops every watch. At most\n[crate::limits::WORKSPACE_WATCH_DIRS_MAX] folders. The host answers `workspace_watching` once\nthe new folders are watched, then `workspace_changed` when a folder's listing may differ.",
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "directories": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_workspace",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "cwd",
+        "directories"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "at": {
           "type": "string"

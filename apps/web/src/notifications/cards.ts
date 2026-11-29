@@ -106,6 +106,16 @@ export function observeCard(
   };
 }
 
+/** A run that ended without completing or failing stays quiet (v1 skips interrupted and cancelled runs,
+ * apps/server/src/orchestration-v2/ProjectionRunNotification.ts:109-119; the gate's quiet option, logic.ts:78-85). GOAT 2's
+ * card says so in latestRunOutcome (lane C): interrupted, stopped_by_person, unknown (settled after a restart) and any
+ * newer value are quiet; an absent outcome (a card cached before the field, or no run finished yet) is not known to be
+ * quiet, so it notifies as before. */
+export function cardRunQuiet(card: ThreadCard): boolean {
+  const outcome = card.latestRunOutcome;
+  return outcome != null && outcome !== "completed" && outcome !== "failed";
+}
+
 /** The host's snooze rule (rules.rs is_snoozed): a snooze in force unless the thread raised its hand after it. */
 export function cardSnoozed(card: ThreadCard, now: number): boolean {
   const until = ms(card.snoozedUntil);

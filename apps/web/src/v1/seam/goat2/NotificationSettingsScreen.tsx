@@ -8,7 +8,12 @@
 //   In-app toasts (v1's "In-app notifications" row, default off) are not carried.
 // - Bot alerts: v1's GoatBotAlertRow (GoatBotAlertSettings.tsx:32-103) for GOAT 2's one computer: same labels, the
 //   "Allow notifications" button while permission is missing, the same description and messages.
-import { useState } from "react";
+// - Allow notifications: GOAT 2 row. GOAT 2 starts with banners on (owner 2026-11-29; v1 started off and asked for
+//   permission when the person picked a banner mode, NotificationSettings.tsx:49-77), so while banners are on and the
+//   browser has not granted permission, this row asks for it with v1's button and messages.
+import { useEffect, useState } from "react";
+import { hasDesktopNotifications } from "../../threadNotifications";
+import { useClientSettings } from "../hooks/useSettings";
 import { NotificationSettings } from "../../components/settings/NotificationSettings";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { Button } from "../../components/ui/button";
@@ -37,6 +42,7 @@ export function NotificationSettingsScreen(props: Props) {
         <SettingsPageContainer>
           <SettingsSection id="behavior" title="Notifications">
             <NotificationSettings />
+            <AllowNotificationsRow />
             <SettingsRow
               id="thread-alerts"
               title="Thread alerts"
@@ -74,6 +80,8 @@ export function NotificationSettingsScreen(props: Props) {
 
 function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsSaving }: Props) {
   const [permissionMessage, setPermissionMessage] = useState<string | null>(null);
+  // With banners on, the Allow notifications row above already asks for the same permission.
+  const bannersOn = hasDesktopNotifications(useClientSettings((settings) => settings.notificationMode));
   return (
     <SettingsRow
       title="This computer"
@@ -81,7 +89,7 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
       status={botAlertsStatus ?? permissionMessage}
       control={
         <div className="flex flex-wrap items-center justify-end gap-2">
-          {botAlerts !== "off" && typeof Notification !== "undefined" && Notification.permission !== "granted" ? (
+          {botAlerts !== "off" && !bannersOn && typeof Notification !== "undefined" && Notification.permission !== "granted" ? (
             <Button
               variant="outline"
               size="sm"
@@ -121,6 +129,46 @@ function BotAlertRow({ botAlerts, onBotAlertsChange, botAlertsStatus, botAlertsS
             </SelectPopup>
           </Select>
         </div>
+      }
+    />
+  );
+}
+
+function AllowNotificationsRow() {
+  const mode = useClientSettings((settings) => settings.notificationMode);
+  const [message, setMessage] = useState<string | null>(null);
+  // Permission is read on every render, never cached: it can change in browser or system settings, or through the
+  // Thread notifications selector's own request (which re-renders this row through the mode). Coming back to the
+  // window re-renders too.
+  const [, setFocusTick] = useState(0);
+  useEffect(() => {
+    const onFocus = () => setFocusTick((n) => n + 1);
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+  const permission = typeof Notification === "undefined" ? "unsupported" : Notification.permission;
+  if (!hasDesktopNotifications(mode) || permission === "granted" || permission === "unsupported") return null;
+  return (
+    <SettingsRow
+      id="allow-notifications"
+      title="Allow notifications"
+      description="Banners show only after you allow notifications for GOAT."
+      status={message}
+      control={
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => {
+            void Notification.requestPermission().then(
+              (next) => {
+                setMessage(next === "granted" ? "Notifications allowed." : "Allow notifications in your browser or system settings.");
+              },
+              () => setMessage("Notifications are unavailable in this browser."),
+            );
+          }}
+        >
+          Allow notifications
+        </Button>
       }
     />
   );

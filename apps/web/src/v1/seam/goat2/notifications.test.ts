@@ -150,6 +150,8 @@ describe("thread notifications (P5-N)", () => {
     h.push(limited(at(2)));
     h.connection("open");
     expect(h.shown).toHaveLength(2);
+    // The limit's text is not the ask's.
+    expect(h.shown[1]!.body).toBe("Thread a");
     // Replaced again during a cards reset, still behind the limit.
     h.resetting(true);
     h.push(limited(at(3)));
@@ -190,6 +192,22 @@ describe("thread notifications (P5-N)", () => {
     h.push(card("a", { status: "failed", latestRunCompletedAt: at(4) }));
     expect(h.shown.map((n) => [n.title, n.body])).toEqual([["Thread completed", "Thread a"], ["Thread failed", "Thread a"]]);
     expect(h.sounds).toEqual(["completion", "input"]);
+  });
+
+  it("a run that ended without completing stays quiet; completed, failed and an unknown outcome on an older card notify (v1 ProjectionRunNotification.ts:109-119)", () => {
+    const h = harness({ threadAlerts: "needs_you_and_results" });
+    h.push(card("a", { status: "running" }));
+    for (const [n, outcome] of [[1, "interrupted"], [2, "stopped_by_person"], [3, "unknown"], [4, "someday_new"]] as const) {
+      h.push(card("a", { latestRunCompletedAt: at(n), latestRunOutcome: outcome }));
+      h.push(card("a", { status: "running", latestRunCompletedAt: at(n), latestRunOutcome: outcome }));
+    }
+    expect(h.shown).toHaveLength(0);
+    h.push(card("a", { latestRunCompletedAt: at(5), latestRunOutcome: "completed" }));
+    h.push(card("a", { status: "running", latestRunCompletedAt: at(5), latestRunOutcome: "completed" }));
+    h.push(card("a", { status: "failed", latestRunCompletedAt: at(6), latestRunOutcome: "failed" }));
+    h.push(card("a", { status: "running", latestRunCompletedAt: at(6) }));
+    h.push(card("a", { latestRunCompletedAt: at(7) }));
+    expect(h.shown.map((n) => n.title)).toEqual(["Thread completed", "Thread failed", "Thread completed"]);
   });
 
   it("clicking a notification brings the window forward and opens that thread", () => {
@@ -306,6 +324,14 @@ describe("thread notifications (P5-N)", () => {
     expect(h.spoken).toEqual(["Needs approval: Fix tests"]);
     h.push(card("a", { title: "Fix tests", latestRunCompletedAt: at(9) }));
     expect(h.spoken.at(-1)).toBe("Done: Fix tests");
+    // A stopped background run is announced as stopped, never done (bundle review P2); an unknown outcome says nothing.
+    h.push(card("a", { title: "Fix tests", status: "running", latestRunCompletedAt: at(9) }));
+    h.push(card("a", { title: "Fix tests", latestRunCompletedAt: at(10), latestRunOutcome: "stopped_by_person" }));
+    expect(h.spoken.at(-1)).toBe("Stopped: Fix tests");
+    const before = h.spoken.length;
+    h.push(card("a", { title: "Fix tests", status: "running", latestRunCompletedAt: at(10) }));
+    h.push(card("a", { title: "Fix tests", latestRunCompletedAt: at(11), latestRunOutcome: "unknown" }));
+    expect(h.spoken).toHaveLength(before);
   });
 });
 

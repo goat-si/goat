@@ -1,0 +1,264 @@
+// Seam (lane P3-F): replaces v1 apps/web/src/components/files/useDirectoryEntries.ts @916b5cc. Same hook, same result
+// shape and the same request rules (at most 4 listings at once, a folder read once until refreshed, a refresh reads the
+// root and marks the rest stale for `revalidate`, an unchanged listing publishes nothing), but listings come from the
+// GOAT 2 host (`workspace_list_entries`) instead of v1's environment RPC atoms.
+// New in GOAT 2 (PRD part3/files.md 4, "watch only open folders"): the hook watches the root plus every folder the tree
+// has open and listed (`subscribe_workspace`). It learns which folders are open from v1's own expansion record
+// (fileTreeExpansion.ts readExpandedDirectories, written by FileBrowserPanel on every expand and collapse) each time
+// the tree draws rows (`revalidate`), keeping only folders whose every ancestor is open too (Pierre keeps a child's
+// open flag when its parent folds). That record keeps the 100 open folders nearest the root; deeper open folders are
+// read again by Refresh. A folder that leaves the watch is marked stale, so it is read again when it shows again.
+// Host-driven reads (`workspace_watching`, `workspace_changed`) do not spin the refresh button. A refused watch shows
+// as the panel's error ("Live updates stopped"), and Refresh subscribes again; a folder the host could not watch is
+// marked stale.
+// Listed in docs/PROVENANCE.md (v1 bridge table).
+import type { EnvironmentId, ProjectEntry } from "@goat/contracts";
+import { useEffect, useRef, useState } from "react";
+
+import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
+import type { WorkspaceWatchFrame } from "../../../../host/client.ts";
+import { readExpandedDirectories } from "../../../components/files/fileTreeExpansion";
+
+type Watch = ReturnType<ReturnType<typeof useClient>["watchWorkspace"]>;
+
+/** The folders to watch: the root plus every listed open folder whose ancestors are all open. */
+export function openWatchSet(expanded: readonly string[], listed: (path: string) => boolean): string[] {
+  const open = new Set(expanded.map((path) => path.replace(/\/$/, "")));
+  const shown = (path: string) => {
+    for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+      if (!open.has(path.slice(0, end))) return false;
+    }
+    return true;
+  };
+  return [...new Set(["", ...[...open].filter((path) => path !== "" && listed(path) && shown(path))])].sort();
+}
+
+export function useDirectoryEntries(environmentId: EnvironmentId, cwd: string) {
+  const client = useClient();
+  const connection = useHostSelector((s) => s.connection, Object.is);
+  const [directories, setDirectories] = useState(new Map<string, readonly ProjectEntry[]>());
+  const [errors, setErrors] = useState(new Map<string, string>());
+  const [pending, setPending] = useState(1);
+  const [loadingDirectories, setLoadingDirectories] = useState<ReadonlySet<string>>(
+    () => new Set([""]),
+  );
+  const requests = useRef(new Map<string, Promise<void>>());
+  const followUpRefreshes = useRef(new Map<string, Promise<void>>());
+  const listings = useRef(new Map<string, readonly ProjectEntry[]>());
+  const loaded = useRef(new Set<string>());
+  const requested = useRef(new Set<string>());
+  // Listed folders a refresh has not read again yet. `revalidate` reads one once it is on screen.
+  const stale = useRef(new Set<string>());
+  const active = useRef(true);
+  const running = useRef(0);
+  const waiting = useRef<Array<() => void>>([]);
+  const watch = useRef<Watch | null>(null);
+  const watched = useRef<readonly string[]>([""]);
+  const syncQueued = useRef(false);
+  const [watchError, setWatchError] = useState<string | null>(null);
+
+  const startRequest = (directoryPath: string, refresh: boolean, silent: boolean): Promise<void> => {
+    loaded.current.add(directoryPath);
+    requested.current.add(directoryPath);
+    stale.current.delete(directoryPath);
+    const request = (async () => {
+      if (running.current >= 4) await new Promise<void>((resolve) => waiting.current.push(resolve));
+      else running.current++;
+      const result = active.current ? await client.workspaceListEntries(cwd, directoryPath) : undefined;
+      const next = waiting.current.shift();
+      if (next) next();
+      else running.current--;
+      return result;
+    })()
+      .then((result) => {
+        if (!active.current || !result) return;
+        const listing = result.ok ? result.value?.workspaceListing : undefined;
+        if (listing) {
+          const children = listing.entries.filter(
+            (entry) =>
+              entry.path.slice(0, Math.max(0, entry.path.lastIndexOf("/"))) === directoryPath,
+          ) as unknown as readonly ProjectEntry[];
+          const listed = listings.current.get(directoryPath);
+          const next = new Map(listings.current).set(directoryPath, children);
+          // A refresh that finds a folder as it was publishes nothing, so the tree is not rebuilt.
+          const unchanged =
+            listed?.length === children.length &&
+            children.every((entry, index) => {
+              const known = listed[index];
+              return (
+                known !== undefined &&
+                entry.path === known.path &&
+                entry.kind === known.kind &&
+                entry.ignored === known.ignored
+              );
+            });
+          if (!unchanged) {
+            listings.current = next;
+            setDirectories(next);
+            scheduleWatchSync();
+          }
+          setErrors((previous) => {
+            if (!previous.has(directoryPath)) return previous;
+            const remaining = new Map(previous);
+            remaining.delete(directoryPath);
+            return remaining;
+          });
+        } else {
+          loaded.current.delete(directoryPath);
+          const message = (!result.ok && result.error?.message) || "Unable to load folder.";
+          setErrors((previous) => new Map(previous).set(directoryPath, message));
+        }
+      })
+      .finally(() => {
+        requests.current.delete(directoryPath);
+        if (!active.current) return;
+        if (!silent) setPending((count) => count - 1);
+        if (!refresh)
+          setLoadingDirectories((previous) => {
+            const next = new Set(previous);
+            next.delete(directoryPath);
+            return next;
+          });
+      });
+    requests.current.set(directoryPath, request);
+    return request;
+  };
+
+  const load = function loadDirectory(directoryPath: string, refresh = false, silent = false): Promise<void> {
+    const existing = requests.current.get(directoryPath);
+    if (existing) {
+      if (!refresh) return existing;
+      let followUp = followUpRefreshes.current.get(directoryPath);
+      if (!followUp) {
+        followUp = existing.then(() => {
+          followUpRefreshes.current.delete(directoryPath);
+          if (active.current) return loadDirectory(directoryPath, true, silent);
+        });
+        followUpRefreshes.current.set(directoryPath, followUp);
+      }
+      return followUp;
+    }
+    if (!refresh && loaded.current.has(directoryPath)) return Promise.resolve();
+    if (!silent) setPending((count) => count + 1);
+    if (!refresh) setLoadingDirectories((previous) => new Set(previous).add(directoryPath));
+    return startRequest(directoryPath, refresh, silent);
+  };
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  /** Watches the root and the open folders the tree has listed; called after rows draw and listings land. */
+  function syncWatch() {
+    syncQueued.current = false;
+    if (!active.current) return;
+    const next = openWatchSet(readExpandedDirectories(`${environmentId}:${cwd}`), (path) => listings.current.has(path));
+    const previous = watched.current;
+    if (next.length === previous.length && next.every((path, index) => path === previous[index])) return;
+    // A folder no longer watched may change unseen: read it again when it next shows.
+    for (const path of previous) if (!next.includes(path)) stale.current.add(path);
+    watched.current = next;
+    watch.current?.update(next);
+  }
+  function scheduleWatchSync() {
+    if (syncQueued.current) return;
+    syncQueued.current = true;
+    setTimeout(syncWatch, 0);
+  }
+
+  const receive = (frame: WorkspaceWatchFrame) => {
+    if (!active.current) return;
+    if (frame.type === "error") {
+      setWatchError(frame.message || frame.code);
+      return;
+    }
+    if (frame.type === "workspace_watching") {
+      // Not watched (gone, or the OS refused): read it again whenever it shows.
+      for (const path of frame.failed ?? []) stale.current.add(path);
+      const failed = frame.failed ?? [];
+      setWatchError(failed.length === 0 ? null : `could not watch ${failed.map((path) => path || "the workspace root").join(", ")}`);
+    }
+    const reread =
+      frame.type === "workspace_changed" && frame.overflow ? watched.current : frame.directories;
+    // A folder whose last read failed is no longer "loaded"; it was requested, so it is read again too.
+    for (const path of reread) if (requested.current.has(path)) void loadRef.current(path, true, true);
+  };
+  const receiveRef = useRef(receive);
+  receiveRef.current = receive;
+
+  const subscribe = () => {
+    watch.current?.close();
+    watch.current = client.watchWorkspace(cwd, watched.current, (frame) => receiveRef.current(frame));
+  };
+  useEffect(() => {
+    active.current = true;
+    if (!requests.current.has("") && !loaded.current.has("")) void startRequest("", false, false);
+    subscribe();
+    return () => {
+      active.current = false;
+      watch.current?.close();
+      watch.current = null;
+    };
+    // v1 keys this effect on its request function; the panel remounts for another cwd.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, cwd]);
+
+  // A folder read fails at once while the host is unreachable; read it again once the connection is back
+  // rather than leaving the error until someone retries by hand (v1 followed the session generation).
+  useEffect(() => {
+    if (connection !== "open") return;
+    for (const path of errors.keys()) void loadRef.current(path);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connection]);
+
+  const entries: ProjectEntry[] = [];
+  const visit = (path: string) => {
+    for (const entry of directories.get(path) ?? []) {
+      entries.push(entry);
+      if (entry.kind === "directory") visit(entry.path);
+    }
+  };
+  visit("");
+
+  const reachableDirectories = new Set([
+    "",
+    ...entries.filter((entry) => entry.kind === "directory").map((entry) => entry.path),
+  ]);
+
+  // Reads the root again and leaves every other listed folder to `revalidate`, so a refresh costs
+  // what is on screen rather than every folder the tree has listed.
+  const refresh = () => {
+    if (!active.current) return;
+    if (watchError !== null) {
+      setWatchError(null);
+      subscribe();
+    }
+    for (const path of requested.current) if (path !== "") stale.current.add(path);
+    void load("", true);
+  };
+
+  /** Reads again the stale listings that put a row on screen: `directoryPath` and its ancestors. */
+  const revalidate = (directoryPath: string) => {
+    if (!active.current) return;
+    scheduleWatchSync();
+    for (
+      let end = directoryPath.length;
+      end > 0 && stale.current.size > 0;
+      end = directoryPath.lastIndexOf("/", end - 1)
+    ) {
+      const path = directoryPath.slice(0, end);
+      if (stale.current.delete(path)) void load(path, true);
+    }
+  };
+
+  return {
+    entries,
+    load,
+    refresh,
+    revalidate,
+    isPending: pending > 0,
+    loadingDirectories,
+    ready: directories.has(""),
+    error:
+      [...errors].find(([path]) => reachableDirectories.has(path))?.[1] ??
+      (watchError === null ? null : `Live updates stopped: ${watchError}`),
+  };
+}

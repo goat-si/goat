@@ -10,6 +10,7 @@ pub mod config;
 pub mod core;
 pub mod cursor;
 pub mod engine;
+pub mod files;
 pub mod lifecycle;
 pub mod mcp;
 pub mod pressure;

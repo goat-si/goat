@@ -4,6 +4,8 @@
 // (ThreadNotificationCoordinator.logic.ts, lifted verbatim, through @v1/surfaces) and v1's background announcer fold
 // (backgroundThreadAnnouncement.ts, BackgroundThreadAnnouncer.tsx:33-83).
 // GOAT 2 differences (recorded in docs/PROVENANCE.md):
+// - Stopped runs: v1 read run.status and completionNotification (:582-584); GOAT 2 reads the card's latestRunOutcome
+//   (cards.ts cardRunQuiet).
 // - Thread notifications default to what needs the person; finished, failed and usage-limit alerts only with
 //   "Needs you and results" (v1 notified every kind, logic.ts:177-183).
 // - The thread on screen never alerts, sound included, while the window has focus (v1 played the sound anyway, :410-415).
@@ -23,6 +25,7 @@ import {
   allowsThreadAlert,
   botAttentionKind,
   botAttentionTitle,
+  cardRunQuiet,
   cardSnoozed,
   cardSnoozedForNotification,
   notificationRoute,
@@ -93,6 +96,18 @@ interface State extends CardObservation {
 
 const RUN_STATUS: Record<string, V1BackgroundThreadSnapshot["runStatus"]> = { queued: "queued", running: "running", needs_you: "running", failed: "failed" };
 
+/** How the last finished run ended, for the announcer (v1 runOutcomeText: "Done", "Failed", "Stopped"). A stopped or
+ * interrupted run says "Stopped", never "Done" (v1 announced interrupted and cancelled runs as stopped); an unknown
+ * outcome (settled after a restart, or a newer value) says nothing; an absent outcome on an older card keeps "Done". */
+function finishedRunStatus(card: ThreadCard): V1BackgroundThreadSnapshot["runStatus"] {
+  if (!card.latestRunCompletedAt) return null;
+  const outcome = card.latestRunOutcome;
+  if (outcome == null || outcome === "completed") return "completed";
+  if (outcome === "failed") return "failed";
+  if (outcome === "interrupted" || outcome === "stopped_by_person") return "interrupted";
+  return null;
+}
+
 export function startThreadNotifications(deps: NotificationDeps): () => void {
   const { kit, source, env } = deps;
   // v1 trackNotification (:124-133): one system notification per tag; all close when the window gains focus.
@@ -134,7 +149,8 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
       void kit.playSound(kind, () => !stopped && kit.hasNotificationSound(kit.mode()));
     }
     if (!kit.hasDesktopNotifications(mode) || env.focused() || env.permission() !== "granted") return;
-    const summary = status === "approval" || status === "input" ? card.needsYou?.summary : undefined;
+    // A usage limit shown as the newest request is not the ask this alert is about: its text is left out.
+    const summary = (status === "approval" || status === "input") && card.needsYou?.kind !== "usage_limit" ? card.needsYou?.summary : undefined;
     show(
       threadNotificationTitle(kind, status),
       {
@@ -206,7 +222,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
     for (const [prior, state] of changed) {
       gate.observe(state.card.id, prior, state, {
         archived: state.card.archivedAt !== null,
-        quiet: false,
+        quiet: cardRunQuiet(state.card),
         snoozed: cardSnoozedForNotification(state.card, state.completedAt, now),
       });
     }
@@ -228,7 +244,7 @@ export function startThreadNotifications(deps: NotificationDeps): () => void {
         request,
         requestId: request === null ? null : (state.requestId ?? null),
         runId: card.latestRunCompletedAt ?? null,
-        runStatus: RUN_STATUS[card.status] ?? (card.latestRunCompletedAt ? "completed" : null),
+        runStatus: RUN_STATUS[card.status] ?? finishedRunStatus(card),
         activeRunId: null,
         snoozed: open.has(card.id) || cardSnoozed(card, now),
       });
