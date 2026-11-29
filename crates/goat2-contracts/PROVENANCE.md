@@ -173,3 +173,5 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 - `ProjectEntry`: path :265, kind :266, ignored :267; `ProjectSearchEntriesResult`: entries :272, truncated :273.
 - `ProjectSearchContentsInput`: cwd :278, query :279-283 (maximum :21, whitespace preserved), limit :284 (maximum :20), caseSensitive :285, wholeWord :286, useRegex :287.
 - `ProjectContentMatchRange`: start :292, end :293; `ProjectContentMatch`: path :298, lineNumber :299, lineContent :300, matchRanges :301; `ProjectSearchContentsResult`: matches :306, truncated :307, regexFallbackError :308.
+
+- Search query length residual, following the C5-1 precedent: serde is authoritative. Entry search trims ECMAScript whitespace and then counts UTF-16 units; JSON Schema counts the untrimmed string in code points. For example, 256 ASCII `a`s surrounded by spaces pass serde but fail the schema's 256 limit. Content search preserves whitespace; serde counts UTF-16 units while JSON Schema counts code points. For example, 129 astral emoji are 258 UTF-16 units and fail serde, but 129 code points pass the schema's 256 limit.

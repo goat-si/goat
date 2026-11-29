@@ -22,6 +22,9 @@ crate::open_enum! {
         DirectoryListFailed => "directory_list_failed",
     }
 }
+/// Serde is authoritative: it trims ECMAScript whitespace before counting UTF-16 units.
+/// JSON Schema counts the untrimmed query in code points. For example, 256 ASCII `a`s
+/// surrounded by spaces pass serde after trimming but exceed the schema's 256 limit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectSearchEntriesInput {
@@ -70,6 +73,9 @@ impl<'de> Deserialize<'de> for ProjectSearchEntriesInput {
         })
     }
 }
+/// Serde is authoritative: it counts UTF-16 units without trimming the content query,
+/// while JSON Schema counts code points. For example, 129 astral emoji count as 258
+/// UTF-16 units and fail serde, but 129 code points pass the schema's 256 limit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectSearchContentsInput {

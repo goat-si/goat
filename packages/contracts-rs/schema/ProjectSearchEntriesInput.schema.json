@@ -10,6 +10,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "description": "Serde is authoritative: it trims ECMAScript whitespace before counting UTF-16 units.\nJSON Schema counts the untrimmed query in code points. For example, 256 ASCII `a`s\nsurrounded by spaces pass serde after trimming but exceed the schema's 256 limit.",
   "properties": {
     "cwd": {
       "minLength": 1,

@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
+  "description": "Serde is authoritative: it counts UTF-16 units without trimming the content query,\nwhile JSON Schema counts code points. For example, 129 astral emoji count as 258\nUTF-16 units and fail serde, but 129 code points pass the schema's 256 limit.",
   "properties": {
     "caseSensitive": {
       "type": "boolean"
