@@ -589,8 +589,26 @@ async fn thread(
         );
         texts.insert(item.item_id, (item.stream_kind, item.text));
     }
+    // The agent cursor (P3-K): after thread_caught_up, the latest snapshot of each live target, then
+    // the host's coalesced snapshots. Ephemeral: never part of the replayed log.
+    let (cursors, mut cursor_rx) = host.watch_cursor(&id);
+    for snapshot in cursors {
+        send(
+            &tx,
+            HostFrame::AgentCursor {
+                sub_id: sub.clone(),
+                thread_id: id.clone(),
+                snapshot,
+            },
+        );
+    }
+    let mut cursor_open = true;
     loop {
         tokio::select! {
+            cursor=cursor_rx.recv(), if cursor_open => match cursor {
+                Some(snapshot) => send(&tx, HostFrame::AgentCursor { sub_id: sub.clone(), thread_id: id.clone(), snapshot }),
+                None => cursor_open = false,
+            },
             requested=resync.recv()=>{if let Some(item_id)=requested && let Some((kind,text))=texts.get(&item_id) {send(&tx,HostFrame::TextAppend{sub_id:sub.clone(),thread_id:id.clone(),item_id,offset:0,stream_kind:wire_kind(*kind),text:text.clone()});}},
             update=rx.recv()=>match update {
                 Ok(ThreadLive::Line(line)) if line.seq>last => {last=line.seq;send(&tx,HostFrame::ThreadEvent{sub_id:sub.clone(),thread_id:id.clone(),line:Box::new((*line).clone())});},
@@ -667,9 +685,19 @@ mod tests {
         inject_line: std::sync::atomic::AtomicBool,
         stalled_ms: std::sync::atomic::AtomicU64,
         terminals: Option<Arc<crate::terminal::TerminalService>>,
+        cursor: Arc<crate::cursor::CursorHub>,
     }
     #[async_trait]
     impl WsHost for Fake {
+        fn watch_cursor(
+            &self,
+            thread_id: &ThreadId,
+        ) -> (
+            Vec<goat2_contracts::AgentCursorSnapshot>,
+            mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
+        ) {
+            self.cursor.subscribe(thread_id)
+        }
         fn ui_token(&self) -> String {
             "secret".into()
         }
@@ -762,7 +790,9 @@ mod tests {
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals,
+            cursor: crate::cursor::CursorHub::new(),
         });
+        tokio::spawn(host.cursor.clone().run());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = router(host.clone());
@@ -981,6 +1011,77 @@ mod tests {
         assert_eq!(seen.cursor, 60);
     }
 
+    #[tokio::test]
+    async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_end() {
+        use crate::cursor::{CursorHideReason, ScreenTargetKind, ScreenTargetRef};
+        let (_dir, host, url) = setup().await;
+        let phases = host.cursor.phases();
+        let target = ScreenTargetRef {
+            thread_id: ThreadId::from("t"),
+            id: "tab".into(),
+            kind: ScreenTargetKind::Tab,
+            environment_id: "env".into(),
+            run_id: "run".into(),
+            turn_id: "turn".into(),
+            generation: 1,
+        };
+        let point = |fx| goat2_contracts::AgentCursorPoint { fx, fy: 0.5 };
+        let _call = phases.track(&target, 1.into());
+        phases.pointed(&target, point(0.25), false);
+        tokio::time::sleep(Duration::from_millis(100)).await; // the held move goes out
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        loop {
+            if read(&mut ws).await["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert_eq!(read(&mut ws).await["text"], "hello");
+        // The replay: the live target's latest snapshot, with its point.
+        let replay = read(&mut ws).await;
+        assert_eq!(replay["type"], "agent_cursor");
+        assert_eq!(
+            (replay["subId"].as_str(), replay["threadId"].as_str()),
+            (Some("s"), Some("t"))
+        );
+        assert_eq!(replay["snapshot"]["phase"], "moving");
+        assert_eq!(replay["snapshot"]["point"]["fx"], 0.25);
+        // Live: a burst of moves arrives coalesced, the last point last.
+        for i in 0..10 {
+            phases.pointed(&target, point(0.5 + i as f64 / 100.0), false);
+        }
+        let mut last = read(&mut ws).await;
+        while last["snapshot"]["point"]["fx"] != 0.59 {
+            last = read(&mut ws).await;
+        }
+        assert_eq!(last["type"], "agent_cursor");
+        // The end: a final hidden snapshot, so a reconnect draws nothing stale.
+        phases.ended(&target, CursorHideReason::Ended);
+        let end = read(&mut ws).await;
+        assert_eq!(end["snapshot"]["phase"], "hidden");
+        let mut again = connect(&url).await;
+        write(
+            &mut again,
+            json!({"type":"subscribe_thread","subId":"s2","threadId":"t"}),
+        )
+        .await;
+        loop {
+            if read(&mut again).await["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert_eq!(read(&mut again).await["text"], "hello");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), again.next())
+                .await
+                .is_err(),
+            "no stale cursor replayed"
+        );
+    }
     #[tokio::test]
     async fn thread_replay_cursors_stream_resync_and_page() {
         let (_dir, host, url) = setup().await;

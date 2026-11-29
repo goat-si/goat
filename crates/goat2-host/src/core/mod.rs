@@ -212,6 +212,10 @@ pub(crate) struct Inner {
     pub memory_warned: Mutex<HashSet<(ThreadId, u64)>>,
     /// Terminals in herdr-core (lane P3-T); connects on first use.
     pub terminals: Arc<crate::terminal::TerminalService>,
+    /// The agent cursor (lane P3-K): phases owned by the host, coalesced to the `agent_cursor`
+    /// frame of each thread's subscribers.
+    pub cursor: Arc<crate::cursor::CursorHub>,
+    pub cursor_phases: crate::cursor::ScreenCursorPhases,
     /// Sign-in links of open `signin` requests, by request. Memory only (see [SigninLink]).
     /// With the order each link was set in (a refreshed link counts as new).
     signin_links: Mutex<SigninLinks>,
@@ -303,6 +307,8 @@ impl Host {
         let terminals = Arc::new(crate::terminal::TerminalService::new(
             crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
         ));
+        let cursor = crate::cursor::CursorHub::new();
+        let cursor_phases = cursor.phases();
         let host = Self {
             inner: Arc::new(Inner {
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
@@ -330,6 +336,8 @@ impl Host {
                 command_lock: tokio::sync::Mutex::new(()),
                 memory_warned: Mutex::new(HashSet::new()),
                 terminals,
+                cursor,
+                cursor_phases,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
                 acp_registry: OnceLock::new(),
@@ -434,6 +442,7 @@ impl Host {
         let started = Instant::now();
         settle::settle_and_resume(self, settled).await?;
         self.spawn_flusher();
+        self.spawn_cursor_flusher();
         commands::load_bots(self)?;
         commands::rebuild_dedupe(self).await;
         self.spawn_memory_sampler();
@@ -1008,6 +1017,18 @@ impl Host {
             }
         });
         self.track(&task);
+    }
+
+    /// The agent cursor's frame flusher: sleeps until a held snapshot is due (no timer at rest).
+    fn spawn_cursor_flusher(&self) {
+        let task = tokio::spawn(self.inner.cursor.clone().run());
+        self.track(&task);
+    }
+
+    /// The host-owned agent cursor phases (`screen_run` P3-S and computer use P3-U report host calls,
+    /// points and ends here; the bot's `screen.cursor.*` cell API reads and toggles it).
+    pub fn cursor_phases(&self) -> crate::cursor::ScreenCursorPhases {
+        self.inner.cursor_phases.clone()
     }
 
     fn spawn_memory_sampler(&self) {

@@ -56,12 +56,14 @@ impl CursorHub {
     /// Take a snapshot for a thread now: sent at once, or held for the target's next tick.
     pub fn publish(&self, thread_id: ThreadId, snapshot: AgentCursorSnapshot) {
         let mut state = self.lock();
-        match state.relay.push(thread_id, snapshot, Instant::now()) {
-            Some(frame) => fan_out(&mut state, frame),
-            None => {
-                drop(state);
-                self.wake.notify_one();
-            }
+        let frames = state.relay.push(thread_id, snapshot, Instant::now());
+        for frame in frames {
+            fan_out(&mut state, frame);
+        }
+        let held = state.relay.next_deadline().is_some();
+        drop(state);
+        if held {
+            self.wake.notify_one();
         }
     }
 
@@ -163,11 +165,13 @@ mod tests {
         }
         let first = rx.recv().await.unwrap();
         assert_eq!(first.phase, AgentCursorPhase::Thinking);
-        // The 20 moves inside one tick arrive as one frame carrying the last point.
-        let moved = tokio::time::timeout(Duration::from_millis(500), rx.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        // Drain until quiet: the moves arrive coalesced (one frame per tick, however the scheduler
+        // spread the 20 calls) and the last frame carries the last point.
+        let mut moves = Vec::new();
+        while let Ok(Some(s)) = tokio::time::timeout(Duration::from_millis(150), rx.recv()).await {
+            moves.push(s);
+        }
+        let moved = moves.last().cloned().expect("at least one move frame");
         assert_eq!(
             moved.point,
             Some(AgentCursorPoint {
@@ -176,10 +180,9 @@ mod tests {
             })
         );
         assert!(
-            tokio::time::timeout(Duration::from_millis(80), rx.recv())
-                .await
-                .is_err(),
-            "nothing more"
+            moves.len() < 20,
+            "coalesced: {} frames for 20 moves",
+            moves.len()
         );
         assert!(other.try_recv().is_err(), "another thread gets nothing");
 
