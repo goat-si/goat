@@ -335,6 +335,19 @@ test("narrow window: the sidebar keeps v1's width rule against the viewport; no 
   await expect.poll(colWidth).toBe(expected(1600));
 });
 
+test("a reload keeps its own history entry's place (the saved ui state may be another tab's)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.locator("[data-thread-row=t-auth]").click();
+  await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
+  // The scene's saved state opens t-billing; the entry's own place wins.
+  await page.reload();
+  await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("[data-timeline=t-billing]")).toBeVisible();
+  await page.goForward();
+  await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
+});
+
 test("history keeps a closed right panel closed, and closing it is not a step of its own", async ({ page }) => {
   await open(page, "25D-0");
   await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();

@@ -33,9 +33,13 @@ export function replaceNextPlace(): void {
 }
 
 export function bindUiHistory(store: UiStore): () => void {
-  let current = placeOf(store.get());
   let restoring = false;
-  window.history.replaceState({ goat2Place: current }, "");
+  // A reload keeps its own entry's place: the store's saved state may come from another tab (shared localStorage),
+  // so an entry that already has a place wins; only a new entry is seeded from the store.
+  const existing = (window.history.state as { goat2Place?: Place } | null)?.goat2Place;
+  if (existing) restore(existing);
+  let current = placeOf(store.get());
+  window.history.replaceState({ ...(window.history.state as object | null), goat2Place: current }, "");
   const unsubscribe = store.subscribe(() => {
     const place = placeOf(store.get());
     if (keyOf(place) === keyOf(current)) return;
@@ -47,17 +51,20 @@ export function bindUiHistory(store: UiStore): () => void {
     if ((replace && isDraftToStarted(previous, place)) || onlyPanelOpenChanged(previous, place)) window.history.replaceState({ goat2Place: place }, "");
     else window.history.pushState({ goat2Place: place }, "");
   });
-  const onPop = (event: PopStateEvent) => {
-    const place = (event.state as { goat2Place?: Place } | null)?.goat2Place;
-    if (!place) return;
+  function restore(place: Place) {
     restoring = true;
-    current = place;
     store.set({
       mode: place.mode, botId: place.botId, threadId: place.threadId,
       panelThreadId: place.panelThreadId ?? null, ...(place.panelOpen !== undefined ? { panelOpen: place.panelOpen } : {}),
       settingsPath: place.settingsPath ?? undefined, settingsSearch: { ...place.settingsSearch },
     });
     restoring = false;
+  }
+  const onPop = (event: PopStateEvent) => {
+    const place = (event.state as { goat2Place?: Place } | null)?.goat2Place;
+    if (!place) return;
+    current = place;
+    restore(place);
   };
   window.addEventListener("popstate", onPop);
   return () => {
