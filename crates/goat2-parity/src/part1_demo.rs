@@ -2028,10 +2028,25 @@ pub fn main_with_args(args: &[String]) -> Result<bool, String> {
     results.sort_by_key(|c| c.n);
     let evidence_dir = out.join("evidence");
     std::fs::create_dir_all(&evidence_dir).map_err(|e| e.to_string())?;
+    // The work dir sits under the user's temp dir (on macOS a per-user folder name); evidence names
+    // it <work> so nothing machine- or user-specific lands in the repository.
+    let work_names: Vec<String> = [Some(work.clone()), work.canonicalize().ok()]
+        .into_iter()
+        .flatten()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let scrub = |text: String| {
+        work_names
+            .iter()
+            .fold(text, |t, w| t.replace(w.as_str(), "<work>"))
+    };
+    for c in results.iter_mut() {
+        c.summary = scrub(std::mem::take(&mut c.summary));
+    }
     for c in &results {
         std::fs::write(
             evidence_dir.join(format!("c{}.json", c.n)),
-            serde_json::to_string_pretty(&c.evidence).unwrap_or_default() + "\n",
+            scrub(serde_json::to_string_pretty(&c.evidence).unwrap_or_default()) + "\n",
         )
         .map_err(|e| e.to_string())?;
     }
