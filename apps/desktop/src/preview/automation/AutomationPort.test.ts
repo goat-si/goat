@@ -8,6 +8,7 @@ import {
   checkLeaseCall,
   createBoundedQueue,
   createReceiptLedger,
+  admitLeaseCall,
   checkCdpParams,
   EFFECTING_CDP_METHODS,
   newAutomationEpoch,
@@ -336,4 +337,23 @@ test("an old-epoch open keeps epoch_changed; a dispatched open whose tab closed 
   ledger.forgetTab(ref.tabId);
   const again = ledger.reserveOpen(`${E}.c:2`, "https://a");
   assert.ok(again.kind === "unknown" && again.receipt.ref?.tabId === ref.tabId, JSON.stringify(again));
+});
+
+test("dropThread keeps spent ids spent: after a drop no earlier id dispatches again (review P2 on c3b4b5f)", () => {
+  const ledger = createReceiptLedger(E, 2);
+  const before = ledger.forThread("t1");
+  for (const seq of [1, 2, 3, 4]) { before.reserve(`${E}.c:${seq}`, "x"); before.settle(`${E}.c:${seq}`, dispatched(`${E}.c:${seq}`)); }
+  before.reserve(`${E}.c:5`, "in flight");
+  ledger.dropThread("t1");
+  const after = ledger.forThread("t1");
+  for (const seq of [1, 4, 5]) assert.equal(after.reserve(`${E}.c:${seq}`, "x").kind, "replay", String(seq));
+  assert.equal(after.reserve(`${E}.c:6`, "x").kind, "new");
+});
+
+test("no middle-button clicks (Linux primary-selection paste); admitLeaseCall returns the rebuilt params", () => {
+  assert.equal((checkCdpParams("Input.dispatchMouseEvent", { type: "mouseReleased", x: 1, y: 1, button: "middle" }) as { reason?: string }).reason, "params_not_allowed");
+  const extra = { ignoreCache: true };
+  const admitted = admitLeaseCall({ boundThreadId: "t1", ref, current: live, leaseLive: true, method: "Page.reload", requestId: `${E}.c:1`, params: extra });
+  assert.ok(!("kind" in admitted) && admitted.params !== extra && admitted.params["ignoreCache"] === true);
+  assert.equal((admitLeaseCall({ boundThreadId: "t2", ref, current: live, leaseLive: true, method: "Page.reload", requestId: `${E}.c:1` }) as { reason?: string }).reason, "not_owner");
 });

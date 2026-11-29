@@ -242,8 +242,9 @@ export function finalizeObservation(
   type Mutable = { -readonly [K in keyof ObservedElement]: ObservedElement[K] };
   const elements: Mutable[] = [];
   for (let index = 0; index < draft.elements.length; index++) {
-    // Past maxElements nothing more is read: the rest are counted at once (review P2-2 on 428fdaf).
-    if (elements.length >= limits.maxElements) {
+    // Past maxElements kept, or past MAX_INSPECTED_FACTOR x maxElements read (rejected ones included), nothing more is
+    // read: the rest are counted at once (review P2-2 on 428fdaf, P2-1 on 0101c9f).
+    if (elements.length >= limits.maxElements || index >= limits.maxElements * MAX_INSPECTED_FACTOR) {
       truncated = true;
       byReason.cap = (byReason.cap ?? 0) + (draft.elements.length - index);
       break;
@@ -482,6 +483,9 @@ export interface LogsLimits {
 /** v1: 100 entries per call, 24,000-byte budget, text 2k, URL 2,048. */
 export const DEFAULT_LOGS_LIMITS: LogsLimits = { maxEntries: 100, maxTextChars: 24_000, maxEntryChars: 2048, maxUrlChars: 2048 };
 
+/** How many draft elements finalizeObservation reads per element it may keep. */
+export const MAX_INSPECTED_FACTOR = 4;
+
 /** Entries a tab keeps for logs() (v1: 200 per stream, three streams). */
 export const LOG_BUFFER = 600;
 
@@ -549,7 +553,8 @@ export function finalizeLogs(
     entries: kept,
     next: last ? last.seq : input.since,
     truncated,
-    dropped: input.dropped,
+    // Entries cut by the input buffer count as dropped too (review P2-2 on 0101c9f).
+    dropped: input.dropped + (input.entries.length - buffer.length),
     omitted,
   };
 }

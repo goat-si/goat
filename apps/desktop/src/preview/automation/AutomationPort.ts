@@ -110,7 +110,10 @@ export type AutomationReceipt =
   | {
       readonly kind: "unknown";
       readonly requestId: string;
-      /** Absent when the ledger does not hold the request (reason "not_in_ledger"). */
+      /**
+       * Absent when the ledger does not hold the request; present with "not_in_ledger" for an open whose tab has
+       * since closed (it was opened; the ref says which tab).
+       */
       readonly ref?: AgentTabRef;
       readonly at?: number;
       /** epoch_changed: the id belongs to an earlier desktop process; it may have been sent there, never here. */
@@ -324,7 +327,9 @@ export const KEY_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 
 const MODIFIERS = "number";
-const MOUSE_BUTTON = new Set(["none", "left", "middle", "right", "back", "forward"]);
+// No middle button: on Linux a middle click in an editable field pastes the person's primary selection (review on
+// c3b4b5f).
+const MOUSE_BUTTON = new Set(["none", "left", "right", "back", "forward"]);
 const NODE_TARGET = { backendNodeId: "number" } as const;
 
 /**
@@ -546,6 +551,18 @@ export function checkLeaseCall(input: {
   return null;
 }
 
+/**
+ * A lease call's admission (review P3 on c3b4b5f): every checkLeaseCall check, then the params rebuilt from the
+ * method's schema. The implementation sends exactly the returned params, never the caller's object.
+ */
+export function admitLeaseCall(
+  input: Parameters<typeof checkLeaseCall>[0] & { readonly method: string },
+): { readonly params: Record<string, unknown> } | AutomationRefusal {
+  const refused = checkLeaseCall(input);
+  if (refused !== null) return refused;
+  return checkCdpParams(input.method, input.params);
+}
+
 /** A subscriber's bounded queue: past maxQueued, one overflow notice is delivered and the subscription ends. */
 /** Subscriber queue bounds: a requested size outside 1..MAX_QUEUED uses DEFAULT_QUEUED (review P2 on c29c7e5). */
 export const DEFAULT_QUEUED = 256;
@@ -612,10 +629,12 @@ export type Reservation =
  * answers unknown/epoch_changed. A first-seen id at or below its client's eviction high-water mark answers unknown
  * although it was never sent: the ledger cannot tell it from an evicted one, and unknown is the safe answer.
  */
-function createThreadLedger(epoch: string, limit: number) {
+function createThreadLedger(epoch: string, limit: number, spent: ReadonlyMap<string, number> = new Map()) {
   const receipts = new Map<string, { readonly fingerprint: string; readonly receipt: AutomationReceipt }>();
   const inFlight = new Map<string, string>();
-  const evictedHighWater = new Map<string, number>();
+  // Seeded with a dropped thread's spent ids (tombstone): none of them dispatches again.
+  const evictedHighWater = new Map<string, number>(spent);
+  const highestReserved = new Map<string, number>(spent);
   const opens = new Map<string, { readonly fingerprint: string; readonly ref?: AgentTabRef }>();
   const parse = (requestId: string) => {
     const match = REQUEST_ID_PATTERN.exec(requestId);
@@ -641,6 +660,7 @@ function createThreadLedger(epoch: string, limit: number) {
           : { kind: "refused", receipt: refusal("request_id_reused", `${requestId} was used for another operation.`) };
       if (id.seq <= (evictedHighWater.get(id.client) ?? -1)) return { kind: "replay", receipt: unknown(requestId) };
       inFlight.set(requestId, fingerprint);
+      highestReserved.set(id.client, Math.max(highestReserved.get(id.client) ?? -1, id.seq));
       return { kind: "new" };
     },
     /** The first receipt of a reservation; later settles of the same id are ignored. */
@@ -717,6 +737,10 @@ function createThreadLedger(epoch: string, limit: number) {
     openFor(requestId: string): AgentTabRef | null {
       return opens.get(requestId)?.ref ?? null;
     },
+    /** Per client, the highest seq this ledger ever reserved (the tombstone dropThread keeps). */
+    spent(): ReadonlyMap<string, number> {
+      return highestReserved;
+    },
     /** The tab closed: its open request no longer replays; the id stays spent (high-water / receipts). */
     forgetTab(tabId: string): void {
       for (const [requestId, open] of opens) if (open.ref?.tabId === tabId) opens.delete(requestId);
@@ -731,17 +755,23 @@ function createThreadLedger(epoch: string, limit: number) {
  */
 export function createReceiptLedger(epoch: string, limitPerThread = 1024) {
   const threads = new Map<string, ReturnType<typeof createThreadLedger>>();
+  // Per dropped thread, each client's highest spent seq (review P2 on c3b4b5f): a later forThread starts from it, so
+  // an id spent before the drop answers unknown and never dispatches again.
+  const tombstones = new Map<string, ReadonlyMap<string, number>>();
   return {
     forThread(threadId: string): ReturnType<typeof createThreadLedger> {
       let ledger = threads.get(threadId);
       if (ledger === undefined) {
-        ledger = createThreadLedger(epoch, limitPerThread);
+        ledger = createThreadLedger(epoch, limitPerThread, tombstones.get(threadId));
         threads.set(threadId, ledger);
       }
       return ledger;
     },
-    /** The thread is gone: its receipts go with it. */
+    /** The thread is gone: its receipts go; its spent ids stay spent (tombstone). */
     dropThread(threadId: string): void {
+      const ledger = threads.get(threadId);
+      if (ledger === undefined) return;
+      tombstones.set(threadId, new Map(ledger.spent()));
       threads.delete(threadId);
     },
   };

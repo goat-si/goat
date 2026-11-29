@@ -264,6 +264,7 @@ test("bounded work: past maxElements the rest is counted without reading; oversi
     masking,
   );
   assert.equal(logs.entries[0]?.seq, 5000 - 600 + 1);
+  assert.equal(logs.dropped, 4400);
 });
 
 test("every string outside the masked slots is closed: field kind, dialog type and frame ids", () => {
@@ -278,4 +279,13 @@ test("every string outside the masked slots is closed: field kind, dialog type a
   assert.equal(out.dialog?.type, "alert");
   assert.equal(out.frames.length, 1);
   assert.deepEqual(leaks(out, "hunter2"), []);
+});
+
+test("a draft of rejected elements is read only up to a bound (review P2-1 on 0101c9f)", () => {
+  const rejected = Array.from({ length: 100_000 }, () => el({ frameId: "nowhere", role: "text", text: "x" }));
+  const out = finalizeObservation(draft(rejected), masking, { ...DEFAULT_OBSERVATION_LIMITS, maxElements: 10 });
+  assert.equal(out.elements.length, 0);
+  assert.equal(out.omitted.byReason.unresolved, 40);
+  assert.equal(out.omitted.byReason.cap, 100_000 - 40);
+  assert.equal(out.truncated, true);
 });
