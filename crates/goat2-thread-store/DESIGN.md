@@ -9,7 +9,8 @@ v1 rules this crate carries over are listed in `docs/PROVENANCE.md` (section goa
 ```
 <dataDir>/
   store.lock                   exclusive lock (std File::try_lock); a second open fails with Locked
-                               after waiting up to 1 s (a child mid fork/exec briefly shares the lock)
+                               after waiting up to 1 s (a child mid fork/exec briefly shares the lock);
+                               a dropped store unlocks explicitly, after its files and index close
   cards.sqlite                 card index (cache). WAL, synchronous=NORMAL, user_version = 1
   threads/<threadId>/
     goat.jsonl                 header {"v":1,"epoch":uuid}, then one LogLine per line {v, seq, at, type, ...}
@@ -166,7 +167,10 @@ growth) and an unterminated last line whose JSON ends early (a torn write). They
 `goat.jsonl.torn-<n>` and cut. A complete unterminated last line that is the next valid line gets its
 newline (also for v > 1). A complete line that is invalid, has a seq gap or a syntax error before its
 end, terminated or not, is `CorruptLog` and the file is left as it is. A write error poisons the thread
-until the store is reopened.
+until the store is reopened. A goat.jsonl replaced or truncated outside the store while it runs (the
+store keeps appending through its open file) is shorter than the store wrote: `read`, `read_page`,
+`subscribe_thread` and `read_raw` report `CorruptLog` ("goat.jsonl is shorter than the store
+wrote") rather than an I/O error.
 
 Format v1 rules (lane C freeze): a v1 line with an unknown `type` is skipped (the fold only advances
 `appliedSeq`; reads leave it out; `read_raw` returns it). A line with `v > 1` stops the thread:
