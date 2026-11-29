@@ -161,7 +161,8 @@ pub struct CheckpointService {
     issued: Mutex<HashMap<ThreadId, std::collections::VecDeque<IssuedRange>>>,
     /// v1 review.ts:48 (`patchReads`, 4 at once).
     patch_permits: tokio::sync::Semaphore,
-    baseline_budget: Duration,
+    /// v1's 5 s; tests shorten it only around a start they hold up on purpose.
+    baseline_budget: std::sync::Mutex<Duration>,
 }
 
 /// A run's end capture whose seal has not finished.
@@ -227,15 +228,22 @@ impl CheckpointService {
             not_repositories: Mutex::new(std::collections::HashSet::new()),
             issued: Mutex::new(HashMap::new()),
             patch_permits: tokio::sync::Semaphore::new(4),
-            baseline_budget: BASELINE_CAPTURE_BUDGET,
+            baseline_budget: std::sync::Mutex::new(BASELINE_CAPTURE_BUDGET),
         })
     }
 
     #[cfg(test)]
     fn with_baseline_budget(data_dir: impl Into<PathBuf>, budget: Duration) -> Arc<Self> {
-        let mut svc = Arc::into_inner(Self::new(data_dir)).expect("fresh");
-        svc.baseline_budget = budget;
-        Arc::new(svc)
+        let svc = Self::new(data_dir);
+        svc.set_baseline_budget(budget);
+        svc
+    }
+
+    /// Tests: a start the test holds up (a held lock) times out after 'budget'; a start that must
+    /// succeed keeps v1's 5 s, so a loaded machine never turns it into a timeout.
+    #[cfg(test)]
+    fn set_baseline_budget(&self, budget: Duration) {
+        *self.baseline_budget.lock().unwrap() = budget;
     }
 
     /// Waits until this thread's queued end capture is done (tests).
@@ -470,7 +478,11 @@ impl CheckpointService {
         previous: &PreviousRun,
     ) -> Option<u32> {
         let cwd = PathBuf::from(cwd);
-        let deadline = tokio::time::Instant::now() + self.baseline_budget;
+        let budget = *self
+            .baseline_budget
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let deadline = tokio::time::Instant::now() + budget;
         let pending = self
             .pending
             .lock()

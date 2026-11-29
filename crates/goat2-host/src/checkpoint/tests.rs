@@ -674,14 +674,16 @@ async fn an_unborn_branch_keeps_a_force_staged_ignored_file() {
 #[tokio::test]
 async fn a_seal_still_running_at_the_next_start_is_cancelled_not_fed_the_next_runs_edits() {
     let fx = Fixture::new();
-    let svc =
-        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(300));
+    // run-1's baseline (turn 0) must succeed: v1's budget, also on a loaded machine.
+    let svc = CheckpointService::new(&fx.data);
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
         .await;
     write(&fx.repo, "a.txt", "run one\n");
-    // The folder is busy, so run-1's seal cannot start before run-2 does.
+    // The folder is busy, so run-1's seal cannot start before run-2 does; run-2's start gives up on
+    // it after a short budget (the held lock makes that wait a timeout every time).
     let held = svc.lock_for(&fx.repo).lock_owned().await;
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+    svc.set_baseline_budget(std::time::Duration::from_millis(300));
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
         .await;
     // run-2 edits after its start; then the folder frees up.
@@ -798,13 +800,13 @@ async fn a_seal_is_settled_before_the_next_start_even_when_baselines_are_skipped
 #[tokio::test]
 async fn a_cancellation_being_recorded_reads_as_waiting_never_as_the_previous_turn() {
     let fx = Fixture::new();
-    let svc =
-        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
+    let svc = CheckpointService::new(&fx.data);
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
         .await;
     write(&fx.repo, "a.txt", "one\n");
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
     svc.settled(&fx.thread).await;
+    svc.set_baseline_budget(std::time::Duration::from_millis(200));
     // run-2's seal and then its cancellation record wait for the thread lock the test holds.
     let thread_lock = svc.thread_lock(&fx.thread).lock_owned().await;
     write(&fx.repo, "b.txt", "two\n");
@@ -873,13 +875,13 @@ async fn a_cancellation_being_recorded_reads_as_waiting_never_as_the_previous_tu
 #[tokio::test]
 async fn a_run_being_cancelled_while_the_next_one_runs_never_reads_as_an_earlier_turn() {
     let fx = Fixture::new();
-    let svc =
-        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(300));
+    let svc = CheckpointService::new(&fx.data);
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
         .await;
     write(&fx.repo, "a.txt", "one\n");
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
     svc.settled(&fx.thread).await;
+    svc.set_baseline_budget(std::time::Duration::from_millis(300));
     let thread_lock = svc.thread_lock(&fx.thread).lock_owned().await;
     write(&fx.repo, "b.txt", "two\n");
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
@@ -1445,6 +1447,8 @@ async fn after_repeated_baseline_timeouts_a_run_still_starts_from_the_previous_r
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t2"))
         .await;
     drop(held);
+    // The runs that follow must find their start: v1's budget, also on a loaded machine.
+    svc.set_baseline_budget(super::BASELINE_CAPTURE_BUDGET);
     let fx = Fixture { svc, ..fx };
     for (run, file) in [
         ("run-3", "three.txt"),
