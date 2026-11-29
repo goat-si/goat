@@ -213,7 +213,7 @@ impl McpHost for Host {
             let mut before = store.last_seq(&thread).unwrap_or(0).saturating_add(1);
             let mut outcome = None;
             while before > 1 {
-                let (lines, has_more) = store.read_page(&thread, before, 256).map_err(|_| {
+                let page = store.read_page_cursor(&thread, before, 256).map_err(|_| {
                     Box::new(SurfaceError::new(
                         ErrorCode::Unavailable,
                         "log_unreadable",
@@ -221,10 +221,8 @@ impl McpHost for Host {
                         true,
                     ))
                 })?;
-                if lines.is_empty() {
-                    break;
-                }
-                before = lines[0].seq;
+                let (lines, has_more, first_seq) = page;
+                let first = first_seq.filter(|first| *first < before);
                 for line in lines.into_iter().rev() {
                     match line.event {
                         LogEvent::RequestResolved(resolved)
@@ -247,8 +245,9 @@ impl McpHost for Host {
                         _ => {}
                     }
                 }
-                if !has_more {
-                    break;
+                match first {
+                    Some(first) if has_more => before = first,
+                    _ => break,
                 }
             }
             Err(Box::new(SurfaceError::new(
