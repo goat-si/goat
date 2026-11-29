@@ -277,6 +277,9 @@ const settingsValueAtom = Atom.family((environmentId: EnvironmentId) =>
 /** v1 ServerConfig fields the lifted provider screens read; the rest of v1's config has no GOAT 2 source. */
 export interface Goat2ServerConfig {
   readonly availableEditors?: undefined;
+  /** P3-T project scripts (ProjectScriptsControl reads script shortcuts here): GOAT 2 has no keybindings file yet, so
+   * absent and v1's `?? DEFAULT_RESOLVED_KEYBINDINGS` applies. */
+  readonly keybindings?: undefined;
   readonly environment: {
     readonly environmentId: EnvironmentId;
     readonly label: string;

@@ -152,6 +152,32 @@ export class ThreadTerminals {
     if (this.state.errors[place] !== error) this.update({ errors: { ...this.state.errors, [place]: error } });
   }
 
+  /** A failure that happened after the terminal opened (P3-T project scripts: the script's input was refused). */
+  reportError(place: TerminalPlace, error: string) {
+    this.setError(place, error);
+  }
+
+  /** P3-T project scripts: resolves true once the host's list for this thread is in and no list is in flight, false
+   * once the list failed or the host is not connected (a run then reports the failure instead of waiting). */
+  ready(): Promise<boolean> {
+    const settled = (): boolean | null => {
+      if (this.client.getSnapshot().connection !== "open") return false;
+      if (this.listing) return null;
+      if (this.state.listError !== null) return false;
+      return this.state.summaries !== null ? true : null;
+    };
+    const now = settled();
+    if (now !== null) return Promise.resolve(now);
+    return new Promise((resolve) => {
+      const stop = this.subscribe(() => {
+        const next = settled();
+        if (next === null) return;
+        stop();
+        resolve(next);
+      });
+    });
+  }
+
   private replace(next: ReadonlyArray<TerminalSummary>, fromList: boolean) {
     setTerminalMetadata(this.client, this.threadId, next);
     this.syncHolds(next);
@@ -185,19 +211,27 @@ export class ThreadTerminals {
   }
 
   /** terminal_open in cwd, asked from place; placeTerminal puts the new terminal where it belongs (drawer layout or a
-   * panel tab). A release and re-acquire while the open is pending restarts the list: the terminal joins that list. */
-  async launch(cwd: string, place: TerminalPlace, placeTerminal: (terminal: TerminalSummary) => void): Promise<void> {
-    if (!this.state.summaries || this.listing || this.opening || this.client.getSnapshot().connection !== "open") return;
+   * panel tab). A release and re-acquire while the open is pending restarts the list: the terminal joins that list.
+   * Returns the opened terminal, or null when it did not open (busy, not connected, or refused: then place's error). */
+  async launch(
+    cwd: string,
+    place: TerminalPlace,
+    placeTerminal: (terminal: TerminalSummary) => void,
+    grid: { cols: number; rows: number } = initialTerminalGrid,
+  ): Promise<TerminalSummary | null> {
+    if (!this.state.summaries || this.listing || this.opening || this.client.getSnapshot().connection !== "open") return null;
     this.opening = true;
     this.update({ opening: true });
     this.setError(place, null);
     try {
-      const terminal = terminalCommandValue(await this.client.terminalOpen({ threadId: this.threadId, cwd, ...initialTerminalGrid }))?.terminal;
+      const terminal = terminalCommandValue(await this.client.terminalOpen({ threadId: this.threadId, cwd, ...grid }))?.terminal;
       if (!terminal) throw new Error("The host returned no terminal.");
       if (this.users > 0) this.added(terminal);
       placeTerminal(terminal);
+      return terminal;
     } catch (failure) {
       this.setError(place, message(failure));
+      return null;
     } finally {
       this.opening = false;
       this.update({ opening: false });

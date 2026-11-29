@@ -141,6 +141,16 @@ export declare const BotModelSettings: ComponentType<{
  * projected turn items; every row, markdown included, is v1's.
  */
 export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null }>;
+/**
+ * v1's ProjectScriptsControl for the thread's project (P3-T project scripts): Run <script> with the script menu, or
+ * "Add project script" without scripts; a run opens a new drawer terminal and types the command into it. Draws nothing
+ * for a thread outside a project. displayMode "panel" is v1's ≡ details row (P3-W), "toolbar" v1's header actions.
+ */
+export declare const V1ThreadProjectScripts: ComponentType<{
+  threadId: string | null;
+  cwd: string | null;
+  displayMode?: "toolbar" | "panel";
+}>;
 /** The header's "Toggle terminal drawer" (v1 PanelLayoutControls, P3-T): the thread's drawer open state in v1's
  * terminalUiStateStore, the same one the mod+j binding toggles, and v1's shortcut label. Unavailable without a workspace. */
 export declare function useThreadTerminalDrawer(threadId: string | null, cwd: string | null): {
