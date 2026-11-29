@@ -326,6 +326,14 @@ pub struct TargetSupport {
     pub expect: Option<Expect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision: Option<String>,
+    /// Steps this target cannot express, by step id, each with the reason. The target's runner
+    /// skips them, so its expectation holds nothing they would cause. Only the v1 runner reads it.
+    #[serde(
+        default,
+        rename = "unsupportedSteps",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub unsupported_steps: BTreeMap<String, String>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -565,6 +573,27 @@ impl LoadedScenario {
                     .is_none_or(|s| s.trim().is_empty())
             {
                 return Err(format!("{name} override needs decision"));
+            }
+            if !target.unsupported_steps.is_empty() && name != "v1" {
+                return Err(format!(
+                    "{name}: unsupportedSteps is read only by the v1 runner"
+                ));
+            }
+            for (step, reason) in &target.unsupported_steps {
+                if !ids.contains(step) {
+                    return Err(format!("{name}: unknown unsupported step {step}"));
+                }
+                if reason.trim().is_empty() {
+                    return Err(format!("{name}: unsupported step {step} needs a reason"));
+                }
+                let expect = target.expect.as_ref().unwrap_or(&scenario.expect);
+                if expect.threads.values().flatten().any(|e| {
+                    matches!(&e.event, crate::trace::TraceEvent::CommandRefused { command, .. } if command == step)
+                }) {
+                    return Err(format!(
+                        "{name}: expectation names unsupported step {step}"
+                    ));
+                }
             }
         }
         validate_expectations(&scenario, &inputs, &all_calls, &ids)?;

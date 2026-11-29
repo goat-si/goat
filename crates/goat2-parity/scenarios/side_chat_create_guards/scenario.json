@@ -10,7 +10,10 @@
     "apps/server/src/orchestration-v2/Orchestrator.ts:2384",
     "apps/web/src/components/sideChat/sideChat.logic.ts:45",
     "apps/web/src/components/sideChat/sideChat.logic.test.ts:82",
-    "apps/web/src/components/sideChat/SideChatSurface.tsx:76"
+    "apps/web/src/components/sideChat/SideChatSurface.tsx:76",
+    "apps/server/src/orchestration-v2/Orchestrator.ts:2395",
+    "packages/contracts/src/orchestrationV2.ts:2887",
+    "packages/contracts/src/orchestrationV2.ts:3327"
   ],
   "streams": {},
   "threads": {
@@ -218,8 +221,127 @@
   },
   "targets": {
     "v1": {
-      "status": "pending",
-      "reason": "The v1 runner has no start/archive steps yet (docs/parity/side-chat.md H4: thread.create with sideChatOf and the copied settings of R3, thread.archive/unarchive, projected into thread.created and thread.archived). The expectation above is INFERRED (complete: false): v1's server copies sideChatOf without checking the main thread (R5), its client copies the main thread's model selection (provider instance and model), runtime mode and worktree path (R3; the main thread is started in auto-accept-edits, neither the default full-access nor the host's approval-required fallback), and archive touches one thread (R16); the worker and bot starts have no v1 counterpart and are left out."
+      "status": "supported",
+      "expect": {
+        "complete": true,
+        "exhaustive": [
+          "input.accepted",
+          "run.started",
+          "run.finished",
+          "thread.created",
+          "thread.archived",
+          "command.refused",
+          "request.opened",
+          "needs.count"
+        ],
+        "threads": {
+          "main": [
+            {
+              "id": "v1",
+              "kind": "thread.created",
+              "thread": "main",
+              "threadKind": "user",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "v2",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": true,
+              "stamp": "a1"
+            },
+            {
+              "id": "v3",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": false
+            }
+          ],
+          "side": [
+            {
+              "id": "v4",
+              "kind": "thread.created",
+              "thread": "side",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            }
+          ],
+          "side_of_side": [
+            {
+              "id": "v5",
+              "kind": "thread.created",
+              "thread": "side_of_side",
+              "threadKind": "user",
+              "sideChatOf": "side",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            }
+          ],
+          "side_of_missing": [
+            {
+              "id": "v6",
+              "kind": "thread.created",
+              "thread": "side_of_missing",
+              "threadKind": "user",
+              "sideChatOf": "missing",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            }
+          ],
+          "side_of_archived": [
+            {
+              "id": "v7",
+              "kind": "thread.created",
+              "thread": "side_of_archived",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            }
+          ],
+          "side_after_unarchive": [
+            {
+              "id": "v8",
+              "kind": "thread.created",
+              "thread": "side_after_unarchive",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            }
+          ]
+        },
+        "happensBefore": [
+          [
+            "v2",
+            "v7"
+          ],
+          [
+            "v7",
+            "v3"
+          ]
+        ]
+      },
+      "decision": "Observed on v1 916b5ccc through the v1 thread runner (v1-runner/ParityThreadScenarios.integration.test.ts), which sends the side chat tab's thread.create (SideChatSurface.tsx:92-106: sideChatOf with the main thread's model selection, runtime mode, branch and worktree path; the main thread has no run, so the tab does not fork) through the server's client command path (ThreadMessageIntake.dispatchCommand). v1's server accepts every side chat start: a side chat of a side chat (depth 2), of a thread that never existed (the runner copies the first started thread's settings, as no client can name a missing thread) and of an archived main thread; thread.create checks only that the id is unused (Orchestrator.ts:2395-2407). Archiving the main thread archives it alone: side is never touched. GOAT 2 refuses the depth-2, missing-main and archived-main starts and cascades archive to side chats (goat2 decision). A side chat copies provider codex, model, auto-accept-edits and the main thread's folder on both.",
+      "unsupportedSteps": {
+        "start_worker_side": "v1 has no command that makes a delegated child a side chat: thread.create starts a thread without a parent or kind (packages/contracts/src/orchestrationV2.ts:2887-2918) and delegated_task.request, which starts a child, takes no sideChatOf (packages/contracts/src/orchestrationV2.ts:3327).",
+        "start_bot_side": "v1 has no bot thread kind to start: thread.create starts a thread without a kind (packages/contracts/src/orchestrationV2.ts:2887-2918); GOAT Bot only marks work it launched (launcher workKind, packages/contracts/src/orchestrationV2.ts:202-203)."
+      }
     },
     "goat2": {
       "status": "supported",

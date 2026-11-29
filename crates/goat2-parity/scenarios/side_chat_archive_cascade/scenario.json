@@ -8,7 +8,8 @@
   "v1Refs": [
     "apps/server/src/orchestration-v2/Orchestrator.ts:2690",
     "apps/server/src/orchestration-v2/Orchestrator.ts:3050",
-    "apps/server/src/orchestration-v2/Orchestrator.ts:3607"
+    "apps/server/src/orchestration-v2/Orchestrator.ts:3607",
+    "apps/server/src/orchestration-v2/Orchestrator.ts:2702"
   ],
   "streams": {},
   "threads": {
@@ -124,8 +125,116 @@
   },
   "targets": {
     "v1": {
-      "status": "pending",
-      "reason": "The v1 runner has no start/archive steps yet (docs/parity/side-chat.md H4). The expectation above is INFERRED (complete: false) from R16: v1 archives only the target thread (no cascade), so side1 never changes with main; its repeated archive is refused (\"is already archived\", Orchestrator.ts:2690), and whether reopening a side chat that v1 never archived is refused is not read, so side1 and the refusals are left out."
+      "status": "supported",
+      "expect": {
+        "complete": true,
+        "exhaustive": [
+          "input.accepted",
+          "run.started",
+          "run.finished",
+          "thread.created",
+          "thread.archived",
+          "command.refused",
+          "request.opened",
+          "needs.count"
+        ],
+        "threads": {
+          "main": [
+            {
+              "id": "v1",
+              "kind": "thread.created",
+              "thread": "main",
+              "threadKind": "user",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "v2",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": true,
+              "stamp": "a2"
+            },
+            {
+              "id": "v3",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": false
+            },
+            {
+              "id": "v4",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": true,
+              "stamp": "a3"
+            },
+            {
+              "id": "v5",
+              "kind": "command.refused",
+              "thread": "main",
+              "command": "archive_main_repeat",
+              "code": "OrchestratorDispatchError"
+            }
+          ],
+          "side1": [
+            {
+              "id": "v6",
+              "kind": "thread.created",
+              "thread": "side1",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "v7",
+              "kind": "command.refused",
+              "thread": "side1",
+              "command": "reopen_side1",
+              "code": "OrchestratorDispatchError"
+            }
+          ],
+          "side2": [
+            {
+              "id": "v8",
+              "kind": "thread.created",
+              "thread": "side2",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "auto-accept-edits",
+              "provider": "codex",
+              "cwd": "<workspace>"
+            },
+            {
+              "id": "v9",
+              "kind": "thread.archived",
+              "thread": "side2",
+              "archived": true,
+              "stamp": "a1"
+            }
+          ]
+        },
+        "happensBefore": [
+          [
+            "v9",
+            "v2"
+          ],
+          [
+            "v4",
+            "v7"
+          ],
+          [
+            "v7",
+            "v5"
+          ]
+        ]
+      },
+      "decision": "Observed on v1 916b5ccc through the v1 thread runner (v1-runner/ParityThreadScenarios.integration.test.ts, the server's client command path ThreadMessageIntake.dispatchCommand): archive touches only its target (Orchestrator.ts:3538-3541). side2 archived on its own keeps its stamp; archiving main never archives side1, so unarchiving main releases nothing else and reopening side1 is refused (\"Thread ... is not archived.\", Orchestrator.ts:2702-2708); archiving the archived main again is refused (\"Thread ... is already archived.\", Orchestrator.ts:2690-2696). v1 refusals carry no stable reason code, so command.refused names the error tag OrchestratorDispatchError. GOAT 2 cascades archive and unarchive to side chats and treats a repeat archive as a success that writes nothing (goat2 decision)."
     },
     "goat2": {
       "status": "supported",

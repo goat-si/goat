@@ -34,6 +34,14 @@ distinct archive time in observation order across threads, so threads archived t
 a refused send stays `input.refused`), `request.opened {request, requestKind}`, `request.resolved {request,
 outcome}` and `needs.count {asks, resends}` (each change of the thread's needs-you counts).
 
+The v1 runner sends a scenario without streams to its thread driver
+(`v1-runner/ParityThreadScenarios.integration.test.ts`): `start` becomes v1's `thread.create` (a side chat as v1's
+side chat tab sends it, copying the main thread's model selection, runtime mode, branch and worktree path; a side
+chat of an absent thread copies the first started thread) and `archive` becomes `thread.archive`/`thread.unarchive`, all
+through v1's client command path. A refused v1 command is `command.refused` with v1's error tag as `code` (v1 has no
+stable reason codes). `targets.v1.unsupportedSteps` maps a step id to the reason v1 cannot express it; the v1 runner skips
+those steps and the v1 expectation may not hold a refusal of one. No other target reads it.
+
 Each scenario's provenance cites its pinned v1 transcript and the fixture input
 or integration test it mirrors. Stored transcript hashes are checked, and the
 source hash is checked against `GOAT_V1_ROOT` when set. Update schemas with

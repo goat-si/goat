@@ -1453,6 +1453,13 @@
         },
         "status": {
           "$ref": "#/definitions/SupportStatus"
+        },
+        "unsupportedSteps": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Steps this target cannot express, by step id, each with the reason. The target's runner skips them, so its expectation holds nothing they would cause. Only the v1 runner reads it.",
+          "type": "object"
         }
       },
       "required": [

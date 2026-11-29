@@ -327,3 +327,56 @@ fn input_creating_mcp_calls_declare_their_input_alias() {
     });
     f.fails();
 }
+
+#[test]
+fn unsupported_steps_name_real_steps_with_a_reason_on_v1_only() {
+    let step = |v: &serde_json::Value| v["steps"][0]["id"].as_str().unwrap().to_owned();
+    let f = Fixture::new();
+    f.edit(|v| {
+        let s = step(v);
+        v["targets"]["v1"]["unsupportedSteps"] = serde_json::json!({ s: "no v1 command" });
+    });
+    LoadedScenario::load(&f.0).unwrap();
+    let f = Fixture::new();
+    f.edit(|v| v["targets"]["v1"]["unsupportedSteps"] = serde_json::json!({"nope": "x"}));
+    f.fails();
+    let f = Fixture::new();
+    f.edit(|v| {
+        let s = step(v);
+        v["targets"]["v1"]["unsupportedSteps"] = serde_json::json!({ s: " " });
+    });
+    f.fails();
+    let f = Fixture::new();
+    f.edit(|v| {
+        let s = step(v);
+        v["targets"]["goat2"] =
+            serde_json::json!({"status": "pending", "reason": "r", "unsupportedSteps": { s: "x" }});
+    });
+    f.fails();
+    // An expectation may not hold a refusal of a step its runner skips.
+    let refusal = |v: &mut serde_json::Value| {
+        let s = step(v);
+        let thread = v["expect"]["threads"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        v["expect"]["exhaustive"]
+            .as_array_mut()
+            .unwrap()
+            .push("command.refused".into());
+        v["expect"]["threads"][&thread].as_array_mut().unwrap().push(
+            serde_json::json!({"id": "refused", "kind": "command.refused", "thread": thread, "command": s, "code": "c"}),
+        );
+    };
+    let f = Fixture::new();
+    f.edit(refusal);
+    LoadedScenario::load(&f.0).unwrap();
+    f.edit(|v| {
+        let s = step(v);
+        v["targets"]["v1"]["unsupportedSteps"] = serde_json::json!({ s: "no v1 command" });
+    });
+    f.fails();
+}
