@@ -1,0 +1,147 @@
+{
+  "$defs": {
+    "McpThreadStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "preparing",
+            "queued",
+            "starting",
+            "running",
+            "waiting",
+            "completed",
+            "interrupted",
+            "failed",
+            "cancelled",
+            "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SafeInteger": {
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "WorktreeMcpBoundThread": {
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "busy": {
+          "type": "boolean"
+        },
+        "status": {
+          "$ref": "#/$defs/McpThreadStatus"
+        },
+        "threadId": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "title",
+        "status",
+        "archived",
+        "busy"
+      ],
+      "type": "object"
+    },
+    "WorktreeMcpInventoryEntry": {
+      "properties": {
+        "aheadCount": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SafeInteger"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "branch": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dirtyCount": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SafeInteger"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "main": {
+          "type": "boolean"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "missing": {
+          "type": "boolean"
+        },
+        "path": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "repository": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "threads": {
+          "items": {
+            "$ref": "#/$defs/WorktreeMcpBoundThread"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "path",
+        "repository",
+        "branch",
+        "main",
+        "missing",
+        "managed",
+        "threads",
+        "dirtyCount",
+        "aheadCount"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "host": {
+      "type": "string"
+    },
+    "worktrees": {
+      "items": {
+        "$ref": "#/$defs/WorktreeMcpInventoryEntry"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "worktrees"
+  ],
+  "title": "WorktreeMcpInventoryResult",
+  "type": "object"
+}

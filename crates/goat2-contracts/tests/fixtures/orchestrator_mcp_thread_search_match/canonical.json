@@ -1,0 +1,12 @@
+{
+  "threadId": "t",
+  "projectId": "p",
+  "projectTitle": "P",
+  "title": "T",
+  "status": "running",
+  "updatedAt": "2024-02-29T00:00:00Z",
+  "archived": false,
+  "source": "title",
+  "snippet": "hello",
+  "messageCreatedAt": null
+}

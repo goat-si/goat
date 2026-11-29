@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "McpThreadStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "idle",
+            "preparing",
+            "queued",
+            "starting",
+            "running",
+            "waiting",
+            "completed",
+            "interrupted",
+            "failed",
+            "cancelled",
+            "rolled_back"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "archived": {
+      "type": "boolean"
+    },
+    "busy": {
+      "type": "boolean"
+    },
+    "status": {
+      "$ref": "#/$defs/McpThreadStatus"
+    },
+    "threadId": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "threadId",
+    "title",
+    "status",
+    "archived",
+    "busy"
+  ],
+  "title": "WorktreeMcpBoundThread",
+  "type": "object"
+}

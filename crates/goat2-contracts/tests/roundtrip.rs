@@ -56,6 +56,33 @@ fn decode(root: &str, value: Value) -> Result<Value, String> {
         "secret_request" => roundtrip::<SecretRequest>(value),
         "secret_request_answer_input" => roundtrip::<SecretRequestAnswerInput>(value),
         "secret_request_failure_reason" => roundtrip::<SecretRequestFailureReason>(value),
+        "worktrees_directory_status" => roundtrip::<WorktreesDirectoryStatus>(value),
+        "worktree_mcp_handoff_input" => roundtrip::<WorktreeMcpHandoffInput>(value),
+        "worktree_mcp_handoff_result" => roundtrip::<WorktreeMcpHandoffResult>(value),
+        "worktree_mcp_setup_script_status" => roundtrip::<WorktreeMcpSetupScriptStatus>(value),
+        "worktree_mcp_continuation_status" => roundtrip::<WorktreeMcpContinuationStatus>(value),
+        "worktree_mcp_status_result" => roundtrip::<WorktreeMcpStatusResult>(value),
+        "worktree_mcp_failure" => roundtrip::<WorktreeMcpFailure>(value),
+        "worktree_mcp_bound_thread" => roundtrip::<WorktreeMcpBoundThread>(value),
+        "worktree_mcp_inventory_entry" => roundtrip::<WorktreeMcpInventoryEntry>(value),
+        "worktree_mcp_inventory_input" => roundtrip::<WorktreeMcpInventoryInput>(value),
+        "worktree_mcp_inventory_result" => roundtrip::<WorktreeMcpInventoryResult>(value),
+        "worktree_mcp_remove_input" => roundtrip::<WorktreeMcpRemoveInput>(value),
+        "worktree_mcp_remove_result" => roundtrip::<WorktreeMcpRemoveResult>(value),
+        "worktree_mcp_cleanup_input" => roundtrip::<WorktreeMcpCleanupInput>(value),
+        "worktree_mcp_cleanup_entry" => roundtrip::<WorktreeMcpCleanupEntry>(value),
+        "worktree_mcp_cleanup_result" => roundtrip::<WorktreeMcpCleanupResult>(value),
+        "thread_organize_input" => roundtrip::<ThreadOrganizeInput>(value),
+        "thread_organize_result" => roundtrip::<ThreadOrganizeResult>(value),
+        "orchestrator_mcp_thread_search_input" => {
+            roundtrip::<OrchestratorMcpThreadSearchInput>(value)
+        }
+        "orchestrator_mcp_thread_search_match" => {
+            roundtrip::<OrchestratorMcpThreadSearchMatch>(value)
+        }
+        "orchestrator_mcp_thread_search_result" => {
+            roundtrip::<OrchestratorMcpThreadSearchResult>(value)
+        }
         _ => panic!("unknown root {root}"),
     }
 }
@@ -111,6 +138,27 @@ fn schema(root: &str) -> Value {
         "secret_request" => s!(SecretRequest),
         "secret_request_answer_input" => s!(SecretRequestAnswerInput),
         "secret_request_failure_reason" => s!(SecretRequestFailureReason),
+        "worktrees_directory_status" => s!(WorktreesDirectoryStatus),
+        "worktree_mcp_handoff_input" => s!(WorktreeMcpHandoffInput),
+        "worktree_mcp_handoff_result" => s!(WorktreeMcpHandoffResult),
+        "worktree_mcp_setup_script_status" => s!(WorktreeMcpSetupScriptStatus),
+        "worktree_mcp_continuation_status" => s!(WorktreeMcpContinuationStatus),
+        "worktree_mcp_status_result" => s!(WorktreeMcpStatusResult),
+        "worktree_mcp_failure" => s!(WorktreeMcpFailure),
+        "worktree_mcp_bound_thread" => s!(WorktreeMcpBoundThread),
+        "worktree_mcp_inventory_entry" => s!(WorktreeMcpInventoryEntry),
+        "worktree_mcp_inventory_input" => s!(WorktreeMcpInventoryInput),
+        "worktree_mcp_inventory_result" => s!(WorktreeMcpInventoryResult),
+        "worktree_mcp_remove_input" => s!(WorktreeMcpRemoveInput),
+        "worktree_mcp_remove_result" => s!(WorktreeMcpRemoveResult),
+        "worktree_mcp_cleanup_input" => s!(WorktreeMcpCleanupInput),
+        "worktree_mcp_cleanup_entry" => s!(WorktreeMcpCleanupEntry),
+        "worktree_mcp_cleanup_result" => s!(WorktreeMcpCleanupResult),
+        "thread_organize_input" => s!(ThreadOrganizeInput),
+        "thread_organize_result" => s!(ThreadOrganizeResult),
+        "orchestrator_mcp_thread_search_input" => s!(OrchestratorMcpThreadSearchInput),
+        "orchestrator_mcp_thread_search_match" => s!(OrchestratorMcpThreadSearchMatch),
+        "orchestrator_mcp_thread_search_result" => s!(OrchestratorMcpThreadSearchResult),
         _ => panic!("unknown root {root}"),
     }
 }

@@ -116,3 +116,19 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 - `Project.hasCustomTitle`: v1 `OrchestrationProjectShell.hasCustomTitle` (`orchestrationProject.ts:11-13`); the host sets it on a title update and keeps it once set (v1 `ProjectStore.ts:189-194, 262`, P5-P).
 - `ProjectsFile.receipts`, `ProjectReceipt`, `ProjectReceiptTool`, `ProjectReceiptStatus`, `ProjectReceiptError`: v1 command receipts (`apps/server/src/project/ProjectService.ts:276-355`; rejected receipts replay instead of re-planning, `:315-321, 336-354`, tests `ProjectService.test.ts:357, 563`; a reused id for another command or project is refused, `:331-335`). GOAT 2 keeps them in `projects.json`, written in the same atomic write as the change (agreed with P5-P), at most 200 (serde and schema), 24 hours, pruned on each write by the host. Tool and status are open enums; a rejection of an unknown `type` is kept as written (`ProjectReceiptError::Unknown`), like `ProjectIcon`.
 - `codegen.rs` `safe_integer`: a field's own tighter `maximum` / `minimum` is kept (it was overwritten by the integer-format bound, so `limit`'s 100 was lost); no existing schema changed.
+
+## Worktrees directory (C5-2b, v1 916b5ccc1b2)
+
+- `WorktreesDirectoryStatus`, `WorktreesDirectoryUnavailable`, `WorktreesDirectoryUnavailableReason`: `packages/contracts/src/worktreesDirectoryStatus.ts:3-27`. `configured` and `directory` are strings; `unavailable` is required and nullable, and its `path` is required and nullable. The reason is an open enum for future values.
+
+## Worktree and thread agent tools (C5-2b, v1 916b5ccc1b2)
+
+- `WorktreeMcpHandoffInput`: `packages/contracts/src/worktreeMcp.ts:7-31`; `branch` and `baseRef` use ASCII-trimmed `GitRefName` (`baseSchemas.ts:31-62`), `continuationPrompt` is at most 120,000 UTF-16 units; booleans remain optional without imposing host defaults.
+- `WorktreeMcpSetupScriptStatus`, `WorktreeMcpContinuationStatus`, `WorktreeMcpHandoffResult`: `worktreeMcp.ts:34-76`; known status payloads are required, future status and delivery strings remain open.
+- `WorktreeMcpStatusResult`, `WorktreeMcpFailure`: `worktreeMcp.ts:79-105`; worktreePath and branch are required nullable, failure codes open.
+- `WorktreeMcpBoundThread`, `WorktreeMcpInventoryEntry`, `WorktreeMcpInventoryInput` / `Result`: `worktreeMcp.ts:107-162`; host input `orchestratorMcp.ts:123`; status is `McpThreadStatus` from `orchestrationV2.ts:1944-1947` and `orchestrationV2RunStatus.ts:3-14`. GOAT 2 `ThreadStatus` is not equivalent: it has `needs_you` and lacks v1's preparing, starting, waiting and terminal statuses.
+- `WorktreeMcpRemoveInput` / `Result`: `worktreeMcp.ts:164-203`; `clientRequestId` added by `apps/server/src/mcp/toolkits/worktree/tools.ts:99-102` and `keyedParameters.ts:5-12`.
+- `WorktreeMcpCleanupInput`, `WorktreeMcpCleanupEntry`, `WorktreeMcpCleanupResult`: `worktreeMcp.ts:205-237`.
+- `ThreadOrganizeInput` / `Result`, `ThreadOrganizeAction`: `apps/server/src/mcp/toolkits/thread/tools.ts:46-76`; `sequence` `orchestrationV2.ts:3698-3700`, snooze requires `snoozedUntil` as documented in `packages/contracts/src/agentSurface/entries/thread.ts:884-896`.
+- `OrchestratorMcpThreadSearchInput`, `OrchestratorMcpThreadSearchMatch`, `OrchestratorMcpThreadSearchResult`: `packages/contracts/src/orchestratorMcp.ts:606-677`; query 2–200 and limit 1–50 from `threadSearch.ts:15-25`, status from `orchestratorMcp.ts:395-399`, result hosts `:407-408`.
+- The schema constrains string lengths in Unicode code points and before normalization; serde uses UTF-16 units after ECMAScript trimming, like v1. Padded or astral strings at a limit may therefore disagree. Timestamp schema checks RFC 3339 syntax; serde also checks calendar dates and offset ranges. RFC 3339 validation is applied for these timestamps as specified for this slice.

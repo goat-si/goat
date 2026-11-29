@@ -1,0 +1,81 @@
+{
+  "$defs": {
+    "WorktreeSetupStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "started",
+            "no-script",
+            "skipped",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "started"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "scriptName",
+          "terminalId"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "detail"
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "detail": {
+      "type": "string"
+    },
+    "scriptName": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/WorktreeSetupStatus"
+    },
+    "terminalId": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "WorktreeMcpSetupScriptStatus",
+  "type": "object"
+}

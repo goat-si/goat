@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "WorktreeMcpFailureCode": {
+      "anyOf": [
+        {
+          "enum": [
+            "capability_denied",
+            "thread_not_found",
+            "project_not_found",
+            "already_in_worktree",
+            "handoff_in_progress",
+            "invalid_request",
+            "operation_failed",
+            "thread_credential_required"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorktreeMcpFailureTag": {
+      "enum": [
+        "WorktreeMcpFailure"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "_tag": {
+      "$ref": "#/$defs/WorktreeMcpFailureTag"
+    },
+    "code": {
+      "$ref": "#/$defs/WorktreeMcpFailureCode"
+    },
+    "message": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "_tag",
+    "code",
+    "message"
+  ],
+  "title": "WorktreeMcpFailure",
+  "type": "object"
+}

@@ -28,7 +28,7 @@ pub const OWNED_DIRS: [&str; 2] = [TS_DIR, SCHEMA_DIR];
 pub type Files = BTreeMap<String, String>;
 
 /// The root types. Each gets a JSON Schema; TypeScript covers them and everything they use.
-pub const ROOTS: [&str; 44] = [
+pub const ROOTS: [&str; 65] = [
     "AgentCursorSnapshot",
     "BotProfile",
     "CardFile",
@@ -73,6 +73,27 @@ pub const ROOTS: [&str; 44] = [
     "ThreadCard",
     "TurnItem",
     "TurnItemBody",
+    "WorktreesDirectoryStatus",
+    "WorktreeMcpHandoffInput",
+    "WorktreeMcpHandoffResult",
+    "WorktreeMcpSetupScriptStatus",
+    "WorktreeMcpContinuationStatus",
+    "WorktreeMcpStatusResult",
+    "WorktreeMcpFailure",
+    "WorktreeMcpBoundThread",
+    "WorktreeMcpInventoryEntry",
+    "WorktreeMcpInventoryInput",
+    "WorktreeMcpInventoryResult",
+    "WorktreeMcpRemoveInput",
+    "WorktreeMcpRemoveResult",
+    "WorktreeMcpCleanupInput",
+    "WorktreeMcpCleanupEntry",
+    "WorktreeMcpCleanupResult",
+    "ThreadOrganizeInput",
+    "ThreadOrganizeResult",
+    "OrchestratorMcpThreadSearchInput",
+    "OrchestratorMcpThreadSearchMatch",
+    "OrchestratorMcpThreadSearchResult",
 ];
 
 const HEADER: &str =
@@ -182,6 +203,27 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SecretRequest>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
+        export::<WorktreesDirectoryStatus>(&cfg)?;
+        export::<WorktreeMcpHandoffInput>(&cfg)?;
+        export::<WorktreeMcpHandoffResult>(&cfg)?;
+        export::<WorktreeMcpSetupScriptStatus>(&cfg)?;
+        export::<WorktreeMcpContinuationStatus>(&cfg)?;
+        export::<WorktreeMcpStatusResult>(&cfg)?;
+        export::<WorktreeMcpFailure>(&cfg)?;
+        export::<WorktreeMcpBoundThread>(&cfg)?;
+        export::<WorktreeMcpInventoryEntry>(&cfg)?;
+        export::<WorktreeMcpInventoryInput>(&cfg)?;
+        export::<WorktreeMcpInventoryResult>(&cfg)?;
+        export::<WorktreeMcpRemoveInput>(&cfg)?;
+        export::<WorktreeMcpRemoveResult>(&cfg)?;
+        export::<WorktreeMcpCleanupInput>(&cfg)?;
+        export::<WorktreeMcpCleanupEntry>(&cfg)?;
+        export::<WorktreeMcpCleanupResult>(&cfg)?;
+        export::<ThreadOrganizeInput>(&cfg)?;
+        export::<ThreadOrganizeResult>(&cfg)?;
+        export::<OrchestratorMcpThreadSearchInput>(&cfg)?;
+        export::<OrchestratorMcpThreadSearchMatch>(&cfg)?;
+        export::<OrchestratorMcpThreadSearchResult>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
@@ -362,6 +404,30 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SecretRequest>(&mut files, "SecretRequest");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
+    schema_file::<WorktreesDirectoryStatus>(&mut files, "WorktreesDirectoryStatus");
+    schema_file::<WorktreeMcpHandoffInput>(&mut files, "WorktreeMcpHandoffInput");
+    schema_file::<WorktreeMcpHandoffResult>(&mut files, "WorktreeMcpHandoffResult");
+    schema_file::<WorktreeMcpSetupScriptStatus>(&mut files, "WorktreeMcpSetupScriptStatus");
+    schema_file::<WorktreeMcpContinuationStatus>(&mut files, "WorktreeMcpContinuationStatus");
+    schema_file::<WorktreeMcpStatusResult>(&mut files, "WorktreeMcpStatusResult");
+    schema_file::<WorktreeMcpFailure>(&mut files, "WorktreeMcpFailure");
+    schema_file::<WorktreeMcpBoundThread>(&mut files, "WorktreeMcpBoundThread");
+    schema_file::<WorktreeMcpInventoryEntry>(&mut files, "WorktreeMcpInventoryEntry");
+    schema_file::<WorktreeMcpInventoryInput>(&mut files, "WorktreeMcpInventoryInput");
+    schema_file::<WorktreeMcpInventoryResult>(&mut files, "WorktreeMcpInventoryResult");
+    schema_file::<WorktreeMcpRemoveInput>(&mut files, "WorktreeMcpRemoveInput");
+    schema_file::<WorktreeMcpRemoveResult>(&mut files, "WorktreeMcpRemoveResult");
+    schema_file::<WorktreeMcpCleanupInput>(&mut files, "WorktreeMcpCleanupInput");
+    schema_file::<WorktreeMcpCleanupEntry>(&mut files, "WorktreeMcpCleanupEntry");
+    schema_file::<WorktreeMcpCleanupResult>(&mut files, "WorktreeMcpCleanupResult");
+    schema_file::<ThreadOrganizeInput>(&mut files, "ThreadOrganizeInput");
+    schema_file::<ThreadOrganizeResult>(&mut files, "ThreadOrganizeResult");
+    schema_file::<OrchestratorMcpThreadSearchInput>(&mut files, "OrchestratorMcpThreadSearchInput");
+    schema_file::<OrchestratorMcpThreadSearchMatch>(&mut files, "OrchestratorMcpThreadSearchMatch");
+    schema_file::<OrchestratorMcpThreadSearchResult>(
+        &mut files,
+        "OrchestratorMcpThreadSearchResult",
+    );
     files
 }
 
@@ -429,6 +495,27 @@ pub fn load_fixtures() -> Result<Vec<Fixture>, String> {
         "secret_request",
         "secret_request_answer_input",
         "secret_request_failure_reason",
+        "worktrees_directory_status",
+        "worktree_mcp_handoff_input",
+        "worktree_mcp_handoff_result",
+        "worktree_mcp_setup_script_status",
+        "worktree_mcp_continuation_status",
+        "worktree_mcp_status_result",
+        "worktree_mcp_failure",
+        "worktree_mcp_bound_thread",
+        "worktree_mcp_inventory_entry",
+        "worktree_mcp_inventory_input",
+        "worktree_mcp_inventory_result",
+        "worktree_mcp_remove_input",
+        "worktree_mcp_remove_result",
+        "worktree_mcp_cleanup_input",
+        "worktree_mcp_cleanup_entry",
+        "worktree_mcp_cleanup_result",
+        "thread_organize_input",
+        "thread_organize_result",
+        "orchestrator_mcp_thread_search_input",
+        "orchestrator_mcp_thread_search_match",
+        "orchestrator_mcp_thread_search_result",
     ] {
         read_tree(&base, &base.join(root), &mut files)?;
     }

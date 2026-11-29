@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "WorktreeContinuationDelivery": {
+      "anyOf": [
+        {
+          "enum": [
+            "started",
+            "queued",
+            "steered",
+            "restarted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorktreeContinuationState": {
+      "anyOf": [
+        {
+          "enum": [
+            "scheduled",
+            "skipped",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "scheduled"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "delivery"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "required": [
+          "detail"
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "delivery": {
+      "$ref": "#/$defs/WorktreeContinuationDelivery"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/WorktreeContinuationState"
+    }
+  },
+  "required": [
+    "status"
+  ],
+  "title": "WorktreeMcpContinuationStatus",
+  "type": "object"
+}
