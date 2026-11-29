@@ -55,6 +55,7 @@ export type * from "./CreationSource.ts";
 export type * from "./CredentialOwner.ts";
 export type * from "./DecisionAnswerInput.ts";
 export type * from "./DecisionApprovalAnswer.ts";
+export type * from "./DecisionDock.ts";
 export type * from "./DecisionEscalateInput.ts";
 export type * from "./DecisionEscalation.ts";
 export type * from "./DecisionFrom.ts";

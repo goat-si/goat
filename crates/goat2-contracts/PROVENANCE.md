@@ -74,6 +74,8 @@ All rows below are "ported to Rust" (serde + ts-rs + schemars); field names and 
 
 ## Part 3 first slice (lane P3-C, v1 916b5ccc1b2)
 
+- `DecisionItem.kind`, `botId`, `counted`, `dock` and `DecisionDock.threadId` / `requestId`: GOAT 2 only; owner decisions O-1 through O-3 in `structure/71_inbox.md` list parent-routed items without counting them, and list resend and sign-in items, with a dock destination.
+
 | GOAT 2 | GOAT v1 source | Change |
 |---|---|---|
 | `panel.rs` `RightPanelKind` | `apps/web/src/rightPanelStore.ts:21-31` `RIGHT_PANEL_KINDS` | Open enum; GOAT 2 adds `work-thread` and `agents` (PRD part3/stack 2.9, agents). |

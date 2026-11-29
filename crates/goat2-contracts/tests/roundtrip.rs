@@ -174,6 +174,23 @@ fn invalid_inputs_are_rejected() {
 }
 
 #[test]
+fn inbox_item_fields_round_trip_and_default_counted() {
+    let mut value = common::fixtures()
+        .into_iter()
+        .find(|f| f.root == "decision_item" && f.name == "pending_request")
+        .unwrap()
+        .value;
+    value["kind"] = serde_json::json!("resend");
+    value["botId"] = serde_json::json!("bot-1");
+    value["dock"] = serde_json::json!({"threadId":"thread-1", "requestId":"request-1"});
+    value["counted"] = serde_json::json!(true);
+    assert_eq!(decode("decision_item", value.clone()).unwrap(), value);
+    assert!(validator("decision_item").is_valid(&value));
+    value.as_object_mut().unwrap().remove("counted");
+    assert_eq!(decode("decision_item", value).unwrap()["counted"], false);
+}
+
+#[test]
 fn max_safe_integer_survives_wire_round_trip() {
     let mut value = common::fixtures()
         .into_iter()

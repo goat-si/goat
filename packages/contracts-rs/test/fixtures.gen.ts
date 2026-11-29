@@ -704,6 +704,7 @@ export const decision_item__open_decision = {
   "answer": null,
   "answeredBy": null,
   "context": "The same e2e test fails on goat2; the change passes its own tests.",
+  "counted": false,
   "createdAt": "2026-11-28T13:00:00Z",
   "expiresAt": null,
   "from": {
@@ -738,8 +739,14 @@ export const decision_item__pending_request = {
   "answer": "accept",
   "answeredBy": "person",
   "answeredByLabel": "Jun",
+  "botId": "bot-1",
   "context": "",
+  "counted": true,
   "createdAt": "2026-11-28T13:00:00Z",
+  "dock": {
+    "requestId": "req-7",
+    "threadId": "thr-worker-1"
+  },
   "escalation": {
     "at": "2026-11-28T13:00:30Z",
     "by": "thr-bot-1",
@@ -751,6 +758,7 @@ export const decision_item__pending_request = {
   },
   "humanRequired": true,
   "id": "pending:thr-worker-1:req-7",
+  "kind": "approval",
   "options": [],
   "pending": {
     "approval": {
