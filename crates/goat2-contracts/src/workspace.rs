@@ -83,3 +83,30 @@ fn absolute_path<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     }
     Ok(value.to_owned())
 }
+
+/// Absolute, NUL-free worktree path in a guarded client request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(transparent)]
+pub struct AbsoluteWorktreePath(
+    #[schemars(regex(pattern = r"^(?:/|[A-Za-z]:[/\\]|\\\\)[^\x00]*$"))] pub String,
+);
+impl<'de> Deserialize<'de> for AbsoluteWorktreePath {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        absolute_path(d).map(Self)
+    }
+}
+
+/// Bounded display note; the runtime limit counts UTF-16 units.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(transparent)]
+pub struct WorkspaceNote(#[schemars(length(max = 2000))] pub String);
+impl<'de> Deserialize<'de> for WorkspaceNote {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        let text = text.trim().to_owned();
+        if text.encode_utf16().count() > 2000 {
+            return Err(serde::de::Error::custom("invalid workspace note"));
+        }
+        Ok(Self(text))
+    }
+}

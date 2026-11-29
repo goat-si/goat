@@ -280,7 +280,7 @@ export class FakeHost implements Transport {
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
   private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request" | "not_allowed" | "stale_run" | "not_available", message: string): Omit<CommandResult, "reqId"> {
-    const code = reason === "stale_run" ? "conflict" as const : reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : reason === "not_allowed" ? "permission_denied" as const : "not_found" as const;
+    const code = reason === "not_available" ? "unavailable" as const : reason === "stale_run" ? "conflict" as const : reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : reason === "not_allowed" ? "permission_denied" as const : "not_found" as const;
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
@@ -535,6 +535,9 @@ export class FakeHost implements Transport {
         return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
       case "retry_thread":
         return this.unavailable("not_available", "unavailable", "retry_thread is not available in the demo host.");
+      case "change_thread_workspace":
+      case "handoff_worktree":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "mark_read":
         // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
         if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;

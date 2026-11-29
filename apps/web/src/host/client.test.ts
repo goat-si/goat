@@ -16,6 +16,22 @@ const setup = (connect: "open" | "never" = "open", world = demoWorld()) => {
 };
 
 describe("client + fake host", () => {
+  it("refuses unavailable workspace commands without changing the world", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const before = JSON.stringify(fake.world);
+    const requests = [
+      { type: "start_thread", kind: "user", workspaceStrategy: { type: "root" } },
+      { type: "send_input", threadId: "t-main", text: "x", mode: "followup", workspaceStrategy: { type: "root" } },
+      { type: "retry_thread", threadId: "t-main" },
+      { type: "change_thread_workspace", threadId: "t-main", workspaceStrategy: { type: "root" } },
+      { type: "handoff_worktree", threadId: "t-main", branch: "feature" },
+    ] satisfies CommandBody[];
+    for (const request of requests) {
+      expect(await client.command(request)).toMatchObject({ ok: false, error: { code: "unavailable", reason: "not_available" } });
+    }
+    expect(JSON.stringify(fake.world)).toBe(before);
+  });
   it("ignores cursor and future frames and continues processing", async () => {
     const { client, fake } = setup();
     await tick(5);

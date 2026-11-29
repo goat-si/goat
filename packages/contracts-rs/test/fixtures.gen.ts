@@ -350,6 +350,17 @@ export const client_frame__change_thread = {
   "type": "change_thread"
 } satisfies ClientFrame;
 
+export const client_frame__change_thread_workspace = {
+  "clientRequestId": "c",
+  "expectedBranch": null,
+  "reqId": "r",
+  "threadId": "t",
+  "type": "change_thread_workspace",
+  "workspaceStrategy": {
+    "type": "root"
+  }
+} satisfies ClientFrame;
+
 export const client_frame__create_bot = {
   "clientRequestId": "example",
   "face": {
@@ -382,6 +393,15 @@ export const client_frame__get_turn_item = {
   "reqId": "r",
   "threadId": "t",
   "type": "get_turn_item"
+} satisfies ClientFrame;
+
+export const client_frame__handoff_worktree = {
+  "baseRef": "main",
+  "branch": "feature",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "handoff_worktree"
 } satisfies ClientFrame;
 
 export const client_frame__list_bot_notes = {

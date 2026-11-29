@@ -183,6 +183,9 @@ fn parent_context_renders_a_running_parent_with_workspace_plan_and_steering() {
         base_ref: None,
         managed: false,
         preparation: None,
+        note: None,
+        repository: None,
+        same_repository: None,
     });
     let fold = Fold {
         active_run_id: Some(RunId::new("run")),

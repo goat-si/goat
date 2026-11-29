@@ -908,6 +908,8 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::GetTurnItem { .. }
         | Command::MarkRead { .. }
         | Command::RetryThread { .. }
+        | Command::ChangeThreadWorkspace { .. }
+        | Command::HandoffWorktree { .. }
         | Command::SettleThread { .. }
         | Command::UnsettleThread { .. }
         | Command::SnoozeThread { .. }

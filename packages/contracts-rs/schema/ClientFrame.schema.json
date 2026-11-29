@@ -1,5 +1,10 @@
 {
   "$defs": {
+    "AbsoluteWorktreePath": {
+      "description": "Absolute, NUL-free worktree path in a guarded client request.",
+      "pattern": "^(?:/|[A-Za-z]:[/\\\\]|\\\\\\\\)[^\\x00]*$",
+      "type": "string"
+    },
     "BlobRef": {
       "description": "Where a large body or attachment lives inside the thread folder.",
       "properties": {
@@ -2338,6 +2343,101 @@
         "reqId",
         "clientRequestId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Workspace-specific change from v1 thread.metadata.update; stale guards refuse with\nconflict / stale_workspace. Kept separate so the existing change_thread remains unchanged.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "expectedBranch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GitRefName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expectedWorktreePath": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AbsoluteWorktreePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "change_thread_workspace",
+          "type": "string"
+        },
+        "workspaceStrategy": {
+          "$ref": "#/$defs/WorkspaceStrategy"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "workspaceStrategy"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Move a thread into a worktree; result is worktreeHandoff.",
+      "properties": {
+        "baseRef": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "branch": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "continuationPrompt": {
+          "maxLength": 120000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "runSetupScript": {
+          "type": "boolean"
+        },
+        "startFromOrigin": {
+          "type": "boolean"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "handoff_worktree",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "branch"
       ],
       "type": "object"
     },

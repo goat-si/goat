@@ -634,6 +634,73 @@ pub enum ClientFrame {
         #[schemars(with = "Option<FollowUpModeKnown>")]
         follow_up_mode: Option<FollowUpMode>,
     },
+    /// Workspace-specific change from v1 thread.metadata.update; stale guards refuse with
+    /// conflict / stale_workspace. Kept separate so the existing change_thread remains unchanged.
+    #[serde(deserialize_with = "closed_change_thread_workspace")]
+    #[schemars(extend("additionalProperties" = false))]
+    ChangeThreadWorkspace {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        workspace_strategy: crate::WorkspaceStrategy,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nullable"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Option<crate::AbsoluteWorktreePath>")]
+        expected_worktree_path: Option<Option<crate::AbsoluteWorktreePath>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nullable"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "Option<crate::GitRefName>")]
+        expected_branch: Option<Option<crate::GitRefName>>,
+    },
+    /// Move a thread into a worktree; result is worktreeHandoff.
+    #[serde(deserialize_with = "closed_handoff_worktree")]
+    #[schemars(extend("additionalProperties" = false))]
+    HandoffWorktree {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        branch: crate::GitRefName,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitRefName")]
+        base_ref: Option<crate::GitRefName>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        start_from_origin: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        run_setup_script: Option<bool>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::ContinuationPrompt")]
+        continuation_prompt: Option<crate::ContinuationPrompt>,
+    },
     /// Replace the text of a queued input (`input.changed {text}`).
     EditQueued {
         req_id: String,
@@ -735,6 +802,12 @@ impl ClientFrame {
             | Self::ChangeThread {
                 client_request_id, ..
             }
+            | Self::ChangeThreadWorkspace {
+                client_request_id, ..
+            }
+            | Self::HandoffWorktree {
+                client_request_id, ..
+            }
             | Self::EditQueued {
                 client_request_id, ..
             }
@@ -824,6 +897,10 @@ pub enum StartMode {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandValue {
+    /// Result of handoff_worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub worktree_handoff: Option<crate::WorktreeMcpHandoffResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub install_state: Option<ProviderInstallState>,
@@ -1136,6 +1213,18 @@ closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.
 closed_frame!(closed_retry_thread, (String, String, ThreadId), {
     req_id: String, client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_change_thread_workspace, (String, String, ThreadId, crate::WorkspaceStrategy, Option<Option<crate::AbsoluteWorktreePath>>, Option<Option<crate::GitRefName>>), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, workspace_strategy: crate::WorkspaceStrategy,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] expected_worktree_path: Option<Option<crate::AbsoluteWorktreePath>>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] expected_branch: Option<Option<crate::GitRefName>>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.workspace_strategy, r.expected_worktree_path, r.expected_branch));
+closed_frame!(closed_handoff_worktree, (String, String, ThreadId, crate::GitRefName, Option<crate::GitRefName>, Option<bool>, Option<bool>, Option<crate::ContinuationPrompt>), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, branch: crate::GitRefName,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] base_ref: Option<crate::GitRefName>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] start_from_origin: Option<bool>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] run_setup_script: Option<bool>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] continuation_prompt: Option<crate::ContinuationPrompt>
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.branch, r.base_ref, r.start_from_origin, r.run_setup_script, r.continuation_prompt));
 closed_frame!(closed_send_input, (String, String, ThreadId, String, InputMode, Option<Vec<ChatAttachment>>, Option<crate::WorkspaceStrategy>), {
     req_id: String, client_request_id: String, thread_id: ThreadId, text: String, mode: InputModeKnown,
     #[serde(default)] attachments: Option<Vec<ChatAttachmentInput>>,
