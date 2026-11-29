@@ -127,6 +127,14 @@ export declare const BotModelSettings: ComponentType<{
  * projected turn items; every row, markdown included, is v1's.
  */
 export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null }>;
+/** The header's "Toggle terminal drawer" (v1 PanelLayoutControls, P3-T): the thread's drawer open state in v1's
+ * terminalUiStateStore, the same one the mod+j binding toggles, and v1's shortcut label. Unavailable without a workspace. */
+export declare function useThreadTerminalDrawer(threadId: string | null, cwd: string | null): {
+  readonly open: boolean;
+  readonly available: boolean;
+  readonly shortcutLabel: string | null;
+  readonly toggle: () => void;
+};
 
 /**
  * The side chat tab (P3-T wp5b, v1 components/sideChat/SideChatSurface.tsx): header with the main thread's title and
