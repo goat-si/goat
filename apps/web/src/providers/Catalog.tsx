@@ -9,8 +9,14 @@ import { openUrl } from "./ProviderDetail.tsx";
 
 const FILTERS: Array<[CatalogFilter, string]> = [["all", "All"], ["ready", "Ready on this Mac"], ["cloud", "Cloud"]];
 
-/** Registry adds still running: agent id -> the instance id reserved for it (see perform). Module scope on purpose. */
-const PENDING_REGISTRY_IDS = new Map<string, string>();
+/**
+ * Instance ids handed to registry adds this session: agent id -> id. Never released. An add's outcome can stay unknown
+ * (a timed-out command may still apply on the host) and adds of one agent can overlap, so no moment is safe to free an
+ * id; keeping it costs at most a skipped _2. The same agent always gets its id again (adding it twice updates one
+ * instance) and no other agent ever gets it, so no add can overwrite another agent's instance. Module scope on purpose:
+ * it outlives the catalog view.
+ */
+const REGISTRY_IDS = new Map<string, string>();
 
 export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: ServerProviderEntry[]; keptOff: string[]; hidden: string[]; onAdded: (instanceId: string) => void }) {
   const call = useProviderCall();
@@ -45,17 +51,12 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
       await call("providerInstall.start", { instanceId: a.instanceId });
       onAdded(a.instanceId);
     } else if (a.kind === "registry") {
-      // The id is chosen and reserved before the (slow) install, and the reservation outlives this view, so an add
-      // started meanwhile (another click, or the catalog closed and reopened) never picks the same id: the host would
-      // treat the second add as an update of the first. It ends once the host answered; its providers frame comes first.
-      const instanceId = registryInstanceId(entries, a.agentId, a.name, PENDING_REGISTRY_IDS);
-      PENDING_REGISTRY_IDS.set(a.agentId, instanceId);
-      try {
-        await call("server.prepareAcpRegistryAgent", { agentId: a.agentId });
-        await call("goat2.setProviderInstance", { instanceId, driver: "acpRegistry", acpAgentId: a.agentId, enabled: true, displayName: a.name });
-      } finally {
-        if (PENDING_REGISTRY_IDS.get(a.agentId) === instanceId) PENDING_REGISTRY_IDS.delete(a.agentId);
-      }
+      // Chosen and reserved before the (slow) install, so an add started meanwhile (another click, or the catalog
+      // closed and reopened) never picks it: the host would treat that add as an update of this one.
+      const instanceId = registryInstanceId(entries, a.agentId, a.name, REGISTRY_IDS);
+      REGISTRY_IDS.set(a.agentId, instanceId);
+      await call("server.prepareAcpRegistryAgent", { agentId: a.agentId });
+      await call("goat2.setProviderInstance", { instanceId, driver: "acpRegistry", acpAgentId: a.agentId, enabled: true, displayName: a.name });
       onAdded(instanceId);
     } else if (a.kind === "copy") {
       await navigator.clipboard?.writeText(a.text);
