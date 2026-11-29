@@ -48,7 +48,7 @@ pinnedAt?: string,
  * v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section
  * (drag order); omitted when unset. Cleared on unpin.
  */
-pinOrderKey?: string, workspace?: ThreadWorkspace, snoozedUntil?: string, snoozedAt?: string, settledAt?: string, unsettledAt?: string, settledOverride?: SettledOverride, autoSettleDisabledAt?: string, forkedFrom?: ForkedFrom, titleSource?: TitleSource,
+pinOrderKey?: string, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null,
 /**
  * RFC 3339 UTC timestamp.
  */
