@@ -329,6 +329,29 @@ test("rows that need you carry the blue dot (approval and question); an unread r
   expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
+test("an unread failed thread ranks in Priority (the Threads fold stays closed)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-broke", title: "Broke overnight", parent: null, status: "failed", latestAnswerExcerpt: "", unread: true });
+  await expect(page.getByTestId("sidebar-settled-shelf-toggle")).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-broke"]').and(page.getByTestId("sidebar-row-card"))).toBeVisible();
+});
+
+test("a slow read that settles after leaving and coming back does not undo the newer read", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
+  await page.goto("/?fake=1NEM-1&latency=700");
+  await expect(page.getByTestId("sidebar-priority-header")).toBeVisible({ timeout: 10000 });
+  await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-done"]').and(page.getByTestId("sidebar-row-card"));
+  await row.click(); // read 1 (slow)
+  await page.locator("[data-thread-titlebar]").getByRole("link", { name: "Open GOAT Bot" }).click(); // thread mode unmounts
+  await page.getByRole("button", { name: "Threads", exact: true }).click(); // back: reads again (newer)
+  await page.locator('[data-sidebar-row="goat2-local:t-billing"]').and(page.getByTestId("sidebar-row-card")).click();
+  await page.waitForTimeout(2500); // every slow read settles
+  // Read: it left Priority for the closed Threads fold (an undone read would bring it back to Priority).
+  await expect(row).toHaveCount(0);
+});
+
 test("Mark all as read takes unread finished threads out of Priority", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "", unread: true });

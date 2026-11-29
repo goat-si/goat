@@ -86,7 +86,8 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     activeProviderThreadId: null,
     latestRunId,
     latestRunStartedAt: latestRunId === null ? null : card.updatedAt,
-    ...(live || card.status === "failed" ? {} : latestRunId === null ? {} : { latestRunCompletedAt: card.updatedAt }),
+    // A finished or failed run has completed (v1 ranks an unseen completion, failed included, in Priority).
+    ...(live || latestRunId === null ? {} : { latestRunCompletedAt: card.updatedAt }),
     activeRunId: live ? latestRunId : null,
     activityRunStartedAt: live ? card.updatedAt : null,
     activityRunStatus: card.status === "running" ? "running" : card.status === "needs_you" ? "waiting" : null,

@@ -40,6 +40,10 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
 const RAIL = 44;
 const TITLEBAR_LEFT = 91;
 
+// Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
+// reads made after it comes back (readState.ts ReadVisits).
+const visits = new ReadVisits<ReadPosition>();
+
 function useTicker(active: boolean) {
   const [, setN] = useState(0);
   useEffect(() => { if (!active) return; const t = setInterval(() => setN((n) => n + 1), 1000); return () => clearInterval(t); }, [active]);
@@ -61,7 +65,6 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   // the newest visit's refusal does, ReadVisits) and returns false, so v1's markPriorityRead brings the row back.
   const uiRef = useRef(ui);
   uiRef.current = ui;
-  const visits = useRef(new ReadVisits<ReadPosition>()).current;
   const setPosition = (id: string, position: ReadPosition | undefined) =>
     setUi((s) => {
       const readPositions = { ...s.readPositions };
