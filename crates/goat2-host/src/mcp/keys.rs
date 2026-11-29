@@ -11,8 +11,8 @@
 //! and a result is kept only to replay it, up to [MAX_RESULT_BYTES] (a larger one replays as an
 //! unknown outcome).
 
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -42,16 +42,112 @@ pub(crate) enum Found {
     Unknown,
 }
 
+/// Another kind of keyed record kept in this file (owner: one keyed-outcome store per host, so
+/// every key shares one folder, one privacy check and one cleanup). A domain lives in its own
+/// module under `mcp/key_domains/` and is listed in [DOMAINS]; it reaches the connection through
+/// [KeyStore::with_db], keeps payloads as [KeyStore::digest] values, and never logs a row.
+pub(crate) trait KeyDomain: Sync {
+    /// Its own tables (`CREATE TABLE IF NOT EXISTS ...`), run at every open.
+    fn schema(&self) -> &'static str;
+    /// Drop its expired rows (never one whose outcome is still open); at open and hourly.
+    fn prune(&self, db: &Connection, now_ms: i64) -> rusqlite::Result<usize>;
+}
+
+/// The domains sharing the file besides the MCP keys themselves: one line per domain.
+static DOMAINS: &[&dyn KeyDomain] = &[];
+
+/// The host's keyed-record store, opened once per host start ([open_handle]) and shared by the
+/// MCP router and the host's commands.
+#[derive(Clone)]
+pub struct KeysHandle(pub(crate) Keys);
+
+#[derive(Clone)]
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) enum Keys {
+    /// A host without a data dir (tests), or Windows: this start only.
+    Memory,
+    Durable(Arc<KeyStore>),
+    /// The data dir's store could not be opened privately: keyed calls are refused (nothing
+    /// runs), never run unrecorded (review P1).
+    Unavailable,
+}
+
+impl KeysHandle {
+    /// The durable store, if this host has one (not on Windows, not without a data dir, not
+    /// when it could not be opened privately).
+    #[allow(dead_code)] // the first domains (P5-K merge-back, P5-M approvals) land next
+    pub(crate) fn durable(&self) -> Option<&Arc<KeyStore>> {
+        match &self.0 {
+            Keys::Durable(store) => Some(store),
+            Keys::Memory | Keys::Unavailable => None,
+        }
+    }
+}
+
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Open the keyed-record store under `data_dir` and prune it hourly. Never logs a row.
+pub(crate) fn open_handle(data_dir: Option<PathBuf>) -> KeysHandle {
+    let Some(dir) = data_dir else {
+        return KeysHandle(Keys::Memory);
+    };
+    // Windows: a reopened folder can keep explicit grants for other accounts that the staging
+    // helper does not remove, so keyed outcomes stay in memory for this start, as before
+    // (lane E decision; gap: durable MCP keys on Windows need a verified ACL check).
+    #[cfg(windows)]
+    {
+        let _ = dir;
+        tracing::info!("keyed outcomes are kept in memory only on Windows");
+        KeysHandle(Keys::Memory)
+    }
+    #[cfg(not(windows))]
+    {
+        let store = match KeyStore::open(&dir, now_ms()) {
+            Ok(store) => Arc::new(store),
+            Err(err) => {
+                tracing::warn!(%err, "keyed outcome store unavailable: keyed calls are refused");
+                return KeysHandle(Keys::Unavailable);
+            }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let weak = Arc::downgrade(&store);
+            runtime.spawn(async move {
+                let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+                every.tick().await;
+                loop {
+                    every.tick().await;
+                    let Some(store) = weak.upgrade() else { return };
+                    let _ = tokio::task::spawn_blocking(move || store.prune(now_ms())).await;
+                }
+            });
+        }
+        KeysHandle(Keys::Durable(store))
+    }
+}
+
 pub(crate) struct KeyStore {
     db: Mutex<Connection>,
     /// Random per file: arguments are kept as sha256(salt, arguments).
     salt: Vec<u8>,
     /// This host start; a running row with another one was left by a host that stopped.
     boot: String,
+    domains: &'static [&'static dyn KeyDomain],
 }
 
 impl KeyStore {
     pub(crate) fn open(data_dir: &Path, now_ms: i64) -> rusqlite::Result<Self> {
+        Self::open_with(data_dir, now_ms, DOMAINS)
+    }
+
+    fn open_with(
+        data_dir: &Path,
+        now_ms: i64,
+        domains: &'static [&'static dyn KeyDomain],
+    ) -> rusqlite::Result<Self> {
         // Its own folder, private to this user by mode and by ACL (macOS: no ACL entries;
         // Windows: an allow-list of exactly this user, inherited by the files made inside), as
         // the host's private staging folders are (review r3 P1).
@@ -75,6 +171,9 @@ impl KeyStore {
                 PRIMARY KEY (thread_id, path, client_request_id)
              );",
         )?;
+        for domain in domains {
+            db.execute_batch(domain.schema())?;
+        }
         let salt: Option<Vec<u8>> = db
             .query_row("SELECT value FROM meta WHERE name = 'salt'", [], |r| {
                 r.get(0)
@@ -106,6 +205,7 @@ impl KeyStore {
             db: Mutex::new(db),
             salt,
             boot: uuid::Uuid::new_v4().simple().to_string(),
+            domains,
         };
         store.prune(now_ms)?;
         Ok(store)
@@ -116,13 +216,36 @@ impl KeyStore {
     /// way, or one a stopped host never settled) is kept: its outcome stays unknown and its key
     /// never runs again (v1 deletes only completed rows; review P1).
     pub(crate) fn prune(&self, now_ms: i64) -> rusqlite::Result<usize> {
-        self.db.lock().expect("mcp keys").execute(
+        let db = self.db.lock().expect("mcp keys");
+        let mut pruned = db.execute(
             "DELETE FROM mcp_keys WHERE state = 'completed' AND expires_at <= ?1",
             params![now_ms],
-        )
+        )?;
+        for domain in self.domains {
+            pruned += domain.prune(&db, now_ms)?;
+        }
+        Ok(pruned)
     }
 
-    fn digest(&self, args: &Value) -> String {
+    /// The one connection, under its lock, for a [KeyDomain]'s own queries (use
+    /// `db.transaction()` for a compare-and-set). Blocking: call it in `spawn_blocking`.
+    #[allow(dead_code)] // the first domains (P5-K merge-back, P5-M approvals) land next
+    pub(crate) fn with_db<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<T> {
+        f(&mut self.db.lock().expect("mcp keys"))
+    }
+
+    /// This host start's id: a row a domain marked as under way with another one was left by a
+    /// host that stopped mid-way.
+    #[allow(dead_code)] // the first domains land next
+    pub(crate) fn boot(&self) -> &str {
+        &self.boot
+    }
+
+    /// sha256(this file's salt, canonical JSON): how a domain keeps a payload it only compares.
+    pub(crate) fn digest(&self, args: &Value) -> String {
         use sha2::Digest;
         let mut hasher = sha2::Sha256::new();
         hasher.update(&self.salt);
@@ -305,6 +428,67 @@ mod tests {
 
     fn key(id: &str) -> Key {
         ("thread".into(), "thread.start".into(), id.into())
+    }
+
+    /// A domain like the ones P5-K and P5-M add: its own table, its own expiry.
+    struct TestDomain;
+
+    impl KeyDomain for TestDomain {
+        fn schema(&self) -> &'static str {
+            "CREATE TABLE IF NOT EXISTS test_receipts (
+                key TEXT PRIMARY KEY, digest TEXT NOT NULL, state TEXT NOT NULL,
+                expires_at INTEGER NOT NULL)"
+        }
+        fn prune(&self, db: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
+            db.execute(
+                "DELETE FROM test_receipts WHERE state = 'done' AND expires_at <= ?1",
+                params![now_ms],
+            )
+        }
+    }
+
+    static TEST_DOMAINS: &[&dyn KeyDomain] = &[&TestDomain];
+
+    /// A domain gets its table at open, shares the connection, the salt (digests survive a
+    /// reopen) and the one prune pass, which keeps its open rows.
+    #[test]
+    fn a_domain_shares_the_file_the_salt_and_the_prune() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = json!({"b": 1, "a": "secret"});
+        let first = KeyStore::open_with(dir.path(), 0, TEST_DOMAINS).unwrap();
+        let digest = first.digest(&payload);
+        first
+            .with_db(|db| {
+                let tx = db.transaction()?;
+                tx.execute(
+                    "INSERT INTO test_receipts VALUES ('old', ?1, 'done', 10), ('open', ?1, 'admitting', 10), ('new', ?1, 'done', 172800000)",
+                    params![digest],
+                )?;
+                tx.commit()
+            })
+            .unwrap();
+        // An MCP key and the domain rows are pruned in one pass; the open row and the young
+        // one stay.
+        first.reserve(&key("k"), &payload, 0).unwrap();
+        first
+            .complete(&key("k"), &SurfaceResult::ok(json!({})))
+            .unwrap();
+        assert_eq!(first.prune(KEY_LIFETIME_MS + 1).unwrap(), 2);
+        drop(first);
+        let reopened = KeyStore::open_with(dir.path(), 0, TEST_DOMAINS).unwrap();
+        assert_eq!(
+            reopened.digest(&json!({"a": "secret", "b": 1})),
+            digest,
+            "same salt, key order free"
+        );
+        let left: Vec<String> = reopened
+            .with_db(|db| {
+                let mut q = db.prepare("SELECT key FROM test_receipts ORDER BY key")?;
+                q.query_map([], |r| r.get(0))?.collect()
+            })
+            .unwrap();
+        assert_eq!(left, ["new", "open"]);
+        assert_ne!(reopened.boot(), "", "a boot id per start");
     }
 
     #[test]

@@ -196,7 +196,8 @@ fn describe(args: &Value) -> SurfaceResult {
 mod failure_classes;
 // Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
 #[cfg_attr(windows, allow(dead_code))]
-mod keys;
+pub mod keys;
+use keys::{Keys, now_ms};
 
 type Reservation = (Value, watch::Receiver<Option<SurfaceResult>>);
 type Reservations = Arc<Mutex<HashMap<(String, String, String), Reservation>>>;
@@ -207,17 +208,6 @@ struct Service {
     reservations: Reservations,
     /// Keyed outcomes kept across restarts.
     keys: Keys,
-}
-
-#[derive(Clone)]
-#[cfg_attr(windows, allow(dead_code))]
-enum Keys {
-    /// A host without a data dir (tests): this start only.
-    Memory,
-    Durable(Arc<keys::KeyStore>),
-    /// The data dir's store could not be opened privately: keyed calls are refused (nothing
-    /// runs), never run unrecorded (review P1).
-    Unavailable,
 }
 
 /// v1 `settlementOf` (envelope.ts:393-408 @916b5ccc1b2): what happens to a keyed call's key.
@@ -295,50 +285,6 @@ fn outcome_unknown() -> SurfaceResult {
     )
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
-/// Open the keyed-outcome store and prune it hourly. Never logs a row.
-fn open_keys(host: &dyn McpHost) -> Keys {
-    let Some(dir) = host.data_dir() else {
-        return Keys::Memory;
-    };
-    // Windows: a reopened folder can keep explicit grants for other accounts that the staging
-    // helper does not remove, so keyed outcomes stay in memory for this start, as before
-    // (lane E decision; gap: durable MCP keys on Windows need a verified ACL check).
-    #[cfg(windows)]
-    {
-        let _ = dir;
-        tracing::info!("keyed MCP outcomes are kept in memory only on Windows");
-        return Keys::Memory;
-    }
-    #[cfg(not(windows))]
-    {
-        let store = match keys::KeyStore::open(&dir, now_ms()) {
-            Ok(store) => Arc::new(store),
-            Err(err) => {
-                tracing::warn!(%err, "keyed MCP outcome store unavailable: keyed calls are refused");
-                return Keys::Unavailable;
-            }
-        };
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let weak = Arc::downgrade(&store);
-            runtime.spawn(async move {
-                let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
-                every.tick().await;
-                loop {
-                    every.tick().await;
-                    let Some(store) = weak.upgrade() else { return };
-                    let _ = tokio::task::spawn_blocking(move || store.prune(now_ms())).await;
-                }
-            });
-        }
-        Keys::Durable(store)
-    }
-}
 async fn auth(
     axum::extract::State(host): axum::extract::State<Arc<dyn McpHost>>,
     mut req: Request<Body>,
@@ -359,7 +305,10 @@ pub fn router(host: Arc<dyn McpHost>) -> Router {
     let server = Service {
         host: host.clone(),
         reservations: Arc::new(Mutex::new(HashMap::new())),
-        keys: open_keys(host.as_ref()),
+        keys: host
+            .keys()
+            .unwrap_or_else(|| keys::open_handle(host.data_dir()))
+            .0,
     };
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),

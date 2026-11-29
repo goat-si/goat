@@ -332,6 +332,9 @@ pub(crate) struct Inner {
     /// subscribers (whose cursor skips anything at or below the last seq they sent) see one
     /// thread's lines in seq order whichever task wrote them (actor, commands, auto-settle).
     publish_order: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
+    /// The keyed-record store (`<dataDir>/mcp-keys/`), opened on first use and shared by the
+    /// MCP router and the host's commands.
+    keys: std::sync::OnceLock<crate::mcp::keys::KeysHandle>,
 }
 
 /// Called with (snapshot seq, live engine process groups). The seq is assigned under the same
@@ -465,6 +468,7 @@ impl Host {
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),
                 publish_order: Mutex::new(HashMap::new()),
+                keys: std::sync::OnceLock::new(),
             }),
         };
         Ok(host)
@@ -779,6 +783,15 @@ impl Host {
             .expect("fences")
             .entry(id.clone())
             .or_default()
+            .clone()
+    }
+
+    /// The host's keyed-record store: MCP keyed outcomes and the [crate::mcp::keys::KeyDomain]s
+    /// (one file, one privacy check, one prune), opened once per host start.
+    pub(crate) fn keys(&self) -> crate::mcp::keys::KeysHandle {
+        self.inner
+            .keys
+            .get_or_init(|| crate::mcp::keys::open_handle(Some(self.inner.opts.data_dir.clone())))
             .clone()
     }
 
