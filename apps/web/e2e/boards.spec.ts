@@ -312,6 +312,15 @@ test("history restores a bot's worker panel", async ({ page }) => {
   await expect(page.locator("[data-worker-panel]")).toHaveCount(0);
 });
 
+test("the GOAT logo opens GOAT's home without another bot's worker panel", async ({ page }) => {
+  await open(page, "25D-0");
+  await expect(page.locator("[data-worker-panel=t-review-7712]")).toBeVisible();
+  await page.getByRole("button", { name: "Threads", exact: true }).click();
+  await page.locator("[data-thread-titlebar]").getByRole("link", { name: "Open GOAT Bot" }).click();
+  await expect(page.getByLabel("Message GOAT")).toBeVisible();
+  await expect(page.locator("[data-worker-panel]")).toHaveCount(0);
+});
+
 test("thread mode: open a thread from the rail and back to bots", async ({ page }) => {
   await open(page, "2R-1");
   await page.getByRole("button", { name: "Threads", exact: true }).click();
