@@ -193,6 +193,10 @@ pub struct SearchIndex {
     /// Bumped (under the write lock) when a rebuild empties the index, so a backfill pass that
     /// started before it never marks the emptied index complete.
     generation: std::sync::atomic::AtomicU64,
+    /// Held by every backfill consumer for its whole step, and by a rebuild from emptying the
+    /// index to its end: one consumer at a time, so a rebuild never ends while the background
+    /// worker still holds a thread it took.
+    pass: Mutex<()>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -358,6 +362,7 @@ impl SearchIndex {
             wake: (Mutex::new(()), std::sync::Condvar::new()),
             worker: Mutex::new(None),
             generation: std::sync::atomic::AtomicU64::new(0),
+            pass: Mutex::new(()),
         })
     }
 
@@ -382,8 +387,14 @@ impl SearchIndex {
 
     /// Index what an append wrote. Never fails the append (`goat.jsonl` is the source): an error
     /// is logged and the thread stays behind until the next append or start catches it up.
-    pub fn appended(&self, store: &dyn ThreadStore, id: &ThreadId, appended: &Appended) {
-        if let Err(why) = self.apply(store, id, &appended.card, Some(&appended.lines)) {
+    pub fn appended(
+        &self,
+        store: &dyn ThreadStore,
+        id: &ThreadId,
+        appended: &Appended,
+        delivered: &Delivered,
+    ) {
+        if let Err(why) = self.apply(store, id, &appended.card, Some(&appended.lines), delivered) {
             tracing::warn!(thread = %id, %why, "search index write failed");
         }
     }
@@ -398,9 +409,10 @@ impl SearchIndex {
         id: &ThreadId,
         card: &ThreadCard,
         lines: Option<&[LogLine]>,
+        delivered: &Delivered,
     ) -> SearchResult<usize> {
         let mut prepared: Option<Vec<Prepared>> = match lines {
-            Some(lines) => Some(prepare(store, id, lines)?),
+            Some(lines) => Some(prepare(store, id, lines, delivered)?),
             None => None,
         };
         for _ in 0..APPLY_ATTEMPTS {
@@ -447,7 +459,7 @@ impl SearchIndex {
                 drop(tx);
                 drop(conn);
                 let lines = store.read_after(id, from).map_err(store_err)?;
-                prepared = Some(prepare(store, id, &lines)?);
+                prepared = Some(prepare(store, id, &lines, delivered)?);
                 continue;
             };
             let mut indexed_seq = from;
@@ -539,7 +551,7 @@ impl SearchIndex {
                 continue;
             }
             report.read += 1;
-            if let Err(why) = self.apply(store, &card.id, card, None) {
+            if let Err(why) = self.apply(store, &card.id, card, None, &Delivered::new()) {
                 report.failed += 1;
                 tracing::warn!(thread = %card.id, %why, "search index catch-up failed");
             }
@@ -557,6 +569,7 @@ impl SearchIndex {
     /// Rebuild from the thread folders (maintenance, on demand): empty the index, then backfill
     /// every thread now, most recently updated first. Appends keep indexing meanwhile.
     pub fn rebuild(&self, store: &dyn ThreadStore) -> SearchResult<Progress> {
+        let _pass = lock(&self.pass);
         {
             let mut conn = lock(&self.write);
             let tx = conn.transaction()?;
@@ -571,7 +584,7 @@ impl SearchIndex {
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
         self.reset_backfill();
-        while self.backfill_step(store, &backfill::NoPressure, usize::MAX)? == Step::More {}
+        while self.backfill_step_locked(store, &backfill::NoPressure, usize::MAX)? == Step::More {}
         Ok(lock(&self.backfill).progress)
     }
 }
@@ -583,9 +596,11 @@ const ROWID_SLOTS: i64 = 1 << 20;
 /// A message rowid from its time: milliseconds × [ROWID_SLOTS] plus the first free slot, so
 /// rowid order is message order across threads and paths (append, catch-up, backfill).
 fn alloc_rowid(conn: &Connection, at: &str) -> SearchResult<i64> {
+    // Clamped so the product stays inside i64 (times before 1970 sort below, as they are).
+    let limit = i64::MAX / ROWID_SLOTS - 1;
     let base = parse_ms(at)
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis())
-        .max(0)
+        .clamp(-limit, limit)
         * ROWID_SLOTS;
     let taken: Option<i64> = conn.query_row(
         "SELECT max(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + ?2",
@@ -620,6 +635,7 @@ fn prepare(
     store: &dyn ThreadStore,
     thread: &ThreadId,
     lines: &[LogLine],
+    delivered: &Delivered,
 ) -> SearchResult<Vec<Prepared>> {
     lines
         .iter()
@@ -627,9 +643,25 @@ fn prepare(
             Ok(Prepared {
                 seq: line.seq,
                 at: line.at.clone(),
-                ops: ops_of(store, thread, line)?,
+                ops: ops_of(store, thread, line, delivered)?,
             })
         })
+        .collect()
+}
+
+/// A person's inputs still waiting for the engine before an append, by input id, with their
+/// current text (queued edits applied): a delivery in that append indexes from it when the index
+/// has no pending row for the input (its `input.accepted` is in lines a not-yet-backfilled thread
+/// still lacks).
+pub type Delivered = HashMap<String, String>;
+
+/// [Delivered] from a fold read before the append.
+pub fn delivered_texts(fold: &goat2_contracts::Fold) -> Delivered {
+    fold.queued_inputs
+        .iter()
+        .chain(&fold.pending_steers)
+        .filter(|q| q.source == InputSource::User)
+        .map(|q| (q.input_id.to_string(), q.text.clone()))
         .collect()
 }
 
@@ -641,8 +673,9 @@ enum Op {
     Edit { id: String, text: String },
     /// A queued input was cancelled (or became a placeholder).
     Cancel { id: String },
-    /// An input reached the engine: it becomes searchable.
-    Deliver { id: String },
+    /// An input reached the engine: it becomes searchable (unless its text is a placeholder).
+    /// `text` is its text from before the append, for an input with no pending row.
+    Deliver { id: String, text: Option<String> },
     /// A finished message, replacing an earlier copy with the same id.
     Finished {
         id: String,
@@ -651,22 +684,26 @@ enum Op {
     },
 }
 
-fn ops_of(store: &dyn ThreadStore, thread: &ThreadId, line: &LogLine) -> SearchResult<Vec<Op>> {
+fn ops_of(
+    store: &dyn ThreadStore,
+    thread: &ThreadId,
+    line: &LogLine,
+    delivered: &Delivered,
+) -> SearchResult<Vec<Op>> {
+    let deliver = |id: &goat2_contracts::InputId| Op::Deliver {
+        id: id.to_string(),
+        text: delivered.get(id.as_str()).map(|t| rules::indexed_text(t)),
+    };
     Ok(match &line.event {
-        LogEvent::InputAccepted(input) if input.from == InputSource::User => {
-            if rules::is_placeholder(&input.text) || input.text.trim().is_empty() {
-                vec![]
-            } else {
-                vec![Op::Accept {
-                    id: input.input_id.to_string(),
-                    text: rules::indexed_text(&input.text),
-                }]
-            }
-        }
+        // Kept even when it is a placeholder: a queued edit can still give it text; the
+        // delivery decides.
+        LogEvent::InputAccepted(input) if input.from == InputSource::User => vec![Op::Accept {
+            id: input.input_id.to_string(),
+            text: rules::indexed_text(&input.text),
+        }],
         LogEvent::InputChanged(change) => {
             let id = change.input_id.to_string();
-            let placeholder = change.text.as_deref().is_some_and(rules::is_placeholder);
-            if change.cancelled == Some(true) || placeholder {
+            if change.cancelled == Some(true) {
                 vec![Op::Cancel { id }]
             } else if let Some(text) = &change.text {
                 vec![Op::Edit {
@@ -677,15 +714,9 @@ fn ops_of(store: &dyn ThreadStore, thread: &ThreadId, line: &LogLine) -> SearchR
                 vec![]
             }
         }
-        LogEvent::RunStarted(run) => run
-            .input_ids
-            .iter()
-            .map(|i| Op::Deliver { id: i.to_string() })
-            .collect(),
+        LogEvent::RunStarted(run) => run.input_ids.iter().map(deliver).collect(),
         LogEvent::InputDelivered(d) if d.outcome == DeliveryOutcome::Accepted => {
-            vec![Op::Deliver {
-                id: d.input_id.to_string(),
-            }]
+            vec![deliver(&d.input_id)]
         }
         LogEvent::ItemCompleted(done) => {
             let (role, message_id, text) = match &done.item.body {
@@ -762,21 +793,48 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                     params![thread, id],
                 )?;
             }
-            Op::Deliver { id } => {
-                let pending: Option<(i64, String)> = tx
+            Op::Deliver { id, text } => {
+                let row: Option<(i64, String, bool)> = tx
                     .query_row(
-                        "SELECT rowid, text FROM messages WHERE thread_id = ?1
-                           AND message_id = ?2 AND indexed = 0",
+                        "SELECT rowid, text, indexed FROM messages WHERE thread_id = ?1
+                           AND message_id = ?2",
                         params![thread, id],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                     )
                     .optional()?;
-                if let Some((rowid, text)) = pending {
-                    tx.execute(
-                        "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
-                        params![rowid, text],
-                    )?;
-                    tx.execute("UPDATE messages SET indexed = 1 WHERE rowid = ?1", [rowid])?;
+                match row {
+                    Some((_, _, true)) => {}
+                    Some((rowid, pending, false)) => {
+                        if is_message_text(&pending) {
+                            tx.execute(
+                                "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
+                                params![rowid, pending],
+                            )?;
+                            tx.execute(
+                                "UPDATE messages SET indexed = 1 WHERE rowid = ?1",
+                                [rowid],
+                            )?;
+                        } else {
+                            tx.execute("DELETE FROM messages WHERE rowid = ?1", [rowid])?;
+                        }
+                    }
+                    // Accepted in lines this index lacks (a thread the backfill has not reached):
+                    // the text from before the append.
+                    None => {
+                        if let Some(text) = text.as_deref().filter(|t| is_message_text(t)) {
+                            let rowid = alloc_rowid(tx, at)?;
+                            tx.execute(
+                                "INSERT INTO messages
+                                   (rowid, thread_id, message_id, role, created_at, text, indexed)
+                                 VALUES (?1, ?2, ?3, 'user', ?4, ?5, 1)",
+                                params![rowid, thread, id, at, text],
+                            )?;
+                            tx.execute(
+                                "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
+                                params![rowid, text],
+                            )?;
+                        }
+                    }
                 }
             }
             Op::Finished { id, role, text } => {
@@ -796,6 +854,11 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
         }
     }
     Ok(())
+}
+
+/// A person's input text that is a message: not empty and not the attachment-only placeholder.
+fn is_message_text(text: &str) -> bool {
+    !text.trim().is_empty() && !rules::is_placeholder(text)
 }
 
 fn delete_message(conn: &Connection, thread: &str, id: &str) -> SearchResult<()> {

@@ -27,8 +27,8 @@ use goat2_contracts::{LogLine, ThreadCard, ThreadId};
 use rusqlite::params;
 
 use super::{
-    Op, Prepared, Progress, SearchError, SearchIndex, SearchResult, alloc_rowid,
-    delete_thread_rows, lock, parse_ms, prepare, read_row, store_err, write_row,
+    Delivered, Op, Prepared, Progress, SearchError, SearchIndex, SearchResult, alloc_rowid,
+    delete_thread_rows, is_message_text, lock, parse_ms, prepare, read_row, store_err, write_row,
 };
 use crate::store::ThreadStore;
 
@@ -157,11 +157,30 @@ fn simulate(items: &[Prepared]) -> Vec<SimMessage> {
                         by_id.remove(id);
                     }
                 }
-                Op::Deliver { id } => {
-                    if let Some(&i) = by_id.get(id) {
-                        messages[i].indexed = true;
+                Op::Deliver { id, text } => match by_id.get(id) {
+                    Some(&i) if !messages[i].indexed => {
+                        if is_message_text(&messages[i].text) {
+                            messages[i].indexed = true;
+                        } else {
+                            messages[i].gone = true;
+                            by_id.remove(id);
+                        }
                     }
-                }
+                    Some(_) => {}
+                    None => {
+                        if let Some(text) = text.as_ref().filter(|t| is_message_text(t)) {
+                            by_id.insert(id.clone(), messages.len());
+                            messages.push(SimMessage {
+                                id: id.clone(),
+                                role: "user",
+                                at: item.at.clone(),
+                                text: text.clone(),
+                                indexed: true,
+                                gone: false,
+                            });
+                        }
+                    }
+                },
                 Op::Finished { id, role, text } => {
                     if let Some(i) = by_id.remove(id) {
                         messages[i].gone = true;
@@ -205,8 +224,19 @@ impl SearchIndex {
     }
 
     /// Index up to `batch` threads the index lacks, newest first, stopping as soon as host
-    /// pressure is not ok.
+    /// pressure is not ok. One consumer at a time (the background worker, a rebuild).
     pub fn backfill_step(
+        &self,
+        store: &dyn ThreadStore,
+        pressure: &dyn Pressure,
+        batch: usize,
+    ) -> SearchResult<Step> {
+        let _pass = lock(&self.pass);
+        self.backfill_step_locked(store, pressure, batch)
+    }
+
+    /// [SearchIndex::backfill_step] for a caller that holds the pass lock.
+    pub(crate) fn backfill_step_locked(
         &self,
         store: &dyn ThreadStore,
         pressure: &dyn Pressure,
@@ -343,7 +373,7 @@ impl SearchIndex {
         lines: Vec<LogLine>,
     ) -> SearchResult<()> {
         let id = &card.id;
-        let mut items = prepare(store, id, &lines)?;
+        let mut items = prepare(store, id, &lines, &Delivered::new())?;
         let mut messages = simulate(&items);
         for _ in 0..COMMIT_ATTEMPTS {
             let read_to = items.last().map_or(0, |i| i.seq);
@@ -366,7 +396,7 @@ impl SearchIndex {
                 drop(tx);
                 drop(conn);
                 let tail = store.read_after(id, read_to).map_err(store_err)?;
-                items.extend(prepare(store, id, &tail)?);
+                items.extend(prepare(store, id, &tail, &Delivered::new())?);
                 messages = simulate(&items);
                 continue;
             }

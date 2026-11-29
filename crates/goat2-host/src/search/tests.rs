@@ -361,7 +361,8 @@ fn filters_titles_and_deletes() {
         .append(&a, vec![title("Albatross skua")])
         .unwrap();
     w.store().delete(&a).unwrap();
-    w.index().appended(&**w.store().inner(), &a, &stale);
+    w.index()
+        .appended(&**w.store().inner(), &a, &stale, &Default::default());
     assert!(w.find("albatross").is_empty());
     assert!(w.find("skua").is_empty());
 }
@@ -921,7 +922,9 @@ fn bench_10k_threads() {
             .lock()
             .unwrap()
             .insert(id.to_string(), card.clone());
-        index.apply(&no_reads, &id, &card, Some(&lines)).unwrap();
+        index
+            .apply(&no_reads, &id, &card, Some(&lines), &Default::default())
+            .unwrap();
     }
     let build = started.elapsed();
     let size = std::fs::metadata(index.path())
@@ -1299,7 +1302,8 @@ fn review_6_a_delayed_write_of_an_older_epoch_changes_nothing() {
     w.say(&again, "a new gannet", None);
     let first_epoch = stale.card.epoch.clone();
     assert_ne!(Some(first_epoch), w.store().thread_epoch(&t), "a new epoch");
-    w.index().appended(&**w.store().inner(), &t, &stale);
+    w.index()
+        .appended(&**w.store().inner(), &t, &stale, &Default::default());
     assert!(w.find("petrel").is_empty());
     assert_eq!(w.find("second"), vec!["t".to_owned()]);
     assert_eq!(w.find("gannet"), vec!["t".to_owned()]);
@@ -1510,4 +1514,187 @@ fn review2_7_more_than_1024_messages_in_one_millisecond_keep_rowid_order() {
     let mut sorted = times.clone();
     sorted.sort();
     assert_eq!(times, sorted);
+}
+
+// ---- review round 3 on a3353b4735 ----
+
+/// A new index next to a thread whose prompt was accepted (queued) before the index existed.
+fn world_with_a_queued_prompt_and_a_lost_index() -> World {
+    let mut w = World::new();
+    let q = w.thread("q", "q", None);
+    w.store()
+        .append(&q, vec![input("p", "queued oystercatcher question")])
+        .unwrap();
+    w.store = None;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
+    }
+    let index = w.open();
+    index.catch_up(&**w.store().inner()).unwrap();
+    assert!(!index.is_complete());
+    w
+}
+
+#[test]
+fn review3_1_a_queued_prompt_delivered_before_the_backfill_is_searchable_in_that_append() {
+    let w = world_with_a_queued_prompt_and_a_lost_index();
+    let q = ThreadId::from("q");
+    w.store()
+        .append(&q, vec![run_started("r1", &["p"]), run_finished("r1")])
+        .unwrap();
+    assert_eq!(w.find("oystercatcher"), vec!["q".to_owned()]);
+    // The backfill later agrees, without doubling it.
+    w.index()
+        .backfill_step(&**w.store().inner(), &super::backfill::NoPressure, 8)
+        .unwrap();
+    assert_eq!(w.find("oystercatcher"), vec!["q".to_owned()]);
+    assert_eq!(w.index().rowids("q").len(), 1);
+}
+
+#[test]
+fn review3_2_a_rebuild_does_not_end_while_the_worker_holds_a_thread() {
+    let w = world_with_lost_index();
+    w.index().catch_up(&**w.store().inner()).unwrap();
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let blocking: Arc<dyn ThreadStore> = Arc::new(Blocking {
+        inner: w.store().inner().clone(),
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+        blobs: false,
+    });
+    let index = w.index().clone();
+    index.start_backfill(
+        Arc::downgrade(&blocking),
+        Arc::new(super::backfill::NoPressure),
+    );
+    entered.recv().unwrap();
+    // The worker holds thread c inside its read; a rebuild waits for it.
+    let (done_tx, done) = std::sync::mpsc::channel();
+    let rebuilder = {
+        let index = index.clone();
+        let store = w.store().inner().clone();
+        std::thread::spawn(move || {
+            let progress = index.rebuild(&*store).unwrap();
+            done_tx.send(progress).unwrap();
+        })
+    };
+    assert!(
+        done.recv_timeout(std::time::Duration::from_millis(300))
+            .is_err(),
+        "the rebuild ended while the worker held a thread"
+    );
+    // Let every later read through.
+    for _ in 0..16 {
+        let _ = release.send(());
+    }
+    let progress = done
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    rebuilder.join().unwrap();
+    assert_eq!(
+        progress,
+        super::Progress {
+            indexed: 3,
+            total: 3
+        }
+    );
+    assert!(index.is_complete());
+    for word in ["dunlin", "lapwing", "avocet", "flock"] {
+        assert!(!w.find(word).is_empty(), "{word}");
+    }
+    index.stop_backfill();
+    drop(blocking);
+}
+
+#[test]
+fn review3_3_a_page_of_unknown_event_types_does_not_end_the_read() {
+    let mut w = World::new();
+    let t = w.thread("t", "t", None);
+    w.say(&t, "an early sanderling", None);
+    let head = w.store().last_seq(&t).unwrap();
+    w.store = None;
+    // Forward-compatible lines of an event type this build does not know (readers skip them).
+    let log = w.dir.path().join("threads").join("t").join("goat.jsonl");
+    let mut text = std::fs::read_to_string(&log).unwrap();
+    for n in 1..=600u64 {
+        text.push_str(&format!(
+            "{{\"v\":1,\"seq\":{},\"at\":\"2026-11-29T00:00:00Z\",\"type\":\"future.thing\"}}\n",
+            head + n
+        ));
+    }
+    std::fs::write(&log, text).unwrap();
+    w.open();
+    let lines = w.store().read_after(&t, 0).unwrap();
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(l.event, LogEvent::InputAccepted(_)))
+    );
+    w.index().rebuild(&**w.store().inner()).unwrap();
+    assert_eq!(w.find("sanderling"), vec!["t".to_owned()]);
+}
+
+#[test]
+fn review3_4_an_attachment_only_prompt_edited_into_text_is_searchable() {
+    let w = World::new();
+    let t = w.thread("t", "t", None);
+    w.store()
+        .append(
+            &t,
+            vec![input("a", rules::ATTACHMENT_ONLY_BOOTSTRAP_PROMPT)],
+        )
+        .unwrap();
+    w.store()
+        .append(
+            &t,
+            vec![LogEvent::InputChanged(InputChanged {
+                input_id: InputId::from("a"),
+                text: Some("see the attached phalarope photo".into()),
+                mode: None,
+                cancelled: None,
+                position: None,
+            })],
+        )
+        .unwrap();
+    w.store()
+        .append(&t, vec![run_started("r1", &["a"]), run_finished("r1")])
+        .unwrap();
+    assert_eq!(w.find("phalarope"), vec!["t".to_owned()]);
+    w.index().rebuild(&**w.store().inner()).unwrap();
+    assert_eq!(w.find("phalarope"), vec!["t".to_owned()]);
+}
+
+#[test]
+fn review3_5_far_past_and_far_future_times_keep_order_without_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = SearchIndex::open(dir.path()).unwrap();
+    let no_reads = NoReads::default();
+    let times = [
+        "1960-01-01T00:00:00Z",
+        "2026-11-29T00:00:00Z",
+        "2300-01-01T00:00:00Z",
+    ];
+    for (n, at) in times.iter().enumerate() {
+        let id = ThreadId::from(format!("t{n}").as_str());
+        let make = created("t", None);
+        let (mut card, _) = goat2_thread_store::fold::initial(&id, &make, &Epoch::from("e"), 1, at);
+        let inp = format!("i{n}");
+        let lines = vec![
+            LogLine::new(1, (*at).to_owned(), LogEvent::ThreadCreated(make)),
+            LogLine::new(2, (*at).to_owned(), input(&inp, "a timeless murrelet")),
+            LogLine::new(3, (*at).to_owned(), run_started("r", &[&inp])),
+        ];
+        card.applied_seq = 3;
+        no_reads
+            .cards
+            .lock()
+            .unwrap()
+            .insert(id.to_string(), card.clone());
+        index
+            .apply(&no_reads, &id, &card, Some(&lines), &Default::default())
+            .unwrap();
+    }
+    let in_order = index.times_in_rowid_order();
+    assert_eq!(in_order, times.to_vec());
 }

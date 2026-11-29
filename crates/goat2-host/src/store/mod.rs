@@ -128,6 +128,40 @@ pub struct LaneAStore {
 const PAGE: u32 = 512;
 
 impl LaneAStore {
+    /// Lines with `seq > after`, oldest first, read forward by raw seq: lines of event types this
+    /// build does not know are skipped (the log format's forward rule); a known type that does not
+    /// parse is a corrupt log.
+    fn read_after_forward(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
+        let mut out = Vec::new();
+        let mut next = after;
+        loop {
+            let raw = self.store.read_raw(id, next, PAGE)?;
+            if raw.is_empty() {
+                return Ok(out);
+            }
+            next += raw.len() as u64;
+            for text in raw {
+                match serde_json::from_str::<LogLine>(&text) {
+                    Ok(line) => out.push(line),
+                    Err(e) => {
+                        let value: serde_json::Value =
+                            serde_json::from_str(&text).unwrap_or_default();
+                        let known = value
+                            .get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .is_none_or(|t| LogEvent::TYPE_TAGS.contains(&t));
+                        if known {
+                            return Err(StoreError::CorruptLog {
+                                thread: id.to_string(),
+                                detail: format!("a line after seq {after} does not parse: {e}"),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Open `<data_dir>`: lane A settles runs left active and reports them.
     pub fn open(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
         let (store, report) = Store::open(data_dir, StoreOptions::default())?;
@@ -262,6 +296,12 @@ impl ThreadStore for LaneAStore {
         while before > after + 1 {
             let page = self.store.read_page(id, before, PAGE)?;
             let Some(first) = page.lines.first().map(|l| l.seq) else {
+                // A whole page of event types this build does not know (forward-compatible lines
+                // readers skip): the page says nothing about where it started, so read the rest
+                // forward by raw seq instead of stopping short (P5-S review).
+                if page.has_more {
+                    return self.read_after_forward(id, after);
+                }
                 break;
             };
             let mut lines: Vec<LogLine> =

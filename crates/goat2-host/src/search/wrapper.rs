@@ -5,7 +5,10 @@ use std::sync::Arc;
 
 use goat2_contracts::{LogEvent, LogLine, ThreadCard, ThreadCreated, ThreadId};
 
-use super::{Progress, SearchError, SearchIndex, SearchRequest, SearchResult, SearchResults};
+use super::{
+    Delivered, Progress, SearchError, SearchIndex, SearchRequest, SearchResult, SearchResults,
+    delivered_texts,
+};
 use crate::store::{Appended, CardsAfter, StoreResult, ThreadStore};
 
 /// The thread store with search indexing on every write (see the module docs). Reads pass
@@ -28,9 +31,29 @@ impl SearchingStore {
         &self.inner
     }
 
-    fn indexed(&self, id: &ThreadId, appended: StoreResult<Appended>) -> StoreResult<Appended> {
+    /// The waiting inputs' texts before an append that may deliver some (read from the fold the
+    /// store keeps in memory), so a delivery whose `input.accepted` the index lacks still
+    /// becomes searchable in that append.
+    fn delivered(&self, id: &ThreadId, events: Option<&[LogEvent]>) -> Delivered {
+        let delivers = events.is_none_or(|events| {
+            events
+                .iter()
+                .any(|e| matches!(e, LogEvent::RunStarted(_) | LogEvent::InputDelivered(_)))
+        });
+        match self.inner.fold(id) {
+            Some(fold) if delivers => delivered_texts(&fold),
+            _ => Delivered::new(),
+        }
+    }
+
+    fn indexed(
+        &self,
+        id: &ThreadId,
+        delivered: &Delivered,
+        appended: StoreResult<Appended>,
+    ) -> StoreResult<Appended> {
         if let Ok(appended) = &appended {
-            self.index.appended(&*self.inner, id, appended);
+            self.index.appended(&*self.inner, id, appended, delivered);
         }
         appended
     }
@@ -38,10 +61,11 @@ impl SearchingStore {
     fn indexed_opt(
         &self,
         id: &ThreadId,
+        delivered: &Delivered,
         appended: StoreResult<Option<Appended>>,
     ) -> StoreResult<Option<Appended>> {
         if let Ok(Some(appended)) = &appended {
-            self.index.appended(&*self.inner, id, appended);
+            self.index.appended(&*self.inner, id, appended, delivered);
         }
         appended
     }
@@ -53,11 +77,12 @@ impl ThreadStore for SearchingStore {
     }
 
     fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
-        self.indexed(id, self.inner.create(id, created))
+        self.indexed(id, &Delivered::new(), self.inner.create(id, created))
     }
 
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        self.indexed(id, self.inner.append(id, events))
+        let delivered = self.delivered(id, Some(&events));
+        self.indexed(id, &delivered, self.inner.append(id, events))
     }
 
     fn append_if(
@@ -66,7 +91,8 @@ impl ThreadStore for SearchingStore {
         expected: &goat2_contracts::ThreadCursor,
         events: Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        self.indexed_opt(id, self.inner.append_if(id, expected, events))
+        let delivered = self.delivered(id, Some(&events));
+        self.indexed_opt(id, &delivered, self.inner.append_if(id, expected, events))
     }
 
     fn append_decided(
@@ -74,7 +100,9 @@ impl ThreadStore for SearchingStore {
         id: &ThreadId,
         build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        self.indexed_opt(id, self.inner.append_decided(id, build))
+        // The events are built under the store's lock, unseen here: take the texts anyway.
+        let delivered = self.delivered(id, None);
+        self.indexed_opt(id, &delivered, self.inner.append_decided(id, build))
     }
 
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
