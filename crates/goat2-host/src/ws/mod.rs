@@ -82,7 +82,9 @@ async fn upgrade(
     {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    ws.on_upgrade(move |socket| connection(socket, app))
+    ws.max_message_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .max_frame_size(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES)
+        .on_upgrade(move |socket| connection(socket, app))
 }
 type Tx = mpsc::UnboundedSender<Value>;
 fn send(tx: &Tx, frame: impl serde::Serialize) {
@@ -1333,6 +1335,76 @@ mod tests {
         .await;
         let err = read_until(&mut ws, |f| f["type"] == "error").await;
         assert_eq!(err["subId"], "s9");
+    }
+
+    #[tokio::test]
+    async fn out_of_bounds_input_and_resize_are_refused_naming_only_the_terminal() {
+        let (_core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        let secret = "hunter2-".repeat(8193); // 65,544 units, over v1's 65,536
+        for (frame, problem) in [
+            (
+                json!({"type":"terminal_input","terminalId":id,"data":""}),
+                "empty",
+            ),
+            (
+                json!({"type":"terminal_input","terminalId":id,"data":secret}),
+                "65536",
+            ),
+            (
+                json!({"type":"terminal_resize","terminalId":id,"cols":1001,"rows":24}),
+                "at most",
+            ),
+            (
+                json!({"type":"terminal_resize","terminalId":id,"cols":80,"rows":501}),
+                "at most",
+            ),
+            (
+                json!({"type":"terminal_resize","terminalId":id,"cols":0,"rows":24}),
+                "at least",
+            ),
+        ] {
+            write(&mut ws, frame).await;
+            let err = read_until(&mut ws, |f| f["type"] == "error").await;
+            let message = err["message"].as_str().unwrap();
+            assert!(message.starts_with(&format!("{id}: ")), "{message}");
+            assert!(message.contains(problem), "{message}");
+            assert!(!message.contains("hunter2"), "{message}");
+            assert!(err.get("subId").is_none());
+        }
+        // Nothing refused reached the shell, and input still works afterwards.
+        write(
+            &mut ws,
+            json!({"type":"terminal_input","terminalId":id,"data":"pwd\r"}),
+        )
+        .await;
+        let echo = read_until(&mut ws, |f| {
+            f["type"] == "terminal_output" && f["data"] != ""
+        })
+        .await;
+        assert_eq!(echo["data"], "echo:pwd\r");
+    }
+
+    #[tokio::test]
+    async fn a_message_over_the_size_cap_closes_the_connection() {
+        let (_core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let big = "x".repeat(goat2_contracts::limits::WS_MAX_CLIENT_MESSAGE_BYTES + 1);
+        let _ = ws.send(ClientMessage::Text(big.into())).await;
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match ws.next().await {
+                    None | Some(Err(_)) | Some(Ok(ClientMessage::Close(_))) => return,
+                    Some(Ok(_)) => {}
+                }
+            }
+        })
+        .await;
+        assert!(
+            closed.is_ok(),
+            "connection stayed open after an oversized message"
+        );
     }
 
     #[tokio::test]

@@ -353,12 +353,15 @@ async fn send_input(host: &Host, thread_id: &ThreadId, input: NewInput) -> Comma
     })
 }
 
-async fn execute(host: &Host, frame: Command) -> CommandReply {
-    let store = host.inner.store.clone();
-    let thread_value = |id: &ThreadId| CommandValue {
+fn thread_value(id: &ThreadId) -> CommandValue {
+    CommandValue {
         thread_id: Some(id.clone()),
         ..Default::default()
-    };
+    }
+}
+
+async fn execute(host: &Host, frame: Command) -> CommandReply {
+    let store = host.inner.store.clone();
     match frame {
         Command::SendInput {
             client_request_id,
@@ -409,6 +412,12 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                         return Err(command_error(
                             Reason::NotAllowed,
                             "a side chat cannot have a side chat (depth 1)",
+                        ));
+                    }
+                    if card.archived_at.is_some() {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "unarchive the main thread before opening a new side chat",
                         ));
                     }
                     Some(card)
@@ -987,10 +996,7 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     }
     host.append(thread_id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .map_err(store_error)?;
-    Ok(CommandValue {
-        thread_id: Some(thread_id.clone()),
-        ..Default::default()
-    })
+    Ok(thread_value(thread_id))
 }
 
 #[allow(clippy::result_large_err)]
@@ -1012,16 +1018,16 @@ fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandR
     if card.side_chat_of.is_some() {
         return set_archived(thread_id, archived.then(crate::util::now_rfc3339));
     }
+    if card.archived_at.is_some() == archived {
+        return Ok(thread_value(thread_id));
+    }
     let sides = store
         .cards()
         .into_iter()
         .filter(|side| side.side_chat_of.as_ref() == Some(thread_id));
     if archived {
-        // Use the parent's timestamp on retries and preserve independently archived side chats.
-        let at = card.archived_at.unwrap_or_else(|| {
-            // A direct side-chat archive uses milliseconds, so it cannot share this stamp.
-            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
-        });
+        // A direct side-chat archive uses milliseconds, so it cannot share this stamp.
+        let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
         let reply = set_archived(thread_id, Some(at.clone()))?;
         for side in sides.filter(|side| side.archived_at.is_none()) {
             set_archived(&side.id, Some(at.clone()))?;

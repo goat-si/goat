@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use goat2_contracts::{
     ClientFrame, CommandValue, HostFrame, TerminalCursor as WireCursor, TerminalExitReason,
-    TerminalSummary, ThreadId,
+    TerminalSummary, ThreadId, limits,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -78,6 +78,31 @@ fn error(tx: &Tx, sub_id: Option<String>, terminal_id: &str, message: impl std::
             message: format!("{terminal_id}: {message}"),
         },
     );
+}
+
+/// v1's grid bounds; `None` when the size is acceptable.
+fn grid_problem(cols: u16, rows: u16) -> Option<&'static str> {
+    if cols == 0 || rows == 0 {
+        Some("cols and rows must be at least 1")
+    } else if cols > limits::TERMINAL_COLS_MAX || rows > limits::TERMINAL_ROWS_MAX {
+        Some("cols must be at most 1000 and rows at most 500")
+    } else {
+        None
+    }
+}
+
+/// v1's input bounds, counted in UTF-16 units like a JavaScript string. The message never
+/// repeats the data: it may be a password.
+fn input_problem(data: &str) -> Option<&'static str> {
+    if data.is_empty() {
+        Some("terminal input is empty")
+    } else if data.len() > limits::TERMINAL_INPUT_MAX_UTF16
+        && data.encode_utf16().count() > limits::TERMINAL_INPUT_MAX_UTF16
+    {
+        Some("terminal input is longer than 65536 characters; send it in parts")
+    } else {
+        None
+    }
 }
 
 fn summary(info: TerminalInfo) -> TerminalSummary {
@@ -235,13 +260,8 @@ pub(crate) fn handle(
             cols,
             rows,
         } => {
-            if cols == 0 || rows == 0 {
-                error(
-                    tx,
-                    Some(sub_id),
-                    &terminal_id,
-                    "cols and rows must be at least 1",
-                );
+            if let Some(problem) = grid_problem(cols, rows) {
+                error(tx, Some(sub_id), &terminal_id, problem);
                 return None;
             }
             // A new view may type again into a terminal whose input was stopped.
@@ -262,6 +282,10 @@ pub(crate) fn handle(
             spawn_sub(sub_id, handle);
         }
         ClientFrame::TerminalInput { terminal_id, data } => {
+            if let Some(problem) = input_problem(&data) {
+                error(tx, None, &terminal_id, problem);
+                return None;
+            }
             queue(
                 conn,
                 &service,
@@ -274,6 +298,10 @@ pub(crate) fn handle(
             cols,
             rows,
         } => {
+            if let Some(problem) = grid_problem(cols, rows) {
+                error(tx, None, &terminal_id, problem);
+                return None;
+            }
             queue(conn, &service, tx, Input::Resize(terminal_id, cols, rows));
         }
         _ => unreachable!("checked above"),
@@ -307,11 +335,8 @@ async fn open(
             "clientRequestId is empty",
         ));
     }
-    if cols == 0 || rows == 0 {
-        return Err(command_error(
-            Reason::InvalidRequest,
-            "cols and rows must be at least 1",
-        ));
+    if let Some(problem) = grid_problem(cols, rows) {
+        return Err(command_error(Reason::InvalidRequest, problem));
     }
     let card = host
         .store()

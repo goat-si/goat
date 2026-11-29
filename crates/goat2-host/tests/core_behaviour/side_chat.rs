@@ -164,6 +164,70 @@ async fn archive_cascades_to_side_chats_only() {
 }
 
 #[tokio::test]
+async fn repeated_parent_archive_preserves_a_manually_reopened_side_chat() {
+    let t = setup(manual()).await;
+    let main = start_user_thread(&t, "main", None).await;
+    let side = start_side(&t, &main, "side")
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let archive = |id: &ThreadId, archived| json!({"type":"archive_thread", "threadId": id, "archived": archived});
+    command(&t, archive(&main, true), "archive-main")
+        .await
+        .unwrap();
+    command(&t, archive(&side, false), "reopen-side")
+        .await
+        .unwrap();
+    command(&t, archive(&main, true), "archive-main-again")
+        .await
+        .unwrap();
+
+    assert!(t.host.store().card(&side).unwrap().archived_at.is_none());
+    assert_eq!(count(&t, &main, "thread.changed"), 1);
+
+    command(&t, archive(&main, false), "reopen-main")
+        .await
+        .unwrap();
+    command(&t, archive(&main, false), "reopen-main-again")
+        .await
+        .unwrap();
+    assert_eq!(count(&t, &main, "thread.changed"), 2);
+    command(&t, archive(&main, true), "archive-main-after-reopen")
+        .await
+        .unwrap();
+    assert!(t.host.store().card(&side).unwrap().archived_at.is_some());
+}
+
+#[tokio::test]
+async fn side_chat_creation_requires_an_unarchived_parent() {
+    let t = setup(manual()).await;
+    let main = start_user_thread(&t, "main", None).await;
+    let archive =
+        |archived| json!({"type":"archive_thread", "threadId": main, "archived": archived});
+    command(&t, archive(true), "archive-main").await.unwrap();
+    let error = start_side(&t, &main, "side-while-archived")
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, "not_allowed");
+    assert!(
+        !t.host
+            .store()
+            .cards()
+            .iter()
+            .any(|card| card.side_chat_of.as_ref() == Some(&main))
+    );
+
+    command(&t, archive(false), "reopen-main").await.unwrap();
+    let side = start_side(&t, &main, "side-after-reopen")
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    assert!(t.host.store().card(&side).unwrap().archived_at.is_none());
+}
+
+#[tokio::test]
 async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input() {
     let t = setup(manual()).await;
     let main = start_user_thread(&t, "main", None).await;
