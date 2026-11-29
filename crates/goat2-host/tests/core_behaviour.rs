@@ -1523,12 +1523,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
     for _ in 0..600 {
         t.host
             .store()
-            .append(
-                &child,
-                vec![LogEvent::ThreadChanged(Box::new(
-                    goat2_contracts::ThreadChanged::default(),
-                ))],
-            )
+            .append(&child, vec![LogEvent::ThreadChanged(Box::default())])
             .unwrap();
     }
     let again = t
