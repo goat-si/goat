@@ -1161,6 +1161,9 @@ impl Actor {
         loop {
             if self.exited {
                 // Answer whatever is still asked, then stop.
+                // Closed first: a send after this fails at the session (Declined, nothing sent)
+                // instead of landing in a queue that is dropped unanswered (Unknown).
+                self.commands.close();
                 while let Ok(command) = self.commands.try_recv() {
                     self.refuse_after_exit(command);
                 }
@@ -2492,13 +2495,29 @@ impl Actor {
         for key in keys {
             self.emit(EngineEvent::RequestClosed { key });
         }
-        self.finish_dispatch(TurnStartResult::Unknown {
-            reason: reason.to_string(),
+        // Only a start that wrote turn/start may have reached Codex; one still guarding or
+        // reading its settings sent nothing (host: Declined holds the inputs for a safe retry).
+        let sent = matches!(
+            self.dispatch.as_ref().map(|d| &d.phase),
+            Some(DispatchPhase::Sending)
+        );
+        self.finish_dispatch(if sent {
+            TurnStartResult::Unknown {
+                reason: reason.to_string(),
+            }
+        } else {
+            TurnStartResult::Declined {
+                reason: reason.to_string(),
+            }
         });
         for (_, mut steer) in self.steers.drain() {
             if let Some(reply) = steer.reply.take() {
-                let _ = reply.send(SteerResult::Unknown {
-                    reason: reason.to_string(),
+                // A steer still waiting for its turn's native start was never written.
+                let reason = reason.to_string();
+                let _ = reply.send(if steer.start_deadline.is_some() {
+                    SteerResult::Declined { reason }
+                } else {
+                    SteerResult::Unknown { reason }
                 });
             }
         }

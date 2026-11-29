@@ -609,6 +609,31 @@ async fn process_death_closes_open_requests() {
 }
 
 #[tokio::test]
+async fn a_start_whose_process_dies_before_turn_start_is_declined() {
+    // The process ends while the start reads its settings: turn/start was never written, so
+    // the start is Declined (nothing sent; the host may retry), never Unknown.
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("config/read"));
+    entries.push(Entry::RuntimeExit {
+        status: goat2_engine_codex::transcript::ExitKind::Error,
+        error: None,
+    });
+    let t = synthetic("death-while-configuring", entries);
+    let h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Declined { .. }),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn declined_steer_is_reported() {
     let t = load("codex-0.167.0/steer.json");
     let thread = recorded_thread(&t);
