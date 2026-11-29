@@ -82,11 +82,17 @@ impl StallRecorder {
                 *len += text.len() as u64;
             }
             if *len > self.inner.max_bytes {
-                // Keep one older file. A failed rename keeps writing to the current file; a
-                // reopen that fails after the rename stops the log (the open handle now points
-                // at the older file, which must not grow without bound).
+                // Keep one older file. The open handle then points at the older file, so the
+                // log reopens at its path; if that fails the log stops (it must never grow the
+                // older file without bound). A log deleted from outside (rename finds nothing)
+                // also reopens instead of writing to the deleted file forever. Any other failed
+                // rename keeps writing to the current file.
                 let older = self.inner.path.with_extension("ndjson.1");
-                if fs::rename(&self.inner.path, &older).is_ok() {
+                let reopen = match fs::rename(&self.inner.path, &older) {
+                    Ok(()) => true,
+                    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+                };
+                if reopen {
                     *slot = OpenOptions::new()
                         .create(true)
                         .append(true)

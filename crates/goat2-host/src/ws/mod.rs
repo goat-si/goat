@@ -3,7 +3,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -106,32 +106,58 @@ async fn upgrade(
 struct Tx {
     inner: mpsc::UnboundedSender<String>,
     queued: Arc<AtomicUsize>,
+    /// Bytes ever queued and ever written to the socket on this connection.
+    enqueued: Arc<AtomicU64>,
+    sent: Arc<AtomicU64>,
     cap: usize,
     dropped: Option<Arc<AtomicBool>>,
+    /// `enqueued` at the end of this subscription's last whole burst (a reset's replay and
+    /// snapshot, a full card list). Until the client has read that far, the burst does not count
+    /// against the cap: live frames get a whole cap of room on top of it.
+    burst_end: Arc<AtomicU64>,
 }
 impl Tx {
     fn new(inner: mpsc::UnboundedSender<String>, cap: usize) -> Self {
         Self {
             inner,
             queued: Arc::new(AtomicUsize::new(0)),
+            enqueued: Arc::new(AtomicU64::new(0)),
+            sent: Arc::new(AtomicU64::new(0)),
             cap,
             dropped: None,
+            burst_end: Arc::new(AtomicU64::new(0)),
         }
     }
     fn for_subscription(&self) -> Self {
         Self {
             dropped: Some(Arc::new(AtomicBool::new(false))),
+            burst_end: Arc::new(AtomicU64::new(0)),
             ..self.clone()
         }
     }
     /// The same queue without the drop: a reset's replay and snapshot, a full card list and a
     /// providers list always go out whole (a replay larger than the cap would otherwise drop its
-    /// own frames and reset forever). The queue then holds at most the cap plus one of them.
+    /// own frames and reset forever). Memory: the cap plus the bursts of the subscriptions that
+    /// are resetting at the same time (one each); after a burst call [Tx::burst_done].
     fn unbounded(&self) -> Self {
         Self {
             dropped: None,
             ..self.clone()
         }
+    }
+    /// The whole burst this subscription just queued is not counted against its cap until the
+    /// client has read past it.
+    fn burst_done(&self) {
+        self.burst_end
+            .store(self.enqueued.load(Ordering::SeqCst), Ordering::SeqCst);
+    }
+    /// Queued bytes up to the end of this subscription's last burst that the client has not read.
+    fn unread_burst(&self) -> usize {
+        let unread = self
+            .burst_end
+            .load(Ordering::SeqCst)
+            .saturating_sub(self.sent.load(Ordering::SeqCst));
+        usize::try_from(unread).unwrap_or(usize::MAX)
     }
     /// A frame of this subscription was dropped over the cap.
     fn behind(&self) -> bool {
@@ -160,15 +186,18 @@ fn send(tx: &Tx, frame: impl serde::Serialize) {
     };
     if let Some(dropped) = &tx.dropped
         && (dropped.load(Ordering::SeqCst)
-            || tx.queued.load(Ordering::SeqCst) + text.len() > tx.cap)
+            || tx.queued.load(Ordering::SeqCst) + text.len()
+                > tx.cap.saturating_add(tx.unread_burst()))
     {
         dropped.store(true, Ordering::SeqCst);
         return;
     }
     let len = text.len();
     tx.queued.fetch_add(len, Ordering::SeqCst);
+    tx.enqueued.fetch_add(len as u64, Ordering::SeqCst);
     if tx.inner.send(text).is_err() {
         tx.queued.fetch_sub(len, Ordering::SeqCst);
+        tx.sent.fetch_add(len as u64, Ordering::SeqCst);
     }
 }
 fn error(
@@ -288,7 +317,7 @@ async fn connection(socket: WebSocket, app: App) {
                     _ => {}
                 }
             }
-            text = rx.recv() => { let Some(text)=text else { break }; let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); if sent.is_err() { break; } }
+            text = rx.recv() => { let Some(text)=text else { break }; let len=text.len(); let sent=sink.send(Message::Text(text.into())).await; tx.queued.fetch_sub(len, Ordering::SeqCst); tx.sent.fetch_add(len as u64, Ordering::SeqCst); if sent.is_err() { break; } }
             Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             Some(value) = terminal_ctrl_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             _ = timer.tick() => {
@@ -406,7 +435,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
         );
     }
     send(
-        &tx,
+        &full,
         HostFrame::CardsCaughtUp {
             sub_id: sub_id.clone(),
             cursor: CardCursor {
@@ -415,11 +444,13 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             },
         },
     );
+    tx.burst_done();
     loop {
         if tx.behind() {
             // Dropped over the cap: every card again once the client caught up.
             tx.wait_drained().await;
             seen = cards_reset(&host, &tx.unbounded(), &sub_id);
+            tx.burst_done();
             continue;
         }
         match rx.recv().await {
@@ -461,7 +492,8 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             ),
             Ok(_) => {}
             Err(broadcast::error::RecvError::Lagged(_)) => {
-                seen = cards_reset(&host, &tx.unbounded(), &sub_id)
+                seen = cards_reset(&host, &tx.unbounded(), &sub_id);
+                tx.burst_done();
             }
             Err(broadcast::error::RecvError::Closed) => break,
         }
@@ -672,6 +704,7 @@ async fn thread(
     };
     let mut streams = Streams::default();
     streams.load(&full, &sub, &id, snapshot);
+    tx.burst_done();
     let mut tick = tokio::time::interval(coalesce.every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -750,6 +783,7 @@ async fn thread(
             };
             last = seq;
             streams.load(&full, &sub, &id, items);
+            tx.burst_done();
         }
     }
 }
@@ -1953,7 +1987,7 @@ mod tests {
     async fn a_replay_larger_than_the_cap_still_catches_up() {
         // A thread whose replay alone is over the queue cap: the reset's replay goes out whole
         // instead of dropping its own frames and resetting forever.
-        let (_dir, host, url) = setup_with(WsOptions {
+        let (_dir, host, url) = setup_with_options(WsOptions {
             queue_cap_bytes: 4 * 1024,
             ..WsOptions::default()
         })
@@ -1987,5 +2021,66 @@ mod tests {
         .expect("caught up");
         assert_eq!(resets, 0);
         assert!(events >= 400, "{events} lines replayed");
+    }
+
+    #[tokio::test]
+    async fn live_frames_after_a_replay_larger_than_the_cap_do_not_reset_it() {
+        // The replay is far over the cap and the thread keeps streaming: the first live frames
+        // after it must not count the unread replay against the cap (review: 47 resets in 5 s).
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 32 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let id = ThreadId::from("t");
+        for _ in 0..1000 {
+            host.store
+                .append(
+                    &id,
+                    vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                        title: Some("t".repeat(150)),
+                        ..Default::default()
+                    }))],
+                )
+                .unwrap();
+        }
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        let producer = {
+            let host = host.clone();
+            tokio::spawn(async move {
+                for i in 0..600u64 {
+                    // A new item each time (offset 0): the fake host's snapshot never holds it.
+                    let _ = host.lines.send(ThreadLive::Text {
+                        item_id: ItemId::new(format!("live{i}")),
+                        stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                        offset: 0,
+                        text: "z".into(),
+                    });
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+        };
+        let (mut resets, mut caught_up) = (0, 0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Some(Ok(msg))) =
+                tokio::time::timeout(Duration::from_millis(500), ws.next()).await
+            else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            match v["type"].as_str() {
+                Some("thread_reset") => resets += 1,
+                Some("thread_caught_up") => caught_up += 1,
+                _ => {}
+            }
+        }
+        producer.abort();
+        assert_eq!((resets, caught_up), (0, 1));
     }
 }
