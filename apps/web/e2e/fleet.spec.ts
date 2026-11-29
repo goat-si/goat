@@ -42,8 +42,12 @@ test("Fleet Analysis tab shows this device's telemetry (Paper M7a-W)", async ({ 
   await expect(host).toContainText("23%"); // CPU
   await expect(host).toContainText("56%"); // memory
   await expect(host).toContainText("0.3"); // load per core
-  // The tab is remembered and Table brings the table back.
   await page.screenshot({ path: join(out, "fleet-m7a.png") });
+  // The tab is remembered: leaving Fleet and coming back opens Analysis again.
+  await page.getByTitle("Threads", { exact: true }).first().click();
+  await page.getByTitle("Fleet").click();
+  await expect(page.locator("[data-fleet-analysis]")).toBeVisible();
+  // Table brings the table back.
   await page.getByRole("tab", { name: "Table" }).click();
   await expect(page.locator("[data-fleet-screen]").getByRole("table")).toBeVisible();
 });

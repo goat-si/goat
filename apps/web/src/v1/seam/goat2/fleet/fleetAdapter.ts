@@ -6,6 +6,7 @@ import type { EnvironmentId, HostStatusEntry, HostStatusMetrics } from "@goat/co
 import type { FleetMachine, FleetSnapshot } from "@goat/client-runtime/state/fleet";
 import { UNKNOWN_FLEET_CONNECTION, type FleetConnection } from "@goat/client-runtime/state/fleet-connection";
 import { fleetMachineHeat, NO_FLEET_HEAT, type FleetMachineHeat } from "@goat/client-runtime/state/fleet-heat";
+import { recordHostSamples, type HostHistory } from "../../../components/fleet/fleetTelemetry";
 
 export interface Goat2FleetView {
   readonly snapshot: FleetSnapshot;
@@ -23,7 +24,17 @@ export interface Goat2FleetView {
   readonly entries: ReadonlyMap<string, HostStatusEntry>;
   /** When this client received the snapshot (epoch ms). */
   readonly observedAt: number;
+  /**
+   * CPU / memory / load history per machine (v1 recordHostSamples: each new reading once, ten minutes), kept by the
+   * adapter so it lasts while Fleet is open, across Table and Analysis (v1 keeps it across its console's collapse).
+   */
+  readonly history: HostHistory;
 }
+
+/** Same reading: GOAT 2's HostSample has no time of its own, so a snapshot sent for a run-count change is not a new point. */
+const sameReading = (a: HostSample, b: HostSample) =>
+  a.cpuPercent === b.cpuPercent && a.memoryUsedBytes === b.memoryUsedBytes && a.memoryTotalBytes === b.memoryTotalBytes &&
+  a.loadPerCore === b.loadPerCore && a.disk.availableBytes === b.disk.availableBytes && a.disk.totalBytes === b.disk.totalBytes;
 
 /** v1 presentFleetConnection labels (client-runtime state/fleetConnection.ts:45-72); Paper M7 copy for the GOAT 2 states. */
 const CONNECTED: FleetConnection = Object.freeze({ state: "connected", label: "Connected", reason: null });
@@ -122,7 +133,9 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       if (record.sample != null) samples.set(machine.id, record.sample);
       const previous = lastView?.heat.get(machine.id);
       // A new snapshot is a new reading; a same snapshot seen again (reconnect) keeps its entry and time.
-      const entry = input === lastInput ? lastView?.entries.get(machine.id) : undefined;
+      const before = lastView?.records.get(machine.id)?.sample;
+      const entry = input === lastInput || (before != null && record.sample != null && sameReading(before, record.sample))
+        ? lastView?.entries.get(machine.id) : undefined;
       const reading = entry === undefined ? entryOf(record.sample, true, seenAt) : entry;
       if (reading !== undefined) entries.set(machine.id, reading);
       heat.set(machine.id, record.sample == null || reading === undefined ? NO_FLEET_HEAT
@@ -133,6 +146,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
         attention += machine.attention;
       }
     }
+    const reads = [...entries].map(([id, entry]) => ({ environmentId: id as EnvironmentId, hosts: [entry] }));
     const view: Goat2FleetView = {
       snapshot: {
         machines,
@@ -151,6 +165,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       refused,
       entries,
       observedAt: input === lastInput && lastView !== null ? lastView.observedAt : seenAt,
+      history: recordHostSamples(lastView?.history ?? new Map(), reads, seenAt),
     };
     lastInput = input;
     lastLive = live;

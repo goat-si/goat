@@ -47,4 +47,21 @@ describe("GOAT 2 fleet adapter (lane R-E)", () => {
     expect(after.tier).toBe(hot.tier);
     expect(adapt(snapshot(5), true).heat.get("dev-1")!.tier).toBe("normal");
   });
+  it("records history once per new reading, not for a snapshot that only changed run counts", () => {
+    let now = 1000;
+    const adapt = createGoat2FleetAdapter(() => now);
+    const first = adapt(snapshot(10), true);
+    const key = [...first.history.keys()][0]!;
+    expect(first.history.get(key)).toHaveLength(1);
+    // Same reading, new snapshot object (a run started): no new point.
+    now = 2000;
+    const counts = snapshot(10);
+    counts.machines[0]!.sample!.admission.running = 4;
+    const same = adapt(counts, true);
+    expect(same.history.get(key)).toHaveLength(1);
+    expect(same.snapshot.machines[0]!.running).toBe(4);
+    // A new reading adds a point, and the history carries over from view to view.
+    now = 3000;
+    expect(adapt(snapshot(40), true).history.get(key)).toHaveLength(2);
+  });
 });

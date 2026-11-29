@@ -4,7 +4,7 @@
 // @916b5ccc1b2: fleetHostRows, hottestHost, hottestReading, signalTier, recordHostSamples, sparklinePath); the look is
 // the board's values (GOAT 2 renders light only, so M7a-W). Sections the board shows without a GOAT 2 source yet (mesh
 // row, 1h throughput, quota, alerts, OpenCodex Home, events) are not drawn until their hosts' data exists.
-import { useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
 import type { EnvironmentId, HostStatusEntry } from "@goat/contracts";
 import { cpuPercent, loadPerCore, memoryPercent } from "@goat/client-runtime/state/host-metrics";
 import type { FleetHeatTier } from "@goat/client-runtime/state/fleet-heat";
@@ -12,11 +12,8 @@ import {
   fleetHostRows,
   hottestHost,
   hottestReading,
-  recordHostSamples,
   signalTier,
   sparklinePath,
-  type FleetHostRead,
-  type HostHistory,
 } from "../../../components/fleet/fleetTelemetry";
 import type { Goat2FleetView } from "./fleetAdapter";
 
@@ -57,16 +54,6 @@ function Stat(props: { readonly dot: string; readonly name: string; readonly val
   );
 }
 
-/** Sparkline history outlives one view: v1 records each new reading once and keeps ten minutes (fleetTelemetry.ts). */
-function useHostHistory(view: Goat2FleetView, reports: ReadonlyMap<EnvironmentId, ReadonlyArray<HostStatusEntry>>): HostHistory {
-  const history = useRef<HostHistory>(new Map());
-  return useMemo(() => {
-    const reads: FleetHostRead[] = [...reports].map(([environmentId, hosts]) => ({ environmentId, hosts }));
-    history.current = recordHostSamples(history.current, reads, view.observedAt);
-    return history.current;
-  }, [reports, view.observedAt]);
-}
-
 export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly live: boolean; readonly tabs: ReactNode; readonly unavailable: string | null }) {
   const { view, live } = props;
   // One report per machine (its own host entry), last known while the feed is not live, as v1's reads are.
@@ -76,7 +63,8 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
       map.set(id as EnvironmentId, [live ? entry : ({ ...entry, reachability: "unreachable", lastKnown: true } as HostStatusEntry)]);
     return map;
   }, [view.entries, live]);
-  const history = useHostHistory(view, reports);
+  // Recorded by the adapter (fleetAdapter.ts history), so it survives switching to Table and back.
+  const history = view.history;
   const rows = useMemo(() => fleetHostRows({
     machines: view.snapshot.machines,
     sshAliases: new Map(),
@@ -127,7 +115,7 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
             <div style={{ flexGrow: 1 }} />
             <div style={{ ...label(), width: 150, flexShrink: 0 }}>CPU</div>
             <div style={{ ...label(), width: 116, flexShrink: 0 }}>MEM</div>
-            <div style={{ ...label(), width: 40, flexShrink: 0 }}>LOAD 1M</div>
+            <div style={{ ...label(), width: 52, flexShrink: 0, textAlign: "right" }}>LOAD 1M</div>
           </div>
           <ul style={{ listStyle: "none", margin: "-8px 0 0", padding: 0, display: "flex", flexDirection: "column" }}>
             {rows.map((row) => {
@@ -160,7 +148,7 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
                       <div style={{ backgroundColor: memColor, borderRadius: 3, height: 5, width: `${mem ?? 0}%` }} />
                     </div>
                     <div style={{ ...mono(INK), flexShrink: 0, textAlign: "right", width: 36 }}>{mem === null ? "—" : `${mem}%`}</div>
-                    <div title="One-minute load per core" style={{ ...mono(DIM), flexShrink: 0, textAlign: "right", width: 40 }}>{load === null ? "—" : load.toFixed(1)}</div>
+                    <div title="One-minute load per core" style={{ ...mono(DIM), flexShrink: 0, textAlign: "right", width: 52 }}>{load === null ? "—" : load.toFixed(1)}</div>
                   </div>
                 </li>
               );
