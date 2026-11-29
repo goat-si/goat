@@ -61,6 +61,10 @@ impl PreparationLog {
         {
             self.lines.pop();
         }
+        if line == super::redact::MASK && self.lines.last().is_some_and(|l| l == &line) {
+            // A hidden run of lines shows once.
+            return;
+        }
         self.lines.push(line);
         if self.lines.len() > MAX_LINES {
             let extra = self.lines.len() - MAX_LINES;

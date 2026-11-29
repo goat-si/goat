@@ -943,12 +943,12 @@ mod review_round_1 {
         assert!(
             // v1 PARTIAL_LINE_MAX_LENGTH: cut at 4,096 (plus the cut marks); the preparation log
             // redacts the whole line and then cuts it to 300 for display.
-            got.iter().all(
-                |l| l.chars().count() <= 4_097 + crate::worktree::redact::CUT_LINE_SUFFIX.len()
-            ),
+            got.iter().all(|l| l.chars().count() <= 4_097),
             "lines are bounded"
         );
-        assert!(got.contains(&"bye".to_string()), "{got:?}");
+        // "bye" came after a line cut for length, so it is hidden (fail closed)
+        assert_eq!(got.last().map(String::as_str), Some("***"), "{got:?}");
+        assert!(!got.contains(&"bye".to_string()), "{got:?}");
     }
 
     #[tokio::test]
@@ -1144,7 +1144,7 @@ mod review_round_3 {
         let mut out = Vec::new();
         let mut line = "y".repeat(4500);
         line.push_str(" -----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n");
-        lines.push(line.as_bytes(), &mut |l| out.push(l.to_string()));
+        lines.push(line.as_bytes(), &mut |l, _| out.push(l.to_string()));
         assert!(
             out[0].ends_with(DROPPED_KEY_MARKER),
             "{}",
@@ -1164,7 +1164,9 @@ mod review_round_3 {
         // a cut line without a key opening is just cut
         let mut plain = LineSplitter::new(16);
         let mut got = Vec::new();
-        plain.push(b"0123456789abcdefghijk\n", &mut |l| got.push(l.to_string()));
+        plain.push(b"0123456789abcdefghijk\n", &mut |l, _| {
+            got.push(l.to_string())
+        });
         assert_eq!(got, ["0123456789abcdef…"]);
     }
 
@@ -1219,9 +1221,10 @@ mod review_round_4 {
             let line = format!("{}{header}", "y".repeat(cap - kept));
             let mut lines = LineSplitter::new(cap);
             let mut out = Vec::new();
-            lines.push(format!("{line}\nMIIEsecretbody\n").as_bytes(), &mut |l| {
-                out.push(l.to_string())
-            });
+            lines.push(
+                format!("{line}\nMIIEsecretbody\n").as_bytes(),
+                &mut |l, _| out.push(l.to_string()),
+            );
             let mut log = PreparationLog::new();
             for l in &out {
                 log.append(l);
@@ -1490,7 +1493,7 @@ mod review_round_6 {
             !text.contains("foldedsecret") && !text.contains("sessionsecret"),
             "{text}"
         );
-        assert!(text.ends_with("after"), "{text}");
+        assert!(text.ends_with("***") && !text.contains("after"), "{text}");
         // failure summaries
         let s = stderr_summary(FOLDED).unwrap();
         assert!(
@@ -1509,13 +1512,13 @@ mod review_round_6 {
         }
         let text = log.render().unwrap();
         assert!(!text.contains("valuesecret"), "{text}");
-        assert!(text.ends_with("next"), "{text}");
-        // a blank line ends a fold: the indented line after it is shown
+        assert!(text.ends_with("***") && !text.contains("next"), "{text}");
+        // since review round 9 a blank line does not end the hiding either
         let mut log = PreparationLog::new();
         for l in ["Authorization: Bearer abc", "", "  indented and harmless"] {
             log.append(l);
         }
-        assert!(log.render().unwrap().ends_with("indented and harmless"));
+        assert!(!log.render().unwrap().contains("indented and harmless"));
     }
 
     #[tokio::test]
@@ -1605,8 +1608,10 @@ mod review_round_7 {
             .unwrap_err();
         let text = log.lock().unwrap().render().unwrap();
         assert!(!text.contains("foldsecretvalue"), "{text}");
-        assert!(text.contains("stdout progress"), "{text}");
+        // the log hides every later line once one names an authorization
+        assert!(!text.contains("stdout progress"), "{text}");
         assert!(!err.detail.contains("foldsecretvalue"), "{}", err.detail);
+        assert!(!dir.path().join("handshake-timeout").exists());
         // the setup script's two streams too
         let script_dir = tempfile::tempdir().unwrap();
         let script = ProjectScriptSpec {
@@ -1622,18 +1627,22 @@ mod review_round_7 {
         };
         let log = Arc::new(Mutex::new(PreparationLog::new()));
         let sink = Arc::new(handshake_sink(log.clone(), script_dir.path()));
-        run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
+        let done = run_setup_script(Path::new("/bin/sh"), &script, dir.path(), dir.path(), sink)
             .await
             .unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        assert!(!script_dir.path().join("handshake-timeout").exists());
         let text = log.lock().unwrap().render().unwrap();
         assert!(!text.contains("foldsecretvalue"), "{text}");
     }
 
-    /// Shell that waits (up to 10 s) for `flag` to exist.
+    /// Shell that waits (up to 10 s) for `flag` to exist, and leaves `handshake-timeout` beside
+    /// it when it never came (the test then fails: the order was not the one intended).
     pub(super) fn wait_for(flag: &Path) -> String {
         format!(
-            "i=0; while [ ! -e '{}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done",
-            flag.display()
+            "i=0; while [ ! -e '{f}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; [ -e '{f}' ] || touch '{t}'",
+            f = flag.display(),
+            t = flag.with_file_name("handshake-timeout").display(),
         )
     }
 
@@ -1665,7 +1674,7 @@ mod review_round_7 {
         }
         let text = log.render().unwrap();
         assert!(!text.contains("cookiesecretvalue"), "{text}");
-        assert!(text.ends_with("after"), "{text}");
+        assert!(text.ends_with("***") && !text.contains("after"), "{text}");
         let joined = lines.join("\n");
         assert!(
             !stderr_summary(&joined)
@@ -1712,7 +1721,7 @@ mod review_round_7 {
             .await
             .unwrap();
         assert!(
-            out.stderr.contains("indented and harmless"),
+            !out.stderr.contains("indented and harmless"),
             "{}",
             out.stderr
         );
@@ -1753,7 +1762,7 @@ mod review_round_8 {
         ] {
             let text = through_log(lines);
             assert!(!text.contains(secret), "{text}");
-            assert!(text.ends_with("after"), "{text}");
+            assert!(text.ends_with("***") && !text.contains("after"), "{text}");
             assert!(!stderr_summary(&lines.join("\n")).unwrap().contains(secret));
         }
     }
@@ -1807,7 +1816,10 @@ mod review_round_8 {
                 );
                 let (stderr, log) = git_stream(dir.path(), &body).await;
                 assert!(!log.contains(secret), "{stream}: {log}");
-                assert!(log.ends_with("after"), "{stream}: {log}");
+                assert!(
+                    log.ends_with("***") && !log.contains("after"),
+                    "{stream}: {log}"
+                );
                 assert!(!stderr.contains(secret), "{stderr}");
             }
         }
@@ -1832,7 +1844,172 @@ mod review_round_8 {
                 .unwrap();
             let text = log.lock().unwrap().render().unwrap();
             assert!(!text.contains("folded-secret-three"), "{stream}: {text}");
-            assert!(text.ends_with("after"), "{stream}: {text}");
+            assert!(
+                text.ends_with("***") && !text.contains("after"),
+                "{stream}: {text}"
+            );
         }
+    }
+}
+
+mod review_round_9 {
+    //! The findings of review round 9 on 42458e8742: line-by-line tracking of folded and pending
+    //! values kept missing cases, so a log now hides everything after a line naming an
+    //! authorization or a cookie, and a stream everything after a line cut for length.
+    use super::*;
+    use crate::worktree::git::{GitOptions, LineSplitter, stderr_summary};
+    use crate::worktree::redact::{LineState, redact_log_line};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn through_log(lines: &[&str]) -> String {
+        let mut log = PreparationLog::new();
+        for l in lines {
+            log.append(l);
+        }
+        log.render().unwrap()
+    }
+
+    async fn setup_log(dir: &Path, command: String) -> String {
+        let script = ProjectScriptSpec {
+            id: "s".into(),
+            name: "Setup".into(),
+            command,
+            run_on_worktree_create: true,
+            run_async: Some(false),
+        };
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            Arc::new(move |l: &str| log.lock().unwrap().append(l))
+        };
+        let done = run_setup_script(Path::new("/bin/sh"), &script, dir, dir, sink)
+            .await
+            .unwrap();
+        assert_eq!(done.exit_code, Some(0));
+        log.lock().unwrap().render().unwrap()
+    }
+
+    async fn git_log(dir: &Path, body: &str) -> (String, String) {
+        let p = dir.join("git");
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = Arc::new(Mutex::new(PreparationLog::new()));
+        let sink = {
+            let log = log.clone();
+            move |l: &str| log.lock().unwrap().append(l)
+        };
+        let out = Git::new(p)
+            .run(
+                "t",
+                dir,
+                &["x"],
+                GitOptions {
+                    allow_non_zero_exit: true,
+                    on_line: Some(&sink),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let text = log.lock().unwrap().render().unwrap();
+        (out.stderr, text)
+    }
+
+    #[tokio::test]
+    async fn finding_1_a_name_kept_whole_before_the_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        // the kept part ends exactly with " Authorization"; the colon is dropped
+        let text = setup_log(
+            dir.path(),
+            r"{ head -c 4082 /dev/zero | tr '\0' x; printf ' Authorization: Bearer\nsecretvalue\n'; } >&2".into(),
+        )
+        .await;
+        assert!(!text.contains("secretvalue"), "{text}");
+        let (stderr, text) = git_log(
+            dir.path(),
+            r"{ head -c 65522 /dev/zero | tr '\0' x; printf ' Authorization: Bearer\nsecretvalue\n'; } >&2; exit 1",
+        )
+        .await;
+        assert!(!text.contains("secretvalue"), "{text}");
+        assert!(!stderr.contains("secretvalue"), "{stderr}");
+    }
+
+    #[test]
+    fn finding_2_several_continuations_after_a_scheme() {
+        let lines = [
+            "Authorization:",
+            "Bearer",
+            " secret-one",
+            "",
+            " secret-two",
+            "secret-three",
+        ];
+        let text = through_log(&lines);
+        for s in ["secret-one", "secret-two", "secret-three"] {
+            assert!(!text.contains(s), "{text}");
+            assert!(!stderr_summary(&lines.join("\n")).unwrap().contains(s));
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_3_an_escape_across_the_cut() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = setup_log(
+            dir.path(),
+            r"head -c 4094 /dev/zero | tr '\0' x; printf '\033[31m Authorization: Bearer\nsecretvalue\n'".into(),
+        )
+        .await;
+        assert!(!text.contains("secretvalue"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn finding_4_a_name_split_by_terminal_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        // past the cut
+        let text = setup_log(
+            dir.path(),
+            r"head -c 4096 /dev/zero | tr '\0' x; printf ' Authori\033[31mzation: Bearer\nsecretvalue\n'".into(),
+        )
+        .await;
+        assert!(!text.contains("secretvalue"), "{text}");
+        // and on a line of its own, for git (whose lines are not cleaned) and the log
+        let (stderr, text) = git_log(
+            dir.path(),
+            r"printf 'Authori\033[31mzation: Bearer\nsecretvalue\nAuthor\342\200\213ization: Bearer samelinesecret\n' >&2; exit 1",
+        )
+        .await;
+        for s in ["secretvalue", "samelinesecret"] {
+            assert!(!text.contains(s), "{text}");
+            assert!(!stderr.contains(s), "{stderr}");
+        }
+    }
+
+    #[tokio::test]
+    async fn finding_5_unicode_case_folding() {
+        // U+212A KELVIN SIGN folds to k: in the dropped part of a cut line
+        let dir = tempfile::tempdir().unwrap();
+        let text = setup_log(
+            dir.path(),
+            r"head -c 4096 /dev/zero | tr '\0' x; printf 'Coo\342\204\252ie: a=1\n folded-secret\n'".into(),
+        )
+        .await;
+        assert!(!text.contains("folded-secret"), "{text}");
+        // and on a line of its own
+        let mut state = LineState::default();
+        redact_log_line("Coo\u{212A}ie: a=1", &mut state);
+        assert_eq!(redact_log_line(" folded-secret", &mut state), "***");
+    }
+
+    #[test]
+    fn a_cut_line_hides_the_rest_of_its_stream_only() {
+        let mut splitter = LineSplitter::new(8);
+        let mut got = Vec::new();
+        splitter.push(b"0123456789\nnext\n", &mut |l, cut| {
+            got.push((l.to_string(), cut))
+        });
+        assert_eq!(
+            got,
+            [("01234567…".to_string(), true), ("next".to_string(), false)]
+        );
     }
 }

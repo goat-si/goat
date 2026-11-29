@@ -176,8 +176,12 @@ async fn read_lines(
     let mut buf = vec![0u8; 8192];
     // This stream's own redaction state: the other stream's lines never break its folds.
     let mut state = super::redact::LineState::default();
-    let mut sink = |raw: &str| {
+    let mut sink = |raw: &str, cut: bool| {
         let line = super::redact::redact_log_line(&clean_line(raw), &mut state);
+        if cut {
+            // The dropped rest of the line is unseen: hide what may continue it.
+            state.hide_rest();
+        }
         if !line.trim().is_empty() {
             on_line(&line);
         }
