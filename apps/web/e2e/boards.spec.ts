@@ -338,7 +338,8 @@ test("an unread row is bold with no dot (blue is for needs-you only)", async ({ 
   const dot = row.locator("span.size-2.rounded-full.bg-info");
   await expect(dot).toHaveCount(1);
   await expect(dot).toBeHidden();
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("rows that need you carry the blue dot (approval and question); an unread running row is bold", async ({ page }) => {
@@ -349,7 +350,8 @@ test("rows that need you carry the blue dot (approval and question); an unread r
   await addChildCard(page, { id: "t-busy", title: "Busy again", parent: null, status: "running", latestAnswerExcerpt: "First answer.", unread: true });
   const row = page.locator('[data-sidebar-row="goat2-local:t-busy"]').and(page.getByTestId("sidebar-row-card"));
   await expect(row).toBeVisible();
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("an unread failed thread ranks in Priority (the Threads fold stays closed)", async ({ page }) => {
@@ -387,7 +389,8 @@ test("a read attempted while disconnected does not hide host unread after reconn
   await fake("reconnect");
   await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
   await expect(row).toBeVisible(); // still unread, in Priority
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("without host read state, a thread that first appears already answered is unread; earlier threads are not", async ({ page }) => {
@@ -400,7 +403,8 @@ test("without host read state, a thread that first appears already answered is u
   await addChildCard(page, { id: "t-new", title: "Arrived finished", parent: null, status: "idle", latestAnswerExcerpt: "Here is the result." });
   const row = page.locator('[data-sidebar-row="goat2-local:t-new"]').and(page.getByTestId("sidebar-row-card"));
   await expect(row).toBeVisible(); // in Priority (the Threads fold is closed)
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("a thread that arrives answered while the person is in bot home is unread in thread mode", async ({ page }) => {
@@ -410,7 +414,8 @@ test("a thread that arrives answered while the person is in bot home is unread i
   await page.getByRole("button", { name: "Threads", exact: true }).click();
   const row = page.locator('[data-sidebar-row="goat2-local:t-new"]').and(page.getByTestId("sidebar-row-card"));
   await expect(row).toBeVisible();
-  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+  // Card updates reach the list at most every 100 ms (mesh-30), so the weight is polled.
+  await expect.poll(() => row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
 test("Mark all as read takes unread finished threads out of Priority", async ({ page }) => {
@@ -1557,4 +1562,91 @@ test("the rail's account avatar replaces the settings gear: its menu opens each 
   await expect(page.getByRole("menuitem", { name: "Notifications", exact: true })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.locator("[data-settings-nav]").getByRole("button", { name: "Notifications", exact: true })).toHaveAttribute("aria-current", "page");
+});
+
+test("Priority lists 50 rows and pages the rest with Show 50 more; its header counts them all (mesh-30, GOAT 2 difference)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const priorityHeader = page.getByTestId("sidebar-priority-header");
+  await expect(priorityHeader).toBeVisible();
+  const before = Number((await priorityHeader.textContent())?.match(/\d+/)?.[0] ?? "0");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const base = fake.world.threads["t-billing"]!.card;
+    for (let i = 0; i < 120; i++) {
+      const card = { ...base, id: "t-run-" + i, title: "Running " + i, status: "running", needsYou: null, parent: null, pinnedAt: undefined, cardSeq: 10000 + i, updatedAt: new Date(Date.UTC(2026, 10, 30, 0, 0, i)).toISOString() };
+      for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+    }
+  });
+  await expect(priorityHeader).toContainText(String(before + 120));
+  const priorityRows = page.locator('[data-goat2-thread-list] [data-testid=sidebar-row-card][data-sidebar-row]');
+  const more = page.locator('[data-sidebar-row="priority:more"]');
+  await expect(more).toHaveText("Show 50 more");
+  const shownFirst = await priorityRows.count();
+  await more.click();
+  await expect(priorityRows).toHaveCount(shownFirst + 50);
+  // The rest is one short page (the open thread is always listed, so it is never counted as hidden); it then goes.
+  await expect(more).toHaveText(/^Show \d+ more$/);
+  const rest = Number((await more.textContent())!.match(/\d+/)![0]);
+  expect(rest).toBeLessThan(50);
+  await more.click();
+  await expect(priorityRows).toHaveCount(shownFirst + 50 + rest);
+  await expect(more).toHaveCount(0);
+});
+
+test("the thread sidebar draws new cards at most every 100 ms through ThreadMode, whose callbacks change on every render (mesh-30 review P1)", async ({ page }) => {
+  await page.addInitScript(() => {
+    const commits: number[] = [];
+    (window as unknown as { __commits: number[] }).__commits = commits;
+    (globalThis as { __goat2Perf?: unknown }).__goat2Perf = (name: string) => { if (name === "cards_committed") commits.push(performance.now()); };
+  });
+  await open(page, "1NEM-1");
+  await expect(page.locator("[data-goat2-thread-list]")).toBeVisible();
+  await page.waitForTimeout(300);
+  const commits = await page.evaluate(async () => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const log = (window as unknown as { __commits: number[] }).__commits;
+    const base = fake.world.threads["t-billing"]!.card;
+    const from = log.length;
+    // 30 card changes 10 ms apart (each one a store publish and a ThreadMode render with new callbacks).
+    for (let i = 0; i < 30; i++) {
+      const card = { ...base, title: "Billing " + i, cardSeq: 20000 + i };
+      for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await new Promise((r) => setTimeout(r, 250));
+    return log.slice(from);
+  });
+  // About 300 ms of changes: at most one draw per 100 ms, plus the leading and the trailing one.
+  expect(commits.length).toBeGreaterThanOrEqual(2);
+  expect(commits.length).toBeLessThanOrEqual(6);
+  // The last change is drawn.
+  await expect(page.locator('[data-sidebar-row="goat2-local:t-billing"]')).toContainText("Billing 29");
+});
+
+test("a read that settles while the window is hidden still takes its row out of Priority (mesh-30 review round 2 P1)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
+  await addChildCard(page, { id: "t-done2", title: "Also finished", parent: null, status: "idle", latestAnswerExcerpt: "Done too.", unread: true, cardSeq: 9001 });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-done"]');
+  const row2 = page.locator('[data-sidebar-row="goat2-local:t-done2"]');
+  await expect(row).toBeVisible();
+  await expect(row2).toBeVisible();
+  // mark_read answers half a second late, so the reads (one row after the other, as v1 visits them) are still settling
+  // when the window hides: the second row's read mark arrives while it is hidden.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { send: (f: { type: string }) => void } }).__goat2Fake;
+    const send = fake.send.bind(fake);
+    fake.send = (f) => { if (f.type === "mark_read") setTimeout(() => send(f), 500); else send(f); };
+  });
+  const setHidden = (hidden: boolean) => page.evaluate((h) => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (h ? "hidden" : "visible") });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  await page.getByRole("button", { name: "Clear read threads" }).click();
+  await setHidden(true);
+  await expect.poll(() => received(page, "mark_read").then((f) => f.map((x) => x.threadId)), { timeout: 5000 }).toEqual(expect.arrayContaining(["t-done", "t-done2"]));
+  await page.waitForTimeout(800);
+  await setHidden(false);
+  await expect(row).toHaveCount(0);
+  await expect(row2).toHaveCount(0);
 });

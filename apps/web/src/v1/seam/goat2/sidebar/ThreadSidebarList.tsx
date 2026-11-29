@@ -14,7 +14,7 @@
 // snooze shown disabled until their host commands land); launch summary dots in GOAT 2 colours (sidebar.css). Rename
 // (double click or the menu) sends rename_thread.
 import { goat2PerfHook } from "../../../../host/perfHook.ts";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import * as Schema from "effect/Schema";
@@ -72,6 +72,23 @@ import "./sidebar.css";
 // v1 Sidebar.tsx:289-290.
 const SETTLED_TAIL_INITIAL_COUNT = 10;
 const SETTLED_TAIL_PAGE_COUNT = 25;
+// GOAT 2 (mesh-30, PRD perf.md #14): Priority and Pinned list this many rows, then a "Show N more" row in the settled
+// shelf's markup adds a page. v1 lists every active thread (no cap, no virtualization at 916b5ccc1b2), so thousands of
+// running threads across machines made every change re-render and re-measure thousands of rows.
+export const SECTION_INITIAL_COUNT = 50;
+export const SECTION_PAGE_COUNT = 50;
+
+/** The first count rows, plus the open thread's row when it ranks further down (it is always listed, as the settled
+ * shelf keeps it: v1 projectSettledLaunchShelf routeKey); hidden is how many rows are not listed and next how many
+ * another page of page rows lists (fewer than page when the open thread's row in that page is already listed). */
+export function windowRows<T>(rows: ReadonlyArray<T>, count: number, page: number, keyOf: (row: T) => string, routeKey: string | null): { shown: T[]; hidden: number; next: number } {
+  if (rows.length <= count) return { shown: [...rows], hidden: 0, next: 0 };
+  const routeAt = routeKey === null ? -1 : rows.findIndex((row) => keyOf(row) === routeKey);
+  const listed = (n: number) => Math.min(rows.length, n) + (routeAt >= n ? 1 : 0);
+  const shown = rows.slice(0, count);
+  if (routeAt >= count) shown.push(rows[routeAt]!);
+  return { shown, hidden: rows.length - shown.length, next: listed(count + page) - listed(count) };
+}
 
 export interface ThreadSidebarListProps {
   /** Every thread card (bots and archived threads are left out here). */
@@ -136,8 +153,23 @@ function providerEntriesOf(providers: ReadonlyArray<Goat2SidebarProvider> | null
   return map;
 }
 
-const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
-  scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+// Keys and own ranks per shell object (shells are cached per card, so an unchanged card keeps both): the list derives
+// them for every thread on every update, and 10,000 threads made that a large share of each commit (mesh-30).
+const keyCache = new WeakMap<object, string>();
+const keyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) => {
+  const hit = keyCache.get(thread);
+  if (hit !== undefined) return hit;
+  const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+  keyCache.set(thread, key);
+  return key;
+};
+const rankCache = new WeakMap<object, ThreadPriorityRank | null>();
+const ownRank = (thread: EnvironmentThreadShell): ThreadPriorityRank | null => {
+  if (rankCache.has(thread)) return rankCache.get(thread)!;
+  const rank = resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
+  rankCache.set(thread, rank);
+  return rank;
+};
 const decodeProject = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationProjectShell));
 const projectCache = new Map<string, EnvironmentProject>();
 function projectOf(card: Goat2SidebarCard): EnvironmentProject {
@@ -171,7 +203,89 @@ let sidebarCommits = 0;
 const noop = () => {};
 const NO_PROJECTS: ReadonlyArray<WireProject> = [];
 
+/** At most one card update of the list per this many ms while the window is visible (any other prop goes through at once). */
+export const VISIBLE_CARDS_INTERVAL_MS = 100;
+
+/** The props the list draws (PRD perf.md #14, mesh-30): a hidden window keeps the list as it was and draws it again, once,
+ * when it shows (nothing resubscribes or clears); a visible window takes a change of any prop but cards at once, and
+ * new cards at most every VISIBLE_CARDS_INTERVAL_MS, the latest winning. Callbacks are passed as stable wrappers that
+ * call the caller's latest one, so a caller that makes new functions on every render (ThreadMode) neither counts as a
+ * change nor makes the list draw again. */
+function useListProps(props: ThreadSidebarListProps): ShownProps {
+  const [hidden, setHidden] = useState(() => typeof document !== "undefined" && document.visibilityState === "hidden");
+  useEffect(() => {
+    const update = () => setHidden(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  const latest = useRef(props);
+  useLayoutEffect(() => {
+    latest.current = props;
+  });
+  const wrappers = useRef(new Map<string, (...args: never[]) => unknown>());
+  const stable = {} as Record<string, unknown>;
+  for (const [key, value] of Object.entries(props)) {
+    if (typeof value !== "function") {
+      stable[key] = value;
+      continue;
+    }
+    let wrapper = wrappers.current.get(key);
+    if (wrapper === undefined) {
+      wrapper = (...args: never[]) => (latest.current[key as keyof ThreadSidebarListProps] as (...a: never[]) => unknown)(...args);
+      wrappers.current.set(key, wrapper);
+    }
+    stable[key] = wrapper;
+  }
+  const next = stable as unknown as ThreadSidebarListProps;
+  const held = useRef(next);
+  const shownAt = useRef(0);
+  // Set by the timer: the interval is up, take the pending cards (whatever the clock says; a frozen test clock included).
+  const flush = useRef(false);
+  const [, wake] = useState(0);
+  let due = false;
+  // A hidden window still takes them when the person's read action asks (flush): the read must settle against its card.
+  if (!hidden || flush.current) {
+    const keys = new Set([...Object.keys(next), ...Object.keys(held.current)]) as Set<keyof ThreadSidebarListProps>;
+    const changed = [...keys].filter((k) => !Object.is(next[k], held.current[k]));
+    if (changed.length === 0) flush.current = false;
+    if (changed.length > 0) {
+      const now = performance.now();
+      // A change of any other prop (the open thread, the fold, providers) is the person's or the host's and is drawn at
+      // once, with the latest cards: the list never shows a new selection over cards older than the props beside it.
+      const cardsOnly = changed.length === 1 && changed[0] === "cards";
+      if (!cardsOnly || flush.current || now - shownAt.current >= VISIBLE_CARDS_INTERVAL_MS) {
+        if (changed.includes("cards")) shownAt.current = now;
+        held.current = next;
+        flush.current = false;
+      } else due = true;
+    }
+  }
+  // New cards that had to wait are drawn when the interval is up (a re-render that takes the latest props).
+  useEffect(() => {
+    if (!due) return;
+    const timer = setTimeout(() => {
+      flush.current = true;
+      wake((n) => n + 1);
+    }, Math.min(VISIBLE_CARDS_INTERVAL_MS, Math.max(0, VISIBLE_CARDS_INTERVAL_MS - (performance.now() - shownAt.current))));
+    return () => clearTimeout(timer);
+  });
+  // The person's own read actions (Clear read, Mark all read) take pending cards at once: their read marks change the
+  // cards, and v1's Priority holds decide on the card the list has when the action settles.
+  const takePendingCards = useCallback(() => {
+    flush.current = true;
+    wake((n) => n + 1);
+  }, []);
+  return { ...held.current, takePendingCards };
+}
+
+/** The list's props plus how it asks for pending cards now. */
+type ShownProps = ThreadSidebarListProps & { readonly takePendingCards: () => void };
+
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
+  return <ThreadSidebarListShown {...useListProps(props)} />;
+}
+
+const ThreadSidebarListShown = memo(function ThreadSidebarListShown(props: ShownProps) {
   const { cards, activeThreadId } = props;
   const now = new Date().toISOString();
   const cardList = Object.values(cards);
@@ -191,8 +305,6 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     goat2PerfHook()?.("cards_committed", { cards: shells.length, commit: ++sidebarCommits });
   }, [cards]);
   const activeKey = activeThreadId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, activeThreadId as never)) : null;
-  const ownRank = (thread: EnvironmentThreadShell): ThreadPriorityRank | null =>
-    resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
   // The header's project scope (v1 projectScopeKeys) arranges finished history; active work stays listed
   // (v1 isInSidebarProjectScope). Search lists v1's title matches over the same rows (Sidebar.tsx:1125-1126).
   const search = useThreadSidebarSearch();
@@ -274,6 +386,10 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     expanded: props.foldOpen,
   });
   const hiddenCount = props.foldOpen ? Math.max(0, shelf.listed.length - shelf.visible.length) : 0;
+  const [priorityCount, setPriorityCount] = useState(SECTION_INITIAL_COUNT);
+  const [pinnedCount, setPinnedCount] = useState(SECTION_INITIAL_COUNT);
+  const priorityWindow = windowRows(priorityRows, priorityCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
+  const pinnedWindow = windowRows(pinnedRows, pinnedCount, SECTION_PAGE_COUNT, keyOf, activeRootKey);
 
   // v1 useLaunchGroups (lifted): expansion remembered across sessions, the open thread's groups opened (and written so
   // they stay open), a collapse on the open thread's path held until the route changes, "+N more" for the session.
@@ -390,7 +506,8 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     );
   };
 
-  const itemsKey = [...priorityRows, ...pinnedRows, ...shelf.rendered].map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
+  const renderedRoots = [...priorityWindow.shown, ...pinnedWindow.shown, ...shelf.rendered];
+  const itemsKey = renderedRoots.map(keyOf).join("\n") + (props.foldOpen ? "+" : "-");
   const motion = useRef<ReturnType<typeof createSidebarListMotion> | null>(null);
   // One motion instance for the list's lifetime (a stable ref callback), so each update animates from the last layout.
   const attachList = useCallback((node: HTMLUListElement | null) => {
@@ -407,7 +524,10 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     motion.current?.update(true);
   }, [itemsKey]);
 
-  // v1 Priority read actions: the rows' own unread completions plus unread work folded under them.
+  // v1 Priority read actions: the rows' own unread completions plus unread work folded under them. The plans are built
+  // when the person picks an action; the header only asks whether each would do anything, row by row with v1's own
+  // selectors, stopping at the first row that would (the full plans over thousands of rows on every update were a large
+  // share of each commit, mesh-30).
   const withFolded = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) =>
     withFoldedUnseen(plan, {
       rows: priorityRows,
@@ -415,33 +535,45 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       canOperate: () => true,
       liftedOnly: (row) => ownRank(row) === null,
     });
-  const markReadTargets = selectPriorityMarkReadTargets({ threads: priorityRows, localLastVisitedAtByKey: {}, canOperate: () => true });
-  // Rows marked read leave Priority (a hold would keep them); a failed read restores its row.
-  const markReadPlan = withFolded({ markRead: markReadTargets, releaseKeys: markReadTargets.map(keyOf) });
-  const clearPlan = withFolded(
+  const markReadTargetsOf = (threads: readonly EnvironmentThreadShell[]) =>
+    selectPriorityMarkReadTargets({ threads, localLastVisitedAtByKey: {}, canOperate: () => true });
+  const clearOf = (threads: readonly EnvironmentThreadShell[]) =>
     selectPriorityClear({
-      threads: priorityRows,
+      threads,
       localLastVisitedAtByKey: {},
       wokeAtByKey: new Map(),
-      attentionByOwnerKey: new Map(priorityRows.filter((row) => liftedChildAttention(fold.liftByKey.get(keyOf(row)))).map((row) => [keyOf(row), true])),
+      attentionByOwnerKey: new Map(threads.filter((row) => liftedChildAttention(fold.liftByKey.get(keyOf(row)))).map((row) => [keyOf(row), true])),
       canOperate: () => true,
-    }),
-  );
+    });
+  // Rows marked read leave Priority (a hold would keep them); a failed read restores its row.
+  const markReadPlan = () => {
+    const targets = markReadTargetsOf(priorityRows);
+    return withFolded({ markRead: targets, releaseKeys: targets.map(keyOf) });
+  };
+  const clearPlan = () => withFolded(clearOf(priorityRows));
+  // withFoldedUnseen visits every row's folded unread work and releases a row held only by it, so: Mark all read does
+  // something when a row is a target or has folded unread work; Clear read when a row is released or held only by it.
+  const hasFoldedUnseen = (row: EnvironmentThreadShell) => foldedUnseenUnder(fold, keyOf(row)).length > 0;
+  const canMarkAllRead = priorityRows.some((row) => markReadTargetsOf([row]).length > 0 || hasFoldedUnseen(row));
+  const canClearRead = priorityRows.some((row) => clearOf([row]).releaseKeys.length > 0 || (hasFoldedUnseen(row) && ownRank(row) === null));
   const runRead = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
     const counts = releasingKeys.current;
     for (const key of plan.releaseKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
     void markPriorityRead({
       plan,
       release: (keys) => {
+        props.takePendingCards();
         for (const key of keys) releasedKeys.current.add(key);
         setReleaseVersion((v) => v + 1);
       },
       restore: (key) => {
+        props.takePendingCards();
         releasedKeys.current.delete(key);
         setReleaseVersion((v) => v + 1);
       },
       visit: async (thread) => ((await props.onMarkRead(thread.id as string)) ? "visited" : "failed"),
     }).finally(() => {
+      props.takePendingCards();
       for (const key of plan.releaseKeys) {
         const n = (counts.get(key) ?? 1) - 1;
         if (n > 0) counts.set(key, n); else counts.delete(key);
@@ -449,9 +581,19 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       setReleaseVersion((v) => v + 1);
     });
   };
-  // Unread is a bold title (structure/71 O-4), whatever the row's status slot shows (running, waiting, failed...).
+  // Unread is a bold title (structure/71 O-4), whatever the row's status slot shows (running, waiting, failed...). Rules
+  // only for the rows drawn (a root or a child folded under one), so the style sheet stays as small as the list.
+  // The rows drawn: the listed roots and, under an expanded launch group, the children it shows (recursively).
+  const drawnKeys = new Set<string>();
+  const drawn = (thread: EnvironmentThreadShell) => {
+    const key = keyOf(thread);
+    if (drawnKeys.has(key)) return;
+    drawnKeys.add(key);
+    if (fold.childrenByParentKey.has(key) && groups.isExpanded(key)) for (const child of groups.shownChildren(key)) drawn(child);
+  };
+  for (const root of renderedRoots) drawn(root);
   const unreadRules = shells
-    .filter((t) => cardByKey.get(keyOf(t))?.unread === true)
+    .filter((t) => drawnKeys.has(keyOf(t)) && cardByKey.get(keyOf(t))?.unread === true)
     .map((t) => ':where([data-goat2-thread-list]) [data-sidebar-row="' + CSS.escape(keyOf(t)) + '"] span[dir] { font-weight: 600; }')
     .join("\n");
   return (
@@ -497,20 +639,22 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
             <SidebarPriorityHeader
               key="priority-header"
               count={priorityRows.length}
-              canMarkAllRead={markReadPlan.markRead.length > 0}
-              onMarkAllRead={() => runRead(markReadPlan)}
-              canClearRead={clearPlan.releaseKeys.length > 0}
-              onClearRead={() => runRead(clearPlan)}
+              canMarkAllRead={canMarkAllRead}
+              onMarkAllRead={() => runRead(markReadPlan())}
+              canClearRead={canClearRead}
+              onClearRead={() => runRead(clearPlan())}
             />
           ) : null}
-          {priorityRows.map((thread) => renderRow(thread, "priority"))}
+          {priorityWindow.shown.map((thread) => renderRow(thread, "priority"))}
+          {priorityWindow.hidden > 0 ? <ShowMoreRow id="priority:more" count={priorityWindow.next} onClick={() => setPriorityCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
           {/* Pinned comes after Priority, as v1 lists them (Sidebar.tsx:3131-3208). */}
           {pinnedRows.length > 0 ? (
             <li key="pinned-header" data-testid="sidebar-pinned-header" className="mx-0.5 flex h-8 list-none items-center px-2">
               <span className="text-xs font-medium text-sidebar-foreground">Pinned</span>
             </li>
           ) : null}
-          {pinnedRows.map((thread) => renderRow(thread, "pinned"))}
+          {pinnedWindow.shown.map((thread) => renderRow(thread, "pinned"))}
+          {pinnedWindow.hidden > 0 ? <ShowMoreRow id="pinned:more" count={pinnedWindow.next} onClick={() => setPinnedCount((n) => n + SECTION_PAGE_COUNT)} /> : null}
           <SidebarSectionHeader
             key="settled-shelf-header"
             marker="settled-header"
@@ -520,24 +664,29 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
             toggle={{ expanded: props.foldOpen, onToggle: () => props.onFoldOpenChange(!props.foldOpen) }}
           />
           {shelf.rendered.map((thread) => renderRow(thread, "settled"))}
-          {hiddenCount > 0 ? (
-            <li className="list-none">
-              <button
-                type="button"
-                data-sidebar-row="settled:more"
-                data-sidebar-parent="shelf:settled"
-                onClick={() => setTailCount((n) => n + SETTLED_TAIL_PAGE_COUNT)}
-                className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground redesign:text-sidebar-muted-foreground"
-              >
-                <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
-                {"Show " + Math.min(hiddenCount, SETTLED_TAIL_PAGE_COUNT) + " more"}
-              </button>
-            </li>
-          ) : null}
+          {hiddenCount > 0 ? <ShowMoreRow id="settled:more" parent="shelf:settled" count={Math.min(hiddenCount, SETTLED_TAIL_PAGE_COUNT)} onClick={() => setTailCount((n) => n + SETTLED_TAIL_PAGE_COUNT)} /> : null}
         </ul>
       </SortableContext>
       )}
     </DndContext>
     </InThreadSidebar>
+  );
+});
+
+/** v1's settled shelf "Show N more" row (Sidebar.tsx settled tail), also paging Priority and Pinned in GOAT 2. */
+function ShowMoreRow({ id, parent, count, onClick }: { id: string; parent?: string; count: number; onClick: () => void }) {
+  return (
+    <li className="list-none">
+      <button
+        type="button"
+        data-sidebar-row={id}
+        data-sidebar-parent={parent}
+        onClick={onClick}
+        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground/55 hover:bg-sidebar-row-hover hover:text-sidebar-foreground redesign:text-sidebar-muted-foreground"
+      >
+        <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
+        {"Show " + count + " more"}
+      </button>
+    </li>
   );
 }
