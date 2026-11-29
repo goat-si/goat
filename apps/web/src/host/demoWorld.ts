@@ -33,13 +33,13 @@ function botThread(botId: string, title: string, o: Partial<ThreadCard>, events:
 
 export function demoWorld(): FakeWorld {
   const bots: BotProfile[] = [
-    { botId: "main", name: "GOAT", purpose: "Runs your other bots and answers you", face: { shape: "round", color: "zinc", goat: true }, role: "main", sessionThreadId: "t-main", defaultModelSelection: MODEL },
-    { botId: "reviewer", name: "Reviewer", purpose: "Reviews PRs when they open", face: { shape: "squircle", color: "ember", goat: true }, role: "member", sessionThreadId: "t-reviewer", defaultModelSelection: MODEL },
-    { botId: "browser", name: "Browser Hand", purpose: "Does things in your browser", face: { shape: "cloud", color: "moss", goat: true }, role: "member", sessionThreadId: "t-browser", defaultModelSelection: MODEL },
-    { botId: "ci", name: "CI Watch", purpose: "Keeps main green", face: { shape: "bean", color: "clay", goat: true }, role: "member", sessionThreadId: "t-ci", defaultModelSelection: MODEL },
-    { botId: "release", name: "Release Notes", purpose: "Drafts release notes", face: { shape: "hex", color: "goat", goat: true }, role: "member", sessionThreadId: "t-release", defaultModelSelection: MODEL },
-    { botId: "standup", name: "Standup", purpose: "Posts the morning standup", face: { shape: "shield", color: "slate", goat: true }, role: "member", sessionThreadId: "t-standup", defaultModelSelection: MODEL },
-    { botId: "scout", name: "Scout", purpose: "Watches new issues", face: { shape: "pebble", color: "dusk", goat: true }, role: "member", sessionThreadId: "t-scout", defaultModelSelection: MODEL },
+    { botId: "main", name: "GOAT", purpose: "Runs your other bots and answers you", face: { shape: "round", color: "zinc", goat: false }, role: "main", sessionThreadId: "t-main", defaultModelSelection: MODEL },
+    { botId: "reviewer", name: "Reviewer", purpose: "Reviews PRs when they open", face: { shape: "squircle", color: "ember", goat: false }, role: "member", sessionThreadId: "t-reviewer", defaultModelSelection: MODEL },
+    { botId: "browser", name: "Browser Hand", purpose: "Does things in your browser", face: { shape: "cloud", color: "moss", goat: false }, role: "member", sessionThreadId: "t-browser", defaultModelSelection: MODEL },
+    { botId: "ci", name: "CI Watch", purpose: "Keeps main green", face: { shape: "bean", color: "clay", goat: false }, role: "member", sessionThreadId: "t-ci", defaultModelSelection: MODEL },
+    { botId: "release", name: "Release Notes", purpose: "Drafts release notes", face: { shape: "hex", color: "goat", goat: false }, role: "member", sessionThreadId: "t-release", defaultModelSelection: MODEL },
+    { botId: "standup", name: "Standup", purpose: "Posts the morning standup", face: { shape: "shield", color: "slate", goat: false }, role: "member", sessionThreadId: "t-standup", defaultModelSelection: MODEL },
+    { botId: "scout", name: "Scout", purpose: "Watches new issues", face: { shape: "pebble", color: "dusk", goat: false }, role: "member", sessionThreadId: "t-scout", defaultModelSelection: MODEL },
   ];
   const R = "t-reviewer";
   const threads: Record<string, FakeThread> = {};

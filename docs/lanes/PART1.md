@@ -65,7 +65,7 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   kache doctor --probe` before building. Report `kache stats` hit rate in PRs.
 - Toolchain 1.95 (`rust-toolchain.toml`). `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test -p <crate>`.
 - **Disk (owner rule 2026-11-29): follow `AGENTS.md` "Worktrees, disk and caches"** at the repo root. Short form:
-  no `.dSYM` (line tables only); builds only in the fixed folders (merge `~/Developer/goat2`, your lane worktree,
+  no `.dSYM` (dev/test `debug = false`: kache bundles any debug info into .dSYM; one-off `CARGO_PROFILE_DEV_DEBUG=line-tables-only` then `cargo clean -p <crate>`); builds only in the fixed folders (merge `~/Developer/goat2`, your lane worktree,
   one reused review worktree `~/Developer/goat2_review` per machine, `~/Developer/goat2_devbuild`, scratch under
   `~/.cache/goat2/scratch/<lane>/`), never a `/tmp` clone or a fresh `CARGO_TARGET_DIR`; run
   `scripts/disk-preflight.sh` before heavy commands (refuses below 40 GB free: stop and ask the owner); when the
@@ -94,9 +94,9 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   scripts/disk-preflight.sh || exit 1    # AGENTS.md: refuse below 40 GB free (before the lock, never under it)
   L=/tmp/goat2-merge.lock; ME="goat2_<lane> $$"
   until mkdir "$L" 2>/dev/null; do sleep 5; done; echo "$ME" > "$L/owner"
-  release() { [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ] && rm -rf "$L"; }   # only ever remove YOUR lock
+  release() { if [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ]; then rm -rf "$L"; fi; }   # only ever remove YOUR lock; never fails
   cd ~/Developer/goat2
-  cleanup() { git merge --abort 2>/dev/null; git reset -q --hard origin/goat2; release; }
+  cleanup() { set +e; trap - ERR; git merge --abort 2>/dev/null; git reset -q --hard origin/goat2; release; }   # set +e: every step runs even if one fails
   set -o pipefail                        # never pipe a gate into rg/tail without it
   set -e                                 # stop at the first failing gate (with the trap below)
   trap 'echo "GATE FAILED: $BASH_COMMAND"; cleanup; exit 1' ERR   # drop the merge, release, and EXIT: never run later gates or the push

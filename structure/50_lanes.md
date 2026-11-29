@@ -16,6 +16,9 @@ Merge locally into `goat2`, force-with-lease push.
 Separate: GOAT v1 startup-stall root fix + Nightly release, on mac-studio, thread
 `mcp:0ff09b33-5f46-43e3-bcf5-24a070c1ca90` (branch `perf/startup-stall-root-fix` on `dev`).
 
+
+> **Worktree paths (owner rule 2026-11-29):** the `~/Developer/goat2_<name>` paths below are the lanes' branch names only. New lanes get a **GOAT-managed worktree** created at launch (`workspaceStrategy worktree`, base `goat2`, GOAT's worktrees folder on that machine); work in the folder GOAT gives you. See AGENTS.md section 2.
+
 ## Part 2 lanes (wave 1, launched 2026-11-28 ~23:20 KST; rules: docs/lanes/PART2.md)
 
 | Lane | Branch / worktree | GOAT thread |
@@ -82,8 +85,8 @@ Dev Claude turn left).
 | R-C contracts = lane C | `goat2_contracts_p4` · `~/Developer/goat2_contracts_p4` | juns-macbook-pro | C5 | lane C thread (brief sent 2026-11-29 12:05 KST, starts after C5's remaining slices) |
 | P3-K cursor | `goat2_agent_cursor` · `~/Developer/goat2_agent_cursor` | juns-macbook-pro | P3-C | `mcp:37802b11-f986-44dc-88ea-2bf846adb5f9` |
 | P3-V secrets 0-2 | `goat2_secrets` · `~/Developer/goat2_secrets` | mac-studio (moved from macbookpro2: its disk was 1% free, 2026-11-29 11:05 KST) | P3-C | `mcp:06b858fe-38ed-4b06-aeb3-01faa598410d (mac-studio)` |
-| P3-W right panel | `goat2_sidebar` · `~/Developer/goat2_sidebar` | mac-studio | P3-C + lane F thread view | not launched |
-| P3-R timeline additions | `goat2_timeline_render` · `~/Developer/goat2_timeline_render` | mac-studio | P3-C + lane F thread view | not launched |
+| P3-W right panel | `goat2_sidebar` · `~/Developer/goat2_sidebar` | mac-studio | P3-C (e701739) + lane F thread view (03c48d8, ca9776b) | `mcp:b5205b7a-8265-4cb0-aebc-53ff30b424ce (mac-studio)` |
+| P3-R timeline additions | `goat2_timeline_render` · `~/Developer/goat2_timeline_render` | mac-studio | P3-C (e701739) + lane F thread view (03c48d8, ca9776b) | `mcp:2bda242e-c993-474d-841f-b3e0ebf8a9a5 (mac-studio)` |
 | P5-S search | `goat2_search` · `~/Developer/goat2_search` | macbookpro2 | P5-T | not launched |
 | P5-K fork + merge back | `goat2_fork` · `~/Developer/goat2_fork` | mac-studio | P5-W | not launched |
 | P5-U coding UI | `goat2_coding_ui` · `~/Developer/goat2_coding_ui` | mac-studio | lane F thread view + P5-T | not launched |

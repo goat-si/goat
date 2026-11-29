@@ -200,6 +200,45 @@ async fn repeated_parent_archive_preserves_a_manually_reopened_side_chat() {
 }
 
 #[tokio::test]
+async fn retrying_a_parent_archive_finishes_a_cascade_that_failed_partway() {
+    let t = setup(manual()).await;
+    let main = start_user_thread(&t, "main", None).await;
+    let stamped = start_side(&t, &main, "side-a")
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let open = start_side(&t, &main, "side-b")
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    // What a failed attempt leaves behind: one side chat carries its cascade stamp, the parent
+    // (archived last) is still open.
+    t.host
+        .store()
+        .append(
+            &stamped,
+            vec![LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    archived_at: Some(Some("2026-11-29T00:00:00.123456789Z".into())),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    let archive =
+        |archived| json!({"type":"archive_thread", "threadId": main, "archived": archived});
+    command(&t, archive(true), "archive-retry").await.unwrap();
+    let card = |id: &ThreadId| t.host.store().card(id).unwrap().archived_at;
+    assert!(card(&main).is_some());
+    assert_eq!(card(&stamped), card(&main));
+    assert_eq!(card(&open), card(&main));
+    command(&t, archive(false), "unarchive").await.unwrap();
+    assert!(card(&stamped).is_none() && card(&open).is_none());
+}
+
+#[tokio::test]
 async fn side_chat_creation_requires_an_unarchived_parent() {
     let t = setup(manual()).await;
     let main = start_user_thread(&t, "main", None).await;

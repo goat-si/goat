@@ -47,6 +47,9 @@
       "@goat/client-runtime/errors": [
         "./src/v1/packages/client-runtime/src/errors/index.ts"
       ],
+      "@goat/client-runtime/goatBot": [
+        "./src/v1/seam/packages/client-runtime/src/goatBot/index.ts"
+      ],
       "@goat/client-runtime/goatToolSummary": [
         "./src/v1/packages/client-runtime/src/goatToolSummary.ts"
       ],
@@ -88,6 +91,9 @@
       ],
       "@goat/client-runtime/state/context-window": [
         "./src/v1/packages/client-runtime/src/state/contextWindow.ts"
+      ],
+      "@goat/client-runtime/state/decision-inbox": [
+        "./src/v1/packages/client-runtime/src/state/decisionInbox.ts"
       ],
       "@goat/client-runtime/state/environment-hue": [
         "./src/v1/packages/client-runtime/src/state/environmentHue.ts"
@@ -149,8 +155,14 @@
       "@goat/client-runtime/state/thread-workflows": [
         "./src/v1/packages/client-runtime/src/state/threadWorkflows.ts"
       ],
+      "@goat/client-runtime/state/threads": [
+        "./src/v1/seam/packages/client-runtime/src/state/threads.ts"
+      ],
       "@goat/client-runtime/state/turn-item-presentation": [
         "./src/v1/packages/client-runtime/src/state/turnItemPresentation.ts"
+      ],
+      "@goat/client-runtime/state/unsent-question-answers": [
+        "./src/v1/packages/client-runtime/src/state/unsentQuestionAnswers.ts"
       ],
       "@goat/client-runtime/state/user-input-draft": [
         "./src/v1/packages/client-runtime/src/state/userInputDraft.ts"
@@ -449,6 +461,9 @@
       "@goat/shared/usageFormat": [
         "./src/v1/packages/shared/src/usageFormat.ts"
       ],
+      "@goat/shared/usageLimits": [
+        "./src/v1/packages/shared/src/usageLimits.ts"
+      ],
       "@goat/shared/video": [
         "./src/v1/packages/shared/src/video.ts"
       ],
@@ -484,6 +499,9 @@
       ],
       "@tanstack/react-router": [
         "./src/v1/seam/npm/tanstack-react-router.tsx"
+      ],
+      "vite-plus/test": [
+        "./src/v1/seam/npm/vite-plus-test.ts"
       ]
     }
   }

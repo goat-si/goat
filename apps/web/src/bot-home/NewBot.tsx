@@ -1,7 +1,9 @@
-// New bot (2PU-1): live through create_bot (structure/30_wire.md). Layout from the board's generated parts.
+// New bot (2PU-1): live through create_bot (structure/30_wire.md). Layout from the board's generated parts. The previews
+// are GOAT 1's face engine (@v1/surfaces V1BotFaceAt, idle); a member bot never wears horns (owner FACE FINAL, PRD b794ff3).
 import { useState } from "react";
-import { BotFace, COLORS, SHAPES } from "@goat2/bot-face";
+import { COLORS, SHAPES } from "@goat2/bot-face";
 import type { BotFace as Face } from "@goat2/contracts-rs";
+import { V1BotFaceAt } from "@v1/surfaces";
 import * as P from "../paper/parts.tsx";
 import { plannedProps } from "../planned/Planned.tsx";
 import { useClient } from "../host/HostProvider.tsx";
@@ -13,7 +15,7 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
   const client = useClient();
   const [name, setName] = useState(initial?.name ?? "");
   const [purpose, setPurpose] = useState(initial?.purpose ?? "");
-  const [face, setFace] = useState<Face>(initial?.face ?? { shape: "squircle", color: "goat", goat: true });
+  const [face, setFace] = useState<Face>({ ...(initial?.face ?? { shape: "squircle", color: "goat" }), goat: false });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const shapes = Object.keys(SHAPES);
@@ -32,20 +34,13 @@ export function NewBotDialog({ onClose, onCreated, initial }: { onClose: () => v
     <div style={{ position: "fixed", inset: 0, zIndex: 50 }} data-new-bot="" onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
       <P.NewBotBackdrop root={{ "data-backdrop": "", onClick: (e) => { if (e.target === e.currentTarget) onClose(); } }}>
         <P.NewBotDialog
-          preview={<BotFace face={face} size={120} mood="idle" />}
+          preview={<V1BotFaceAt shape={face.shape} color={face.color} main={false} size={120} place="header" state="idle" />}
           shuffle={btn("Shuffle", shuffle)} upload={plannedProps("bot-settings")} close={btn("Close", onClose)}
           nameInput={<input autoFocus aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} style={input} />}
           purposeInput={<textarea aria-label="What it does" rows={2} value={purpose} onChange={(e) => setPurpose(e.target.value)} style={{ ...input, resize: "none" }} />}
-          toggleFace={<BotFace face={{ ...face, goat: true }} size={28} mood="idle" />}
-          toggle={face.goat
-            ? <P.NewBotToggleOn root={{ ...btn("GOAT horns and snout", () => setFace((f) => ({ ...f, goat: false }))), role: "switch", "aria-checked": true }} />
-            : <div {...(btn("GOAT horns and snout", () => setFace((f) => ({ ...f, goat: true }))) as object)} role="switch" aria-checked="false"
-                style={{ alignItems: "center", backgroundColor: "#DCDCE0", borderRadius: 9999, boxSizing: "border-box", display: "flex", flexShrink: 0, height: 20, justifyContent: "start", padding: 2, width: 36 }}>
-                <div style={{ backgroundColor: "#FFFFFF", borderRadius: 9999, boxSizing: "border-box", flexShrink: 0, height: 16, width: 16 }} />
-              </div>}
           shapes={<P.ShapeGrid>{shapes.map((s) => {
             const root = { ...btn(`Shape ${s}`, () => setFace((f) => ({ ...f, shape: s }))), "aria-pressed": face.shape === s, "data-shape": s };
-            const preview = <BotFace face={{ shape: s, color: face.shape === s ? face.color : "slate", goat: face.goat }} size={30} mood="idle" />;
+            const preview = <V1BotFaceAt shape={s} color={face.shape === s ? face.color : "slate"} main={false} size={30} place="list" state="idle" />;
             return face.shape === s ? <P.ShapeOptionSelected key={s} face={preview} root={root} /> : <P.ShapeOption key={s} face={preview} root={root} />;
           })}</P.ShapeGrid>}
           colors={<P.ColorRow>{colors.map((c) => {

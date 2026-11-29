@@ -13,6 +13,9 @@ merge lock script, fresh independent review PASS on the exact head, P0/P1 only b
 lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ownerSessionId> "[goat2_<lane> thread
 <id>] ..."` (owner id in `structure/50_lanes.md`).
 
+
+> **Worktree paths (owner rule 2026-11-29):** the `~/Developer/goat2_<name>` paths below are the lanes' branch names only. New lanes get a **GOAT-managed worktree** created at launch (`workspaceStrategy worktree`, base `goat2`, GOAT's worktrees folder on that machine); work in the folder GOAT gives you. See AGENTS.md section 2.
+
 ## Part 4 additions
 - **v1 pin `916b5ccc1b2`.** On `juns-macbook-pro`: `~/Developer/goat_v1_ref`. On `mac-studio` / `macbookpro2`:
   `~/Developer/goat` at that sha. Read with codemode, cite `file:line @ 916b5ccc1b2`.
@@ -43,7 +46,8 @@ lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ow
 ### R-0 relay measure (light)
 - Branch `goat2_relay_measure`, worktree `~/Developer/goat2_relay_measure`, machine **juns-macbook-pro**.
 - Scope: record today's GOAT v1 Pen relay bytes per kind for several days (`ocx link status ?traffic=1`, Pen
-  `traffic.report`), write the method and numbers to `docs/measure/pen-relay.md`. No build.
+  `traffic.report`), write the method to `docs/measure/pen-relay.md` and the numbers to the private PRD page
+  https://goat2.lidgeai.com/prd/part4/relay-measure (owner 2026-11-29). No build.
 - PRD: https://goat2.lidgeai.com/prd/mesh-design (`prd-src/mesh-design.md` 채널과 요금).
 - Done: a dated table the owner can price stage C free limits from.
 
@@ -102,6 +106,13 @@ lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ow
   "is it on" probing, per-kind byte counters, line management.
 - PRD: https://goat2.lidgeai.com/prd/mesh-design (`prd-src/mesh-design.md`), `part4/plan.md` stage C.
 - Done: same Wi-Fi → direct, relay bytes 0; 200 fake devices start in 2-3 round trips (relay test mode).
+- **Must fix (owner, 2026-11-29, found by R-0):** an outbound `pen pipe` must count the bytes of a session that ssh
+  ends. OpenSSH ends its still-running ProxyCommand with SIGHUP (openssh-portable `sshconnect.c:304-312` @ V_10_5_P1), but v1 `pen pipe` stops
+  only on SIGINT/SIGTERM (`apps/pen/internal/cli/pipe.go:161 @ 916b5ccc1b2`), so its deferred final report
+  (`pipe.go:210-212`, `internal/cli/traffic.go:131-146`) never goes out: ssh sessions shorter than the 2 min report
+  interval (`traffic.go:21`) count nothing on the dialing machine and longer ones lose their last stretch of under
+  2 min. (The receiving daemon meters the sessions it accepts on its own and is not affected.) Handle SIGHUP like
+  SIGTERM in Pen 2 and test it: a pipe ended by SIGHUP reports its bytes. Evidence: `docs/measure/pen-relay.md` (Limits).
 - Gate: R-D `pen/` import.
 
 ### R-B relay (stage C)
