@@ -1,0 +1,12 @@
+# lane P5-U coding UI (docs/lanes/PART5.md "P5-U"): thread row menu, snooze menu and custom snooze dialog
+apps/web/src/components/threadActionMenu.logic.ts
+apps/web/src/components/threadActionMenu.logic.test.ts
+apps/web/src/components/sidebar/SidebarSnoozeMenuButton.tsx
+apps/web/src/components/Sidebar.snooze.ts
+apps/web/src/components/useSnoozePresetLabel.ts
+apps/web/src/components/CustomSnoozeDialog.tsx
+apps/web/src/components/ui/calendar.tsx
+apps/web/src/components/ui/label.tsx
+apps/web/src/hooks/useNowMinute.ts
+apps/web/src/lib/copyThreadReference.ts
+pkg:@goat/client-runtime/thread-reference

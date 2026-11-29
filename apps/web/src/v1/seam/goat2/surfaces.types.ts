@@ -31,6 +31,15 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
+  /** Thread actions (P5-U): null when the host took the command, else its refusal message (v1 shows it in a toast). */
+  readonly onSettle: (threadId: string) => Promise<string | null>;
+  readonly onUnsettle: (threadId: string) => Promise<string | null>;
+  readonly onSnooze: (threadId: string, snoozedUntil: string) => Promise<string | null>;
+  readonly onUnsnooze: (threadId: string) => Promise<string | null>;
+  readonly onSetAutoSettle: (threadId: string, enabled: boolean) => Promise<string | null>;
+  readonly onArchive: (threadId: string) => Promise<string | null>;
+  /** Opens a new thread draft (after the open thread is parked or archived with no next row). */
+  readonly onNewThread: () => void;
   /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;

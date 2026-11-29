@@ -173,6 +173,9 @@
       "@goat/client-runtime/thread-pull-requests": [
         "./src/v1/packages/client-runtime/src/threadPullRequests.ts"
       ],
+      "@goat/client-runtime/thread-reference": [
+        "./src/v1/packages/client-runtime/src/threadReference.ts"
+      ],
       "@goat/client-runtime/user-message": [
         "./src/v1/packages/client-runtime/src/userMessage.ts"
       ],

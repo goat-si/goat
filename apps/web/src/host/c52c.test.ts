@@ -21,7 +21,8 @@ it("serves projects and applies thread actions", async () => {
   };
   const card = () => host.world.threads["t-main"]!.card;
   await command("snooze_thread", { snoozedUntil: "2026-01-02T00:00:00Z" });
-  expect(card().snoozedUntil).toBe("2026-01-02T00:00:00Z");
+  // The host stores the wake time as format_ms writes it (thread_actions/rules.rs: RFC 3339 with milliseconds).
+  expect(card().snoozedUntil).toBe("2026-01-02T00:00:00.000Z");
   await command("unsnooze_thread");
   expect(card().snoozedUntil).toBeUndefined();
   await command("settle_thread");

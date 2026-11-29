@@ -8,16 +8,25 @@
 // SidebarSectionHeader; motion is v1's createSidebarListMotion. Cards become v1 shells in cardShell.ts.
 // Recorded GOAT 2 deltas (structure/72): three blocks only, in the order Pinned, Priority, Threads (v1 lists Priority,
 // Pinned, Active and the Working / Snoozed / Settled shelves); the Pinned label uses v1's "Threads" header markup
-// (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; no snooze, settle,
-// drag or multi-select yet; the row's context menu holds only Pin / Unpin (v1 buildThreadActionMenuItems "Pin" /
-// "Unpin"); launch summary dots in GOAT 2 colours (sidebar.css). Rename (double click) sends rename_thread.
+// (Sidebar.tsx:3146-3154; v1 shows "Pinned" only while dragging); the fold is labelled "Threads"; no drag or
+// multi-select yet; launch summary dots in GOAT 2 colours (sidebar.css). Rename (double click) sends rename_thread.
+// Row actions (P5-U): the row's Settle / Un-settle / Wake buttons and snooze clock menu, and its context menu, are v1's
+// (SidebarThreadRow, SidebarSnoozeMenuButton, threadActionMenu.logic buildThreadActionMenuItems shown through
+// api.contextMenu.show as v1 Sidebar.tsx:2440-2690 does, CustomSnoozeDialog), with v1's toasts and v1's move to the next
+// row when the open thread is settled or snoozed (Sidebar.tsx:1320-1372 planForwardNavigation). GOAT 2 deltas: a
+// snoozed thread sits in the Threads fold instead of a Snoozed shelf (PART5.md default) as v1's card row, which has no
+// wake label or Wake button (v1 draws those on the shelf's slim rows), so it wakes from the menu's Wake thread; the
+// clock mark waits for the Paper Part 5 boards. Menu items without a GOAT 2 frame yet (Mark
+// unread, Project settings, Delete, Regenerate title, Fork) show v1's disabled state or are left out as v1 leaves out
+// unsupported ones.
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import * as Schema from "effect/Schema";
 import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, isSideChatThread, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
-import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { threadRuntimeCanArchive, type EnvironmentProject, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { canSnooze, effectiveSnoozed, snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import {
   foldLaunchedThreads,
   foldedUnseenUnder,
@@ -43,7 +52,16 @@ import { pinOrderKeyBetween, sortPinnedThreadsByOrderKey } from "@goat/client-ru
 import { projectSettledLaunchShelf } from "../../../components/sidebar/settledLaunchShelf.ts";
 import { SidebarSectionHeader } from "../../../components/sidebar/SidebarListMarkers.tsx";
 import { SidebarPriorityHeader } from "../../../components/sidebar/SidebarPriorityHeader.tsx";
-import { sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { resolveSidebarThreadPresentation, shouldNavigateAfterThreadPark, sortPriorityThreadsForSidebar, type SidebarSection } from "../../../components/Sidebar.logic.ts";
+import { buildThreadActionMenuItems, canMarkLatestRunUnread, type ThreadActionMenuId } from "../../../components/threadActionMenu.logic.ts";
+import { useSidebarSnooze } from "../../../components/Sidebar.snooze.ts";
+import { CustomSnoozeDialogHost, requestCustomSnooze } from "../../../components/CustomSnoozeDialog.tsx";
+import { ToastProvider, stackedThreadToast, toastManager } from "../../../components/ui/toast.tsx";
+import { useCopyToClipboard } from "../../../hooks/useCopyToClipboard.ts";
+import { useDeadlinePassed } from "../../../hooks/useDeadline.ts";
+import { readLocalApi } from "../../../localApi.ts";
+import { copyThreadReference } from "../../../lib/copyThreadReference.ts";
+import { threadChipCopyTarget } from "@goat/client-runtime/thread-reference";
 import { createSidebarListMotion } from "../../../components/Sidebar.motion.ts";
 import { ChevronDownIcon } from "../../../components/solar/index.tsx";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
@@ -54,6 +72,8 @@ import "./sidebar.css";
 // v1 Sidebar.tsx:289-290.
 const SETTLED_TAIL_INITIAL_COUNT = 10;
 const SETTLED_TAIL_PAGE_COUNT = 25;
+// How long a settled or snoozed open thread waits for its card change before the list stops trying to move on.
+const PARK_WAIT_MS = 2000;
 
 export interface ThreadSidebarListProps {
   /** Every thread card (bots and archived threads are left out here). */
@@ -67,6 +87,15 @@ export interface ThreadSidebarListProps {
   readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
+  /** Thread actions (P5-U): each answers null when the host took it, else the host's refusal message. */
+  readonly onSettle: (threadId: string) => Promise<string | null>;
+  readonly onUnsettle: (threadId: string) => Promise<string | null>;
+  readonly onSnooze: (threadId: string, snoozedUntil: string) => Promise<string | null>;
+  readonly onUnsnooze: (threadId: string) => Promise<string | null>;
+  readonly onSetAutoSettle: (threadId: string, enabled: boolean) => Promise<string | null>;
+  readonly onArchive: (threadId: string) => Promise<string | null>;
+  /** Opens a new thread draft (v1 handleNewThread when no next row is left after parking the open thread). */
+  readonly onNewThread: () => void;
   /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   /** GOAT 2's provider list (providers frame), for each row's provider mark; null before it arrives. */
@@ -139,6 +168,10 @@ export function topOfPinnedRunOrderKey(keys: ReadonlyArray<string | null | undef
 
 const noop = () => {};
 
+/** v1 menu items GOAT 2 has no host frame for yet: shown in v1's disabled state (P5-T delete / mark unread, P5-P
+ * project settings). */
+const NO_FRAME_YET: ReadonlySet<ThreadActionMenuId> = new Set(["mark-unread", "project-settings", "delete"]);
+
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const { cards, activeThreadId } = props;
   const now = new Date().toISOString();
@@ -170,18 +203,27 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const pinned: EnvironmentThreadShell[] = [];
   const priority: EnvironmentThreadShell[] = [];
   const threads: EnvironmentThreadShell[] = [];
+  // The earliest snooze wake among the rows: the list re-reads the clock then (v1 effectiveSnoozed wakes at snoozedUntil).
+  let nextWakeMs: number | null = null;
   for (const thread of fold.roots) {
     const key = keyOf(thread);
     const lifted = liftedPriorityRank(ownRank(thread), fold.liftByKey.get(key));
     if (lifted !== null && !releasingKeys.current.has(key)) releasedKeys.current.delete(key);
     const rank = holdThreadPriorityRank({ rank: lifted, key, settledOverride: thread.settledOverride, holds: holds.current, released: releasedKeys.current.has(key) });
     const isPinned = thread.pinnedAt != null;
-    const section = resolveThreadListSection({ snoozed: false, settled: !isPinned && rank === null, pinned: isPinned, priority: rank !== null });
+    const snoozed = effectiveSnoozed(thread, { now });
+    if (snoozed && thread.snoozedUntil != null) {
+      const wakeMs = Date.parse(thread.snoozedUntil);
+      if (nextWakeMs === null || wakeMs < nextWakeMs) nextWakeMs = wakeMs;
+    }
+    // A snoozed thread waits in the Threads fold (GOAT 2 has no Snoozed shelf); v1 lets snooze win over Priority.
+    const section = resolveThreadListSection({ snoozed, settled: !isPinned && rank === null, pinned: isPinned, priority: rank !== null });
     if (rank !== null) rankOf.set(key, rank);
     if (section === "priority") priority.push(thread);
     else if (section === "pinned") pinned.push(thread);
     else threads.push(thread);
   }
+  useDeadlinePassed(nextWakeMs);
   holds.current = new Map(priority.map((thread) => [keyOf(thread), thread.settledOverride]));
   const pinnedRows = sortPinnedThreadsByOrderKey(pinned);
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
@@ -204,7 +246,161 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   // they stay open), a collapse on the open thread's path held until the route changes, "+N more" for the session.
   const groups = useLaunchGroups(fold, activeKey);
   const [renaming, setRenaming] = useState<{ key: string; title: string } | null>(null);
-  const [menu, setMenu] = useState<{ key: string; x: number; y: number } | null>(null);
+  const snooze = useSidebarSnooze("locale");
+
+  // v1 Sidebar.tsx:1320-1343 planForwardNavigation: parking the open thread moves to the next row that stays in the
+  // list (Pinned and Priority here; the Threads fold is v1's settled shelf), else to a new thread draft.
+  const latest = useRef({ activeKey, shellByKey: new Map<string, EnvironmentThreadShell>(), stayingKeys: [] as string[] });
+  latest.current = {
+    activeKey,
+    shellByKey: new Map(shells.map((thread) => [keyOf(thread), thread])),
+    stayingKeys: [...pinnedRows, ...priorityRows].map(keyOf),
+  };
+  const planForwardNavigation = (threadKey: string): (() => void) | null => {
+    const { activeKey: routeKey, shellByKey, stayingKeys } = latest.current;
+    if (routeKey !== threadKey) return null;
+    const index = stayingKeys.indexOf(threadKey);
+    const rotated = index === -1 ? stayingKeys : [...stayingKeys.slice(index + 1), ...stayingKeys.slice(0, index)];
+    const next = rotated.find((key) => key !== threadKey);
+    const nextThread = next ? shellByKey.get(next) : undefined;
+    return nextThread ? () => props.onOpenThread(nextThread.id as string) : () => props.onNewThread();
+  };
+  const failureToast = (title: string, message: string) =>
+    toastManager.add(stackedThreadToast({ type: "error", title, description: message }));
+  // v1 settlingThreadKeysRef / snoozingThreadKeysRef: one request per thread at a time.
+  const parking = useRef(new Set<string>());
+  // A park the host took, waiting for its card change to reach the list (the command answers first). Checked after each
+  // render; dropped once it navigates, the open thread changes, or after PARK_WAIT_MS.
+  const pendingPark = useRef<{ key: string; action: "settle" | "snooze"; navigate: () => void; until: number } | null>(null);
+  const [, setParkTick] = useState(0);
+  useLayoutEffect(() => {
+    const pending = pendingPark.current;
+    if (!pending) return;
+    const current = latest.current;
+    if (current.activeKey !== pending.key || performance.now() > pending.until) {
+      pendingPark.current = null;
+      return;
+    }
+    if (shouldNavigateAfterThreadPark({ threadKey: pending.key, currentThreadKey: current.activeKey, action: pending.action, now: new Date().toISOString(), thread: current.shellByKey.get(pending.key) ?? null })) {
+      pendingPark.current = null;
+      pending.navigate();
+    }
+  });
+  // v1 attemptSettle / performSnooze (Sidebar.tsx:1345-1372, 1940-1973): send, then move on if the thread is still open
+  // and the host's card shows it parked (shouldNavigateAfterThreadPark).
+  const park = (thread: EnvironmentThreadShell, action: "settle" | "snooze", send: () => Promise<string | null>, failureTitle: string) => {
+    const key = keyOf(thread);
+    if (parking.current.has(key)) return;
+    parking.current.add(key);
+    const navigate = planForwardNavigation(key);
+    void (async () => {
+      const refusal = await send();
+      parking.current.delete(key);
+      if (refusal !== null) return failureToast(failureTitle, refusal);
+      if (navigate === null) return;
+      pendingPark.current = { key, action, navigate, until: performance.now() + PARK_WAIT_MS };
+      setParkTick((n) => n + 1);
+    })();
+  };
+  const attemptSettle = (thread: EnvironmentThreadShell) => park(thread, "settle", () => props.onSettle(thread.id as string), "Failed to settle thread");
+  const attemptSnooze = (thread: EnvironmentThreadShell, preset: Pick<SnoozePreset, "snoozedUntil">) =>
+    park(thread, "snooze", () => props.onSnooze(thread.id as string, preset.snoozedUntil), "Failed to snooze thread");
+  const attempt = (send: () => Promise<string | null>, failureTitle: string) => {
+    void send().then((refusal) => { if (refusal !== null) failureToast(failureTitle, refusal); });
+  };
+  // v1 useThreadActions archiveThread (:381-435): refused while running; archiving the open thread opens a new draft.
+  const attemptArchive = (thread: EnvironmentThreadShell) => {
+    const wasOpen = keyOf(thread) === latest.current.activeKey;
+    void props.onArchive(thread.id as string).then((refusal) => {
+      if (refusal !== null) return failureToast("Failed to archive thread", refusal);
+      if (wasOpen && latest.current.activeKey === keyOf(thread)) props.onNewThread();
+    });
+  };
+  // v1 Sidebar.tsx:754-808 copy hooks, same toasts.
+  const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
+    onCopy: ({ path }) => { toastManager.add({ type: "success", title: "Path copied", description: path }); },
+    onError: (error) => { failureToast("Failed to copy path", error instanceof Error ? error.message : "An error occurred."); },
+  });
+  const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{ threadId: string }>({
+    onCopy: ({ threadId }) => { toastManager.add({ type: "success", title: "Thread ID copied", description: threadId }); },
+    onError: (error) => { failureToast("Failed to copy thread ID", error instanceof Error ? error.message : "An error occurred."); },
+  });
+
+  // v1 Sidebar.tsx:2440-2690: the row's context menu, built by v1 buildThreadActionMenuItems and shown through
+  // api.contextMenu.show (GOAT 2: v1's DOM menu, contextMenuFallback.ts).
+  const showThreadMenu = async (thread: EnvironmentThreadShell, position: { x: number; y: number }) => {
+    const api = readLocalApi();
+    if (!api) return;
+    const key = keyOf(thread);
+    const card = cardByKey.get(key);
+    const now = new Date().toISOString();
+    const isPinned = thread.pinnedAt != null;
+    const snoozePresets = snooze.resolveSnoozePresets(new Date(), thread.environmentId);
+    const items = buildThreadActionMenuItems({
+      canOperate: true,
+      canRename: true,
+      branch: null,
+      projectFilter: null,
+      isPinned,
+      isSettled: thread.settledOverride === "settled",
+      autoSettleEnabled: thread.autoSettleDisabledAt == null,
+      isSnoozed: effectiveSnoozed(thread, { now }),
+      canSnoozeNow: canSnooze(thread, { now }),
+      isRegeneratingTitle: false,
+      isRunning: !threadRuntimeCanArchive(thread.runtime),
+      hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
+      canShareWithGuest: false,
+      canTurnIntoProject: false,
+      fork: null,
+      supports: { settlement: true, autoSettleOptOut: true, snooze: true, pinning: true, titleRegeneration: false },
+      snoozePresets,
+      snoozeLabels: snooze.snoozeLabels,
+    }).map((item) => (NO_FRAME_YET.has(item.id) ? { ...item, disabled: true } : item));
+    const clicked = await api.contextMenu.show(items, position);
+    if (clicked === null) return;
+    if (clicked.startsWith("snooze:")) {
+      const preset =
+        clicked === "snooze:custom"
+          ? await requestCustomSnooze()
+          : snooze.pickSnoozePreset(snoozePresets, clicked.slice("snooze:".length), thread.environmentId);
+      if (preset) attemptSnooze(thread, preset);
+      return;
+    }
+    const id = thread.id as string;
+    switch (clicked) {
+      case "settle":
+        return attemptSettle(thread);
+      case "unsettle":
+        return attempt(() => props.onUnsettle(id), "Failed to un-settle thread");
+      case "unsnooze":
+        return attempt(() => props.onUnsnooze(id), "Failed to wake thread");
+      case "pin":
+        return props.onPin(id, topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)));
+      case "unpin":
+        return props.onUnpin(id);
+      case "auto-settle:enabled":
+      case "auto-settle:disabled":
+        return attempt(() => props.onSetAutoSettle(id, clicked === "auto-settle:enabled"), "Failed to update auto-settle");
+      case "rename":
+        return setRenaming({ key, title: thread.title });
+      case "copy-path": {
+        const path = card?.engine.cwd || null;
+        if (!path) {
+          failureToast("Path unavailable", "This thread does not have a workspace path to copy.");
+          return;
+        }
+        return copyPathToClipboard(path, { path });
+      }
+      case "copy-thread":
+        return void copyThreadReference(threadChipCopyTarget(scopeThreadRef(thread.environmentId, thread.id), thread.title));
+      case "copy-thread-id":
+        return copyThreadIdToClipboard(id, { threadId: id });
+      case "archive":
+        return attemptArchive(thread);
+      default:
+        return;
+    }
+  };
 
   const threadIdOf = (ref: ScopedThreadRef) => ref.threadId as string;
   const renderRow = (thread: EnvironmentThreadShell, section: SidebarSection, parentKey?: string): ReactNode => {
@@ -212,6 +408,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     const card = cardByKey.get(key)!;
     const children = fold.childrenByParentKey.get(key);
     const expanded = groups.isExpanded(key);
+    const snoozed = effectiveSnoozed(thread, { now });
     return (
       <SortableThreadRow
         key={key}
@@ -244,15 +441,15 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         isStoppingOpenSubagent={false}
         variant="card"
         navigationParent={parentKey ?? (section === "settled" ? "shelf:settled" : undefined)}
-        variantAction="settle"
-        settlementSupported={false}
-        snoozeSupported={false}
+        variantAction={resolveSidebarThreadPresentation({ snoozed, settled: thread.settledOverride === "settled" }).action}
+        settlementSupported
+        snoozeSupported
         pinningSupported
         isPinned={thread.pinnedAt != null}
         dropVerb={null}
         dragOverPinned={false}
         sweepAction={null}
-        snoozeWakeLabelText={null}
+        snoozeWakeLabelText={snoozed && thread.snoozedUntil != null ? snoozeWakeLabel(thread.snoozedUntil, { now }) : null}
         wokeAt={null}
         isActive={key === activeKey}
         isRouteThread={key === activeKey}
@@ -278,12 +475,12 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         onCancelRename={() => setRenaming(null)}
         isRenaming={renaming?.key === key}
         renamingTitle={renaming?.key === key ? renaming.title : ""}
-        onContextMenu={(_ref, position) => setMenu({ key, ...position })}
-        onSettle={noop}
+        onContextMenu={(_ref, position) => void showThreadMenu(thread, position)}
+        onSettle={() => attemptSettle(thread)}
         onActionSweepStart={noop}
-        onUnsettle={noop}
-        onSnooze={noop}
-        onUnsnooze={noop}
+        onUnsettle={(ref) => attempt(() => props.onUnsettle(threadIdOf(ref)), "Failed to un-settle thread")}
+        onSnooze={(_ref, preset) => attemptSnooze(thread, preset)}
+        onUnsnooze={(ref) => attempt(() => props.onUnsnooze(threadIdOf(ref)), "Failed to wake thread")}
         onUnpin={(ref) => props.onUnpin(threadIdOf(ref))}
         onAcknowledgeWoke={noop}
       />
@@ -349,7 +546,6 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       setReleaseVersion((v) => v + 1);
     });
   };
-  const menuThread = menu ? shells.find((t) => keyOf(t) === menu.key) : undefined;
   // Unread is a bold title (structure/71 O-4), whatever the row's status slot shows (running, waiting, failed...).
   const unreadRules = shells
     .filter((t) => cardByKey.get(keyOf(t))?.unread === true)
@@ -357,6 +553,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     .join("\n");
   return (
     <InThreadSidebar value={true}>
+    <ToastProvider>
     <DndContext>
       {unreadRules ? <style data-goat2-unread-rows="">{unreadRules}</style> : null}
       <SortableContext items={[]}>
@@ -403,55 +600,10 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
           ) : null}
         </ul>
       </SortableContext>
-      {menu && menuThread ? (
-        <ThreadRowMenu
-          x={menu.x}
-          y={menu.y}
-          pinned={menuThread.pinnedAt != null}
-          onClose={() => setMenu(null)}
-          onPick={() => {
-            setMenu(null);
-            if (menuThread.pinnedAt != null) props.onUnpin(menuThread.id as string);
-            else props.onPin(menuThread.id as string, topOfPinnedRunOrderKey(shells.filter((t) => t.pinnedAt != null).map((t) => t.pinOrderKey)));
-          }}
-        />
-      ) : null}
     </DndContext>
+    {/* v1 mounts the custom snooze dialog once (CustomSnoozeDialogHost); the row menu and the clock menu ask it. */}
+    <CustomSnoozeDialogHost />
+    </ToastProvider>
     </InThreadSidebar>
-  );
-}
-
-/** The row's context menu: only Pin / Unpin in GOAT 2 so far (v1 buildThreadActionMenuItems labels), v1 menu classes. */
-function ThreadRowMenu(props: { x: number; y: number; pinned: boolean; onClose: () => void; onPick: () => void }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  useLayoutEffect(() => {
-    ref.current?.querySelector<HTMLButtonElement>("button")?.focus();
-    const close = (event: Event) => {
-      if (event instanceof KeyboardEvent ? event.key === "Escape" : !ref.current?.contains(event.target as Node)) props.onClose();
-    };
-    window.addEventListener("pointerdown", close, true);
-    window.addEventListener("keydown", close, true);
-    return () => {
-      window.removeEventListener("pointerdown", close, true);
-      window.removeEventListener("keydown", close, true);
-    };
-  });
-  return (
-    <div
-      ref={ref}
-      role="menu"
-      data-goat2-thread-menu=""
-      style={{ position: "fixed", left: props.x, top: props.y, zIndex: 50 }}
-      className="min-w-40 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg/5"
-    >
-      <button
-        type="button"
-        role="menuitem"
-        onClick={props.onPick}
-        className="flex w-full cursor-default items-center rounded-sm px-2 py-1 text-left text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent"
-      >
-        {props.pinned ? "Unpin" : "Pin"}
-      </button>
-    </div>
   );
 }

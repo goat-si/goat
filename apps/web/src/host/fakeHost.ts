@@ -413,19 +413,40 @@ export class FakeHost implements Transport {
           const last = [...t.lines].reverse().find((line) => line.type === "run.started");
           if (!last || last.runId !== frame.expectedLatestRunId) return this.fail("stale_run", "The thread received another run before settlement.");
         }
-        const patch = frame.type === "settle_thread" ? { settledAt: now }
-          : frame.type === "unsettle_thread" ? { settledAt: null }
-          : frame.type === "snooze_thread" ? { snoozedUntil: frame.snoozedUntil }
-          : frame.type === "unsnooze_thread" ? { snoozedUntil: null, ...(t.card.snoozedUntil ? { lastSnoozeWakeAt: now } : {}) }
-          : { autoSettleDisabledAt: frame.enabled ? null : now };
-        this.append(t, { type: "thread.changed", ...patch });
-        const next = { ...t.card };
-        if ("settledAt" in patch) { if (patch.settledAt) next.settledAt = patch.settledAt; else delete next.settledAt; }
-        if ("snoozedUntil" in patch) { if (patch.snoozedUntil) next.snoozedUntil = patch.snoozedUntil; else delete next.snoozedUntil; }
-        if ("autoSettleDisabledAt" in patch) { if (patch.autoSettleDisabledAt) next.autoSettleDisabledAt = patch.autoSettleDisabledAt; else delete next.autoSettleDisabledAt; }
-        if ("lastSnoozeWakeAt" in patch && patch.lastSnoozeWakeAt) next.lastSnoozeWakeAt = patch.lastSnoozeWakeAt;
-        t.card = next;
-        this.touch(t, {});
+        // The host's transitions (crates/goat2-host/src/thread_actions/mod.rs decide / settle, v1 Orchestrator.ts
+        // :2984-3125): changed fields only; a settle leaves Pinned and ends a snooze; unsettle marks the thread active.
+        const c = t.card;
+        if (c.archivedAt) return this.fail("not_allowed", `Thread ${c.id} is archived.`);
+        const patch: Record<string, string | null> = {};
+        if (frame.type === "settle_thread") {
+          if (c.settledOverride !== "settled") patch.settledOverride = "settled";
+          if (!(c.settledOverride === "settled" && c.settledAt && !c.pinnedAt)) patch.settledAt = now;
+          if (c.unsettledAt) patch.unsettledAt = null;
+          if (c.pinnedAt) patch.pinnedAt = null;
+          if (c.pinOrderKey) patch.pinOrderKey = null;
+          if (c.snoozedUntil) patch.snoozedUntil = null;
+          if (c.snoozedAt) patch.snoozedAt = null;
+        } else if (frame.type === "unsettle_thread") {
+          if (c.settledOverride !== "active") { patch.settledOverride = "active"; patch.unsettledAt = now; }
+          if (c.settledAt) patch.settledAt = null;
+        } else if (frame.type === "snooze_thread") {
+          if (!(Date.parse(frame.snoozedUntil) > Date.parse(now))) return this.fail("not_allowed", `Thread ${c.id} snooze wake time ${frame.snoozedUntil} is not in the future.`);
+          patch.snoozedUntil = new Date(Date.parse(frame.snoozedUntil)).toISOString();
+          patch.snoozedAt = now;
+        } else if (frame.type === "unsnooze_thread") {
+          if (c.snoozedUntil) { patch.snoozedUntil = null; patch.lastSnoozeWakeAt = now; }
+          if (c.snoozedAt) patch.snoozedAt = null;
+        } else if (frame.enabled === (c.autoSettleDisabledAt != null)) {
+          patch.autoSettleDisabledAt = frame.enabled ? null : now;
+        }
+        if (Object.keys(patch).length > 0) {
+          this.append(t, { type: "thread.changed", ...patch } as never);
+          // Cleared fields are omitted from the card (they are optional), never set to undefined.
+          const next = { ...c } as Record<string, unknown>;
+          for (const [field, value] of Object.entries(patch)) { if (value === null) delete next[field]; else next[field] = value; }
+          t.card = next as unknown as ThreadCard;
+          this.touch(t, {});
+        }
         return this.ok({ threadId: t.card.id });
       }
       case "pin_thread":

@@ -935,7 +935,8 @@ test("a new pin goes on top of Pinned with a v1 order key (v1 topOfPinnedRunOrde
     });
   for (const id of ["t-copy", "t-copy2"]) {
     await page.locator(`[data-sidebar-row="goat2-local:${id}"]`).first().click({ button: "right" });
-    await page.getByRole("menuitem", { name: "Pin", exact: true }).click();
+    // v1's thread menu label (threadActionMenu.logic.ts buildThreadActionMenuItems, P5-U).
+    await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
     // The next pin reads the shown pins (v1 does too), so wait for this one to be shown.
     await expect.poll(pinnedRows).toContain(`goat2-local:${id}`);
   }

@@ -10,6 +10,9 @@
 //   updatedAt.
 // - launcher: card.parent -> launchedBy {kind: launch, via: thread_launch}, lineage parent / root (folds under it).
 // - pin: card.pinnedAt / pinOrderKey (lane C step 3i).
+// - settle / snooze (P5-U on lane C's C5-2c fields): settledOverride, settledAt, unsettledAt, snoozedUntil, snoozedAt and
+//   autoSettleDisabledAt carry over by name (v1 orchestrationV2.ts:2055-2062), so v1's priority ranks, effectiveSnoozed,
+//   canSnooze and the row's Settle / Un-settle / Wake actions read the host's own state.
 // - side chat: card.sideChatOf -> sideChatOf (P3-T wp5b), so v1's isSideChatThread keeps side chats out of the list
 //   (Sidebar.logic.ts:926, launchFold.ts:414) and the side chat tab reads v1's shell (sideChat.logic.ts).
 // - The card carries no run start or creation time: both are the card's updatedAt.
@@ -35,6 +38,13 @@ export interface Goat2SidebarCard {
   readonly unread?: boolean | undefined;
   readonly pinnedAt?: string | undefined;
   readonly pinOrderKey?: string | undefined;
+  /** Forward tolerant on the wire (contracts SettledOverride); the shell keeps v1's two values and reads others as none. */
+  readonly settledOverride?: string | null | undefined;
+  readonly settledAt?: string | null | undefined;
+  readonly unsettledAt?: string | null | undefined;
+  readonly snoozedUntil?: string | null | undefined;
+  readonly snoozedAt?: string | null | undefined;
+  readonly autoSettleDisabledAt?: string | null | undefined;
 }
 
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ThreadShell));
@@ -104,8 +114,12 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     createdAt: card.updatedAt,
     updatedAt: card.updatedAt,
     archivedAt: card.archivedAt,
-    settledOverride: null,
-    settledAt: null,
+    settledOverride: card.settledOverride === "settled" || card.settledOverride === "active" ? card.settledOverride : null,
+    settledAt: card.settledAt ?? null,
+    unsettledAt: card.unsettledAt ?? null,
+    snoozedUntil: card.snoozedUntil ?? null,
+    snoozedAt: card.snoozedAt ?? null,
+    autoSettleDisabledAt: card.autoSettleDisabledAt ?? null,
     pinnedAt: card.pinnedAt ?? null,
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).

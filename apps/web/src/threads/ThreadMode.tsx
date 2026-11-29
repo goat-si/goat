@@ -156,6 +156,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     setSidebarError(null);
     void client.command(body).then((r) => { if (!r.ok) setSidebarError(what + ": " + (r.error?.message ?? "the host did not take this.")); });
   };
+  // Thread actions (P5-U): the list shows a refusal in v1's toast, so it gets the host's message back.
+  const act = (body: Parameters<typeof client.command>[0]) =>
+    client.command(body).then((r) => (r.ok ? null : (r.error?.message ?? "The host did not take this.")));
   const sidebar = ui.sidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
@@ -173,6 +176,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           onPin={(threadId, orderKey) => command(orderKey !== null ? { type: "pin_thread", threadId, orderKey } : { type: "pin_thread", threadId }, "Could not pin")}
           onUnpin={(threadId) => command({ type: "unpin_thread", threadId }, "Could not unpin")}
           onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "Could not rename")}
+          onSettle={(threadId) => act({ type: "settle_thread", threadId })}
+          onUnsettle={(threadId) => act({ type: "unsettle_thread", threadId })}
+          onSnooze={(threadId, snoozedUntil) => act({ type: "snooze_thread", threadId, snoozedUntil })}
+          onUnsnooze={(threadId) => act({ type: "unsnooze_thread", threadId })}
+          onSetAutoSettle={(threadId, enabled) => act({ type: "set_auto_settle", threadId, enabled })}
+          onArchive={(threadId) => act({ type: "archive_thread", threadId, archived: true })}
+          onNewThread={() => setUi({ threadId: null })}
           onMarkRead={markRead} />
       </V1Boundary>}
     />

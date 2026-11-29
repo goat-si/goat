@@ -55,6 +55,7 @@
   "@goat/client-runtime/state/user-input-draft": "apps/web/src/v1/packages/client-runtime/src/state/userInputDraft.ts",
   "@goat/client-runtime/storage-migration": "apps/web/src/v1/packages/client-runtime/src/storageMigration.ts",
   "@goat/client-runtime/thread-pull-requests": "apps/web/src/v1/packages/client-runtime/src/threadPullRequests.ts",
+  "@goat/client-runtime/thread-reference": "apps/web/src/v1/packages/client-runtime/src/threadReference.ts",
   "@goat/client-runtime/user-message": "apps/web/src/v1/packages/client-runtime/src/userMessage.ts",
   "@goat/client-runtime/work-log/command-label": "apps/web/src/v1/packages/client-runtime/src/work-log/commandLabel.ts",
   "@goat/client-runtime/work-log/computer-use": "apps/web/src/v1/packages/client-runtime/src/work-log/computerUse.ts",
