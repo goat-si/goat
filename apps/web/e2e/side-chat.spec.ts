@@ -82,3 +82,31 @@ test("side chat: open from a thread, ask, send to the main thread, /side, never 
   await expect(side).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("/side while the main thread runs keeps the plain Send instead of Stop (v1 composerSideChatIsLocal)", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1NEM-1");
+  await page.locator('[data-sidebar-row="goat2-local:t-billing"]').click();
+  const mainInput = page.locator('[data-chat-column] textarea[aria-label="Message"]');
+  const stop = page.locator("[data-chat-column]").getByLabel("Stop");
+  const send = page.locator("[data-chat-column] [data-send]");
+  await expect(stop).toBeVisible();
+
+  // An ordinary draft queues behind the running turn: Stop stays beside its send button.
+  await mainInput.fill("queue this later");
+  await expect(send).toHaveAccessibleName("Send (queues behind the running turn)");
+  await expect(stop).toBeVisible();
+
+  // A /side draft is a local command: v1 shows the plain Send, without Stop.
+  await mainInput.fill("/side what is billing waiting on?");
+  await expect(send).toHaveAccessibleName("Send");
+  await expect(stop).toHaveCount(0);
+  await send.click();
+  await expect(mainInput).toHaveValue("");
+  await expect(page.locator(panel)).toBeVisible();
+  await expect(stop).toBeVisible();
+  expect((await sendInputs(page)).filter((input) => input.threadId === "t-billing")).toEqual([]);
+  expect(errors).toEqual([]);
+});

@@ -147,6 +147,8 @@ export declare const sideChat: {
   readonly openSideChat: (threadId: string, prompt: string) => void;
   /** `/side` or `/side <question>` (v1 parseSideChatCommand), else null. */
   readonly sideChatCommand: (text: string) => { readonly prompt: string } | null;
+  /** v1 composerSideChatIsLocal: `/side …` in a thread that offers a side chat keeps Send instead of Stop while a turn runs. */
+  readonly composerTextIsLocal: (prompt: string, sideChatAvailable: boolean) => boolean;
   readonly toggleSideChat: (threadId: string) => void;
   readonly useSideChatOpen: (threadId: string | null) => boolean;
   /** v1's sideChat.toggle binding (mod+/, not in a focused terminal). */

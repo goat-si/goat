@@ -328,6 +328,10 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
       )) : null} />
   ) : null;
   const canSend = draft.trim() !== "" && !submitting;
+  // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
+  // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
+  const sideChatAvailable = card !== null && !card.sideChatOf && !editing;
+  const runningPrimary = running && !sideChat.composerTextIsLocal(draft, sideChatAvailable);
   // "Send to main thread" (owner, P3-T wp5b; v1 has none): the typed text goes to the main thread as one input, prefixed,
   // under that thread's own follow-up rule (steer or followup), through the same outbox as its own composer.
   const sendToMain = () => {
@@ -345,13 +349,13 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
     </div>
   ) : null;
   const send = (
-    <div {...(btn(editing ? "Save queued message" : running ? "Send (queues behind the running turn)" : "Send", () => void submit(), { "aria-disabled": !canSend }) as object)} data-send=""
+    <div {...(btn(editing ? "Save queued message" : runningPrimary ? "Send (queues behind the running turn)" : "Send", () => void submit(), { "aria-disabled": !canSend }) as object)} data-send=""
       style={{ alignItems: "center", backgroundColor: canSend ? "#0D0D0D" : "#0D0D0D33", borderRadius: 9999, display: "flex", height: 28, justifyContent: "center", width: 28, flexShrink: 0 }}>
       <svg width="16" height="16" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
     </div>
   );
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
-  const sendButton = running && card
+  const sendButton = runningPrimary && card
     ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(draft.trim() !== "" || editing) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (

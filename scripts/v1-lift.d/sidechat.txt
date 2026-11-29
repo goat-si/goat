@@ -4,3 +4,6 @@ apps/web/src/components/sideChat/sideChat.logic.ts
 apps/web/src/components/sideChat/sideChat.logic.test.ts
 apps/web/src/test-fixtures.ts
 pkg:@goat/client-runtime/state/unsent-question-answers
+# The composer's local-command presentation (PRD part3/sidebar.md P3-T import list): a "/side ..." draft keeps Send while a turn runs.
+apps/web/src/components/chat/composerSideChatPresentation.ts
+apps/web/src/components/chat/composerSideChatPresentation.test.ts
