@@ -3741,7 +3741,8 @@
             "resend",
             "dropped",
             "expired",
-            "withdrawn"
+            "withdrawn",
+            "saved"
           ],
           "type": "string"
         },

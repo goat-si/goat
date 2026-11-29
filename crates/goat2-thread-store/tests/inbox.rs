@@ -173,4 +173,10 @@ fn a_secret_request_must_carry_what_it_asks_for_and_only_it_may() {
     assert_eq!(opened.origin, Some(RequestOrigin::Agent));
     let (replayed, _) = replay(dir.path(), "t");
     assert!(same_card(&replayed, &out.card));
+    // Saved closes it like an answer.
+    let out = store
+        .append(&t, vec![resolved("s1", RequestOutcome::Saved)])
+        .unwrap();
+    assert!(out.fold.open_requests.is_empty());
+    assert_eq!(out.card.open_asks, 0);
 }

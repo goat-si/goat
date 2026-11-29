@@ -36,5 +36,5 @@ types that readers skip; Rust readers use `parse_log_line`) or bump `v` with a r
 
 New values of persisted closed enums, including `RequestKind` and `RequestOutcome`, are additive
 under the no-downgrade rule: an older build must not read data written by a newer build.
-Step 3h-2 adds `RequestKind` `secret` and `usage_limit`, `RequestOutcome` `expired` and `withdrawn`,
+Step 3h-2 adds `RequestKind` `secret` and `usage_limit`, `RequestOutcome` `expired`, `withdrawn` and `saved`,
 and the open enums `RequestOrigin`, `GoatBotAlerts` and `ChannelAttentionKind`, under the same rule.

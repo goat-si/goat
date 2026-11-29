@@ -549,6 +549,9 @@ crate::open_enum! {
     /// own closes; the store's restart settlement keeps writing `cancel` with its restart text,
     /// which inbox history maps to withdrawn.
     Withdrawn => "withdrawn",
+    /// `secret` request: the value was stored for the asking thread (v1 `secretStatus` `saved`;
+    /// declined is `decline`, withdrawn with the run is `cancel`). The value itself is never logged.
+    Saved => "saved",
     }
 }
 

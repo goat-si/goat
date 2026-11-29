@@ -118,7 +118,8 @@ pub enum ClientFrame {
     },
     /// The person's answer to a `secret` request (structure/71 I-3). The value is never logged,
     /// stored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking
-    /// thread without writing it to the log. Answered by `command_result`.
+    /// thread without writing it to the log. Answered by `command_result`: ok, or an error whose
+    /// `reason` is a [crate::secret::SecretRequestFailureReason] value (v1 `secretRequest.ts:53-84`).
     AnswerSecretRequest {
         req_id: String,
         client_request_id: String,

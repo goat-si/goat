@@ -364,7 +364,8 @@
         "resend",
         "dropped",
         "expired",
-        "withdrawn"
+        "withdrawn",
+        "saved"
       ],
       "type": "string"
     },
@@ -657,7 +658,7 @@
       "type": "object"
     },
     {
-      "description": "The person's answer to a `secret` request (structure/71 I-3). The value is never logged,\nstored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking\nthread without writing it to the log. Answered by `command_result`.",
+      "description": "The person's answer to a `secret` request (structure/71 I-3). The value is never logged,\nstored in goat.jsonl, kept in the dedupe cache or echoed; the host hands it to the asking\nthread without writing it to the log. Answered by `command_result`: ok, or an error whose\n`reason` is a [crate::secret::SecretRequestFailureReason] value (v1 `secretRequest.ts:53-84`).",
       "properties": {
         "answer": {
           "$ref": "#/$defs/SecretRequestAnswer"

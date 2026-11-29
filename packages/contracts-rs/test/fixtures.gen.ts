@@ -2281,6 +2281,12 @@ export const log_event__request_resolved_expired = {
   "type": "request.resolved"
 } satisfies LogEvent;
 
+export const log_event__request_resolved_saved = {
+  "outcome": "saved",
+  "requestId": "example",
+  "type": "request.resolved"
+} satisfies LogEvent;
+
 export const log_event__request_resolved_withdrawn = {
   "outcome": "withdrawn",
   "requestId": "example",
@@ -3357,6 +3363,15 @@ export const log_line__request_resolved = {
 export const log_line__request_resolved_expired = {
   "at": "2026-11-28T10:00:00Z",
   "outcome": "expired",
+  "requestId": "example",
+  "seq": 1,
+  "type": "request.resolved",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__request_resolved_saved = {
+  "at": "2026-11-28T10:00:00Z",
+  "outcome": "saved",
   "requestId": "example",
   "seq": 1,
   "type": "request.resolved",
