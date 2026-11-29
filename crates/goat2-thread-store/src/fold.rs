@@ -403,20 +403,7 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 /// failed; else idle.
 pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     card.children.running = fold.running_child_ids.len() as u32;
-    // Questions that need a person: every open request except the store's own `resend` holds
-    // (counted apart in `openResends`) and usage limits (the bot's needs-you strip only,
-    // structure/71 section 1).
-    card.open_asks = fold
-        .open_requests
-        .iter()
-        .filter(|r| r.kind != RequestKind::Resend && r.kind != RequestKind::UsageLimit)
-        .count() as u32;
-    let resends = fold
-        .open_requests
-        .iter()
-        .filter(|r| r.kind == RequestKind::Resend)
-        .count() as u32;
-    card.open_resends = (resends > 0).then_some(resends);
+    refresh_counts(card, fold);
     if let Some(request) = fold.open_requests.last() {
         card.status = ThreadStatus::NeedsYou;
         card.needs_you = Some(NeedsYou {
@@ -435,4 +422,24 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     } else {
         ThreadStatus::Idle
     };
+}
+
+/// The request counts on the card, derived from the fold: `openAsks` (open requests except the
+/// store's own `resend` holds and usage limits, the bot's needs-you strip only, structure/71
+/// section 1) and `openResends` (open `resend` holds, absent when 0). Returns true when a count
+/// changed, e.g. for a card cached by a build older than a count (step 3h-2 `openResends`).
+pub fn refresh_counts(card: &mut ThreadCard, fold: &Fold) -> bool {
+    let before = (card.open_asks, card.open_resends);
+    card.open_asks = fold
+        .open_requests
+        .iter()
+        .filter(|r| r.kind != RequestKind::Resend && r.kind != RequestKind::UsageLimit)
+        .count() as u32;
+    let resends = fold
+        .open_requests
+        .iter()
+        .filter(|r| r.kind == RequestKind::Resend)
+        .count() as u32;
+    card.open_resends = (resends > 0).then_some(resends);
+    before != (card.open_asks, card.open_resends)
 }

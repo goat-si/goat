@@ -208,3 +208,73 @@ fn an_expiry_that_is_not_a_timestamp_is_refused() {
         .unwrap();
     assert_eq!(out.fold.open_requests.len(), 1);
 }
+
+/// A card cached before step 3h-2 has no `openResends` even when its fold holds an open resend
+/// hold. Startup derives the count from the stored fold, publishes the card under a new cardSeq and
+/// rewrites card.json and the index row, so the next start reads it as is.
+#[test]
+fn a_card_cached_before_open_resends_is_corrected_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    let old_seq = {
+        let (store, _) = open(dir.path());
+        resend_and_question(&store, &t);
+        store.card(&t).unwrap().unwrap().card_seq
+    };
+    // Make both caches look like an older build's: no openResends on the card.
+    let strip = |text: &str| {
+        let mut doc: serde_json::Value = serde_json::from_str(text).unwrap();
+        doc["card"]
+            .as_object_mut()
+            .unwrap()
+            .remove("openResends")
+            .unwrap();
+        doc.to_string()
+    };
+    let card_json = log_path(dir.path(), "t").with_file_name("card.json");
+    let old = std::fs::read_to_string(&card_json).unwrap();
+    std::fs::write(&card_json, strip(&old)).unwrap();
+    {
+        let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+        let doc: String = db
+            .query_row("SELECT doc FROM cards WHERE id = ?1", ["t"], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        db.execute(
+            "UPDATE cards SET doc = ?1 WHERE id = ?2",
+            (strip(&doc), "t"),
+        )
+        .unwrap();
+    }
+    let seq = {
+        let (store, _) = open(dir.path());
+        let card = store.card(&t).unwrap().unwrap();
+        assert_eq!(card.open_resends, Some(1));
+        assert_eq!(card.open_asks, 1);
+        assert!(
+            card.card_seq > old_seq,
+            "republished: {} > {old_seq}",
+            card.card_seq
+        );
+        card.card_seq
+    };
+    // Both caches were rewritten, and a second start changes nothing.
+    assert!(
+        std::fs::read_to_string(&card_json)
+            .unwrap()
+            .contains("\"openResends\":1")
+    );
+    let db = rusqlite::Connection::open(dir.path().join("cards.sqlite")).unwrap();
+    let doc: String = db
+        .query_row("SELECT doc FROM cards WHERE id = ?1", ["t"], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(doc.contains("\"openResends\":1"), "{doc}");
+    drop(db);
+    let (store, _) = open(dir.path());
+    let card = store.card(&t).unwrap().unwrap();
+    assert_eq!(card.open_resends, Some(1));
+    assert_eq!(card.card_seq, seq);
+}

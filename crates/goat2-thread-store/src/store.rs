@@ -275,6 +275,9 @@ struct Slot {
     last_checkpoint: Option<(u64, u64)>,
     /// A compaction of this thread is running (its compression happens without the thread lock).
     compacting: bool,
+    /// A count on the cached card was out of date with its fold (insert_slot); startup republishes
+    /// the card and rewrites its cache once every row is loaded.
+    recount: bool,
     subs: Vec<SyncSender<ThreadUpdate>>,
 }
 
@@ -655,6 +658,29 @@ impl Store {
         }
         timings.settle_ms = ms(t);
 
+        // Cards whose cached counts were out of date (insert_slot): publish each under a new
+        // cardSeq, now above every loaded card so a reconnecting subscriber refetches it, and write
+        // the cache back so the next start reads the corrected card.
+        let recount: Vec<Arc<Mutex<Slot>>> = store
+            .slots
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for slot in recount {
+            let mut slot = lock(&slot);
+            if !std::mem::take(&mut slot.recount) {
+                continue;
+            }
+            lock(&store.shared).publish(&mut slot.card);
+            if matches!(slot.health, Health::Ready | Health::Unverified)
+                && let Err(e) = store.write_cache(&mut slot)
+            {
+                slot.cache_error = Some(e.to_string());
+            }
+        }
+
         store.sweep_trash()?;
 
         report.threads = lock(&store.shared).cards.len();
@@ -715,11 +741,18 @@ impl Store {
             hints: BTreeMap::new(),
             last_checkpoint: None,
             compacting: false,
+            recount: false,
             subs: Vec::new(),
         }
     }
 
     fn insert_slot(&self, slot: Slot) {
+        let mut slot = slot;
+        // A card cached by an older build can lack a count the fold now derives (step 3h-2
+        // `openResends`): correct it here; startup republishes it once every row is loaded.
+        if fold::refresh_counts(&mut slot.card, &slot.fold) {
+            slot.recount = true;
+        }
         let id = slot.id.clone();
         let mut card = slot.card.clone();
         {
@@ -732,7 +765,6 @@ impl Store {
             }
             shared.next_card_seq = shared.next_card_seq.max(card.card_seq + 1);
         }
-        let mut slot = slot;
         slot.card.card_seq = card.card_seq;
         self.slots
             .write()
