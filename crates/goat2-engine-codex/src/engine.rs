@@ -33,9 +33,9 @@ use crate::home_layout::{self, HomeLayout, Redactor};
 use crate::items::{self, ItemContext};
 use crate::process::{ChildProcess, Launch, group_rss_bytes_of};
 use crate::protocol::client::{
-    CODEX_CLIENT_NAME, InitializeParams, InitializeResponse, ThreadOpenResponse, ThreadOptions,
-    ThreadStatusWire, ThreadTurnsListParams, TurnInterruptParams, TurnStatusWire,
-    TurnsListResponse, UserInput, turn_start_params, turn_steer_params,
+    CODEX_CLIENT_NAME, InitializeParams, ThreadOpenResponse, ThreadOptions, ThreadStatusWire,
+    ThreadTurnsListParams, TurnInterruptParams, TurnStatusWire, TurnsListResponse, UserInput,
+    turn_start_params, turn_steer_params,
 };
 use crate::protocol::server::{Notification, ServerRequest};
 use crate::protocol::{INTERNAL_ERROR, RpcError, RpcId, methods};
@@ -693,7 +693,8 @@ async fn start_launched(
                 .to_string(),
         ),
         resolved: launch.resolved_program.clone(),
-        version: program_version,
+        // A user agent could name a path inside the private home: redacted like the path.
+        version: program_version.map(|v| redact.apply(&v)),
         options: instance_options(&options, spec.launch()),
         cwd: PathBuf::from(&spec.engine.cwd),
     };
@@ -767,7 +768,9 @@ async fn open_thread(
     options: &CodexEngineOptions,
     spec: &SessionSpec,
 ) -> Result<(String, bool, Option<String>), (&'static str, String)> {
-    let init: InitializeResponse = conn
+    // Decoded loosely: a user agent that is null or not a string must not fail a start that
+    // never read it before.
+    let init: Value = conn
         .request(
             methods::INITIALIZE,
             &InitializeParams::goat(&options.client_version),
@@ -776,8 +779,8 @@ async fn open_thread(
         .map_err(|e| ("initialize", e.to_string()))?;
     // The version this process reports (v1 reads it from the user agent as the probe does).
     let version = init
-        .user_agent
-        .as_deref()
+        .get("userAgent")
+        .and_then(Value::as_str)
         .and_then(crate::probe::version_from_user_agent);
     conn.notify(methods::INITIALIZED, &Value::Null)
         .map_err(|e| ("initialized", e.to_string()))?;
@@ -1147,7 +1150,14 @@ impl EngineSession for CodexSession {
             &self.program.cwd,
         ) {
             None => ProgramStatus::Unknown,
-            Some(now) if now.identity == started.identity => ProgramStatus::Current,
+            // The engine-api identity: resolved path, canonical path and file identity.
+            Some(now)
+                if now.path == started.path
+                    && now.canonical == started.canonical
+                    && now.identity == started.identity =>
+            {
+                ProgramStatus::Current
+            }
             Some(_) => ProgramStatus::Stale,
         }
     }

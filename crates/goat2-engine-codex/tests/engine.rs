@@ -934,6 +934,8 @@ async fn a_running_command_streams_its_output_under_its_item_id() {
     finish(h).await;
 }
 
+// Unix: replacing a running executable's file is how an update looks there (Windows locks it).
+#[cfg(unix)]
 #[tokio::test]
 async fn program_status_follows_the_codex_on_disk() {
     // P9 "GOAT runs the codex the terminal runs": the session reports the program it started
@@ -971,6 +973,50 @@ async fn program_status_follows_the_codex_on_disk() {
     // Mid-update (nothing to run now): keep the session.
     std::fs::remove_file(&codex).unwrap();
     assert_eq!(h.session.program_status(), ProgramStatus::Unknown);
+    finish(h).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_codex_found_through_another_path_entry_is_stale_even_as_the_same_file() {
+    // PATH now finds "codex" in another directory (a hard link to the very same file): the
+    // resolved path differs, so a new process would not start the way this one did.
+    let mut t = load("codex-0.167.0/basic.json");
+    for e in &mut t.entries {
+        if let Entry::EmitInbound { frame, .. } = e
+            && frame.pointer("/result/userAgent").is_some()
+        {
+            // A user agent that is not a string never fails a start.
+            frame["result"]["userAgent"] = Value::Null;
+        }
+    }
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/laneB")
+        .join(format!("program-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::create_dir_all(dir.join("b")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_goat2-fake-codex"), dir.join("a/codex")).unwrap();
+    std::fs::hard_link(dir.join("a/codex"), dir.join("b/codex")).unwrap();
+    let a = dir.join("a").display().to_string();
+    let b = dir.join("b").display().to_string();
+    let host_env = std::sync::Arc::new(goat2_engine_api::host_env::HostEnv::default());
+    host_env
+        .set([("PATH".to_string(), Some(a.clone()))])
+        .unwrap();
+    let env = host_env.clone();
+    let h = start(&t, RuntimeMode::ApprovalRequired, None, move |o| {
+        o.program = "codex".into();
+        o.host_env = env;
+    })
+    .await;
+    assert_eq!(h.session.running_program().unwrap().version, None);
+    assert_eq!(h.session.program_status(), ProgramStatus::Current);
+    host_env.set([("PATH".to_string(), Some(b))]).unwrap();
+    assert_eq!(h.session.program_status(), ProgramStatus::Stale);
+    host_env.set([("PATH".to_string(), Some(a))]).unwrap();
+    assert_eq!(h.session.program_status(), ProgramStatus::Current);
     finish(h).await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
