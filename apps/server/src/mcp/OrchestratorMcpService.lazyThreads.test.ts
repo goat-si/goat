@@ -103,9 +103,11 @@ const shellReads = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) => ({
     includeSubagents: boolean;
     offset: number;
     limit: number;
+    matchesShell?: ((shell: OrchestrationV2ThreadShell) => boolean) | undefined;
   }) => {
     const matches = shells.filter(
       (shell) =>
+        (input.matchesShell === undefined || input.matchesShell(shell)) &&
         (input.projectId === undefined || shell.projectId === input.projectId) &&
         (input.threadIds === undefined || input.threadIds.includes(shell.id)) &&
         (input.settled === undefined || (shell.settledOverride === "settled") === input.settled) &&

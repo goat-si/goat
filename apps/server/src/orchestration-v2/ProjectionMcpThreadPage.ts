@@ -23,12 +23,12 @@ export interface McpThreadPageInput {
   readonly threadIds?: ReadonlyArray<ThreadId> | undefined;
   readonly offset: number;
   readonly limit: number;
+  readonly matchesShell?: ((shell: OrchestrationV2ThreadShell) => boolean) | undefined;
 }
 
 export interface McpThreadPage {
   readonly total: number;
   readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
-  readonly orderedThreadIds: ReadonlyArray<ThreadId>;
 }
 export type PageOperation<E> = (input: McpThreadPageInput) => Effect.Effect<McpThreadPage, E>;
 
@@ -72,40 +72,92 @@ export const selectPage = Effect.fn("ProjectionMcpThreadPage.selectPage")(functi
           AND NOT ${isSilentShellRun("r")}
         ORDER BY r.ordinal DESC, r.run_id DESC LIMIT 1)
         IN (SELECT value FROM json_each(${encodeIds(input.statuses)}))`;
-        const rows = yield* sql<{ readonly thread_id: string; readonly updated_at: string }>`
-      SELECT thread_id, updated_at FROM orchestration_v2_projection_threads
-      WHERE deleted_at IS NULL AND archived_at IS NULL ${project} ${listed} ${threadIds} ${settled} ${statuses}
-      ORDER BY updated_at DESC, thread_id DESC
-    `;
-        const orderedThreadIds = rows
-          .map((row) => ({
-            id: ThreadId.make(row.thread_id),
-            updatedAt: DateTime.toEpochMillis(DateTime.makeUnsafe(row.updated_at)),
-          }))
-          .toSorted(
-            (left, right) => right.updatedAt - left.updatedAt || right.id.localeCompare(left.id),
-          )
-          .map((row) => row.id);
-        const ids = orderedThreadIds.slice(input.offset, input.offset + input.limit);
+        const where = sql`deleted_at IS NULL AND archived_at IS NULL ${project} ${listed} ${threadIds} ${settled} ${statuses}`;
+        // Derived filters require decoding every candidate to compute an exact total.
+        const count =
+          input.matchesShell === undefined
+            ? ((yield* sql<{
+                readonly total: number;
+              }>`SELECT COUNT(*) AS total FROM orchestration_v2_projection_threads WHERE ${where}`)[0]
+                ?.total ?? 0)
+            : 0;
+        const ids: ThreadId[] = [];
+        const filtered: OrchestrationV2ThreadShell[] = [];
+        let total = count;
+        let seen = 0;
+        let cursor: { updatedAt: string; id: string } | undefined;
+        // SQLite binary ordering differs from localeCompare, so keep a whole timestamp group.
+        let group: ThreadId[] = [];
+        let groupTimestamp: string | undefined;
+        let done = false;
+        const consume = Effect.fnUntraced(function* () {
+          group.sort((a, b) => b.localeCompare(a));
+          for (let i = 0; i < group.length; i += 500) {
+            const batch = group.slice(i, i + 500);
+            if (input.matchesShell === undefined) {
+              for (const id of batch) {
+                if (seen >= input.offset && ids.length < input.limit) ids.push(id);
+                seen++;
+              }
+            } else {
+              const decode = yield* readShells({ location: "active", threadIds: batch });
+              const snapshot = yield* decode;
+              const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+              for (const id of batch) {
+                const shell = byId.get(id);
+                if (shell === undefined || !input.matchesShell(shell)) continue;
+                if (total >= input.offset && filtered.length < input.limit) filtered.push(shell);
+                total++;
+              }
+            }
+          }
+          group = [];
+        });
+        while (!done && (input.matchesShell !== undefined || seen < input.offset + input.limit)) {
+          const continuation =
+            cursor === undefined
+              ? sql``
+              : sql`AND (updated_at < ${cursor.updatedAt} OR (updated_at = ${cursor.updatedAt} AND thread_id < ${cursor.id}))`;
+          const rows = yield* sql<{ readonly thread_id: string; readonly updated_at: string }>`
+            SELECT thread_id, updated_at FROM orchestration_v2_projection_threads
+            WHERE ${where} ${continuation} ORDER BY updated_at DESC, thread_id DESC LIMIT 500
+          `;
+          for (const row of rows) {
+            if (groupTimestamp !== undefined && row.updated_at !== groupTimestamp) {
+              yield* consume();
+              if (input.matchesShell === undefined && seen >= input.offset + input.limit) {
+                done = true;
+                break;
+              }
+            }
+            groupTimestamp = row.updated_at;
+            group.push(ThreadId.make(row.thread_id));
+          }
+          if (rows.length < 500) {
+            if (!done && group.length > 0) yield* consume();
+            done = true;
+          } else {
+            const last = rows[rows.length - 1];
+            if (last !== undefined) cursor = { updatedAt: last.updated_at, id: last.thread_id };
+          }
+        }
         const decode =
           ids.length === 0 ? null : yield* readShells({ location: "active", threadIds: ids });
-        return { ids, orderedThreadIds, decode };
+        return { ids, total, filtered, decode };
       }),
     )
     .pipe(
-      Effect.flatMap(({ ids, orderedThreadIds, decode }) =>
+      Effect.flatMap(({ ids, total, filtered, decode }) =>
         decode === null
           ? Effect.succeed({
-              total: orderedThreadIds.length,
-              orderedThreadIds,
-              threads: [],
+              total,
+              threads: filtered,
             } satisfies McpThreadPage)
           : decode.pipe(
               Effect.map((snapshot) => {
                 const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
                 return {
-                  total: orderedThreadIds.length,
-                  orderedThreadIds,
+                  total,
                   threads: ids.flatMap((id) => {
                     const thread = byId.get(id);
                     return thread === undefined ? [] : [thread];
@@ -124,6 +176,7 @@ export const memoryPage = (
   const threads = snapshot.threads
     .filter(
       (thread) =>
+        (input.matchesShell === undefined || input.matchesShell(thread)) &&
         (input.projectId === undefined || thread.projectId === input.projectId) &&
         (input.threadIds === undefined || input.threadIds.includes(thread.id)) &&
         (input.statuses === undefined ||
@@ -140,7 +193,6 @@ export const memoryPage = (
     );
   return {
     total: threads.length,
-    orderedThreadIds: threads.map((thread) => thread.id),
     threads: threads.slice(input.offset, input.offset + input.limit),
   };
 };

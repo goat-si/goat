@@ -1,3 +1,11 @@
+import * as NodeSqlite from "node:sqlite";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSqliteClient from "@goat/shared/nodeSqliteClient";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { ThreadId } from "@goat/contracts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import { memoryPage, selectPage } from "./ProjectionMcpThreadPage.ts";
 import { assert, it } from "@effect/vitest";
 import { EventId, MessageId, NodeId, ProjectId, RunId } from "@goat/contracts";
 import * as DateTime from "effect/DateTime";
@@ -72,6 +80,160 @@ it.effect("thread-list pages count and order active threads before decoding thei
       .pipe(Effect.flip);
     assert.equal(second._tag, "ProjectionStoreReadError");
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.live("filtered batches share a reader snapshot while a writer changes a title", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "goat-mcp-page-" });
+    const filename = path.join(directory, "state.sqlite");
+    const writer = yield* Effect.acquireRelease(
+      Effect.sync(() => new NodeSqlite.DatabaseSync(filename)),
+      (db) => Effect.sync(() => db.close()),
+    );
+    yield* Effect.sync(() =>
+      writer.exec(`
+      PRAGMA journal_mode = WAL;
+      CREATE TABLE orchestration_v2_projection_threads (
+        thread_id TEXT PRIMARY KEY, updated_at TEXT, title TEXT, deleted_at TEXT, archived_at TEXT
+      );
+      WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+      INSERT INTO orchestration_v2_projection_threads
+        SELECT 'thread:snapshot-' || printf('%03d', i), '2026-10-13T00:00:00.000Z', 'fixture', NULL, NULL FROM n;
+    `),
+    );
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      let batches = 0;
+      const page = yield* selectPage(
+        sql,
+        (options) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<{ thread_id: string; title: string }>`
+          SELECT thread_id, title FROM orchestration_v2_projection_threads
+          WHERE thread_id IN (SELECT value FROM json_each(${JSON.stringify(options.threadIds)}))
+        `;
+            if (++batches === 1) {
+              writer.exec(
+                "UPDATE orchestration_v2_projection_threads SET title = 'changed' WHERE thread_id = 'thread:snapshot-000'",
+              );
+            }
+            return Effect.succeed({
+              schemaVersion: 1,
+              snapshotSequence: 0,
+              threads: rows.map((row) => ({
+                ...liveThreadShell(ThreadId.make(row.thread_id)),
+                title: row.title,
+              })),
+              archivedThreads: [],
+            } as unknown as ProjectionStore.ShellSnapshotRead);
+          }),
+        {
+          includeSubagents: true,
+          offset: 500,
+          limit: 1,
+          matchesShell: (shell) => shell.title === "fixture",
+        },
+      ).pipe(NodeSqliteClient.readOnly);
+      assert.equal(batches, 2);
+      assert.equal(page.total, 501);
+      assert.deepEqual(
+        page.threads.map((thread) => thread.id),
+        ["thread:snapshot-000"],
+      );
+      assert.equal(
+        writer
+          .prepare(
+            "SELECT title FROM orchestration_v2_projection_threads WHERE thread_id = 'thread:snapshot-000'",
+          )
+          .get()?.title,
+        "changed",
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename, readerWorker: true })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a small page does not materialize all candidate ids", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const original = yield* createD10Thread("bounded-000");
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, provider_instance_id,
+         runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+      SELECT 'thread:bounded-' || printf('%04d', i), project_id, title, default_provider,
+        provider_instance_id, runtime_mode, interaction_mode, created_at,
+        printf('2026-10-13T00:%02d:%02d.000Z', i / 60, i % 60),
+        json_set(payload_json, '$.id', 'thread:bounded-' || printf('%04d', i),
+          '$.lineage.rootThreadId', 'thread:bounded-' || printf('%04d', i),
+          '$.updatedAt', printf('2026-10-13T00:%02d:%02d.000Z', i / 60, i % 60))
+      FROM orchestration_v2_projection_threads, n WHERE thread_id = ${original}
+    `;
+    const pageSizes: number[] = [];
+    const observedSql = new Proxy(sql, {
+      apply(target, thisArg, args) {
+        const statement = Reflect.apply(target, thisArg, args);
+        if (
+          Array.isArray(args[0]) &&
+          args[0]
+            .join("?")
+            .includes("SELECT thread_id, updated_at FROM orchestration_v2_projection_threads")
+        ) {
+          return statement.pipe(
+            Effect.tap((rows: unknown) =>
+              Effect.sync(() => {
+                if (!Array.isArray(rows)) throw new Error("candidate query did not return rows");
+                pageSizes.push(rows.length);
+              }),
+            ),
+          );
+        }
+        return statement;
+      },
+    });
+    const page = yield* selectPage(observedSql, (options) => store.readShellSnapshot(options), {
+      includeSubagents: true,
+      offset: 0,
+      limit: 10,
+    });
+    assert.equal(page.total, 1001);
+    assert.equal(page.threads.length, 10);
+    assert.deepEqual(pageSizes, [500]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "SQL and memory agree across a mixed-case timestamp group larger than a candidate page",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const original = yield* createD10Thread("tie-A000");
+      yield* sql`
+      INSERT INTO orchestration_v2_projection_threads
+        (thread_id, project_id, title, default_provider, provider_instance_id,
+         runtime_mode, interaction_mode, created_at, updated_at, payload_json)
+      WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 510)
+      SELECT 'thread:tie-' || CASE WHEN i % 2 = 0 THEN 'A' ELSE 'a' END || printf('%03d', i),
+        project_id, title, default_provider, provider_instance_id, runtime_mode, interaction_mode,
+        created_at, updated_at,
+        json_set(payload_json, '$.id', 'thread:tie-' || CASE WHEN i % 2 = 0 THEN 'A' ELSE 'a' END || printf('%03d', i),
+          '$.lineage.rootThreadId', 'thread:tie-' || CASE WHEN i % 2 = 0 THEN 'A' ELSE 'a' END || printf('%03d', i))
+      FROM orchestration_v2_projection_threads, n WHERE thread_id = ${original}
+    `;
+      const input = { includeSubagents: true, offset: 495, limit: 12 };
+      const actual = yield* store.listMcpThreadPage(input);
+      const snapshot = yield* store.getShellSnapshot({ location: "active" });
+      const expected = memoryPage(snapshot, input);
+      assert.equal(actual.total, 511);
+      assert.deepEqual(
+        actual.threads.map((thread) => thread.id),
+        expected.threads.map((thread) => thread.id),
+      );
+    }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect(
