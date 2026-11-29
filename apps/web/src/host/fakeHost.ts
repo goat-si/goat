@@ -533,6 +533,8 @@ export class FakeHost implements Transport {
       case "answer_secret_request":
         // Refused in command() before the dedupe cache; never reached.
         return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
+      case "retry_thread":
+        return this.unavailable("not_available", "unavailable", "retry_thread is not available in the demo host.");
       case "mark_read":
         // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
         if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;

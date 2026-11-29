@@ -580,6 +580,13 @@ export const client_frame__resync_item = {
   "type": "resync_item"
 } satisfies ClientFrame;
 
+export const client_frame__retry_thread = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "threadId": "t",
+  "type": "retry_thread"
+} satisfies ClientFrame;
+
 export const client_frame__search_acp_registry = {
   "clientRequestId": "c",
   "limit": 2,

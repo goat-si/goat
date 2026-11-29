@@ -907,6 +907,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
         | Command::MarkRead { .. }
+        | Command::RetryThread { .. }
         | Command::SettleThread { .. }
         | Command::UnsettleThread { .. }
         | Command::SnoozeThread { .. }

@@ -500,6 +500,15 @@ pub enum ClientFrame {
         #[ts(optional)]
         option_id: Option<String>,
     },
+    /// Retry a workspace_preparation failure without sending a new message. When supported,
+    /// a thread outside that state is refused as failed_precondition / not_retryable.
+    #[serde(deserialize_with = "closed_retry_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    RetryThread {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
     /// Thread actions are answered by command_result; their effects arrive as thread.changed.
     #[serde(deserialize_with = "closed_settle_thread")]
     #[schemars(extend("additionalProperties" = false))]
@@ -679,6 +688,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::StartThread {
+                client_request_id, ..
+            }
+            | Self::RetryThread {
                 client_request_id, ..
             }
             | Self::StopThread {
@@ -1121,6 +1133,9 @@ macro_rules! closed_frame {
 
 closed_frame!(closed_subscribe_host_status, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.sub_id);
+closed_frame!(closed_retry_thread, (String, String, ThreadId), {
+    req_id: String, client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
 closed_frame!(closed_send_input, (String, String, ThreadId, String, InputMode, Option<Vec<ChatAttachment>>, Option<crate::WorkspaceStrategy>), {
     req_id: String, client_request_id: String, thread_id: ThreadId, text: String, mode: InputModeKnown,
     #[serde(default)] attachments: Option<Vec<ChatAttachmentInput>>,
