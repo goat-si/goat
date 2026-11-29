@@ -170,3 +170,26 @@ test("an openAgentTab request replays its tab while the tab lives, and not after
   assert.equal(ledger.openFor("open-1"), null);
 });
 
+
+test("a sensitive node's object value keeps no raw sibling or nested field (P3-S probe on c7bf24b)", () => {
+  const ax = {
+    nodes: [
+      {
+        backendDOMNodeId: 9,
+        value: {
+          type: "string",
+          value: "opensesame",
+          description: "copied hunter2 here",
+          nested: { note: "Authorization: Bearer abcdefghijklmnop0123", deeper: ["s3ssionCookieValue42"] },
+        },
+        nodeValue: { value: "x", sibling: "otp 481516" },
+      },
+    ],
+  };
+  const out = guardCdpPayload(ax, rules(new Set([9])));
+  assert.ok(out.ok);
+  const text = JSON.stringify(out.ok && out.payload);
+  for (const secret of ["opensesame", "hunter2", "abcdefghijklmnop0123", "s3ssionCookieValue42", "481516"])
+    assert.ok(!text.includes(secret), secret + " in " + text);
+});
+

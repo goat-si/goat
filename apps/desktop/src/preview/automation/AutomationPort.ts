@@ -246,9 +246,10 @@ export function guardCdpPayload(
             return [key, walk(attrs)];
           }
           if (sensitive && (key === "value" || key === "nodeValue")) {
-            // AX values are { type, value } objects; DOM nodeValue is a string.
-            if (entry !== null && typeof entry === "object" && "value" in entry)
-              return [key, { ...(entry as Record<string, unknown>), value: rules.replacement }];
+            // AX values are { type, value, ... } objects; DOM nodeValue is a string. Every other field of the object
+            // goes through the guard too (P3-S probe on c7bf24b: a nested description kept a raw secret).
+            if (entry !== null && typeof entry === "object" && !Array.isArray(entry))
+              return [key, { ...(walk(entry) as Record<string, unknown>), value: rules.replacement }];
             return [key, rules.replacement];
           }
           return [key, walk(entry)];
