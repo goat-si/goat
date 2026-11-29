@@ -2461,7 +2461,8 @@ impl Actor {
             answers: r.answers.clone(),
         };
         // An agent's own question (MCP request.ask): the answer comes back as an input, written
-        // in the same batch as the resolution so neither is kept without the other.
+        // in the same append as the resolution (one write; lane A's tail repair can still keep a
+        // complete prefix of a torn append, so all-or-nothing is lane A's store contract).
         let answer_input = if request.item_id.is_none()
             && request.kind != RequestKind::Resend
             && r.outcome != RequestOutcome::Cancel
@@ -2523,6 +2524,10 @@ impl Actor {
         }
         let not_found = || Refusal::new(Reason::ThreadNotFound, "thread not found");
         let store = self.host.inner.store.clone();
+        // Set once this action has withdrawn questions or automatic inputs: from then on it was
+        // admitted, and an archive landing before its commit (archive writes outside the actor)
+        // comes after it, as with v1's serialized commands: the action still commits.
+        let mut withdrew = false;
         // Writes that do not pass through this actor (pin, archive, rename, the auto-settle sweep)
         // can land at any time: the change commits only on the card it was decided on, and is
         // decided again on the newer card otherwise.
@@ -2559,6 +2564,7 @@ impl Actor {
                 for input_id in plan.cancel_inputs {
                     self.edit_queue(QueueEdit::Cancel { input_id }).await?;
                 }
+                withdrew = true;
                 // Decide again on the card these withdrawals produced.
                 continue;
             }
@@ -2574,6 +2580,16 @@ impl Actor {
             // questions and automatic inputs only change through this actor.
             let mut outcome: Option<Result<(), Refusal>> = None;
             let written = self.host.append_decided(&self.id, |card| {
+                let unarchived;
+                let card = if withdrew && card.archived_at.is_some() {
+                    unarchived = ThreadCard {
+                        archived_at: None,
+                        ..card.clone()
+                    };
+                    &unarchived
+                } else {
+                    card
+                };
                 let decided = crate::thread_actions::decide(
                     &op,
                     card,

@@ -1050,3 +1050,61 @@ async fn a_question_asked_after_the_snooze_wakes_it_even_with_an_older_one_open(
         "B was asked after the snooze"
     );
 }
+#[tokio::test]
+async fn an_archive_landing_after_a_settle_withdrew_its_question_lets_the_settle_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    // An idle thread whose engine session asked a question outside any run.
+    let id = start_thread(&t, "archive-race", Some("hi")).await;
+    eventually("running", || running(&t, &id)).await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("idle", || card(&t, &id).status == ThreadStatus::Idle).await;
+    t.fake.emit(
+        &id,
+        EngineEvent::SessionRequestOpened {
+            key: "q".into(),
+            item_id: None,
+            kind: RequestKind::Question,
+            summary: "Anything else?".into(),
+            item: None,
+        },
+    );
+    eventually("question open", || card(&t, &id).open_asks == 1).await;
+    // The settle first withdraws the question (one write), then commits. The archive lands
+    // between those two writes: the first hook (on the withdrawal) arms the second (on the
+    // commit), which archives the thread just before the commit reads the card.
+    let slot = t.before_append_if.clone();
+    *t.before_append_if.lock().unwrap() = Some(Box::new(move |_: &LaneAStore, _: &ThreadId| {
+        *slot.lock().unwrap() = Some(Box::new(|inner: &LaneAStore, id: &ThreadId| {
+            inner
+                .append(
+                    id,
+                    vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                        archived_at: Some(Some(format_ms(now_ms()))),
+                        ..ThreadChanged::default()
+                    }))],
+                )
+                .unwrap();
+        }));
+    }));
+    let settled = t
+        .host
+        .organize(&id, OrganizeOp::Settle { settled_at: None })
+        .await
+        .unwrap();
+    assert!(
+        t.before_append_if.lock().unwrap().is_none(),
+        "both hooks ran"
+    );
+    // The settle was admitted first, so it finishes; the archive follows it.
+    assert!(settled.archived_at.is_some());
+    assert_eq!(settled.settled_override, Some(SettledOverride::Settled));
+    assert_eq!(settled.open_asks, 0);
+    // An action admitted after the archive is refused as v1 refuses it.
+    let refused = t
+        .host
+        .organize(&id, OrganizeOp::Unsettle)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.message, format!("Thread {id} is archived."));
+}
