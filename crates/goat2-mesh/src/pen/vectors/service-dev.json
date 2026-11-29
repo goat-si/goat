@@ -1,0 +1,12 @@
+{
+  "key": "ERERERERERERERERERERERERERERERERERERERERERE",
+  "line1": "PENSVC/1 IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI\n",
+  "line2": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM uRccWOSKaKb8H0TOpiPVWikNX92I1boJ2uY15mdtxSI\n",
+  "line3": "{\"v\":1,\"mesh\":\"mmmmmmmmmmmmmmmmmmmmmmmmmm\",\"self\":\"ssssssssssssssssssssssssss\",\"caller\":{\"nodeId\":\"bbbbbbbbbbbbbbbbbbbbbbbbbb\",\"signPub\":\"REREREREREREREREREREREREREREREREREREREREREQ\",\"noisePub\":\"VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU\",\"name\":\"caller-1\"},\"stream\":\"goat2\"} Pl4VchFIF9ay7YjVNJFp7fFBpPB-o_cCq-UQDweU2pQ\n",
+  "mesh": "mmmmmmmmmmmmmmmmmmmmmmmmmm",
+  "name": "goat2",
+  "nd": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+  "ng": "MzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzM",
+  "note": "crates/goat2-mesh/scripts/gen-dev-service-vector.sh (a Dev build of pen/: state.Proto() = goat2-dev-pen)",
+  "self": "ssssssssssssssssssssssssss"
+}

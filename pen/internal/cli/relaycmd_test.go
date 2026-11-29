@@ -47,6 +47,9 @@ func TestRelayServeFlagsAreValidatedWithoutACME(t *testing.T) {
 		"zero queue budget":       {"--plain", "--listen", "127.0.0.1:0", "--max-queued-mib", "0"},
 		"zero source share":       {"--plain", "--listen", "127.0.0.1:0", "--max-queued-per-source-mib", "0"},
 		"zero unauth cap":         {"--plain", "--listen", "127.0.0.1:0", "--max-unauth-per-node", "0"},
+		"negative metered cap":    {"--plain", "--listen", "127.0.0.1:0", "--metered-cap-mib", "-1"},
+		"zero control rate":       {"--plain", "--listen", "127.0.0.1:0", "--control-rate-kib", "0"},
+		"zero control burst":      {"--plain", "--listen", "127.0.0.1:0", "--control-burst-mib", "0"},
 	}
 	for name, args := range bad {
 		if _, err := parseServe(args, &bytes.Buffer{}); err == nil {
@@ -63,6 +66,14 @@ func TestRelayServeFlagsAreValidatedWithoutACME(t *testing.T) {
 		if _, err := parseServe(args, &bytes.Buffer{}); err != nil {
 			t.Fatalf("%v: %v", args, err)
 		}
+	}
+	c, err := parseServe([]string{"--plain", "--listen", "127.0.0.1:0"}, &bytes.Buffer{})
+	if err != nil || c.meter.Cap != 0 {
+		t.Fatalf("metering is on by default: %+v (%v)", c.meter, err)
+	}
+	c, err = parseServe([]string{"--plain", "--listen", "127.0.0.1:0", "--metered-cap-mib", "4768", "--control-rate-kib", "16", "--control-burst-mib", "8"}, &bytes.Buffer{})
+	if want := (relayserver.Meter{Cap: 4768 << 20, ControlRate: 16 << 10, ControlBurst: 8 << 20}); err != nil || c.meter != want {
+		t.Fatalf("meter %+v (%v), want %+v", c.meter, err, want)
 	}
 }
 

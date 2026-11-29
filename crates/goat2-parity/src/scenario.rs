@@ -108,6 +108,79 @@ pub enum AwaitCond {
     Idle,
     Steerable { run: String },
 }
+/// How `restart_host` stops the host: `crash` (default) kills it without letting it settle
+/// anything, as v1's restart scenarios model it; `clean` closes its stdin, so it stops itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HostStop {
+    Crash,
+    Clean,
+}
+/// The restarted host's auto-settle quiet time (GOAT 2 `GOAT2_AUTO_SETTLE_AFTER_SECS`): a
+/// positive whole number of seconds, or `"off"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoSettleAfter {
+    Secs(std::num::NonZeroU64),
+    Off,
+}
+impl AutoSettleAfter {
+    /// The value of the host's environment setting.
+    pub fn env_value(&self) -> String {
+        match self {
+            Self::Secs(secs) => secs.to_string(),
+            Self::Off => "off".into(),
+        }
+    }
+}
+impl Serialize for AutoSettleAfter {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Secs(secs) => s.serialize_u64(secs.get()),
+            Self::Off => s.serialize_str("off"),
+        }
+    }
+}
+impl<'de> Deserialize<'de> for AutoSettleAfter {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match Value::deserialize(d)? {
+            Value::String(s) if s == "off" => Ok(Self::Off),
+            Value::Number(n) => n
+                .as_u64()
+                .and_then(std::num::NonZeroU64::new)
+                .map(Self::Secs)
+                .ok_or(()),
+            _ => Err(()),
+        }
+        .map_err(|()| {
+            serde::de::Error::custom(
+                "autoSettleAfterSecs: expected a positive whole number of seconds or \"off\"",
+            )
+        })
+    }
+}
+impl JsonSchema for AutoSettleAfter {
+    fn schema_name() -> String {
+        "AutoSettleAfter".into()
+    }
+    fn json_schema(g: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+        #[derive(JsonSchema)]
+        #[allow(dead_code)]
+        enum AutoSettleOff {
+            #[serde(rename = "off")]
+            Off,
+        }
+        #[derive(JsonSchema)]
+        #[serde(untagged)]
+        #[allow(dead_code)]
+        enum Raw {
+            Secs(std::num::NonZeroU64),
+            Off(AutoSettleOff),
+        }
+        Raw::json_schema(g)
+    }
+}
+/// Longest `pauseMs` of a `restart_host`, so scenarios stay quick to run.
+pub const RESTART_PAUSE_MAX_MS: u64 = 60_000;
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Step {
@@ -166,8 +239,21 @@ pub enum Step {
         #[serde(rename = "timeoutMs")]
         timeout_ms: u64,
     },
+    /// Stop the host (`stop`, default crash), wait `pauseMs` of wall-clock time, then start it
+    /// again on the same data dir, with `autoSettleAfterSecs` as its auto-settle quiet time
+    /// (absent: the host's default). Only the GOAT 2 runner applies `stop`, `pauseMs` and
+    /// `autoSettleAfterSecs`.
     RestartHost {
         id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stop: Option<HostStop>,
+        #[serde(rename = "pauseMs", skip_serializing_if = "Option::is_none")]
+        pause_ms: Option<u64>,
+        #[serde(
+            rename = "autoSettleAfterSecs",
+            skip_serializing_if = "Option::is_none"
+        )]
+        auto_settle_after_secs: Option<AutoSettleAfter>,
     },
     AdvanceClock {
         id: String,
@@ -298,7 +384,7 @@ pub fn step_id(step: &Step) -> &str {
         | Step::QueuePromote { id, .. }
         | Step::Mcp { id, .. }
         | Step::AwaitCall { id, .. }
-        | Step::RestartHost { id }
+        | Step::RestartHost { id, .. }
         | Step::AdvanceClock { id, .. }
         | Step::ReleaseGate { id, .. }
         | Step::Start { id, .. }
@@ -445,6 +531,12 @@ enum StepRaw {
     },
     RestartHost {
         id: String,
+        stop: Option<HostStop>,
+        #[serde(rename = "pauseMs")]
+        #[schemars(range(max = 60_000))]
+        pause_ms: Option<u64>,
+        #[serde(rename = "autoSettleAfterSecs")]
+        auto_settle_after_secs: Option<AutoSettleAfter>,
     },
     AdvanceClock {
         id: String,
@@ -752,9 +844,34 @@ impl LoadedScenario {
                     }
                     (id, None)
                 }
-                Step::RestartHost { id }
-                | Step::AdvanceClock { id, .. }
-                | Step::ReleaseGate { id, .. } => (id, None),
+                Step::RestartHost {
+                    id,
+                    stop,
+                    pause_ms,
+                    auto_settle_after_secs,
+                } => {
+                    if pause_ms.is_some_and(|ms| ms > RESTART_PAUSE_MAX_MS) {
+                        return Err(format!(
+                            "restart {id}: pauseMs is longer than {RESTART_PAUSE_MAX_MS}"
+                        ));
+                    }
+                    // The v1 runner restarts its runtime without these (no wall-clock pause,
+                    // no settlement service), so a v1 run would silently drop them.
+                    let host_settings =
+                        stop.is_some() || pause_ms.is_some() || auto_settle_after_secs.is_some();
+                    if host_settings
+                        && scenario
+                            .targets
+                            .get("v1")
+                            .is_some_and(|t| t.status == SupportStatus::Supported)
+                    {
+                        return Err(format!(
+                            "restart {id}: stop, pauseMs and autoSettleAfterSecs are GOAT 2 host settings the v1 runner does not apply"
+                        ));
+                    }
+                    (id, None)
+                }
+                Step::AdvanceClock { id, .. } | Step::ReleaseGate { id, .. } => (id, None),
                 Step::TerminalInput { id, thread, .. }
                 | Step::TerminalResize { id, thread, .. }
                 | Step::TerminalSubscribe { id, thread, .. }
@@ -961,6 +1078,21 @@ fn validate_expectations(
                     {
                         return Err(format!("invalid request alias {request}"));
                     }
+                    ThreadState {
+                        settled,
+                        settled_at,
+                        ..
+                    } => {
+                        if *settled != settled_at.is_some() {
+                            return Err(format!(
+                                "{}: a settled thread has a settledAt, an unsettled one none",
+                                e.id
+                            ));
+                        }
+                        if *settled_at == Some(crate::trace::SettledAt::Unknown) {
+                            return Err(format!("{}: an expectation names its settledAt", e.id));
+                        }
+                    }
                     ThreadArchived {
                         archived, stamp, ..
                     } if *archived != stamp.is_some() => {
@@ -1041,7 +1173,7 @@ impl<'de> Deserialize<'de> for Step {
             "queue_promote" => &["id", "thread", "input"],
             "mcp" => &["id", "caller", "path", "args", "call", "wait"],
             "await_call" => &["id", "call", "timeoutMs"],
-            "restart_host" => &["id"],
+            "restart_host" => &["id", "stop", "pauseMs", "autoSettleAfterSecs"],
             "advance_clock" => &["id", "ms"],
             "release_gate" => &["id", "label"],
             "start" => &[
@@ -1125,7 +1257,17 @@ impl<'de> Deserialize<'de> for Step {
                 call,
                 timeout_ms,
             },
-            StepRaw::RestartHost { id } => Step::RestartHost { id },
+            StepRaw::RestartHost {
+                id,
+                stop,
+                pause_ms,
+                auto_settle_after_secs,
+            } => Step::RestartHost {
+                id,
+                stop,
+                pause_ms,
+                auto_settle_after_secs,
+            },
             StepRaw::AdvanceClock { id, ms } => Step::AdvanceClock { id, ms },
             StepRaw::ReleaseGate { id, label } => Step::ReleaseGate { id, label },
             StepRaw::Start {

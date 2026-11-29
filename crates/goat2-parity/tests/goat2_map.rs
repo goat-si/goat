@@ -139,6 +139,110 @@ fn inflight_steer_in_fold_never_proves_enqueue() {
     )));
 }
 
+/// thread.changed settle fields become thread.state, folded over the thread's changes, with
+/// settledAt placed against the last activity in the log and the host start that wrote it.
+#[test]
+fn settle_changes_map_to_thread_state() {
+    use goat2_parity::trace::{SettleOverride, SettledAt};
+    let event = |v| serde_json::from_value::<LogEvent>(v).unwrap();
+    let at = |s: &str| format!("2026-11-29T10:00:{s}Z");
+    let state = |events: Vec<TraceEvent>| match &events[..] {
+        [
+            TraceEvent::ThreadState {
+                settled,
+                settled_override,
+                settled_at,
+                ..
+            },
+        ] => (*settled, settled_override.clone(), settled_at.clone()),
+        other => panic!("expected one thread.state, got {other:?}"),
+    };
+    let settle = |settled_at: &str| {
+        event(
+            serde_json::json!({"type":"thread.changed","settledOverride":"settled","settledAt":settled_at}),
+        )
+    };
+    let mut m = AliasMap::default();
+    m.register_host_start(ms("2026-11-29T10:00:00.000Z"));
+    let started = event(
+        serde_json::json!({"type":"run.started","runId":"raw-run","inputIds":[],"generation":1,"engineRef":null}),
+    );
+    // The log keeps microseconds; settledAt has milliseconds (the host's format_ms).
+    m.map_at("t", &started, Some(&at("01.000700"))).unwrap();
+    m.register_host_start(ms(&at("05.000")));
+    assert_eq!(
+        state(
+            m.map_at("t", &settle(&at("01.000")), Some(&at("05.100")))
+                .unwrap()
+        ),
+        (true, SettleOverride::Settled, Some(SettledAt::LastActivity))
+    );
+    let unsettle = event(
+        serde_json::json!({"type":"thread.changed","settledOverride":"active","settledAt":null,"unsettledAt":at("05.110")}),
+    );
+    assert_eq!(
+        state(m.map_at("t", &unsettle, Some(&at("05.110"))).unwrap()),
+        (false, SettleOverride::Active, None)
+    );
+    assert_eq!(
+        state(
+            m.map_at("t", &settle(&at("03.000")), Some(&at("05.200")))
+                .unwrap()
+        ),
+        (
+            true,
+            SettleOverride::Settled,
+            Some(SettledAt::BeforeHostStart)
+        )
+    );
+    assert_eq!(
+        state(
+            m.map_at("t", &settle(&at("05.150")), Some(&at("05.200")))
+                .unwrap()
+        ),
+        (
+            true,
+            SettleOverride::Settled,
+            Some(SettledAt::SinceHostStart)
+        )
+    );
+    // A line with no time, or written before any host start the runner knows, cannot be placed.
+    assert_eq!(
+        state(m.map("t", &settle(&at("05.150"))).unwrap()),
+        (true, SettleOverride::Settled, Some(SettledAt::Unknown))
+    );
+    // A message clears the override: none, not active.
+    let message = event(
+        serde_json::json!({"type":"thread.changed","settledOverride":null,"settledAt":null,"unsettledAt":at("06.000")}),
+    );
+    assert_eq!(
+        state(m.map_at("t", &message, Some(&at("06.000"))).unwrap()),
+        (false, SettleOverride::None, None)
+    );
+    // Only the settle fields make a thread.state.
+    let title = event(serde_json::json!({"type":"thread.changed","title":"renamed"}));
+    assert!(
+        m.map_at("t", &title, Some(&at("06.100")))
+            .unwrap()
+            .is_empty()
+    );
+    let mut fresh = AliasMap::default();
+    assert_eq!(
+        state(
+            fresh
+                .map_at("t", &settle(&at("05.150")), Some(&at("05.200")))
+                .unwrap()
+        ),
+        (true, SettleOverride::Settled, Some(SettledAt::Unknown))
+    );
+}
+
+fn ms(rfc3339: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .unwrap()
+        .timestamp_millis()
+}
+
 #[test]
 fn child_input_aliases_follow_report_order_even_if_admitted_in_reverse() {
     let event = |v| serde_json::from_value::<LogEvent>(v).unwrap();

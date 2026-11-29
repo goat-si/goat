@@ -1,0 +1,24 @@
+[package]
+name = "goat2-control"
+version = "0.0.0"
+description = "GOAT 2 control record: openraft state machine for leases, placement, schedule fires, inbox index and voters (PRD home.md, part4/plan.md goat2-control)."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+openraft = { version = "=0.10.1", default-features = false, features = ["serde", "tokio-rt"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+futures-util = "0.3"
+zstd = "0.13"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+turmoil = "0.7.2"
+tempfile = "3"

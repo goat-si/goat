@@ -236,6 +236,8 @@ export declare const sideChat: {
 /** P3-W: v1's right panel tab frame for a thread (seam goat2/rightPanel/V1ThreadRightPanel.tsx): Chrome-style tabs,
  * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
  * inside a V1Boundary as the workspace row's last column. */
+/** P3-W: the thread header's notes button (v1 ThreadNotesButton look) as a Planned shell: GOAT 2 has no notes service. */
+export declare const V1ThreadNotesButton: ComponentType;
 export declare const V1ThreadRightPanel: ComponentType<{
   readonly threadId: string | null;
   /** The thread's workspace folder (terminal and files need one, as v1's active project). */
@@ -278,6 +280,12 @@ export declare const V1ThreadTimeline: ComponentType<{
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
   streaming: Readonly<Record<string, string>>;
   streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;
+  /** Tool items still running (HostFrame item_started), drawn as v1 running items until their item.completed. */
+  running?: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
+  /** Text cut off when its run ended (host store settledStreams, gap G12): finished, interrupted rows in their run. */
+  settled?: Readonly<Record<string, import("../../../host/store.ts").SettledStream>> | undefined;
+  /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them (recorded adaptation of v1 MessagesTimeline); keep it a stable reference. */
+  rowsFilter?: <R extends { readonly kind: string; readonly id: string }>(rows: R[]) => R[];
   onOpenThread: (threadId: string) => void;
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;
@@ -289,6 +297,10 @@ export declare const V1ThreadTimeline: ComponentType<{
   pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
   /** The host admitted an input to start the next run that no run carries yet: show the Working row. */
   starting?: boolean;
+  /** The host stopped writing this thread (card.fenced): no live run, no Working row. */
+  stopped?: boolean;
+  /** P5-W: Retry on a failed workspace preparation (sends retry_thread). */
+  onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
 }>;
 
 /** One open request as the dock reads it: a request.opened line (with its time). */
@@ -504,7 +516,8 @@ export declare const V1FleetScreen: ComponentType<{
   readonly onTab: (tab: V1FleetTab) => void;
   readonly selectedMachineId: string | null;
   readonly onSelectMachine: (machineId: string | null) => void;
-  readonly onOpenSettings: () => void;
+  /** A machine row's "Settings…": Settings › Machines on that machine. */
+  readonly onOpenSettings: (machineId: string) => void;
 }>;
 /** The Machines sidebar beside Fleet (Paper M7): search, Overview, This Mac, Your machines, Cloud, Machine settings…. */
 export declare const V1FleetSidebar: ComponentType<{

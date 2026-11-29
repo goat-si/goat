@@ -291,6 +291,14 @@ pub enum EngineEvent {
         turn_id: Option<String>,
         usage: goat2_contracts::ThreadTokenUsageSnapshot,
     },
+    /// The provider account's rate limits (Codex account/rateLimits/read at open, then
+    /// account/rateLimits/updated, merged like v1 mergeCodexRateLimits). Session-level: taken
+    /// whether or not a turn runs, never tied to one. The host keeps the latest per provider
+    /// instance and account in memory only (never stored) and shows it with the providers list
+    /// without the account id. Drivers that have no rate limits never send it.
+    ProviderUsage {
+        usage: goat2_contracts::ProviderUsageSnapshot,
+    },
     /// Progress of an engine-native subagent (Claude `task_*`, ACP `subagent_update`). Not stored;
     /// the finished subagent arrives as `ItemCompleted` with `TurnItemBody::Subagent`.
     SubagentUpdate {

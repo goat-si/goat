@@ -46,13 +46,12 @@ fn machine_ref_normalizes_and_rejects_unsafe_values() {
         json!({"nodeId":"","name":"x"}),
         json!({"nodeId":"x\ny","name":"x"}),
         json!({"nodeId":"x","name":"x".repeat(257)}),
-        json!({"nodeId":"x","name":"x","secret-marker": 1}),
     ] {
         assert!(serde_json::from_value::<MachineRef>(v).is_err());
     }
 }
 #[test]
-fn open_state_and_closed_hello() {
+fn open_state_and_forward_compatible_hello() {
     let s: MachineState = serde_json::from_value(json!("future")).unwrap();
     assert!(matches!(s, MachineState::Unknown(_)));
     assert_eq!(serde_json::to_value(s).unwrap(), json!("future"));
@@ -63,13 +62,8 @@ fn open_state_and_closed_hello() {
     assert!(serde_json::from_value::<MeshHello>(good.clone()).is_ok());
     let mut bad = good;
     bad["secret-marker"] = json!(1);
-    assert!(!validator.is_valid(&bad));
-    assert!(
-        !serde_json::from_value::<MeshHello>(bad)
-            .unwrap_err()
-            .to_string()
-            .contains("secret-marker")
-    );
+    assert!(validator.is_valid(&bad));
+    assert!(serde_json::from_value::<MeshHello>(bad).is_ok());
 }
 #[test]
 fn host_file_redacts_and_summary_is_compact() {
@@ -193,10 +187,10 @@ fn host_sample_boundaries_and_nested_closed_inputs() {
     }
     let status =
         json!({"machine":{"nodeId":"demo-local","name":"x","secret-marker":1},"state":"online"});
-    assert!(serde_json::from_value::<MachineStatus>(status.clone()).is_err());
+    assert!(serde_json::from_value::<MachineStatus>(status.clone()).is_ok());
     let schema = codegen::schema_value::<MachineStatus>();
     assert!(
-        !jsonschema::validator_for(&schema)
+        jsonschema::validator_for(&schema)
             .unwrap()
             .is_valid(&status)
     );
@@ -271,7 +265,7 @@ fn review_direct_route_open_and_roundtrips() {
 
 #[test]
 fn review_closed_record_errors_do_not_echo() {
-    let v = json!({"machine":{"nodeId":"n","name":"Mac","sentinel-field":"sentinel-value"},"state":"online"});
+    let v = json!({"machine":{"nodeId":true,"name":"Mac","sentinel-field":"sentinel-value"},"state":"online"});
     let e = serde_json::from_value::<goat2_contracts::MachineStatus>(v)
         .unwrap_err()
         .to_string();

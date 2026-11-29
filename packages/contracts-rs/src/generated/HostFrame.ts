@@ -19,6 +19,7 @@ import type { HostSettings } from "./HostSettings.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { LogLine } from "./LogLine.ts";
 import type { MachineRef } from "./MachineRef.ts";
+import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { Project } from "./Project.ts";
 import type { ResetReason } from "./ResetReason.ts";
 import type { ServerProviderEntry } from "./ServerProviderEntry.ts";
@@ -53,7 +54,11 @@ machine?: MachineRef, subId: string, threadId: ThreadId, usage: ThreadTokenUsage
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor, } | { "type": "agent_cursor",
+machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor,
+/**
+ * Snapshot/resync replaces native history in full; live updates use existing item and run frames.
+ */
+nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, nativeAgentsFrom?: number, } | { "type": "agent_cursor",
 /**
  * Forwarded origin; absent for this host.
  */

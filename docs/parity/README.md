@@ -35,6 +35,9 @@ export has no `.git`, so its identity rests on how it was made, not on a runtime
 | [inbox.md](inbox.md) | needs-you inbox (structure/71): what counts, feed, bell and badges |
 | [cursor.md](cursor.md) | agent cursor (Part 3): phases, enable/disable, surface ordering |
 | [thread-actions.md](thread-actions.md) | thread actions (Part 5, P5-T): settle, unsettle, auto-settle, snooze |
+| [mesh-30.md](mesh-30.md) | 30-machine window-return and reconnect gate (PRD perf.md #14): fake host, runner, gates for lane F |
+| [answer-line-breaks.md](answer-line-breaks.md) | assistant answers keep single line breaks: a deliberate GOAT 2 difference from v1 (owner 2026-11-30) |
+| [placement-refusal.md](placement-refusal.md) | a full or cordoned target fences the refused key and the attempt settles not started, and the placement key carries no sender so a resend after failover finds the first row: a deliberate GOAT 2 difference from v1 (owner 2026-11-30) |
 
 ## How refs are written and checked
 
@@ -63,6 +66,7 @@ may emit the event.
 | parent.woken | thread, child, wake, state, run? | wake run created queued / running / delivered as steer / cancelled | started: `run.started` with the child input; steered: `input.delivered`; queued and cancelled pending |
 | tool.result | thread, call, path, status, code? | MCP toolkit response | MCP envelope |
 | host.restarted | thread | runner rebuilt the server layer | harness marker |
+| thread.state | thread, settled, override, settledAt? | not driven yet (thread-actions.md H3) | log `thread.changed` with `settledOverride` or `settledAt`, folded per thread; `settledAt` as a place (`lastActivity`, `beforeHostStart`, `sinceHostStart`), `goat2/crates/goat2-parity/src/goat2_map.rs:434-467` |
 
 ## Where GOAT 2 differs or defers (owner decisions, 2026-11-28)
 

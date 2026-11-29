@@ -389,9 +389,10 @@ impl Redactor {
     }
 
     /// Diagnostic text (a failure, exit or refusal reason, an error): the private home
-    /// replaced and credential-shaped tokens removed (src/scrub.rs).
+    /// replaced and credential-shaped tokens removed by the single ruleset's diagnostic profile
+    /// (goat2-secret-redaction, packages/secret-redaction/rules.json).
     pub fn diagnostic(&self, text: &str) -> String {
-        crate::scrub::credentials(&self.apply(text))
+        goat2_secret_redaction::redact_diagnostic(&self.apply(text))
     }
 
     /// Whether `text` names the private home.

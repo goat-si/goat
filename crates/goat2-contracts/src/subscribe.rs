@@ -100,6 +100,7 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        #[schemars(with = "ClosedMachineRef")]
         machine: crate::MachineRef,
     },
     /// Set the remote machine stream interest; R-D applies the level and connection policy.
@@ -112,6 +113,7 @@ pub enum ClientFrame {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
         client_request_id: String,
+        #[schemars(with = "ClosedMachineRef")]
         machine: crate::MachineRef,
         level: MachineInterest,
     },
@@ -839,10 +841,10 @@ pub enum ClientFrame {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::serde_util::present_nonnull"
+            deserialize_with = "closed_optional_machine_ref"
         )]
         #[ts(optional)]
-        #[schemars(with = "crate::MachineRef")]
+        #[schemars(with = "ClosedMachineRef")]
         machine: Option<crate::MachineRef>,
         /// Required for ordinary threads. A side chat can inherit its parent's selection.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1073,6 +1075,22 @@ pub enum ClientFrame {
         #[schemars(with = "String", length(min = 1, max = 128), regex(pattern = r"\S"))]
         order_key: String,
     },
+    /// Delete a thread: cancel its active runs and background subagents, then remove its folder
+    /// and card-index row; card subscribers receive `card_removed`. Running work, children,
+    /// bots and unarchived state do not prevent a person's deletion. A missing thread is
+    /// `thread_not_found`. MCP agent deletion has its own restrictions. Until P5-T implements
+    /// this operation the real host returns `not_available` through normal deduplication.
+    #[serde(deserialize_with = "closed_delete_thread")]
+    #[schemars(extend("additionalProperties" = false))]
+    DeleteThread {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
+    },
     ArchiveThread {
         #[serde(deserialize_with = "client_frame_id")]
         #[schemars(length(min = 1, max = 256))]
@@ -1082,6 +1100,17 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         archived: bool,
+    },
+    #[serde(deserialize_with = "closed_regenerate_thread_title")]
+    #[schemars(extend("additionalProperties" = false))]
+    RegenerateThreadTitle {
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        req_id: String,
+        #[serde(deserialize_with = "client_frame_id")]
+        #[schemars(length(min = 1, max = 256))]
+        client_request_id: String,
+        thread_id: ThreadId,
     },
     RenameThread {
         #[serde(deserialize_with = "client_frame_id")]
@@ -1322,7 +1351,13 @@ impl ClientFrame {
             | Self::ReorderPinnedThread {
                 client_request_id, ..
             }
+            | Self::DeleteThread {
+                client_request_id, ..
+            }
             | Self::RenameThread {
+                client_request_id, ..
+            }
+            | Self::RegenerateThreadTitle {
                 client_request_id, ..
             }
             | Self::ChangeThread {
@@ -1736,6 +1771,29 @@ pub enum HostFrame {
         sub_id: String,
         thread_id: ThreadId,
         cursor: ThreadCursor,
+        /// Snapshot/resync replaces native history in full; live updates use existing item and run frames.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            with = "crate::log::native_agent_fields::list"
+        )]
+        #[ts(optional, as = "Option<Vec<crate::NativeAgentSummary>>")]
+        #[schemars(with = "Vec<crate::NativeAgentSummary>", length(max = 256))]
+        native_agents: Vec<crate::NativeAgentSummary>,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::log::native_agent_fields::is_zero"
+        )]
+        #[ts(optional, as = "Option<u32>")]
+        native_agents_truncated: u32,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::log::native_agent_fields::seq_opt"
+        )]
+        #[ts(optional, as = "Option<u64>")]
+        #[schemars(with = "u64")]
+        native_agents_from: Option<u64>,
     },
     /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
     /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with
@@ -1962,16 +2020,58 @@ macro_rules! closed_frame {
     };
 }
 
+// Commands have a closed nested machine reference even though wire records are open.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ClosedMachineRef {
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    node_id: String,
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(
+            pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029][^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+        )
+    )]
+    name: String,
+}
+fn closed_machine_ref<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<crate::MachineRef, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        node_id: String,
+        name: String,
+    }
+    let raw = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid client frame"))?;
+    serde_json::from_value(serde_json::json!({"nodeId":raw.node_id,"name":raw.name}))
+        .map_err(|_| serde::de::Error::custom("invalid client frame"))
+}
+pub(crate) fn closed_optional_machine_ref<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<crate::MachineRef>, D::Error> {
+    closed_machine_ref(d).map(Some)
+}
 closed_frame!(closed_open_machine, (String, String, crate::MachineRef), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, machine: crate::MachineRef
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine));
 closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, MachineInterest), {
-    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, machine: crate::MachineRef, level: MachineInterest
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, #[serde(deserialize_with = "closed_machine_ref")] machine: crate::MachineRef, level: MachineInterest
 }, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
 closed_frame!(closed_subscribe_fleet, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { #[serde(deserialize_with = "client_frame_id")] sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_retry_thread, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_delete_thread, (String, String, ThreadId), {
+    #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_regenerate_thread_title, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String, #[serde(deserialize_with = "client_frame_id")] client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
 closed_frame!(closed_change_thread_workspace, (String, String, ThreadId, crate::WorkspaceStrategy, Option<Option<crate::AbsoluteWorktreePath>>, Option<Option<crate::GitRefName>>), {

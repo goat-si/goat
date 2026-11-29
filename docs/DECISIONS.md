@@ -149,3 +149,7 @@ Newest at the bottom.
   `watch.snapshot`). No separate `goat-si/pen` repo; GOAT 2 lanes still never touch `dev`. Login, billing, push, the
   public gateway and GOAT VM management live in a private `goat-si/goat-cloud`; GOAT VM uses one `VmProvider` shape,
   Boat first (GOAT-held key, lifting v1 `BoatClient`). Plan: https://goat2.lidgeai.com/prd/part4/plan
+- **Assistant answers keep single line breaks** (owner, 2026-11-30): deliberate GOAT 2 difference from v1, which renders
+  soft breaks as spaces except in "★ Insight" blocks (`packages/shared/src/markdownPipeline.ts:770`); GOAT 2 passes
+  `lineBreaks` for every assistant answer, so "one item per line" output shows one item per line. Code blocks, tables and
+  lists are unchanged.

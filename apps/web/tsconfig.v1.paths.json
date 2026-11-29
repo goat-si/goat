@@ -414,7 +414,7 @@
         "./src/v1/packages/shared/src/markdownMath.ts"
       ],
       "@goat/shared/markdownPipeline": [
-        "./src/v1/packages/shared/src/markdownPipeline.ts"
+        "./src/v1/seam/packages/shared/src/markdownPipeline.ts"
       ],
       "@goat/shared/markdownTaskList": [
         "./src/v1/packages/shared/src/markdownTaskList.ts"

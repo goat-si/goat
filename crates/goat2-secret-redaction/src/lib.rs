@@ -1,4 +1,6 @@
-//! The single secret redaction ruleset, Rust engine (lane P3-V, owner decision 2026-11-29).
+//! The single secret redaction ruleset, Rust engine (lane P3-V, owner decision 2026-11-29). Its own
+//! crate so the host (`goat2-host` `secrets::redact`) and the engine drivers (`goat2-engine-codex`
+//! diagnostics) use one engine.
 //!
 //! The rules are data in `packages/secret-redaction/rules.json`, read here with `include_str!`; the
 //! TypeScript engine in that package (which P3-B applies at capture time) reads the same file. Both
@@ -12,9 +14,9 @@ use regex::bytes::{Captures, Regex};
 use serde::Deserialize;
 
 /// The ruleset, as committed (workspace-relative path, checked by a test).
-pub const RULES_JSON: &str = include_str!("../../../../packages/secret-redaction/rules.json");
+pub const RULES_JSON: &str = include_str!("../../../packages/secret-redaction/rules.json");
 /// The shared fixtures both engines must pass.
-pub const FIXTURES_JSON: &str = include_str!("../../../../packages/secret-redaction/fixtures.json");
+pub const FIXTURES_JSON: &str = include_str!("../../../packages/secret-redaction/fixtures.json");
 /// The workspace-relative path of [RULES_JSON].
 pub const RULES_PATH: &str = "packages/secret-redaction/rules.json";
 
@@ -25,6 +27,9 @@ struct Rules {
     #[serde(rename = "secretName")]
     secret_name: Pattern,
     text: Vec<TextRule>,
+    /// Rules a named profile adds on top of `text` (only `diagnostic` today).
+    #[serde(default)]
+    profiles: std::collections::BTreeMap<String, Vec<TextRule>>,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +58,11 @@ enum TextRule {
         flags: String,
         keep: Vec<usize>,
         separator: String,
+        /// Around the replacement ('"' keeps a JSON value a string).
+        #[serde(default)]
+        wrap: String,
+        #[serde(default)]
+        not_followed_by: Option<String>,
     },
     Named {
         pattern: String,
@@ -71,6 +81,8 @@ enum TextRule {
         min_digits: usize,
         max_digits: usize,
         issuer_prefix: String,
+        #[serde(default)]
+        not_followed_by: Option<String>,
     },
 }
 
@@ -93,25 +105,22 @@ struct CompiledRule {
     rule: TextRule,
     regex: Regex,
     issuer: Option<Regex>,
+    /// One character class the character right after a match must not be in (the dialect has no
+    /// lookahead); tested on that one byte.
+    not_followed_by: Option<Regex>,
 }
 
-struct Compiled {
-    replacement: String,
-    field_types: Vec<String>,
-    field_autocomplete: Vec<String>,
-    name_or_id: bool,
-    secret_name: Regex,
-    text: Vec<CompiledRule>,
-}
-
-static RULES: LazyLock<Compiled> = LazyLock::new(|| {
-    let rules: Rules = serde_json::from_str(RULES_JSON).expect("rules.json is valid");
-    let text = rules
-        .text
+fn compile_rules(rules: Vec<TextRule>) -> Vec<CompiledRule> {
+    rules
         .into_iter()
         .map(|rule| {
-            let (regex, issuer) = match &rule {
-                TextRule::Regex { pattern, flags, .. } => (compile(pattern, flags), None),
+            let (regex, issuer, not_followed_by) = match &rule {
+                TextRule::Regex {
+                    pattern,
+                    flags,
+                    not_followed_by,
+                    ..
+                } => (compile(pattern, flags), None, not_followed_by.as_deref()),
                 TextRule::Named {
                     pattern,
                     flags,
@@ -125,22 +134,52 @@ static RULES: LazyLock<Compiled> = LazyLock::new(|| {
                         ),
                         "rules.json uses an unknown decodeName {decode_name:?}"
                     );
-                    (compile(pattern, flags), None)
+                    (compile(pattern, flags), None, None)
                 }
                 TextRule::Luhn {
                     pattern,
                     flags,
                     issuer_prefix,
+                    not_followed_by,
                     ..
-                } => (compile(pattern, flags), Some(compile(issuer_prefix, ""))),
+                } => (
+                    compile(pattern, flags),
+                    Some(compile(issuer_prefix, "")),
+                    not_followed_by.as_deref(),
+                ),
             };
+            let not_followed_by =
+                not_followed_by.map(|class| compile(&format!("^(?:{class})$"), ""));
             CompiledRule {
                 rule,
                 regex,
                 issuer,
+                not_followed_by,
             }
         })
-        .collect();
+        .collect()
+}
+
+struct Compiled {
+    replacement: String,
+    field_types: Vec<String>,
+    field_autocomplete: Vec<String>,
+    name_or_id: bool,
+    secret_name: Regex,
+    text: Vec<CompiledRule>,
+    diagnostic: Vec<CompiledRule>,
+}
+
+static RULES: LazyLock<Compiled> = LazyLock::new(|| {
+    let rules: Rules = serde_json::from_str(RULES_JSON).expect("rules.json is valid");
+    let mut profiles = rules.profiles;
+    let diagnostic = compile_rules(profiles.remove("diagnostic").unwrap_or_default());
+    assert!(
+        profiles.is_empty(),
+        "rules.json names an unknown profile {:?}",
+        profiles.keys().collect::<Vec<_>>()
+    );
+    let text = compile_rules(rules.text);
     Compiled {
         replacement: rules.replacement,
         field_types: rules
@@ -158,6 +197,7 @@ static RULES: LazyLock<Compiled> = LazyLock::new(|| {
         name_or_id: rules.fields.name_or_id_matches_secret_name,
         secret_name: compile(&rules.secret_name.pattern, &rules.secret_name.flags),
         text,
+        diagnostic,
     }
 });
 
@@ -312,13 +352,27 @@ fn apply_rule(
         .regex
         .replace_all(text, |caps: &Captures<'_>| {
             let mut out = Vec::new();
+            // No lookahead in the dialect: a match followed by a character in the rule's
+            // notFollowedBy class is part of a longer run and stays as it is.
+            let end = caps.get(0).map_or(0, |m| m.end());
+            if let (Some(class), Some(next)) = (&compiled.not_followed_by, text.get(end))
+                && class.is_match(std::slice::from_ref(next))
+            {
+                out.extend_from_slice(&caps[0]);
+                return out;
+            }
             match &compiled.rule {
                 TextRule::Regex {
-                    keep, separator, ..
+                    keep,
+                    separator,
+                    wrap,
+                    ..
                 } => {
                     kept(caps, keep, &mut out);
                     out.extend_from_slice(separator.as_bytes());
+                    out.extend_from_slice(wrap.as_bytes());
                     out.extend_from_slice(replacement);
+                    out.extend_from_slice(wrap.as_bytes());
                 }
                 TextRule::Named {
                     name_group,
@@ -356,11 +410,7 @@ fn apply_rule(
                         .copied()
                         .filter(u8::is_ascii_digit)
                         .collect();
-                    // No lookaround in the dialect: a candidate followed by a digit is part of a
-                    // longer run.
-                    let end = caps.get(0).map_or(0, |m| m.end());
-                    let valid = !text.get(end).is_some_and(u8::is_ascii_digit)
-                        && (*min_digits..=*max_digits).contains(&digits.len())
+                    let valid = (*min_digits..=*max_digits).contains(&digits.len())
                         && compiled
                             .issuer
                             .as_ref()
@@ -381,10 +431,23 @@ fn apply_rule(
 
 /// Replaces every secret the ruleset recognises in `text` with the replacement marker.
 pub fn redact_text(text: &str) -> String {
+    redact_with(text, &[])
+}
+
+/// The `diagnostic` profile, then [redact_text]'s rules, for diagnostic text a driver hands on (failed-turn
+/// and exit reasons, RPC errors, probe messages): credential-named fields in free text, bare hex
+/// runs of 32+ characters and short `sk-` keys. Not for logs or snapshots (it removes git SHAs).
+pub fn redact_diagnostic(text: &str) -> String {
+    // The profile first: its matches are wider (an `sk-` key with a `.` part), so a base rule
+    // never cuts a credential short and leaves its tail behind (review r1).
+    redact_with(text, &RULES.diagnostic)
+}
+
+fn redact_with(text: &str, first: &[CompiledRule]) -> String {
     let rules = &*RULES;
     let replacement = rules.replacement.as_bytes();
     let mut out = text.as_bytes().to_vec();
-    for compiled in &rules.text {
+    for compiled in first.iter().chain(&rules.text) {
         out = apply_rule(&out, compiled, replacement, &rules.secret_name);
     }
     // Only ASCII spans are replaced and kept spans are copied whole, so the text stays UTF-8.
@@ -405,6 +468,8 @@ mod tests {
     struct Fixtures {
         fields: Vec<FieldCase>,
         texts: Vec<TextCase>,
+        #[serde(rename = "diagnosticTexts")]
+        diagnostic_texts: Vec<TextCase>,
     }
     #[derive(Deserialize)]
     struct FieldCase {
@@ -432,6 +497,20 @@ mod tests {
                 case.sensitive,
                 "{:?}",
                 case.field
+            );
+        }
+        for case in &fixtures.diagnostic_texts {
+            assert_eq!(
+                redact_diagnostic(&case.input),
+                case.output,
+                "{:?}",
+                case.input
+            );
+            assert_eq!(
+                redact_diagnostic(&case.output),
+                case.output,
+                "idempotent {:?}",
+                case.output
             );
         }
         for case in &fixtures.texts {

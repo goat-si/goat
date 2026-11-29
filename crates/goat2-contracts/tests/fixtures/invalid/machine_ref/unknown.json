@@ -1,5 +1,7 @@
 {
-  "nodeId": "node-1",
+  "nodeId": {
+    "sentinel": "invalid"
+  },
   "name": "Mac",
   "unexpected": true
 }

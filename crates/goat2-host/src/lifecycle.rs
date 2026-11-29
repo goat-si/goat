@@ -313,13 +313,13 @@ mod tests {
     // an explicit stop began; an owned stop (stdin EOF) first refuses a later detach.
     #[test]
     fn detached_stays_detached_through_an_explicit_stop() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::server::test_support::private_tempdir();
         let l = lifecycle(dir.path());
         l.detach().unwrap();
         l.request_stop();
         assert_eq!(l.stop_if_owned(), Err(Refused::Detached));
         assert!(l.detached());
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::server::test_support::private_tempdir();
         let l = lifecycle(dir.path());
         l.stop_if_owned().unwrap();
         assert_eq!(l.detach(), Err(Refused::Stopping));
@@ -330,12 +330,12 @@ mod tests {
     // is in flight; busy refuses and changes nothing, detached refuses, idle stops.
     #[test]
     fn stop_if_owned_and_idle_refuses_busy_and_detached_hosts() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::server::test_support::private_tempdir();
         let l = lifecycle(dir.path());
         assert_eq!(l.stop_if_owned_and_idle(|| 2), Err(Refused::Busy(2)));
         l.detach().unwrap();
         assert_eq!(l.stop_if_owned_and_idle(|| 0), Err(Refused::Detached));
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::server::test_support::private_tempdir();
         let l = lifecycle(dir.path());
         l.stop_if_owned_and_idle(|| 0).unwrap();
         assert_eq!(l.detach(), Err(Refused::Stopping));

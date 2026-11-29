@@ -66,7 +66,9 @@ check even after a finished, failed or signed-out one, or queues exactly one mor
 check (`AntigravityAccounts::request_catalog`, `tests/antigravity_refresh.rs`). Each running check
 holds a `CatalogClaim`; a sign-in's check takes the claim over (`recheck`) and keeps a queued
 refresh, so the older check's end neither marks it done nor takes that refresh. The per-profile
-bound evicts only a profile whose check is not running.
+bound evicts only a profile whose check is not running. A queued refresh's run gets a fresh claim
+in the same lock that ends (or gives up) the check before it, and its task starts no session once a
+sign-in has taken that claim over (`CatalogHold::is_current`).
 
 fx: replay
 fixtures (`record-fx-acp-replay-fixture.ts`) belong to P2-D; probes (`status.ts`) belong to the probe slice.

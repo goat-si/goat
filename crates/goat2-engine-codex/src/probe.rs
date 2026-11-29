@@ -127,9 +127,11 @@ pub async fn probe_instance_with(
 }
 
 /// The probe message can carry Codex's stderr or an RPC message: credential-shaped tokens are
-/// removed (src/scrub.rs).
+/// removed (the shared ruleset's diagnostic profile, goat2-secret-redaction).
 fn without_credentials(mut result: ProviderProbeResult) -> ProviderProbeResult {
-    result.message = result.message.map(|m| crate::scrub::credentials(&m));
+    result.message = result
+        .message
+        .map(|m| goat2_secret_redaction::redact_diagnostic(&m));
     result
 }
 

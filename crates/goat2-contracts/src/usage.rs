@@ -208,3 +208,22 @@ pub struct ProviderUsageSnapshot {
     pub checked_at: String,
     pub windows: Vec<ProviderUsageWindow>,
 }
+
+/// Provider usage safe for a providers frame. Account identifiers never cross the wire.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderWireUsage {
+    pub provider_instance_id: crate::ids::ProviderInstanceId,
+    pub checked_at: String,
+    pub windows: Vec<ProviderUsageWindow>,
+}
+
+impl From<ProviderUsageSnapshot> for ProviderWireUsage {
+    fn from(value: ProviderUsageSnapshot) -> Self {
+        Self {
+            provider_instance_id: value.provider_instance_id,
+            checked_at: value.checked_at,
+            windows: value.windows,
+        }
+    }
+}

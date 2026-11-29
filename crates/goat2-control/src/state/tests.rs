@@ -1,0 +1,848 @@
+use super::*;
+
+/// The n-th minute of 2026-12-01 as a canonical occurrence.
+fn occ(n: u32) -> String {
+    format!("2026-12-01T{:02}:{:02}:00.000Z", n / 60, n % 60)
+}
+
+fn entry(at_ms: u64, cmd: Command) -> ControlEntry {
+    ControlEntry::new(at_ms, &cmd)
+}
+
+fn acquire(key: &str, holder: &str, ttl_ms: u64) -> Command {
+    Command::LeaseAcquire {
+        key: key.into(),
+        holder: holder.into(),
+        ttl_ms,
+    }
+}
+
+fn resolve(owner: &str, target: &str) -> Command {
+    Command::PlacementResolve {
+        owner_key: owner.into(),
+        target: target.into(),
+        payload_json: "{}".into(),
+    }
+}
+
+fn attempt_of(r: Response) -> Attempt {
+    match r {
+        Response::Placement(
+            Resolved::Created { attempt }
+            | Resolved::Resend { attempt }
+            | Resolved::Started { attempt }
+            | Resolved::PinnedElsewhere { attempt },
+        ) => attempt,
+        other => panic!("not a placement: {other:?}"),
+    }
+}
+
+#[test]
+fn lease_fence_grows_and_refuses_the_old_holder() {
+    let mut s = ControlState::default();
+    assert_eq!(
+        s.apply(5, &entry(1_000, acquire("bot:main", "home", 15_000))),
+        Response::LeaseGranted {
+            fence: 5,
+            expires_at_ms: 16_000
+        }
+    );
+    // Another machine is refused while the lease lives; the holder renews under the same fence.
+    assert!(matches!(
+        s.apply(6, &entry(2_000, acquire("bot:main", "studio", 15_000))),
+        Response::LeaseHeld { fence: 5, .. }
+    ));
+    assert_eq!(
+        s.apply(7, &entry(3_000, acquire("bot:main", "home", 15_000))),
+        Response::LeaseGranted {
+            fence: 5,
+            expires_at_ms: 18_000
+        }
+    );
+    assert!(s.lease_fence_ok("bot:main", 5, 0));
+    // At a real time past the expiry the token is dead, whatever the record clock says.
+    assert!(!s.lease_fence_ok("bot:main", 5, 18_000));
+    // Expired: the next holder gets a higher token, and the old token is dead everywhere.
+    assert_eq!(
+        s.apply(9, &entry(18_000, acquire("bot:main", "studio", 15_000))),
+        Response::LeaseGranted {
+            fence: 9,
+            expires_at_ms: 33_000
+        }
+    );
+    assert!(!s.lease_fence_ok("bot:main", 5, 0));
+    let renew = Command::LeaseRenew {
+        key: "bot:main".into(),
+        holder: "home".into(),
+        fence: 5,
+        ttl_ms: 15_000,
+    };
+    assert_eq!(
+        s.apply(10, &entry(19_000, renew)),
+        Response::StaleFence { current: Some(9) }
+    );
+    let release = Command::LeaseRelease {
+        key: "bot:main".into(),
+        holder: "home".into(),
+        fence: 5,
+    };
+    assert_eq!(
+        s.apply(11, &entry(19_000, release)),
+        Response::StaleFence { current: Some(9) }
+    );
+    let release = Command::LeaseRelease {
+        key: "bot:main".into(),
+        holder: "studio".into(),
+        fence: 9,
+    };
+    assert_eq!(
+        s.apply(12, &entry(19_000, release)),
+        Response::LeaseReleased
+    );
+    assert!(s.leases.is_empty());
+}
+
+#[test]
+fn a_new_leader_gives_live_leases_a_full_ttl_from_its_first_entry() {
+    let mut s = ControlState::default();
+    s.apply(1, &entry(1_000, acquire("bot:main", "home", 15_000)));
+    s.apply(2, &entry(1_000, acquire("bot:old", "home", 1_000)));
+    // Old leader's last stamp at 10 s; the election ends and the first stamped entry is at 14 s.
+    s.apply(
+        3,
+        &entry(
+            10_000,
+            Command::SetHome {
+                machine: "home".into(),
+            },
+        ),
+    );
+    s.apply_blank();
+    let r = s.apply(5, &entry(14_000, acquire("bot:main", "studio", 15_000)));
+    assert_eq!(
+        r,
+        Response::LeaseHeld {
+            holder: "home".into(),
+            fence: 1,
+            expires_at_ms: 29_000
+        }
+    );
+    // A lease that had already lapsed under the old leader is not revived.
+    let r = s.apply(6, &entry(14_000, acquire("bot:old", "studio", 1_000)));
+    assert_eq!(
+        r,
+        Response::LeaseGranted {
+            fence: 6,
+            expires_at_ms: 15_000
+        }
+    );
+}
+
+#[test]
+fn the_clock_never_goes_back_with_a_lagging_leader() {
+    let mut s = ControlState::default();
+    s.apply(1, &entry(50_000, acquire("k", "a", 10_000)));
+    // A leader whose clock is 45 s behind cannot expire the lease early.
+    assert!(matches!(
+        s.apply(2, &entry(5_000, acquire("k", "b", 10_000))),
+        Response::LeaseHeld { .. }
+    ));
+    assert_eq!(s.clock_ms, 50_000);
+}
+
+#[test]
+fn placement_follows_v1_attempt_rules() {
+    let mut s = ControlState::default();
+    let a1 = attempt_of(s.apply(3, &entry(1, resolve("bot:x", "studio"))));
+    assert_eq!(
+        (a1.attempt, a1.fence, a1.state),
+        (1, 3, AttemptState::Unknown)
+    );
+    // Unknown: the same target gets the same attempt again; any other target is refused.
+    assert_eq!(
+        s.apply(4, &entry(2, resolve("bot:x", "studio"))),
+        Response::Placement(Resolved::Resend {
+            attempt: a1.clone()
+        })
+    );
+    assert_eq!(
+        s.apply(5, &entry(3, resolve("bot:x", "epyc"))),
+        Response::Placement(Resolved::PinnedElsewhere {
+            attempt: a1.clone()
+        })
+    );
+    // A fenced "not started" frees the key: a new attempt, which may go elsewhere.
+    let ns = Command::PlacementNotStarted {
+        owner_key: "bot:x".into(),
+        attempt: 1,
+        thread_id: None,
+    };
+    assert_eq!(
+        s.apply(6, &entry(4, ns.clone())),
+        Response::PlacementRecorded { changed: true }
+    );
+    assert_eq!(
+        s.apply(7, &entry(4, ns)),
+        Response::PlacementRecorded { changed: false }
+    );
+    let a2 = attempt_of(s.apply(8, &entry(5, resolve("bot:x", "epyc"))));
+    assert_eq!((a2.attempt, a2.fence, a2.target.as_str()), (2, 8, "epyc"));
+    // A person's "run again" frees it too; the old attempt can still report a late start.
+    let again = Command::PlacementRunAgain {
+        owner_key: "bot:x".into(),
+        attempt: 2,
+        decided_by: "jun".into(),
+    };
+    assert_eq!(
+        s.apply(9, &entry(6, again.clone())),
+        Response::PlacementRecorded { changed: true }
+    );
+    assert_eq!(
+        s.apply(10, &entry(6, again)),
+        Response::PlacementRecorded { changed: false }
+    );
+    let a3 = attempt_of(s.apply(11, &entry(7, resolve("bot:x", "studio"))));
+    assert_eq!(a3.attempt, 3);
+    let late = Command::PlacementStarted {
+        owner_key: "bot:x".into(),
+        attempt: 2,
+        thread_id: "t2".into(),
+        run_id: None,
+    };
+    assert_eq!(
+        s.apply(12, &entry(8, late)),
+        Response::PlacementRecorded { changed: true }
+    );
+    let started = Command::PlacementStarted {
+        owner_key: "bot:x".into(),
+        attempt: 3,
+        thread_id: "t3".into(),
+        run_id: Some("r".into()),
+    };
+    s.apply(13, &entry(9, started));
+    assert!(matches!(
+        s.apply(14, &entry(10, resolve("bot:x", "epyc"))),
+        Response::Placement(Resolved::Started { .. })
+    ));
+}
+
+#[test]
+fn placement_prunes_only_old_settled_attempts_and_never_reuses_a_number() {
+    let mut s = ControlState::default();
+    for i in 0..10u64 {
+        let a = attempt_of(s.apply(100 + 2 * i, &entry(i, resolve("o", "m"))));
+        assert_eq!(a.attempt, i + 1);
+        // Attempt 3 left an idle thread to clean up; the others left nothing.
+        let thread_id = (a.attempt == 3).then(|| "idle".to_owned());
+        let ns = Command::PlacementNotStarted {
+            owner_key: "o".into(),
+            attempt: a.attempt,
+            thread_id,
+        };
+        s.apply(101 + 2 * i, &entry(i, ns));
+    }
+    // All within 30 days: nothing goes.
+    assert_eq!(s.placements["o"].attempts.len(), 10);
+    // 31 days later a new attempt: the old settled ones go, except the one with an idle thread.
+    let a = attempt_of(s.apply(200, &entry(ATTEMPT_RETAIN_MS + 31, resolve("o", "m"))));
+    assert_eq!(a.attempt, 11);
+    let p = &s.placements["o"];
+    let kept: Vec<u64> = p.attempts.iter().map(|a| a.attempt).collect();
+    assert_eq!((p.next_attempt, kept), (11, vec![3, 11]));
+}
+
+#[test]
+fn a_schedule_occurrence_fires_once_and_keeps_v1_receipt_rules() {
+    let mut s = ControlState::default();
+    let fire = |f: &str| Command::ScheduleFire {
+        task_id: "t".into(),
+        occurrence: "2026-12-01T09:00:00.000Z".into(),
+        firing_id: f.into(),
+    };
+    assert_eq!(
+        s.apply(4, &entry(1, fire("f1"))),
+        Response::Fired { fence: 4 }
+    );
+    // A second leader (or a retry) firing the same occurrence gets the first firing back.
+    assert_eq!(
+        s.apply(5, &entry(2, fire("f2"))),
+        Response::AlreadyFired {
+            firing_id: "f1".into(),
+            dispatch: Dispatch::Dispatching
+        }
+    );
+    let receipt = |d| Command::ScheduleReceipt {
+        firing_id: "f1".into(),
+        dispatch: d,
+    };
+    assert_eq!(
+        s.apply(6, &entry(3, receipt(Dispatch::Unknown))),
+        Response::Receipt {
+            dispatch: Dispatch::Unknown,
+            changed: true
+        }
+    );
+    assert_eq!(
+        s.apply(7, &entry(3, receipt(Dispatch::Failed))),
+        Response::Receipt {
+            dispatch: Dispatch::Failed,
+            changed: true
+        }
+    );
+    assert_eq!(
+        s.apply(8, &entry(3, receipt(Dispatch::Unknown))),
+        Response::Receipt {
+            dispatch: Dispatch::Failed,
+            changed: false
+        }
+    );
+    // The launch message turned up after all: failed becomes accepted, and accepted stays.
+    assert_eq!(
+        s.apply(9, &entry(3, receipt(Dispatch::Accepted))),
+        Response::Receipt {
+            dispatch: Dispatch::Accepted,
+            changed: true
+        }
+    );
+    assert_eq!(
+        s.apply(10, &entry(3, receipt(Dispatch::Failed))),
+        Response::Receipt {
+            dispatch: Dispatch::Accepted,
+            changed: false
+        }
+    );
+    let other = Command::ScheduleReceipt {
+        firing_id: "nope".into(),
+        dispatch: Dispatch::Accepted,
+    };
+    assert_eq!(s.apply(11, &entry(3, other)), Response::NotFound);
+    for i in 0..10u64 {
+        let c = Command::ScheduleFire {
+            task_id: "t".into(),
+            occurrence: occ(600 + i as u32),
+            firing_id: format!("g{i}"),
+        };
+        s.apply(20 + i, &entry(4, c));
+    }
+    let firings = &s.schedules["t"];
+    // Ten newer firings still dispatching all stay; the accepted f1 fell past the newest 7.
+    assert_eq!(firings.len(), 10);
+    assert_eq!(firings[0].firing_id, "g9");
+    assert!(firings.iter().all(|f| f.firing_id != "f1"));
+}
+
+#[test]
+fn inbox_index_orders_ids_once() {
+    let mut s = ControlState::default();
+    let put = |id: &str| Command::InboxPut {
+        item_id: id.into(),
+        kind: "approval".into(),
+        machine: "studio".into(),
+        thread_id: Some("t".into()),
+    };
+    assert_eq!(
+        s.apply(1, &entry(1, put("a"))),
+        Response::InboxSeq { seq: 1 }
+    );
+    assert_eq!(
+        s.apply(2, &entry(1, put("b"))),
+        Response::InboxSeq { seq: 2 }
+    );
+    assert_eq!(
+        s.apply(3, &entry(1, put("a"))),
+        Response::InboxSeq { seq: 1 }
+    );
+    assert_eq!(
+        s.apply(
+            4,
+            &entry(
+                1,
+                Command::InboxRemove {
+                    item_id: "a".into()
+                }
+            )
+        ),
+        Response::InboxSeq { seq: 1 }
+    );
+    assert_eq!(
+        s.apply(
+            5,
+            &entry(
+                1,
+                Command::InboxRemove {
+                    item_id: "a".into()
+                }
+            )
+        ),
+        Response::NotFound
+    );
+    assert_eq!(
+        s.apply(6, &entry(1, put("a"))),
+        Response::InboxSeq { seq: 3 }
+    );
+}
+
+#[test]
+fn desired_state_is_compare_and_set_by_generation() {
+    let mut s = ControlState::default();
+    let set = |exp| Command::DesiredSet {
+        key: "bot:x".into(),
+        spec_json: "{\"machine\":\"studio\"}".into(),
+        expected: exp,
+    };
+    let rm = |exp| Command::DesiredRemove {
+        key: "bot:x".into(),
+        expected: exp,
+    };
+    assert_eq!(
+        s.apply(1, &entry(1, set(None))),
+        Response::Desired { generation: 1 }
+    );
+    assert_eq!(
+        s.apply(2, &entry(1, set(None))),
+        Response::DesiredConflict {
+            generation: Some(1)
+        }
+    );
+    assert_eq!(
+        s.apply(3, &entry(1, set(Some(1)))),
+        Response::Desired { generation: 3 }
+    );
+    assert_eq!(
+        s.apply(4, &entry(1, rm(1))),
+        Response::DesiredConflict {
+            generation: Some(3)
+        }
+    );
+    assert_eq!(
+        s.apply(5, &entry(1, rm(3))),
+        Response::Desired { generation: 3 }
+    );
+    assert!(s.desired.is_empty());
+    // Re-created: a new generation, so a replayed remove of the old one cannot delete it.
+    assert_eq!(
+        s.apply(6, &entry(1, set(None))),
+        Response::Desired { generation: 6 }
+    );
+    assert_eq!(
+        s.apply(7, &entry(1, rm(3))),
+        Response::DesiredConflict {
+            generation: Some(6)
+        }
+    );
+    assert_eq!(s.desired["bot:x"].generation, 6);
+}
+
+#[test]
+fn entries_from_a_newer_build_change_nothing() {
+    let mut s = ControlState::default();
+    // A newer format may have renamed fields: it is not decoded at all.
+    let newer: ControlEntry = serde_json::from_str(
+        r#"{"v":2,"atMs":9,"cmd":{"type":"leaseAcquire","key":"k","holder":"h","ttl":"15s"}}"#,
+    )
+    .expect("decodes");
+    assert_eq!(newer.command(), None);
+    assert_eq!(s.apply(1, &newer), Response::Unsupported);
+    let unknown: ControlEntry =
+        serde_json::from_str(r#"{"v":1,"atMs":9,"cmd":{"type":"futureThing","x":1}}"#)
+            .expect("decodes");
+    assert_eq!(unknown.command(), Some(Command::Unknown));
+    assert_eq!(s.apply(2, &unknown), Response::Unsupported);
+    assert_eq!(
+        s,
+        ControlState {
+            clock_ms: 9,
+            ..ControlState::default()
+        }
+    );
+}
+
+#[test]
+fn snapshots_are_versioned() {
+    let mut s = ControlState::default();
+    s.apply(
+        1,
+        &entry(
+            5,
+            Command::SetHome {
+                machine: "home".into(),
+            },
+        ),
+    );
+    let bytes = encode_snapshot(&s);
+    assert!(bytes.starts_with(br#"{"state":"#) || bytes.starts_with(br#"{"v":1"#));
+    assert_eq!(decode_snapshot(&bytes).expect("decodes"), s);
+    let newer = br#"{"v":2,"state":{"whatever":true}}"#;
+    let err = decode_snapshot(newer).expect_err("newer format refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn grace_runs_from_the_term_start_entry_not_from_the_first_command() {
+    let mut s = ControlState::default();
+    s.apply(1, &entry(1_000, acquire("bot:main", "home", 15_000)));
+    s.apply(
+        2,
+        &entry(
+            10_000,
+            Command::SetHome {
+                machine: "home".into(),
+            },
+        ),
+    );
+    // New leader: blank, then its TermStart at 12 s; the first command comes 20 s later.
+    s.apply_blank();
+    let start = Command::TermStart {
+        leaderless_ms: 5_400,
+    };
+    assert_eq!(s.apply(4, &entry(12_000, start)), Response::TermStarted);
+    assert_eq!(s.leases["bot:main"].expires_at_ms, 27_000);
+    let r = s.apply(5, &entry(32_000, acquire("bot:main", "studio", 15_000)));
+    assert_eq!(
+        r,
+        Response::LeaseGranted {
+            fence: 5,
+            expires_at_ms: 47_000
+        }
+    );
+}
+
+#[test]
+fn an_unknown_attempt_is_never_pruned() {
+    let mut s = ControlState::default();
+    attempt_of(s.apply(1, &entry(1, resolve("o", "m"))));
+    for (i, a) in (1..=5u64).enumerate() {
+        let again = Command::PlacementRunAgain {
+            owner_key: "o".into(),
+            attempt: a,
+            decided_by: "jun".into(),
+        };
+        assert_eq!(
+            s.apply(10 + 2 * i as u64, &entry(2, again)),
+            Response::PlacementRecorded { changed: true }
+        );
+        attempt_of(s.apply(11 + 2 * i as u64, &entry(2, resolve("o", "m"))));
+    }
+    // Six attempts, all still unknown: none was dropped, and the first can still start late.
+    assert_eq!(s.placements["o"].attempts.len(), 6);
+    let late = Command::PlacementStarted {
+        owner_key: "o".into(),
+        attempt: 1,
+        thread_id: "t1".into(),
+        run_id: None,
+    };
+    assert_eq!(
+        s.apply(30, &entry(3, late)),
+        Response::PlacementRecorded { changed: true }
+    );
+}
+
+#[test]
+fn a_dispatching_firing_stays_and_a_dropped_occurrence_never_fires_again() {
+    let mut s = ControlState::default();
+    let fire = |o: u32| Command::ScheduleFire {
+        task_id: "t".into(),
+        occurrence: format!("2026-12-01T{o:02}:00:00.000Z"),
+        firing_id: format!("f{o}"),
+    };
+    let receipt = |o: u32, d| Command::ScheduleReceipt {
+        firing_id: format!("f{o}"),
+        dispatch: d,
+    };
+    s.apply(1, &entry(1, fire(0)));
+    for o in 1..=12u32 {
+        s.apply(10 + u64::from(o) * 2, &entry(2, fire(o)));
+        s.apply(
+            11 + u64::from(o) * 2,
+            &entry(2, receipt(o, Dispatch::Accepted)),
+        );
+    }
+    // The first firing never got a receipt: it stays, and its receipt still lands.
+    let firings = &s.schedules["t"];
+    assert!(firings.iter().any(|f| f.firing_id == "f0"));
+    assert_eq!(firings.len(), RECEIPTS_KEPT + 1);
+    assert_eq!(
+        s.apply(50, &entry(3, receipt(0, Dispatch::Accepted))),
+        Response::Receipt {
+            dispatch: Dispatch::Accepted,
+            changed: true
+        }
+    );
+    // Occurrence 1 was accepted and dropped: firing it again is refused, not a fresh fence.
+    assert_eq!(s.fired_through["t"], "2026-12-01T05:00:00.000Z");
+    assert_eq!(
+        s.apply(51, &entry(3, fire(1))),
+        Response::OccurrencePassed {
+            through: "2026-12-01T05:00:00.000Z".into()
+        }
+    );
+    assert!(matches!(
+        s.apply(52, &entry(3, fire(13))),
+        Response::Fired { fence: 52 }
+    ));
+}
+
+#[test]
+fn unknown_firings_beyond_five_go() {
+    let mut s = ControlState::default();
+    for o in 0..20u32 {
+        let f = Command::ScheduleFire {
+            task_id: "t".into(),
+            occurrence: occ(o),
+            firing_id: format!("f{o}"),
+        };
+        s.apply(100 + u64::from(o) * 2, &entry(1, f));
+        let r = Command::ScheduleReceipt {
+            firing_id: format!("f{o}"),
+            dispatch: Dispatch::Unknown,
+        };
+        s.apply(101 + u64::from(o) * 2, &entry(1, r));
+    }
+    // The newest 7 always stay; beyond them only 5 unknowns (counting from the newest) remain.
+    assert_eq!(s.schedules["t"].len(), RECEIPTS_KEPT);
+}
+
+#[test]
+fn entries_and_state_round_trip_as_json() {
+    let mut s = ControlState::default();
+    let e = entry(7, acquire("bot:main", "home", 15_000));
+    let wire = serde_json::to_string(&e).expect("encodes");
+    // Compared as JSON values: key order inside `cmd` follows serde_json's map type, which a
+    // workspace feature (preserve_order) can change; the state machine reads fields by name.
+    let expected: serde_json::Value = serde_json::from_str(
+        r#"{"v":1,"atMs":7,"cmd":{"type":"leaseAcquire","key":"bot:main","holder":"home","ttlMs":15000}}"#,
+    )
+    .expect("expected");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&wire).expect("wire"),
+        expected
+    );
+    assert_eq!(
+        serde_json::from_str::<ControlEntry>(&wire).expect("decodes"),
+        e
+    );
+    s.apply(1, &e);
+    s.apply(2, &entry(8, resolve("o", "m")));
+    s.apply(
+        3,
+        &entry(
+            8,
+            Command::SetHome {
+                machine: "home".into(),
+            },
+        ),
+    );
+    let snap = serde_json::to_vec(&s).expect("encodes");
+    assert_eq!(
+        serde_json::from_slice::<ControlState>(&snap).expect("decodes"),
+        s
+    );
+}
+
+#[test]
+fn a_lease_that_expired_long_before_the_failover_gets_no_grace() {
+    let mut s = ControlState::default();
+    // Granted at 1 s for 15 s, then nothing is written for minutes.
+    s.apply(1, &entry(1_000, acquire("bot:main", "home", 15_000)));
+    s.apply_blank();
+    let start = Command::TermStart {
+        leaderless_ms: 5_400,
+    };
+    assert_eq!(s.apply(3, &entry(300_000, start)), Response::TermStarted);
+    assert_eq!(s.leases["bot:main"].expires_at_ms, 16_000, "not revived");
+    assert!(!s.lease_fence_ok("bot:main", 1, 300_000));
+    let r = s.apply(4, &entry(300_001, acquire("bot:main", "studio", 15_000)));
+    assert_eq!(
+        r,
+        Response::LeaseGranted {
+            fence: 4,
+            expires_at_ms: 315_001
+        }
+    );
+}
+
+#[test]
+fn a_command_racing_ahead_of_term_start_grants_no_look_back() {
+    let mut s = ControlState::default();
+    s.apply(1, &entry(1_000, acquire("bot:main", "home", 15_000)));
+    s.apply_blank();
+    // Expired 1 s before the first stamped entry of the new term, which is not TermStart.
+    let r = s.apply(3, &entry(17_000, acquire("bot:main", "studio", 15_000)));
+    assert_eq!(
+        r,
+        Response::LeaseGranted {
+            fence: 3,
+            expires_at_ms: 32_000
+        }
+    );
+}
+
+#[test]
+fn a_lease_the_old_leader_had_outlived_is_not_revived() {
+    let mut s = ControlState::default();
+    s.apply(1, &entry(1_000, acquire("bot:main", "home", 15_000)));
+    // The old leader commits at 20 s, after the lease ran out at 16 s, then goes off.
+    s.apply(
+        2,
+        &entry(
+            20_000,
+            Command::SetHome {
+                machine: "home".into(),
+            },
+        ),
+    );
+    s.apply_blank();
+    let start = Command::TermStart {
+        leaderless_ms: 5_400,
+    };
+    s.apply(4, &entry(23_200, start));
+    assert_eq!(s.leases["bot:main"].expires_at_ms, 16_000, "not revived");
+    let r = s.apply(5, &entry(23_300, acquire("bot:main", "studio", 15_000)));
+    assert_eq!(
+        r,
+        Response::LeaseGranted {
+            fence: 5,
+            expires_at_ms: 38_300
+        }
+    );
+}
+
+#[test]
+fn a_committed_fence_check_that_said_expired_stays_expired() {
+    let mut s = ControlState::default();
+    s.apply(1, &entry(1_000, acquire("bot:main", "home", 15_000)));
+    let check = |at| {
+        entry(
+            at,
+            Command::FenceCheck {
+                key: "bot:main".into(),
+                fence: 1,
+            },
+        )
+    };
+    assert_eq!(s.apply(2, &check(15_999)), Response::Fence { live: true });
+    assert_eq!(s.apply(3, &check(16_500)), Response::Fence { live: false });
+    s.apply_blank();
+    s.apply(
+        5,
+        &entry(
+            19_000,
+            Command::TermStart {
+                leaderless_ms: 5_400,
+            },
+        ),
+    );
+    assert_eq!(s.apply(6, &check(19_001)), Response::Fence { live: false });
+    assert_eq!(s.leases["bot:main"].expires_at_ms, 16_000);
+}
+
+#[test]
+fn a_firing_id_names_one_firing_across_tasks() {
+    let mut s = ControlState::default();
+    let fire = |task: &str, o: &str| Command::ScheduleFire {
+        task_id: task.into(),
+        occurrence: o.into(),
+        firing_id: "f1".into(),
+    };
+    assert_eq!(
+        s.apply(1, &entry(1, fire("a", "2026-12-01T01:00:00.000Z"))),
+        Response::Fired { fence: 1 }
+    );
+    assert_eq!(
+        s.apply(2, &entry(1, fire("b", "2026-12-01T01:00:00.000Z"))),
+        Response::AlreadyFired {
+            firing_id: "f1".into(),
+            dispatch: Dispatch::Dispatching
+        }
+    );
+    assert!(s.schedules.get("b").is_none_or(|f| f.is_empty()));
+}
+
+#[test]
+fn only_canonical_utc_occurrences_fire() {
+    let mut s = ControlState::default();
+    let fire = |o: &str, f: &str| Command::ScheduleFire {
+        task_id: "t".into(),
+        occurrence: o.into(),
+        firing_id: f.into(),
+    };
+    for (i, bad) in [
+        "2026-12-01T09:00:00+09:00",
+        "2026-12-01T01:00:00Z",
+        "2026-12-01T01:00:00.5Z",
+        "o1",
+        "",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            s.apply(i as u64 + 1, &entry(1, fire(bad, &format!("b{i}")))),
+            Response::BadOccurrence,
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        s.apply(9, &entry(1, fire("2026-12-01T01:00:00.000Z", "g"))),
+        Response::Fired { .. }
+    ));
+}
+
+#[test]
+fn an_impossible_date_is_not_an_occurrence() {
+    let mut s = ControlState::default();
+    for (i, bad) in [
+        "9999-99-99T99:99:99.999Z",
+        "2026-13-01T00:00:00.000Z",
+        "2026-12-32T00:00:00.000Z",
+        "2026-12-01T24:00:00.000Z",
+        "2026-12-01T00:60:00.000Z",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let c = Command::ScheduleFire {
+            task_id: "t".into(),
+            occurrence: (*bad).into(),
+            firing_id: format!("b{i}"),
+        };
+        assert_eq!(
+            s.apply(i as u64 + 1, &entry(1, c)),
+            Response::BadOccurrence,
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn days_must_exist_in_their_month() {
+    let mut s = ControlState::default();
+    let fire = |o: &str, f: &str| Command::ScheduleFire {
+        task_id: "t".into(),
+        occurrence: o.into(),
+        firing_id: f.into(),
+    };
+    for (i, bad) in [
+        "9999-02-31T00:00:00.000Z",
+        "2026-02-29T00:00:00.000Z",
+        "2026-04-31T00:00:00.000Z",
+        "2100-02-29T00:00:00.000Z",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            s.apply(i as u64 + 1, &entry(1, fire(bad, &format!("b{i}")))),
+            Response::BadOccurrence,
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        s.apply(9, &entry(1, fire("2028-02-29T00:00:00.000Z", "leap"))),
+        Response::Fired { .. }
+    ));
+    assert!(matches!(
+        s.apply(10, &entry(1, fire("2000-02-29T00:00:00.000Z", "leap400"))),
+        Response::AlreadyFired { .. } | Response::OccurrencePassed { .. } | Response::Fired { .. }
+    ));
+}

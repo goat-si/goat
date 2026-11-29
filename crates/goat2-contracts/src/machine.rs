@@ -1,4 +1,6 @@
 //! Part 4 machine, fleet and mesh contracts. HostJsonFile is disk-only.
+//! Records received from other machines ignore unknown fields for version compatibility;
+//! client-to-host command inputs remain closed. MeshCache preserves unknown disk fields.
 use crate::{HostAdmission, HostDiskPressure, HostPressure};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -22,7 +24,7 @@ pub struct MeshCache {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MeshCacheEntry {
-    pub machine: MachineRef,
+    pub machine: MeshCacheMachine,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -42,6 +44,48 @@ pub struct MeshCacheEntry {
     pub last_seen_at: Option<String>,
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+/// Disk representation of a machine: future fields survive read and rewrite.
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MeshCacheMachine {
+    #[serde(serialize_with = "write_id")]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub node_id: String,
+    #[serde(serialize_with = "write_text")]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(
+            pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029][^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+        )
+    )]
+    pub name: String,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+impl<'de> Deserialize<'de> for MeshCacheMachine {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            #[serde(deserialize_with = "read_id")]
+            node_id: String,
+            #[serde(deserialize_with = "read_text")]
+            name: String,
+            #[serde(flatten)]
+            extra: std::collections::BTreeMap<String, serde_json::Value>,
+        }
+        let raw =
+            Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid cache machine"))?;
+        Ok(Self {
+            node_id: raw.node_id,
+            name: raw.name,
+            extra: raw.extra,
+        })
+    }
 }
 fn cache_timestamp_read<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let value =
@@ -141,7 +185,7 @@ fn write_load<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineRef {
     #[serde(deserialize_with = "read_id", serialize_with = "write_id")]
     #[schemars(
@@ -161,7 +205,7 @@ pub struct MachineRef {
 impl<'de> Deserialize<'de> for MachineRef {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             #[serde(deserialize_with = "read_id", serialize_with = "write_id")]
             node_id: String,
@@ -177,7 +221,7 @@ impl<'de> Deserialize<'de> for MachineRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineStatus {
     pub machine: MachineRef,
     pub state: MachineState,
@@ -202,7 +246,7 @@ pub struct MachineStatus {
 impl<'de> Deserialize<'de> for MachineStatus {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             machine: MachineRef,
             state: MachineState,
@@ -233,7 +277,7 @@ impl<'de> Deserialize<'de> for MachineStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct HostSample {
     pub cpu_percent: u32,
     #[serde(with = "crate::serde_util::safe_u64")]
@@ -258,7 +302,7 @@ pub struct HostSample {
 impl<'de> Deserialize<'de> for HostSample {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             cpu_percent: u32,
             #[serde(with = "crate::serde_util::safe_u64")]
@@ -289,8 +333,91 @@ impl<'de> Deserialize<'de> for HostSample {
     }
 }
 
+/// Counts maintained by the host. Each thread counts once: attention wins over running.
+/// Attention means openAsks + openResends > 0 (usage_limit excluded); running means a live run.
+/// Agent rows use card.engine.providerInstanceId, with labels supplied by the providers feed.
+/// Agents are sorted by running descending, then instanceId ascending; at most 32 are sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetMachineWork {
+    pub running: u32,
+    pub attention: u32,
+    #[serde(serialize_with = "write_agents")]
+    #[schemars(length(max = 32))]
+    pub agents: Vec<FleetAgentWork>,
+}
+impl<'de> Deserialize<'de> for FleetMachineWork {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            running: u32,
+            attention: u32,
+            agents: Vec<FleetAgentWork>,
+        }
+        let r = Raw::deserialize(d)
+            .map_err(|_| serde::de::Error::custom("invalid FleetMachineWork"))?;
+        if r.agents.len() > 32 {
+            return Err(serde::de::Error::custom("invalid FleetMachineWork"));
+        }
+        Ok(Self {
+            running: r.running,
+            attention: r.attention,
+            agents: r.agents,
+        })
+    }
+}
+fn write_agents<S: Serializer>(
+    agents: &[FleetAgentWork],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if agents.len() > 32 {
+        return Err(serde::ser::Error::custom("invalid FleetMachineWork"));
+    }
+    agents.serialize(serializer)
+}
+/// One provider instance's share of host-maintained work counters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetAgentWork {
+    #[serde(serialize_with = "write_instance_id")]
+    #[schemars(
+        with = "String",
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub instance_id: crate::ProviderInstanceId,
+    pub running: u32,
+    pub attention: u32,
+}
+fn write_instance_id<S: Serializer>(
+    id: &crate::ProviderInstanceId,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    write_id(id.as_str(), s)
+}
+impl<'de> Deserialize<'de> for FleetAgentWork {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            #[serde(deserialize_with = "read_id")]
+            instance_id: String,
+            running: u32,
+            attention: u32,
+        }
+        let r =
+            Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetAgentWork"))?;
+        Ok(Self {
+            instance_id: r.instance_id.into(),
+            running: r.running,
+            attention: r.attention,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct FleetMachine {
     pub status: MachineStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -299,17 +426,28 @@ pub struct FleetMachine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]
     pub cached: Option<bool>,
+    /// Host-maintained counts, never computed by a UI walk over threads.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "FleetMachineWork")]
+    pub work: Option<FleetMachineWork>,
 }
 impl<'de> Deserialize<'de> for FleetMachine {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             status: MachineStatus,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             sample: Option<HostSample>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             cached: Option<bool>,
+            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            work: Option<FleetMachineWork>,
         }
         let r =
             Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetMachine"))?;
@@ -317,19 +455,20 @@ impl<'de> Deserialize<'de> for FleetMachine {
             status: r.status,
             sample: r.sample,
             cached: r.cached,
+            work: r.work,
         })
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct FleetSnapshot {
     pub machines: Vec<FleetMachine>,
 }
 impl<'de> Deserialize<'de> for FleetSnapshot {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             machines: Vec<FleetMachine>,
         }
@@ -342,7 +481,7 @@ impl<'de> Deserialize<'de> for FleetSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct FleetAlert {
     pub kind: FleetAlertKind,
     pub tone: FleetAlertTone,
@@ -360,7 +499,7 @@ pub struct FleetAlert {
 impl<'de> Deserialize<'de> for FleetAlert {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             kind: FleetAlertKind,
             tone: FleetAlertTone,
@@ -388,7 +527,7 @@ impl<'de> Deserialize<'de> for FleetAlert {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct FleetAlertAction {
     pub kind: FleetAlertActionKind,
     pub environment_id: String,
@@ -396,7 +535,7 @@ pub struct FleetAlertAction {
 impl<'de> Deserialize<'de> for FleetAlertAction {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             kind: FleetAlertActionKind,
             environment_id: String,
@@ -412,7 +551,7 @@ impl<'de> Deserialize<'de> for FleetAlertAction {
 
 /// Compact fixed-field summary: even maximal u32 values serialize well below 256 UTF-8 bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct FleetSummary {
     pub waiting: u32,
     pub running: u32,
@@ -421,7 +560,7 @@ pub struct FleetSummary {
 impl<'de> Deserialize<'de> for FleetSummary {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             waiting: u32,
             running: u32,
@@ -438,7 +577,7 @@ impl<'de> Deserialize<'de> for FleetSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct MeshHello {
     #[schemars(range(min = 1))]
     pub protocol_version: u32,
@@ -472,7 +611,7 @@ fn clean_mesh_text(value: &str) -> Option<&str> {
 impl<'de> Deserialize<'de> for MeshHello {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             protocol_version: u32,
             min_protocol_version: u32,

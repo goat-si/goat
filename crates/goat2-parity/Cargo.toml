@@ -9,6 +9,7 @@ publish = false
 default-run = "goat2-parity"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 goat2-contracts = { path = "../goat2-contracts" }
 serde.workspace = true
 serde_json.workspace = true
@@ -16,6 +17,9 @@ schemars = "0.8"
 sha2 = "0.10"
 thiserror.workspace = true
 tungstenite = "0.28"
+tokio.workspace = true
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"
 
 [[bin]]
 name = "goat2-parity"
@@ -32,3 +36,7 @@ path = "src/bin/goat2_runner.rs"
 [[bin]]
 name = "goat2-parity-part1-demo"
 path = "src/bin/part1_demo.rs"
+
+[[bin]]
+name = "goat2-parity-mesh-host"
+path = "src/bin/mesh_host.rs"

@@ -114,6 +114,14 @@ func defaultName() string {
 func daemonOptions(st *state.Store) daemon.Options {
 	// GOAT2_PEN_SSH_USER overrides the published SSH login name; "none" publishes none.
 	opt := daemon.Options{Store: st, HostKeyGlob: os.Getenv(state.Env("HOSTKEYS")), SSHUser: os.Getenv(state.Env("SSH_USER"))}
+	// GOAT2_PEN_DIRECT is the direct listener's address (":47021", "192.168.1.5:47021"); unset runs none for now.
+	opt.DirectListen = os.Getenv(state.Env("DIRECT"))
+	// GOAT2_PEN_DIRECT_ADDRS adds stable IP addresses (comma separated, e.g. a fixed LAN address) to the addrs record.
+	for _, a := range strings.Split(os.Getenv(state.Env("DIRECT_ADDRS")), ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			opt.DirectAddrs = append(opt.DirectAddrs, a)
+		}
+	}
 	if d := os.Getenv(state.Env("SSH_DIR")); d != "" {
 		opt.KnownHosts = filepath.Join(d, "known_hosts")
 	}

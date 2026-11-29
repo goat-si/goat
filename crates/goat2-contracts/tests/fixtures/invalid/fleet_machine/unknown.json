@@ -1,10 +1,6 @@
 {
   "status": {
-    "machine": {
-      "nodeId": "node-1",
-      "name": "Mac"
-    },
-    "state": "online"
+    "sentinel": "invalid"
   },
   "sample": {
     "cpuPercent": 10,

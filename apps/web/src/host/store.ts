@@ -30,6 +30,24 @@ export interface ThreadView {
   /** Items whose run ended while (or before) they streamed: later text for them is dropped, never resynced (G12 review:
    * a reconnect's snapshot can arrive after the replayed run.finished). */
   endedStreams?: Record<string, true>;
+  /** Text that was still streaming when its run ended (Stop, interrupt, failure, or the card left running): kept as a
+   * finished, interrupted row in that run, as v1 republishes a cut-off reply with its text so far and status interrupted
+   * (apps/server/src/orchestration-v2/Adapters/ClaudeAssistantEvent.ts:29-52, ClaudeAdapterV2.ts:7838 @916b5ccc1b2).
+   * The host's own item.completed for the id replaces it (lane E files the cut text as an interrupted item). */
+  settledStreams?: Record<string, SettledStream>;
+  /**
+   * Tool items still running (HostFrame item_started, live only, never logged; P3-R). Keyed by item id, so a start the
+   * host sends twice (snapshot + live, lane E review of ec28262) replaces itself. Dropped when the item's item.completed
+   * line arrives, when its run finishes, on thread_reset, and when the card stops running (the host clears its own
+   * set silently on interrupt / session drop).
+   */
+  running: Record<string, TurnItem>;
+  /**
+   * How many thread_reset frames this view has taken (P3-A request). A reset and its replay can reach listeners in one
+   * coalesced notification with the same epoch and cursor, so a controller that must drop state derived from the
+   * pre-reset history watches this instead. Kept across the reset itself; 0 for a new view.
+   */
+  resetCount: number;
   /** Latest live token usage (thread_usage frame, not stored by the host); the card's contextUsage is the fallback. */
   usage: { usage: ThreadTokenUsageSnapshot; updatedAt: string } | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
@@ -69,7 +87,7 @@ export const emptyState = (): HostState => ({
 
 export const emptyThread = (threadId: string, subId: string | null): ThreadView => ({
   threadId, subId, caughtUp: false, cursor: null, lines: [], hasOlder: false, pageReqId: null,
-  streaming: {}, streamKinds: {}, usage: null, checkpointFold: null,
+  streaming: {}, streamKinds: {}, running: {}, resetCount: 0, usage: null, checkpointFold: null,
 });
 
 /** Merge lines by seq (dedupe, ascending). */
@@ -141,7 +159,16 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (frame.subId !== state.cardsSubId) return none(state);
       const prev = state.cards[frame.card.id];
       if (prev && prev.cardSeq > frame.card.cardSeq) return none(state);
-      return none({ ...state, cards: { ...state.cards, [frame.card.id]: frame.card } });
+      const cards = { ...state.cards, [frame.card.id]: presentFenced(frame.card) };
+      const view = state.threads[frame.card.id];
+      // The run ended: the host may have cleared its running set without a line (interrupt, session drop).
+      // needs_you keeps them: an approval or question opens while the run (and the tool awaiting it) is still live,
+      // and the host does not resend the start after the answer (review P1 on a273536).
+      if (view && cardEndsLive(frame.card)) {
+        const ended = endLiveRows(view, frame.card.updatedAt);
+        if (ended !== view) return none({ ...state, cards, threads: { ...state.threads, [frame.card.id]: ended } });
+      }
+      return none({ ...state, cards });
     }
     case "card_removed": {
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -161,7 +188,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     }
     case "thread_reset":
       if (state.threads[frame.threadId]?.subId !== frame.subId) return none(state);
-      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId) })), frame.threadId));
+      return none(dropToolOutput(withThread(state, frame.threadId, (t) => ({ ...emptyThread(t.threadId, t.subId), resetCount: t.resetCount + 1 })), frame.threadId));
     case "thread_event": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
@@ -176,12 +203,22 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           if (v.lines.length === 0) next.hasOlder = line.seq > 1;
           next.checkpointFold = line.fold;
         }
+        if (line.type === "item.completed" && next.running[line.item.id] !== undefined) {
+          const { [line.item.id]: _started, ...rest } = next.running;
+          next.running = rest;
+        }
+        if (line.type === "run.finished" && Object.keys(next.running).length > 0) next.running = {};
         if (line.type === "item.completed" && next.streaming[line.item.id] !== undefined) {
           const { [line.item.id]: _done, ...rest } = next.streaming;
           const { [line.item.id]: _kind, ...kinds } = next.streamKinds;
           next.streaming = rest;
           next.streamKinds = kinds;
           if (next.streamRuns) { const { [line.item.id]: _run, ...runs } = next.streamRuns; next.streamRuns = runs; }
+        }
+        if (line.type === "item.completed" && next.settledStreams?.[line.item.id] !== undefined) {
+          // The host's own item for a settled stream replaces the kept text.
+          const { [line.item.id]: _kept, ...kept } = next.settledStreams;
+          next.settledStreams = kept;
         }
         if (line.type === "run.started" && next.streamRuns && Object.values(next.streamRuns).includes(null)) {
           // A stream that began before any run line is the starting run's (its start line came after the first delta).
@@ -191,12 +228,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           // Gap G12: whatever of this run still streams ends with it (no live row after the run's end), and later text for
           // it is dropped.
           const ended = Object.keys(next.streamRuns).filter((id) => next.streamRuns![id] === line.runId);
-          if (ended.length > 0) {
-            const streaming = { ...next.streaming }; const kinds = { ...next.streamKinds }; const runs = { ...next.streamRuns };
-            const gone = { ...next.endedStreams };
-            for (const id of ended) { delete streaming[id]; delete kinds[id]; delete runs[id]; gone[id] = true; }
-            next.streaming = streaming; next.streamKinds = kinds; next.streamRuns = runs; next.endedStreams = gone;
-          }
+          return settleStreams(next, ended, line.at);
         }
         return next;
       });
@@ -213,6 +245,13 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       return none(withThread(state, frame.threadId, (v) => ({
         ...v, lines: mergeLines(frame.lines, v.lines), hasOlder: frame.hasMore, pageReqId: null,
       })));
+    }
+    case "item_started": {
+      const t = state.threads[frame.threadId];
+      if (!t || t.subId !== frame.subId) return none(state);
+      // Its item.completed already arrived (a start replayed late): the finished item wins.
+      if (t.lines.some((l) => l.type === "item.completed" && l.item.id === frame.item.id)) return none(state);
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, running: { ...v.running, [frame.item.id]: frame.item } })));
     }
     case "text_append": {
       const t = state.threads[frame.threadId];
@@ -340,6 +379,61 @@ function toolStep(item: TurnItem): WorkStep | null {
   }
 }
 
+export interface SettledStream { readonly text: string; readonly kind: ContentStreamKind; readonly runId: string | null; readonly at: string }
+
+/** Settles these streams of a view: their text so far becomes a finished row (settledStreams), and later text for them
+ * is dropped (endedStreams). Gap G12. */
+export function settleStreams(view: ThreadView, ids: ReadonlyArray<string>, at: string): ThreadView {
+  if (ids.length === 0) return view;
+  const streaming = { ...view.streaming }; const kinds = { ...view.streamKinds }; const runs = { ...view.streamRuns };
+  const gone = { ...view.endedStreams }; const settled = { ...view.settledStreams };
+  for (const id of ids) {
+    const text = streaming[id];
+    if (text !== undefined && text.length > 0) settled[id] = { text, kind: kinds[id] ?? "assistant_text", runId: runs[id] ?? null, at };
+    delete streaming[id]; delete kinds[id]; delete runs[id]; gone[id] = true;
+  }
+  return { ...view, streaming, streamKinds: kinds, streamRuns: runs, endedStreams: gone, settledStreams: settled };
+}
+
+/** A view once its card says no run is live (idle, queued, failed): tool rows stop running (P3-R) and text still
+ * streaming settles (G12). The host may end a run without a line the client sees first (interrupt, session drop). */
+export function endLiveRows(view: ThreadView, at: string): ThreadView {
+  const streams = Object.keys(view.streaming);
+  if (Object.keys(view.running).length === 0 && streams.length === 0) return view;
+  return settleStreams({ ...view, running: {} }, streams, at);
+}
+export const cardEndsLive = (card: Pick<ThreadCard, "status">): boolean => card.status === "idle" || card.status === "queued" || card.status === "failed";
+
+/** What a fenced thread's notice says (lane C C5-3: the host stopped writing it after a failed log write). */
+export const FENCED_TEXT = "This thread stopped writing. Restart GOAT to continue.";
+
+/** A fenced card as every surface should read it (lane C C5-3): stopped (failed) with nothing waiting on the person,
+ * whatever its possibly stale fields say; fenced stays on it. Other cards are returned as they are. */
+export function presentFenced(card: ThreadCard): ThreadCard {
+  if (card.fenced === undefined || card.fenced === null) return card;
+  if (card.status === "failed" && card.needsYou === null && !card.openAsks && !card.openResends) return card;
+  const { openAsks: _asks, openResends: _resends, ...rest } = card;
+  return { ...rest, status: "failed", needsYou: null };
+}
+
+/** A fenced thread's transcript (lane C C5-3): its open run ends where the log stops, nothing is queued, starting or
+ * waiting on the person, and no text streams. */
+export function stoppedThread(d: DerivedThread, at: string): DerivedThread {
+  return {
+    ...d,
+    entries: d.entries
+      .filter((e) => !(e.kind === "bot" && e.streaming))
+      .map((e) => (e.kind === "work" && e.finishedAt === null ? { ...e, finishedAt: at, outcome: "unknown" }
+        : e.kind === "ask" && e.answer === null ? { ...e, answer: "not answered" } : e)),
+    openRequests: [],
+    queued: [],
+    starting: [],
+    activeRunId: null,
+    activeRunStartedAt: null,
+    requestItems: {},
+  };
+}
+
 export function deriveThread(view: ThreadView | undefined): DerivedThread {
   const out: DerivedThread = {
     entries: [], openRequests: [], queued: [], starting: [], activeRunId: null, activeRunStartedAt: null,
@@ -371,6 +465,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
   const children = new Map<string, TranscriptChild>();
   const fold = view.checkpointFold;
   const firstSeq = view.lines[0]?.seq ?? 0;
+  const settledShown = new Set<string>();
   for (const line of view.lines) {
     if (line.type === "checkpoint") {
       // A checkpoint carries the fold as of its seq; it replaces anything folded so far for these fields.
@@ -424,6 +519,12 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         if (out.activeRunId === line.runId) { out.activeRunId = null; out.activeRunStartedAt = null; }
         const w = works.get(line.runId);
         if (w) { w.finishedAt = line.at; w.outcome = line.outcome; out.lastRun = { startedAt: w.startedAt, finishedAt: line.at, outcome: line.outcome }; }
+        // G12: an answer cut off when this run ended keeps its text, as a finished line inside the run.
+        for (const [id, st] of Object.entries(view.settledStreams ?? {})) {
+          if (st.runId !== line.runId || st.kind !== "assistant_text" || settledShown.has(id)) continue;
+          settledShown.add(id);
+          out.entries.push({ kind: "bot", key: "settled-" + id, text: st.text, at: line.at, streaming: false });
+        }
         break;
       }
       case "item.completed": {
@@ -492,6 +593,11 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     const a = accepted.get(q.inputId);
     return { ...q, clientRequestId: a?.clientRequestId || q.inputId, at: a?.at ?? "" };
   });
+  // Settled text whose run line is not in these lines (an older page, or the card ended the run first) goes last.
+  for (const [id, st] of Object.entries(view.settledStreams ?? {})) {
+    if (settledShown.has(id) || st.kind !== "assistant_text") continue;
+    out.entries.push({ kind: "bot", key: "settled-" + id, text: st.text, at: st.at, streaming: false });
+  }
   return out;
 }
 

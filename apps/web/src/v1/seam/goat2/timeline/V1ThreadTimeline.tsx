@@ -13,7 +13,7 @@ import type { ChatMessage } from "../../../types.ts";
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { useIncrementalTimelineEntries } from "../../../hooks/useIncrementalTimelineEntries.ts";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "../../../components/chat/MessagesTimeline.tsx";
-import type { TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
+import type { MessagesTimelineRow, TimelineLatestRun } from "../../../components/chat/MessagesTimeline.logic.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
 import { projectGoat2Lines, withStreaming, type Goat2RunSummary, type Goat2ThreadInput } from "./projectThread.ts";
 
@@ -29,9 +29,15 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   readonly awaitingUser?: "approval" | "input" | null;
   /** The person's messages the host has not logged yet (GOAT 2's outbox), drawn as v1 optimistic user messages. */
   readonly pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
+  /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them; keep it a stable reference. */
+  readonly rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
   /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
    * (ChatView.tsx isWorking counts phase "connecting"). */
   readonly starting?: boolean;
+  /** The host stopped writing this thread (card.fenced, lane C C5-3): no run is live, whatever the log says. */
+  readonly stopped?: boolean;
+  /** P5-W: retry a failed workspace preparation (retry_thread; v1 retryWorkspacePreparation, useWorktreeSetup.ts:141-148). */
+  readonly onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
 }
 
 const RUN_STATUS: Record<string, OrchestrationV2RunStatus> = {
@@ -58,14 +64,14 @@ const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
-  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false } = props;
+  const { threadId, lines, streaming, streamKinds, running, settled, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false, stopped = false, onRetryWorkspacePreparation, rowsFilter } = props;
   const listRef = useRef<LegendListRef | null>(null);
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
-  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines), [threadId, lines]);
+  const projectedLines = useMemo(() => projectGoat2Lines(threadId, lines, settled), [threadId, lines, settled]);
   const projected = useMemo(
-    () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}) }),
-    [projectedLines, threadId, streaming, streamKinds],
+    () => withStreaming(projectedLines, { threadId, streaming, ...(streamKinds ? { streamKinds } : {}), ...(running ? { running } : {}) }),
+    [projectedLines, threadId, streaming, streamKinds, running],
   );
   for (const bad of projected.undecodable) {
     const key = `${threadId}:${bad.itemId}`;
@@ -88,7 +94,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     optimisticMessages,
   });
   const latestRun = latestRunOf(projected.runs);
-  const isWorking = projected.activeRunId !== null || starting;
+  const isWorking = !stopped && (projected.activeRunId !== null || starting);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
     ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: null, onLoadEarlier: () => history.onLoadOlder() }
     : undefined;
@@ -97,14 +103,16 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     <MessagesTimeline
       isWorking={isWorking}
       activeTurnInProgress={isWorking}
-      activeTurnStartedAt={projected.activeRunStartedAt}
+      activeTurnStartedAt={stopped ? null : projected.activeRunStartedAt}
       awaitingUser={awaitingUser}
       listRef={listRef}
       timelineEntries={entries}
       latestRun={latestRun}
-      runningRunId={projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
+      runningRunId={stopped || projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
       turnDiffSummaries={[]}
       runs={[]}
+      retryableWorkspacePreparationRunIds={projected.retryablePreparationRunIds as ReadonlySet<RunId>}
+      {...(onRetryWorkspacePreparation ? { onRetryWorkspacePreparation: (runId: RunId) => onRetryWorkspacePreparation(runId) } : {})}
       routeThreadKey={threadKey}
       onOpenThread={(id) => onOpenThread(id)}
       onRollbackCheckpoint={noop}
@@ -126,6 +134,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
       liveFollowEnabled
       onIsAtEndChange={noop}
       historyControls={historyControls}
+      {...(rowsFilter ? { rowsFilter } : {})}
       footer={
         footer || undecodable > 0 ? (
           <>

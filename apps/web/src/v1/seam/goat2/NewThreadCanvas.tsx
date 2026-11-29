@@ -11,6 +11,8 @@ import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { ProjectId, type ThreadId } from "@goat/contracts";
 import type { ReactNode } from "react";
+import { useOptionalHostClient } from "../../../host/HostProvider.tsx";
+import { setGoat2RefsClient } from "../state/vcs";
 import { NEW_THREAD_DETAILS_HANDLE, newThreadDetailsAnchor, setNewThreadDetailsPresentation } from "./newThreadDetails";
 import { ChatCanvas } from "../../components/chat/ChatCanvas";
 import { ThreadDetailsPanel } from "../../components/chat/ThreadDetailsPanel";
@@ -29,6 +31,9 @@ const NO_MACHINES: readonly never[] = [];
 const NO_EDITORS: readonly never[] = [];
 
 export function NewThreadCanvas({ children }: { readonly children: ReactNode }) {
+  // The toolbar's ref reads (list_refs) go through this window's host client. Set during render on purpose: the
+  // picker's first read is a child effect, which runs before any effect of this component; the assignment is idempotent.
+  setGoat2RefsClient(useOptionalHostClient());
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
   const isProject = project.id !== GOAT2_SCRATCH_PROJECT_ID;

@@ -119,6 +119,8 @@ struct Shared {
     /// When set, interrupt is recorded but the engine does not answer until
     /// [FakeEngine::release_interrupts] (a Stop the engine has not acknowledged yet).
     hold_interrupts: bool,
+    /// When set, every process start waits until [FakeEngine::hold_starts] clears it.
+    hold_starts: bool,
     held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
@@ -139,6 +141,11 @@ struct Shared {
     /// While set and not yet opened, probes wait for [ProbeHold::release] after their delay
     /// ([FakeEngine::hold_probes]).
     probe_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// While set, auth_logout waits for its [ProbeHold] and then fails ([FakeEngine::hold_logout]);
+    /// unset, it is unsupported (the trait default).
+    logout_hold: Option<tokio::sync::watch::Receiver<bool>>,
+    /// How many auth_logout calls arrived.
+    logouts: usize,
     /// How many probes ran.
     probes: usize,
     /// The provider instances probes and session starts were handed, in order.
@@ -176,6 +183,8 @@ pub struct FakeEngine {
     shared: Arc<Mutex<Shared>>,
     starting: Arc<AtomicUsize>,
     max_starting: Arc<AtomicUsize>,
+    /// Wakes held process starts (see [FakeEngine::hold_starts]).
+    start_gate: Arc<tokio::sync::Notify>,
 }
 
 impl FakeEngine {
@@ -299,6 +308,18 @@ impl FakeEngine {
         ProbeHold(open)
     }
 
+    /// From now on auth_logout waits until the returned hold is released, then fails.
+    pub fn hold_logout(&self) -> ProbeHold {
+        let (open, held) = tokio::sync::watch::channel(false);
+        self.shared.lock().expect("fake").logout_hold = Some(held);
+        ProbeHold(open)
+    }
+
+    /// How many auth_logout calls arrived.
+    pub fn logouts(&self) -> usize {
+        self.shared.lock().expect("fake").logouts
+    }
+
     /// Make start_continuation answer Declined (the engine no longer holds the key).
     pub fn decline_continuations(&self, decline: bool) {
         self.shared.lock().expect("fake").decline_continuations = decline;
@@ -315,6 +336,19 @@ impl FakeEngine {
     }
 
     /// Hold every later interrupt: the turn keeps running until [FakeEngine::release_interrupts].
+    /// Hold every process start (it counts as starting) until called again with false.
+    pub fn hold_starts(&self, hold: bool) {
+        self.shared.lock().expect("fake").hold_starts = hold;
+        if !hold {
+            self.start_gate.notify_waiters();
+        }
+    }
+
+    /// Process starts in flight now.
+    pub fn starts_in_flight(&self) -> usize {
+        self.starting.load(Ordering::SeqCst)
+    }
+
     pub fn hold_interrupts(&self, hold: bool) {
         self.shared.lock().expect("fake").hold_interrupts = hold;
     }
@@ -558,6 +592,23 @@ struct FakeSession {
 
 #[async_trait]
 impl EngineFactory for FakeEngine {
+    async fn auth_logout(
+        &self,
+        target: &crate::engine::ProviderTarget,
+    ) -> Result<goat2_contracts::ProviderAuthState, EngineError> {
+        let _ = target;
+        let hold = {
+            let mut shared = self.shared.lock().expect("fake");
+            shared.logouts += 1;
+            shared.logout_hold.clone()
+        };
+        let Some(hold) = hold else {
+            return Err(EngineError::Unsupported("auth_logout".into()));
+        };
+        wait_for_release(Some(hold)).await;
+        Err(EngineError::Transport("the agent's sign-out failed".into()))
+    }
+
     /// The fake stands in for Codex, so it reports v1's Codex capabilities.
     fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
         super::codex::codex_capabilities()
@@ -722,6 +773,13 @@ impl EngineFactory for FakeEngine {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         let now = self.starting.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_starting.fetch_max(now, Ordering::SeqCst);
+        loop {
+            let released = self.start_gate.notified();
+            if !self.shared.lock().expect("fake").hold_starts {
+                break;
+            }
+            released.await;
+        }
         let script = self.shared.lock().expect("fake").script.clone();
         if script.start_ms > 0 {
             tokio::time::sleep(Duration::from_millis(script.start_ms)).await;

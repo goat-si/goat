@@ -22,6 +22,19 @@ const project = (lines: LogLine[], streaming: Record<string, string> = {}) => pr
 const kinds = (p: ReturnType<typeof project>) => p.visibleTurnItems.map((r) => r.item.type + ":" + r.sourceItemId);
 
 describe("projectGoat2Thread", () => {
+  it("text cut off when its run ended is a finished, interrupted item inside that run, before its end marker (G12)", () => {
+    const lines = [accepted(1, "i1", "count to 200"), started(2, "r1", ["i1"]),
+      line(3, at(3), { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." }),
+      accepted(4, "i2", "again"), started(5, "r2", ["i2"]), answer(6, "r2", "a2", "1 … 200"), finished(7, "r2")];
+    const p = projectGoat2Thread({ threadId: "t", lines, streaming: {}, settled: { cut: { text: "1 … 87", kind: "assistant_text", runId: "r1", at: at(3) } } });
+    expect(p.undecodable).toEqual([]);
+    const rows = p.visibleTurnItems.map((r) => [r.item.type, r.sourceItemId, r.item.status, (r.item as { streaming?: boolean }).streaming ?? null]);
+    const cut = rows.findIndex((r) => r[1] === "cut");
+    expect(rows[cut]).toEqual(["assistant_message", "cut", "interrupted", false]);
+    expect(cut).toBeLessThan(rows.findIndex((r) => r[0] === "run_interrupt_result"));
+    expect(cut).toBeLessThan(rows.findIndex((r) => r[1] === "input:i2"));
+    expect(rows.some((r) => r[3] === true)).toBe(false);
+  });
   it("a stopped run's cut-off answer stays inside that run, finished, before the next run (gap G12)", () => {
     const cut = line(4, at(4), { type: "item.completed", runId: "r1", engineLocator: null,
       item: { ...item("t", "r1", "a1", at(4), { type: "assistant_message", messageId: "m-a1", text: "1 … 87", streaming: false }), status: "interrupted" } as import("../../../../host/wire.ts").TurnItem });
@@ -183,5 +196,57 @@ describe("projectGoat2Thread", () => {
     const shape = rows.map((r) => r.kind);
     expect(shape).toContain("message");
     expect(shape.some((k) => k === "work" || k === "turn-fold")).toBe(true);
+  });
+  it("shows a failed workspace preparation as v1's preparation error; only the latest failure retries, a replaced one is cancelled and hidden (P5-W, host lines)", () => {
+    // The host files a preparation failure under its own run (prep-*), with no run.started / run.finished, and reports
+    // the retry and the ready workspace through thread.changed (crates/goat2-host worktree wiring).
+    const prep = (seq: number, runId: string, canRetry: boolean, itemRunId: string | null = runId): LogLine =>
+      line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: { ...item("t", itemRunId as string, "prep-" + seq, at(seq), { type: "workspace_preparation", error: "Git made no progress for 2m 0s.", canRetry, log: "Fetching dev from its remote." }), runId: itemRunId, status: "failed" } as unknown as import("../../../../host/wire.ts").TurnItem });
+    const workspace = (seq: number, preparation: string): LogLine =>
+      line(seq, at(seq), { type: "thread.changed", workspace: { mode: "worktree", root: "/r", worktreePath: null, branch: null, baseRef: "HEAD", managed: true, preparation } } as unknown as Parameters<typeof line>[2]);
+    const errors = (p: ReturnType<typeof project>) => p.visibleTurnItems.filter((r) => r.item.type === "error").map((r) => [r.sourceItemId, r.item.status]);
+    const shownErrors = (p: ReturnType<typeof project>) => deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: p.visibleTurnItems, optimisticMessages: [] }).filter((e) => JSON.stringify(e).includes("workspace_preparation_failed")).length;
+
+    const failed = project([prep(1, "prep-a", true)]);
+    expect(failed.undecodable).toEqual([]);
+    expect(failed.visibleTurnItems[0]?.item).toMatchObject({ type: "error", status: "failed", runId: "prep-a", failure: { class: "unknown", code: "workspace_preparation_failed", message: "Git made no progress for 2m 0s.", retryable: true, log: "Fetching dev from its remote." } });
+    expect([...failed.retryablePreparationRunIds]).toEqual(["prep-a"]);
+    expect(shownErrors(failed)).toBe(1);
+
+    // Retry: the host reports preparing; the old failure is cancelled (v1 hides it) and offers no Retry.
+    const retrying = project([prep(1, "prep-a", true), workspace(2, "preparing")]);
+    expect(errors(retrying)).toEqual([["prep-1", "cancelled"]]);
+    expect([...retrying.retryablePreparationRunIds]).toEqual([]);
+    expect(shownErrors(retrying)).toBe(0);
+
+    // It fails again: only the new failure is shown and retries.
+    const again = project([prep(1, "prep-a", true), workspace(2, "preparing"), prep(3, "prep-b", true)]);
+    expect(errors(again)).toEqual([["prep-1", "cancelled"], ["prep-3", "failed"]]);
+    expect([...again.retryablePreparationRunIds]).toEqual(["prep-b"]);
+
+    // Ready, then the first run starts: nothing left to retry.
+    const ready = project([prep(1, "prep-a", true), workspace(2, "ready"), started(3, "r1", [])]);
+    expect([...ready.retryablePreparationRunIds]).toEqual([]);
+    expect(project([prep(1, "prep-a", true), started(2, "r1", [])]).retryablePreparationRunIds.size).toBe(0);
+
+    // An item without a runId takes the line's (contract fixture item_workspace_preparation.json); canRetry false never retries.
+    expect([...project([prep(1, "example", true, null)]).retryablePreparationRunIds]).toEqual(["example"]);
+    expect([...project([prep(1, "prep-a", false)]).retryablePreparationRunIds]).toEqual([]);
+  });
+});
+
+describe("running tool items in v1's timeline (P3-R)", () => {
+  it("draws a running command as a v1 running item; its item.completed line replaces it", () => {
+    const lines = [
+      line(1, at(1), { type: "input.accepted", inputId: "i1", from: { kind: "user" }, mode: "followup", text: "go", clientRequestId: "c1" }),
+      line(2, at(2), { type: "run.started", runId: "r1", inputIds: ["i1"], generation: 1, engineRef: null }),
+    ];
+    const runningItem = { ...item("t", "r1", "cmd1", at(3), { type: "command_execution", input: "pnpm test" }), status: "running", completedAt: null } as never;
+    const p = projectGoat2Thread({ threadId: "t", lines, streaming: {}, running: { cmd1: runningItem } });
+    expect(p.undecodable).toEqual([]);
+    const live = p.visibleTurnItems.find((r) => r.item.id === "cmd1");
+    expect(live?.item.status).toBe("running");
+    const done = projectGoat2Thread({ threadId: "t", lines: [...lines, command(4, "r1", "cmd1", "pnpm test")], streaming: {}, running: {} });
+    expect(done.visibleTurnItems.filter((r) => r.item.id === "cmd1").map((r) => r.item.status)).toEqual(["completed"]);
   });
 });

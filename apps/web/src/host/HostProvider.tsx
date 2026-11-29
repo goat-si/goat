@@ -1,14 +1,14 @@
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
-import { createContext, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport } from "./transport.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withMinimapTurns, withPlanAndCompaction, withQueue } from "./demoWorld.ts";
-import { deriveThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
+import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
 export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
@@ -113,13 +113,14 @@ export function useClient(): HostClient { return useHostContext().client; }
 // deriveThread folds the finished log lines (and the checkpoint fold), then appends live answer text. The store keeps a
 // thread's lines array while text streams, so the line fold is computed once per new line and cached by that array;
 // each delta only appends the current streaming entries to it (no refold).
-const foldByLines = new WeakMap<object, { fold: ThreadView["checkpointFold"]; base: DerivedThread; live: { streaming: object; derived: DerivedThread } | null }>();
+const foldByLines = new WeakMap<object, { fold: ThreadView["checkpointFold"]; settled: ThreadView["settledStreams"]; base: DerivedThread; live: { streaming: object; derived: DerivedThread } | null }>();
 const derivedEmpty = deriveThread(undefined);
 export function deriveThreadCached(view: ThreadView | undefined): DerivedThread {
   if (!view) return derivedEmpty;
   let hit = foldByLines.get(view.lines);
-  if (!hit || hit.fold !== view.checkpointFold) {
-    hit = { fold: view.checkpointFold, base: deriveThread({ ...view, streaming: {}, streamKinds: {} }), live: null };
+  // Settled text (G12) can change without a new line (the card ended the run), so it is part of the cached fold.
+  if (!hit || hit.fold !== view.checkpointFold || hit.settled !== view.settledStreams) {
+    hit = { fold: view.checkpointFold, settled: view.settledStreams, base: deriveThread({ ...view, streaming: {}, streamKinds: {} }), live: null };
     foldByLines.set(view.lines, hit);
   }
   if (Object.keys(view.streaming).length === 0) return hit.base;
@@ -134,7 +135,10 @@ export function useThread(threadId: string | null): DerivedThread & { caughtUp: 
   const { client } = useHostContext();
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
   const view = useThreadView(threadId);
-  const derived = deriveThreadCached(view);
+  // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
+  const fencedAt = useHostSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
+  const cached = deriveThreadCached(view);
+  const derived = useMemo(() => (fencedAt === null ? cached : stoppedThread(cached, fencedAt)), [cached, fencedAt]);
   return { ...derived, caughtUp: view?.caughtUp ?? false, hasOlder: view?.hasOlder ?? false };
 }
 

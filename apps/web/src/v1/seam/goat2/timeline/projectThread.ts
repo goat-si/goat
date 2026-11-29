@@ -13,10 +13,11 @@
 // item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on. The
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
-import { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
+import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import * as Schema from "effect/Schema";
 import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
+import type { SettledStream } from "../../../../host/store.ts";
 import { askAnswer } from "../../../../host/askAnswer.ts";
 
 export interface Goat2ThreadInput {
@@ -25,6 +26,11 @@ export interface Goat2ThreadInput {
   readonly streaming: Readonly<Record<string, string>>;
   /** Stream kind per streaming item; absent means assistant_text (text_append without streamKind). */
   readonly streamKinds?: Readonly<Record<string, ContentStreamKind>>;
+  /** Tool items still running (HostFrame item_started via the host store, P3-R): drawn as v1 running items until their item.completed line. */
+  readonly running?: Readonly<Record<string, TurnItem>>;
+  /** Text that was still streaming when its run ended (host store settledStreams, gap G12): v1's finished item with
+   * status interrupted and the text so far, inside its run. */
+  readonly settled?: Readonly<Record<string, SettledStream>> | undefined;
 }
 
 export interface Goat2RunSummary {
@@ -40,6 +46,8 @@ export interface ProjectedThread {
   readonly activeRunId: string | null;
   readonly activeRunStartedAt: string | null;
   readonly undecodable: ReadonlyArray<{ readonly itemId: string; readonly message: string }>;
+  /** Lane F (P5-W workspace preparation): failed runs whose preparation can be retried (v1 workspacePreparationRetryRunIds). */
+  readonly retryablePreparationRunIds: ReadonlySet<string>;
 }
 
 type Encoded = Record<string, unknown> & { readonly id: string; readonly runId: string | null };
@@ -55,8 +63,19 @@ function base(threadId: string, id: string, runId: string | null, at: string, st
   };
 }
 
-function fromTurnItem(item: TurnItem): Encoded {
+function fromTurnItem(item: TurnItem, lineRunId: string | null = null): Encoded {
   if (!isKnownTurnItem(item)) return { ...item, nodeId: null, type: "system_notice", message: item.title ?? `Item: ${item.type}` } as unknown as Encoded;
+  // A workspace preparation failure (P5-W) is v1's failed error item with the preparation code (v1's server writes it
+  // so; TimelineWorkEntryRow.tsx:270-345 draws its message, log and Retry): class unknown, retryable = canRetry.
+  // The host files it under its own preparation run (no run.started / run.finished); an item without a runId takes the
+  // line's, as v1's row reads failureItem.runId for Retry.
+  if (item.type === "workspace_preparation") {
+    const { error, canRetry, log, reason: _reason, ...rest } = item;
+    return {
+      ...rest, runId: item.runId ?? lineRunId, nodeId: null, type: "error", status: "failed",
+      failure: { class: "unknown", code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, message: error, retryable: canRetry, ...(log ? { log } : {}) },
+    } as unknown as Encoded;
+  }
   return { ...item, nodeId: null } as unknown as Encoded;
 }
 
@@ -67,20 +86,30 @@ export interface ProjectedLines extends ProjectedThread {
 
 /** A whole thread: its lines, then the items still streaming. */
 export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
-  return withStreaming(projectGoat2Lines(input.threadId, input.lines), input);
+  return withStreaming(projectGoat2Lines(input.threadId, input.lines, input.settled), input);
 }
 
 /**
  * The log lines only. Its items keep their identity while text streams, so v1's incremental timeline entries
  * (useIncrementalTimelineEntries) and timelineStreamingRows rebuild only the streaming row.
  */
-export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine>): ProjectedLines {
+export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine>, settled?: Readonly<Record<string, SettledStream>>): ProjectedLines {
   const input = { lines };
   const order: Encoded[] = [];
+  const settledPlaced = new Set<string>();
   const accepted = new Map<string, { text: string; at: string; from: string }>();
   const shown = new Set<string>();
   // Engine echoes of a person's message (user_message items), by messageId, in case the echo comes first.
   const echoed = new Set<string>();
+  // P5-W: the latest workspace preparation failure. v1 retries a preparation by cancelling its failure item
+  // (PreparedRunRetry.ts) and hides a cancelled one (turnItemPresentation.ts:11-18, sessionTimelineVisibility.ts:6);
+  // GOAT 2's log items never change, so a failure replaced by a newer one, a started run or a thread.changed whose
+  // preparation is preparing / ready is shown as cancelled here, and only the latest failure offers Retry.
+  let latestPreparation: { enc: Encoded; runId: string | null; canRetry: boolean } | null = null;
+  const replacePreparation = () => {
+    if (latestPreparation) (latestPreparation.enc as Record<string, unknown>).status = "cancelled";
+    latestPreparation = null;
+  };
   const runs = new Map<string, { runId: string; startedAt: string; finishedAt: string | null; outcome: string | null }>();
   let activeRunId: string | null = null;
   let activeRunStartedAt: string | null = null;
@@ -163,6 +192,7 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         if (line.cancelled) accepted.delete(line.inputId);
         break;
       case "run.started":
+        replacePreparation();
         activeRunId = line.runId;
         activeRunStartedAt = line.at;
         runs.set(line.runId, { runId: line.runId, startedAt: line.at, finishedAt: null, outcome: null });
@@ -173,6 +203,13 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         if (line.outcome === "accepted") showInput(line.inputId, line.runId, line.as === "steer" ? "steer" : "turn_start");
         break;
       case "run.finished": {
+        // G12: text cut off when this run ended stays in the run, finished (v1 republishes a cut-off reply with its text so
+        // far and status interrupted, ClaudeAssistantEvent.ts:29-52 @916b5ccc1b2), before the run's end marker.
+        for (const [itemId, st] of Object.entries(settled ?? {})) {
+          if (st.runId !== line.runId || settledPlaced.has(itemId)) continue;
+          const enc = streamItem(base(threadId, itemId, line.runId, line.at, "interrupted", ordinal++), st.kind, itemId, st.text, false);
+          if (enc) { place(enc); settledPlaced.add(itemId); }
+        }
         // A run that did not complete gets v1's own end marker in that run, with the host's reason: v1 records an
         // interrupted turn as a run_interrupt_result item (drawn "Run interrupted" + message) and a failed one as an
         // error item, unless the engine already reported its error.
@@ -196,6 +233,13 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
           if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
           echoed.add(item.messageId);
         }
+        if (isKnownTurnItem(item) && item.type === "workspace_preparation") {
+          replacePreparation();
+          const enc = fromTurnItem(item, line.runId);
+          latestPreparation = { enc, runId: enc.runId, canRetry: item.canRetry };
+          place(enc);
+          break;
+        }
         place(fromTurnItem(item));
         break;
       }
@@ -211,42 +255,61 @@ export function projectGoat2Lines(threadId: string, lines: ReadonlyArray<LogLine
         }
         break;
       }
+      case "thread.changed": {
+        // A retry (preparing) or a ready workspace replaces the failure.
+        const preparation = line.workspace?.preparation;
+        if (preparation === "preparing" || preparation === "ready") replacePreparation();
+        break;
+      }
       default:
         break;
     }
   }
+  // Settled text whose run line is not in these lines (an older page, or the card ended the run first) goes last.
+  for (const [itemId, st] of Object.entries(settled ?? {})) {
+    if (settledPlaced.has(itemId)) continue;
+    const enc = streamItem(base(threadId, itemId, st.runId, st.at, "interrupted", ordinal++), st.kind, itemId, st.text, false);
+    if (enc) place(enc);
+  }
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];
   const undecodable: { itemId: string; message: string }[] = [];
   decodeInto(threadId, order, 0, visibleTurnItems, undecodable);
-  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, nextOrdinal: ordinal };
+  // Only the latest preparation failure, when the host says it can be retried (v1 workspacePreparationRetryRunIds,
+  // turnItemPresentation.ts:20-44, keyed by the failure's run).
+  const retryablePreparationRunIds = new Set(latestPreparation?.canRetry && latestPreparation.runId ? [latestPreparation.runId] : []);
+  return { visibleTurnItems, runs: [...runs.values()], activeRunId, activeRunStartedAt, undecodable, retryablePreparationRunIds, nextOrdinal: ordinal };
 }
 
 /** Streamed text for unfinished items, after the lines' items (decoded per delta; only these few items are new). */
-export function withStreaming(projected: ProjectedLines, input: Pick<Goat2ThreadInput, "threadId" | "streaming" | "streamKinds">): ProjectedThread {
+/** One streamed item as v1's item of its kind (live, or settled when its run ended). */
+function streamItem(head: Encoded, kind: ContentStreamKind, itemId: string, text: string, streaming: boolean): Encoded | null {
+  switch (kind) {
+    case "assistant_text":
+      // Same message id as the finished item (engines finish under the streamed item's id), so the row keeps its key.
+      return { ...head, type: "assistant_message", messageId: itemId, text, streaming };
+    case "reasoning_text":
+    case "reasoning_summary_text":
+      return { ...head, type: "reasoning", text, streaming };
+    case "plan_text":
+      return { ...head, type: "proposed_plan", planId: `plan:${itemId}`, markdown: text, streaming };
+    default:
+      return null; // command_output, file_change_output, unknown: see the header
+  }
+}
+
+export function withStreaming(projected: ProjectedLines, input: Pick<Goat2ThreadInput, "threadId" | "streaming" | "streamKinds" | "running">): ProjectedThread {
   const entries = Object.entries(input.streaming);
-  if (entries.length === 0) return projected;
+  // Running tool items first (v1 shows a running command as a turn item with status running), by their start ordinal.
+  const running = Object.values(input.running ?? {}).sort((a, b) => a.ordinal - b.ordinal);
+  if (entries.length === 0 && running.length === 0) return projected;
   const { threadId } = input;
   const { activeRunId, activeRunStartedAt } = projected;
   let ordinal = projected.nextOrdinal;
-  const order: Encoded[] = [];
+  const order: Encoded[] = running.map((item) => ({ ...fromTurnItem(item), ordinal: ordinal++ }));
   for (const [itemId, text] of entries) {
     const at = activeRunStartedAt ?? new Date(0).toISOString();
-    const head = base(threadId, itemId, activeRunId, at, "running", ordinal++);
-    switch (input.streamKinds?.[itemId] ?? "assistant_text") {
-      case "assistant_text":
-        // Same message id as the finished item (engines finish under the streamed item's id), so the row keeps its key.
-        order.push({ ...head, type: "assistant_message", messageId: itemId, text, streaming: true });
-        break;
-      case "reasoning_text":
-      case "reasoning_summary_text":
-        order.push({ ...head, type: "reasoning", text, streaming: true });
-        break;
-      case "plan_text":
-        order.push({ ...head, type: "proposed_plan", planId: `plan:${itemId}`, markdown: text, streaming: true });
-        break;
-      default:
-        break; // command_output, file_change_output, unknown: see the header
-    }
+    const enc = streamItem(base(threadId, itemId, activeRunId, at, "running", ordinal++), input.streamKinds?.[itemId] ?? "assistant_text", itemId, text, true);
+    if (enc) order.push(enc);
   }
 
   const visibleTurnItems = [...projected.visibleTurnItems];

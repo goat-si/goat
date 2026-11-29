@@ -102,6 +102,52 @@ the relay has handled the answer reaches the uplink being replaced, whose sessio
 no uplink (4404). A node that needs a session on its new uplink at once (`goat2-pen relay check`) opens it again until its
 own side answers.
 
+### Relay metering (v1.4)
+
+Pen 2 relays carry control for free and meter everything else (GOAT 2 PRD mesh-design "채널과 요금", lane R-B). The
+relay sees only ciphertext, so the dialer declares the channel outside Noise.
+
+- Channel: a client socket may dial `/v1/client/<nodeId>?channel=control`. Control is mesh sync, joins, account
+  sessions, pairing and the `goat2` service stream (commands, events, approvals). Any other session (terminal, files,
+  `tcp`), a missing member and any other value are metered. A dialer that declares control for other traffic only
+  spends its own account's allowance; one that declares nothing pays for its control.
+- A Pen 2 node declares control for its `mesh`, `join` and `account` sessions, for a `service` stream named `goat2` or
+  `goat2.raft`, and for `goat2-pen relay check`. It declares nothing for `tcp` (`goat2-pen pipe`, `forward`, ssh) or any
+  other service name, so GOAT 2 carries terminal and file bytes on a service of their own. A phone or web client
+  declares control for `service-pair` and its `goat2` service session.
+- Account: the relay charges a session to the account of the node it reaches. Until account rooms exist (meshId room
+  with a roster-derived key, a later v1.4 step), each node id is its own account.
+- What counts: the payload of DATA the relay queues for delivery on a session once the node has answered it (its first
+  DATA included), both ways; data a session ends on (4408 for a full window or queue) is not counted. The client's one
+  message before the answer is never charged, so a stranger who dials a node cannot spend its account. Mux headers,
+  acks, pings and close frames are not counted.
+- Metering is off unless the operator sets a cap (`goat2-pen relay serve --metered-cap-mib`). With it on, an account
+  may move that many metered bytes per UTC calendar month. Control bytes first draw on a free allowance per account,
+  a bucket of 32 MiB refilled at 8 KiB/s (`--control-burst-mib`, `--control-rate-kib`); control bytes past it count as
+  metered. A control session that runs past the allowance is counted in the relay's totals line (`controlOver`) and,
+  for a node the operator lists (`--traffic-nodes`), logged once (`{"event":"control-over","node","at"}`), so wrongly
+  declared traffic shows.
+- At the cap: the message that reaches it is still forwarded, then every metered session of the account ends 4430
+  (client closed 4430, CLOSE 4430 to the node) after what it already queued, and a new metered session is closed 4430
+  right after accept, before any OPEN reaches the node. Control sessions stay open and keep forwarding while their
+  allowance lasts; a control message past both the allowance and the cap ends its session 4430. The next month opens
+  metered sessions again.
+- Counts are kept per account and survive the node's sockets: a reconnect resets neither the month's bytes nor the
+  control allowance. An account that metered nothing this month and whose allowance is full is dropped when its last
+  socket goes. With `--meter-state <file>` the relay restores every account that is not idle (month, day, bytes,
+  allowance left) from a 0600 file at start and writes it right away, again each minute in which an account was
+  charged (or after a failed write), and once more at shutdown; serve exits with an error when that last write fails.
+  A clean restart loses nothing; a crash loses what was counted since the last successful write (at most a minute
+  while writes succeed). A file it cannot read whole or whose values it could not have counted (a month or day more
+  than a day after now, a negative allowance, a count near a wrap), or a path it cannot write, stops the relay instead
+  of starting from zero; an allowance above a burst lowered since the save is cut to the burst. Months and days roll
+  only forward, so a clock set back never resets a count (one that ran ahead keeps charging the later month
+  until the real clock reaches it). Without it a restart starts every count at zero and the
+  relay says so on stderr.
+  The relay keeps at most 2^20 accounts, forgetting idle ones first (a full map is scanned for them at most once a
+  minute); while it has no room for a node's
+  account, that node's metered sessions are refused 4429 and its control is not counted, and each new session asks again.
+
 ## Sessions
 
 The first message a client sends on a session starts with one kind byte:
@@ -182,6 +228,12 @@ nodeIds open sessions to which, from which addresses and when, and nothing it ca
     and optionally `user` (the login name of the account running pen there, `[a-z_][a-z0-9_.-]{0,31}`), which members use
     as the SSH user for that node.
     A node signs a new one when its sshd keys differ from its latest `hostkeys` record.
+  - `addrs` (v1.4, "Direct listener"): `addrs` (0 to 8 distinct direct listener addresses of the signer, each an IP
+    literal without a zone and a port 1..65535 in canonical form: `100.64.1.2:47021`, `[fd7a:115c:a1e0::1]:47021`).
+    Only stable addresses go here (owner decision 2026-11-30): the node's Tailscale addresses (100.64.0.0/10,
+    fd7a:115c:a1e0::/48) and ones its owner names, never a LAN address that changes with the network, since a lineage
+    keeps a fixed number of records. A node signs a new one only when that list differs from its latest `addrs`
+    record; an empty list withdraws them. Older nodes store it without effect.
 - A member card is `{"body":"<b64url>","sig":"<b64url>"}` signed by its subject over `"goat2-pen-mesh/1 card" || SHA-256(body)`;
   body `{"v":1,"mesh","inviter","nonce","nodeId","signPub","noisePub","name"}`. A card nonce admits once. The
   founder's own card (in `found`) has `"mesh":"-"` and `"inviter":"-"`, so the mesh id (a hash of the `found` body)
@@ -209,7 +261,7 @@ counter `n - 1` is in its past; a second record with the same signer and `n` (a 
 member at its turn has no effect. `admit` makes the card subject a member unless that signPub is revoked, the card
 nonce was used, or the card's noisePub or nodeId already belongs to a member. `revoke` marks each subject revoked and removes it; with `compromised`, it also revokes every key
 the subject admitted, transitively, as of that point. `name` sets a current member's name; `hostkeys` replaces the signer's
-SSH host keys. Revoked keys never return. Known weakness: a stolen member key can choose `prev` and grind a
+SSH host keys; `addrs` replaces the signer's direct addresses. Revoked keys never return. Known weakness: a stolen member key can choose `prev` and grind a
 record hash so its revoke of honest members sorts before its own revocation; the remedy is a new mesh. Every node computes the same view from the same set, whatever order records arrived in.
 
 ### Join
@@ -337,6 +389,60 @@ A node may use several relays at once. Each runs the contract in "Relay" on its 
   limit, totals are exact. The Worker logs nothing and keeps one `traffic` row in the Durable Object of each node id
   in its `TRAFFIC_NODES` secret, written at most once a minute. Neither keeps an address, a header or anything from a
   session.
+
+## Direct listener (v1.4)
+
+GOAT 2 Pen 2 (lane R-A, PRD mesh-design "LAN 직접"). A node may also serve its sessions on a TCP port of its own, so
+members on the same network or tailnet reach it without a relay. Nothing after the socket changes: a direct session
+runs the same kinds, Noise handshakes, admission, record layer and streams as a relay session, and a stream never
+learns which path it took.
+
+- Path: the listener serves the client path of "Relay" for its own node only: `GET /v1/client/<nodeId>` (WebSocket,
+  binary messages, no permessage-deflate) where nodeId is the listener's node; any other path is HTTP 404, and a
+  non-upgrade request to the client path is 426. `GET /healthz` answers `{"direct":true,"ok":true}`. Plain `ws://`:
+  the Noise layer authenticates and encrypts, as it does across a relay. Each socket is one session; there is no mux
+  header, and the first binary message is the session's first message ("Sessions").
+- Text: `ping` is answered `pong`; `a:<n>` acks are accepted and ignored (TCP paces a direct socket); any other text
+  closes 1003. So a client dials a direct listener with the code it dials a relay with, and the handshake race of
+  "Several relays" may hold a direct URL beside relay URLs.
+- Caps, the relay's for one node: at most 64 TCP connections, 40 from one IP address (an IPv6 /64, zone dropped),
+  counted from accept before any request is read; one past a cap is closed at once. HTTP requests have 10 s to arrive
+  and 10 s to be answered, and connections are not kept alive. Before the node sends its first message on a session,
+  the client may send one message of at most 4096 bytes: a larger one passes the WebSocket read limit (close 1009),
+  a second one closes 4408, and a session the node has not answered within 10 s closes 4408. At most 8 sessions wait
+  for the node's answer (one more is refused with HTTP 429 before the upgrade) and at most 32 are answered (a node
+  answer past that closes 4429). An empty binary message closes 4400 (no Noise message is empty). After the answer
+  messages are at most 1 MiB, as on a relay. A socket that sends nothing for 90 s (clients ping every 30 s) closes
+  4408, and one whose write stalls for 10 s is closed. The node's close sends its code and cuts a client that does not
+  finish the close handshake within 2 s; stopping the node closes every direct socket.
+- Counting: the node counts a direct session's stream bytes under the path `direct`, beside its relays (`goat2-pen ls`
+  `traffic24h.relays[].url`); a traffic report naming `direct` is counted there too.
+- Racing: a client that knows direct candidates for a member runs the kind 0x01 handshake race of "Several relays"
+  over them first; its relays join after 300 ms, or at once when every direct candidate has failed, and the first
+  verified message 2 wins whichever path it came on. A session won by a direct candidate counts under `direct` on the
+  dialing side too. A member's candidates are `ws://<address>` for each address of its latest `addrs` record
+  ("Records"); mesh sync, `tcp` and `service` sessions race them. Current LAN addresses (mDNS, or an exchange
+  inside an open session) are not in this version. A published address comes from a member's record and is reached
+  before the Noise check, so: a client never dials a loopback, link-local, multicast or unspecified address, a direct
+  dial follows no HTTP redirect and goes through no proxy (a redirect fails that candidate), and a 4401 or 4400 close
+  on a direct candidate before message 2 verifies is that candidate's failure only (it may be a stale address or
+  another host), so the relays still race; on a relay it ends the race as in "Several relays". When every path fails,
+  the race answers with a relay's close, never a direct candidate's (a caller reads a refusal as the node's own).
+  After message 2 too, a close on a direct socket is never a refusal: close codes travel outside Noise and a direct
+  socket is plain `ws://`, so anyone on the path can send one (`leave` counts a member's refusal as taken).
+- Publishing: a node publishes its listener in an `addrs` record: its Tailscale addresses (fd7a:115c:a1e0::/48 on any
+  interface; 100.64.0.0/10, a shared range, only on a Tailscale interface: `tailscale*`, or on macOS a `utun*` with
+  Tailscale's MTU of 1280 that also holds a Tailscale IPv6 address) and
+  the addresses in `GOAT2_PEN_DIRECT_ADDRS` (comma separated), each with the listener's port; a listener bound to one
+  IP publishes that IP only. It checks at start, after joining a mesh and hourly, and signs only when the list differs
+  from what it published in this mesh: its newest `addrs` record by signer counter, the view's or the one it recorded
+  as signed in this mesh when that is newer (a lineage's share evicted the newest record, or all of them). An empty
+  record is a published withdrawal, distinct from none. The recorded record (memory and the state folder, with the
+  mesh id and the record's counter) is written only once `mesh.json` saved it, and a failed write is retried at the
+  next check.
+- Running it: `GOAT2_PEN_DIRECT` (Dev: `GOAT2_DEV_PEN_DIRECT`) names the listen address, for example `:47021`; unset, no
+  listener runs and the node publishes no addresses. A listener that cannot start is logged
+  and the node runs on its relays.
 
 ## Accounts (v1.1)
 
@@ -847,8 +953,9 @@ member's sessions load which relay.
   counts the `tcp` sessions it accepts itself. Service streams it accepts are not counted.
 - Control op `traffic.report`, on the control socket only (the dashboard cannot send it):
   `{"op":"traffic.report","node":N,"relay":R,"in":I,"out":O}` with exactly these members, none null. N is a node id
-  of a current or revoked member of the node's view, R the relay URL the session used (at most 512 bytes; a relay the
-  node does not list, when it reports or when it shows the totals, counts as `""`), I and O integers from 0 to
+  of a current or revoked member of the node's view, R the relay URL the session used, or `direct` for a session on a
+  direct listener (v1.4, "Direct listener") (at most 512 bytes; a relay the node does not list, when it reports or
+  when it shows the totals, counts as `""`), I and O integers from 0 to
   2^53−1: the bytes since that session's last settled report. Answer `{"t":"counted"}`. A refusal is
   `{"error":"..."}` and counts nothing. A node older than this answers that it does not know the op; the session goes
   on unchanged, and it prints nothing either way.
@@ -980,6 +1087,7 @@ inviting machine that already knows the new machine's keys (GOAT) makes an invit
 Doriterm's codes, same meanings: 4400 crypto or framing failure; 4401 not admitted (unknown key, revoked member,
 no live invite, refused card); 4402 relay protocol error; 4403 relay auth failed; 4404 node offline or port refused;
 4408 idle, backpressure or handshake timeout; 4409 uplink replaced; 4429 caps; 4507 a mesh sync whose records the node could not save, or while it holds records it could not save;
+4430 (v1.4) a metered session of an account past its monthly relay cap ("Relay metering");
 4508 a mesh sync that brought a record the node refused for its record cap (relays never send 45xx); 4509 a mesh sync
 whose peer did not announce the shared epoch, whether or not that peer holds records yet, from a node of a mesh of that epoch. 4410 and 4412 are unused. Kind 0x04 uses 4429 for an evicted session without an assertion and 4408 for an assertion
 or card that did not arrive within 10 s.
@@ -1087,3 +1195,9 @@ v1.2 member-only reader refuses both valid new forms.
 - v1.3 (2026-11-12): relays count each session's delivered payload bytes for operators ("Relay traffic" under
   "Several relays"): relay-wide totals on the Go relay, and for node ids the operator lists, session lines and totals
   on the Go relay and one row per node id on the Worker. No wire change.
+- v1.4 (2026-11-30, GOAT 2 lane R-B): "Relay metering": clients declare `?channel=control` on `/v1/client/<nodeId>`;
+  `goat2-pen relay serve --metered-cap-mib` meters other sessions per account (a node id until account rooms) per UTC
+  month, with a free control allowance, and past the cap closes only metered sessions, with the new code 4430. Off by
+  default; a relay that does not meter ignores the member.
+- v1.4 (2026-11-30, Pen 2): "Direct listener": a node may serve its own client path on a TCP port with the relay's caps
+  for one node; its sessions count under the path `direct`. Additive: relays, clients and every stream are unchanged.

@@ -1,0 +1,11 @@
+{
+  "running": 2,
+  "attention": 1,
+  "agents": [
+    {
+      "instanceId": "codex",
+      "running": 2,
+      "attention": 1
+    }
+  ]
+}

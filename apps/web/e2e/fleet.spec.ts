@@ -36,6 +36,8 @@ test("Fleet Analysis tab shows this device's telemetry (Paper M7a-W)", async ({ 
   await expect(analysis.getByRole("status")).toHaveText("2 running");
   await expect(analysis).toContainText("HOTTEST");
   await expect(analysis).toContainText("HOSTS 1/1");
+  // Need-you counts come with R-C3: a dash until then.
+  await expect(analysis.getByRole("region", { name: "Threads" })).toContainText("NEED YOU—");
   const host = analysis.locator("[data-fleet-host]");
   await expect(host).toHaveCount(1);
   await expect(host).toContainText("This device");
@@ -70,4 +72,32 @@ test("a refusal after a snapshot shows its reason and the machine as last known"
   await expect(page.locator("[data-fleet-screen]")).not.toContainText("Reconnecting");
   // The last-known running count is dimmed like the bars (slice D1).
   await expect(page.locator("[data-fleet-running]")).toHaveCSS("opacity", "0.55");
+});
+
+test("Settings › Machines (Paper M1): a Fleet row's Settings… opens this machine's page", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?fake=1");
+  await page.getByTitle("Fleet").click();
+  await page.locator("[data-fleet-screen]").getByRole("button", { name: "Settings…" }).click();
+  const settings = page.locator('[data-settings-page="machines"]');
+  await expect(settings.getByRole("heading", { name: "This device" })).toBeVisible();
+  await expect(settings.getByRole("status")).toHaveText("Online · This Mac · GOAT 0.0.0+demo");
+  await expect(settings).toContainText("Running2");
+  // Need-you counts come with R-C3: unknown is a dash, never a measured 0.
+  await expect(settings).toContainText("Waiting on you—");
+  await expect(settings).toContainText("Memory free7 GBof 16 GB");
+  await expect(settings).toContainText("Load31%per core");
+  // Controls other lanes own are drawn, disabled, tagged Planned, with the tooltip naming what comes.
+  for (const id of ["machines-run-agents", "machines-connect", "machines-phone-notifications", "machines-pairing", "machines-details", "machines-add"]) {
+    await expect(page.locator(`[data-planned-tag="${id}"]`)).toBeVisible();
+  }
+  await expect(settings.getByRole("switch").first()).toHaveAttribute("aria-disabled", "true");
+  await expect(settings.getByRole("switch")).toHaveCount(3);
+  await expect(settings.getByRole("button", { name: /Pair and revoke devices/ }).first()).toBeDisabled();
+  await expect(settings.getByRole("button", { name: /Add a machine over SSH/ })).toBeDisabled();
+  await expect(settings.getByRole("button", { name: /Port, routes, webhooks/ })).toBeDisabled();
+  // No sample paired devices from the board: only the line that pairing comes later.
+  await expect(settings).toContainText("Pairing phones and computers comes with a later GOAT 2 update.");
+  await expect(settings).not.toContainText("iPhone");
+  await page.screenshot({ path: join(out, "settings-machines-m1.png") });
 });

@@ -7784,3 +7784,148 @@ async fn restart_stale_sessions_does_not_wait_past_its_deadline_for_a_busy_actor
     assert_eq!(t.host.restart_stale_sessions("codex").await, 1);
     eventually("busy session stopped", || shutdowns_of(&t, &busy) == 1).await;
 }
+
+#[tokio::test]
+async fn running_items_are_live_scoped_and_removed_on_completion_and_run_end() {
+    use goat2_host::api::ThreadLive;
+    use goat2_host::engine::EngineEvent;
+
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "running-items", Some("go")).await;
+    let other = start_user_thread(&t, "running-items-other", None).await;
+    eventually("turn started", || running(&t, &id)).await;
+    let turn = t.fake.active_turn(&id).unwrap();
+    let (mut live, _) = t.host.watch_thread(&id);
+    let (mut unrelated, _) = t.host.watch_thread(&other);
+    let before = events(&t, &id);
+    let mut item = late_text(&other, "live-item", "running");
+    item.run_id = None;
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemStarted {
+            turn_id: turn.clone(),
+            item: Box::new(item.clone())
+        }
+    ));
+    let started = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let ThreadLive::ItemStarted(item) = live.recv().await.unwrap() {
+                break item;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(started.thread_id, id);
+    assert!(started.run_id.is_some());
+    assert!(unrelated.try_recv().is_err());
+    assert_eq!(events(&t, &id), before);
+    let snapshot = t.host.running_items(&id);
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].id, item.id);
+
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(item),
+            locator: None
+        }
+    ));
+    eventually("item completed", || {
+        item_run(&t, &id, "live-item").is_some()
+    })
+    .await;
+    assert!(t.host.running_items(&id).is_empty());
+    let item = late_text(&id, "second-live", "running");
+    assert!(t.fake.emit(
+        &id,
+        EngineEvent::ItemStarted {
+            turn_id: turn,
+            item: Box::new(item)
+        }
+    ));
+    eventually("second item started", || {
+        !t.host.running_items(&id).is_empty()
+    })
+    .await;
+    assert!(t.fake.finish_turn(&id, "done"));
+    eventually("run finished", || count(&t, &id, "run.finished") == 1).await;
+    assert!(t.host.running_items(&id).is_empty());
+}
+
+/// Rate limits (EngineEvent::ProviderUsage) are session-level: kept during a run and while the
+/// thread is idle, for the session's own instance only, and shown without the account id.
+#[tokio::test]
+async fn provider_usage_is_kept_per_instance_with_or_without_a_run() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "usage", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let instance = t
+        .host
+        .store()
+        .card(&id)
+        .unwrap()
+        .engine
+        .provider_instance_id;
+    let snapshot = |instance: &str, at: &str| {
+        serde_json::from_value::<goat2_contracts::ProviderUsageSnapshot>(serde_json::json!({
+            "providerInstanceId": instance,
+            "accountId": "acct-secret",
+            "checkedAt": at,
+            "windows": [],
+        }))
+        .unwrap()
+    };
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: snapshot(instance.as_str(), "2026-11-30T00:00:01Z"),
+        },
+    ));
+    eventually("usage during the run", || {
+        t.host.provider_usage(instance.as_str()).is_some()
+    })
+    .await;
+    let seen = t.host.provider_usage(instance.as_str()).unwrap();
+    assert_eq!(
+        seen.account_id, None,
+        "the account id never leaves the host"
+    );
+    // Idle: still taken (never gated by a turn).
+    t.fake.finish_turn(&id, "done");
+    eventually("idle", || !running(&t, &id)).await;
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: snapshot(instance.as_str(), "2026-11-30T00:00:02Z"),
+        },
+    ));
+    eventually("usage while idle", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.checked_at == "2026-11-30T00:00:02Z")
+    })
+    .await;
+    // A snapshot naming another instance than the session's is dropped.
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: snapshot("someone-else", "2026-11-30T00:00:03Z"),
+        },
+    ));
+    // Ordered behind the dropped one in the same actor: once this lands, the other was judged.
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: snapshot(instance.as_str(), "2026-11-30T00:00:04Z"),
+        },
+    ));
+    eventually("the later own snapshot", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.checked_at == "2026-11-30T00:00:04Z")
+    })
+    .await;
+    assert!(t.host.provider_usage("someone-else").is_none());
+}

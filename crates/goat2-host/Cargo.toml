@@ -26,6 +26,7 @@ doc = false
 bench = false
 
 [dependencies]
+goat2-secret-redaction = { path = "../goat2-secret-redaction" }
 goat2-contracts = { path = "../goat2-contracts" }
 goat2-engine-api = { path = "../goat2-engine-api" }
 goat2-engine-acp = { path = "../goat2-engine-acp" }
@@ -43,6 +44,9 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rand = "0.9"
 sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+url = "2"
 regex = "1"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 tracing = "0.1"
@@ -50,6 +54,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 rmcp = { version = "3.12", features = ["server", "transport-streamable-http-server"] }
+unicode-segmentation = "1"
 # Thread search index (search.sqlite, lane P5-S): the same SQLite build as goat2-thread-store
 # (FTS5 trigram), and the Unicode tables v1's matcher relies on (NFKD folding, \p{L}/\p{N}/\p{So}).
 rusqlite = { version = "0.40", features = ["bundled"] }

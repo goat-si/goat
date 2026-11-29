@@ -1,5 +1,5 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
-import { apply, botRows, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
+import { apply, botRows, cardEndsLive, endLiveRows, presentFenced, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
@@ -39,8 +39,13 @@ export interface CardChanges {
 /** At most one card-watcher wake per this many ms (owner 2026-11-30: background wakes are coalesced, so a thread
  * streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_WATCH_INTERVAL_MS = 250;
-/** Card frames are published together at most this often while no animation frame runs (a hidden window). */
+/** Card frames are published together at most this often while no animation frame runs. */
 export const CARD_PUBLISH_MS = 16;
+/** ... and at most this often while the document is hidden (owner 2026-11-30, P5-N: the same 250 ms as the card
+ * watchers, so a hidden window streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
+export const CARD_PUBLISH_HIDDEN_MS = 250;
+/** Frames of one thread's stream: they change only that thread's view, never the cards. */
+const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "text_append", "thread_usage"]);
 interface CardWatcher {
   readonly cb: (changes: CardChanges) => void;
   readonly intervalMs: number;
@@ -166,17 +171,25 @@ export class HostClient {
     if (transport.state === "open") this.onState("open");
   }
 
-  // Cards (owner 2026-11-30, perf.md #14 / P5-N): card_changed / card_removed go into a private draft map, copied once on
-  // its first write and then changed in place, and the snapshot is rebuilt at most once per animation frame (or
-  // CARD_PUBLISH_MS while no frame runs), and at once before any other frame or read. A 10,000-card reset is one copy
+  // Cards (owner 2026-11-30, perf.md #14 / P5-N): card_changed / card_removed go into a private draft map, copied on its
+  // first write only if the published map left the client (copy on write, below) and then changed in place, and the
+  // snapshot is rebuilt at most once per animation frame (or CARD_PUBLISH_MS while no frame runs, CARD_PUBLISH_HIDDEN_MS
+  // while the document is hidden), and at once before any other frame or read. A 10,000-card reset is one copy
   // instead of 10,000, and a card that did not change keeps its object, so its row does not re-render. The resume cursor
   // still moves only at cards_caught_up: the host can send live cards out of cardSeq order (each thread publishes under
   // its own lock), so following the newest card could skip an older one for good across a reconnect.
   private cardDraft: { cards: Record<string, ThreadCard>; ids: Set<string> } | null = null;
   private cardPublishTimer: ReturnType<typeof setTimeout> | null = null;
   private cardPublishFrame: number | null = null;
+  // Copy on write (owner 2026-11-30, P5-N's hidden-window find): the published card map is copied only if it left the
+  // client (getSnapshot, the cache) since it was published; while nobody has seen it, later cards are written into it in
+  // place, so a publish costs the changed cards, not all of them. Whoever read a map keeps an unchanged one.
+  private cardsShared = true;
   private writeCard(id: string, card: ThreadCard | null) {
-    const d = (this.cardDraft ??= { cards: { ...this.snapshot.state.cards }, ids: new Set() });
+    const d = (this.cardDraft ??= {
+      cards: this.cardsShared ? { ...this.snapshot.state.cards } : this.snapshot.state.cards,
+      ids: new Set(),
+    });
     if (card) d.cards[id] = card;
     else delete d.cards[id];
     d.ids.add(id);
@@ -187,7 +200,8 @@ export class HostClient {
       this.wakeCardWatcher(w);
     }
     if (this.cardPublishTimer !== null) return;
-    this.cardPublishTimer = setTimeout(() => this.publishCards(), CARD_PUBLISH_MS);
+    const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+    this.cardPublishTimer = setTimeout(() => this.publishCards(), hidden ? CARD_PUBLISH_HIDDEN_MS : CARD_PUBLISH_MS);
     // In an animation frame the listeners hear the cards in that same frame (not one frame later).
     if (typeof requestAnimationFrame === "function") this.cardPublishFrame = requestAnimationFrame(() => { this.publishCards(); this.notifyNow(); });
   }
@@ -202,6 +216,8 @@ export class HostClient {
     this.cardDraft = null;
     const s = this.snapshot.state;
     this.cardChangeIds = d.ids;
+    // The new map has not left the client yet (set it before setState: a listener may read it at once).
+    this.cardsShared = false;
     try {
       this.setState({ ...s, cards: d.cards });
     } finally {
@@ -211,6 +227,7 @@ export class HostClient {
 
   getSnapshot = () => {
     if (this.cardDraft) this.publishCards();
+    this.cardsShared = true;
     return this.snapshot;
   };
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
@@ -232,22 +249,37 @@ export class HostClient {
   private cardWatchers = new Set<CardWatcher>();
   /** Set while a card draft is published: its cards already woke the card watchers (writeCard). */
   private cardChangeIds: Set<string> | undefined;
+  /** When any card watcher last woke: watchers share this clock after their first look, so the readers that wake while
+   * the window is hidden (notifications, the dock badge) read the cards in the same tick, and the copy-on-write card map
+   * is copied at most once per interval for all of them (review P2 on c647dd7). */
+  private cardWakeAt = -Infinity;
+  private runCardWatcher(w: CardWatcher) {
+    w.scheduled = false;
+    if (w.timer !== null) { clearTimeout(w.timer); w.timer = null; }
+    if (!this.cardWatchers.has(w)) return;
+    w.last = this.cardWakeAt = Date.now();
+    const changes: CardChanges = { all: w.all, ids: w.ids };
+    w.all = false;
+    w.ids = new Set();
+    w.cb(changes);
+  }
   private wakeCardWatcher(w: CardWatcher) {
     if (w.scheduled) return;
     w.scheduled = true;
     const run = () => {
-      w.scheduled = false;
-      w.timer = null;
-      if (!this.cardWatchers.has(w)) return;
-      w.last = Date.now();
-      const changes: CardChanges = { all: w.all, ids: w.ids };
-      w.all = false;
-      w.ids = new Set();
-      w.cb(changes);
+      if (!w.scheduled) return;
+      // Only a watcher on the shared clock pulls its peers: a first look, or a watcher stopped before it ran, never wakes
+      // the others early (review P2 on 3b043c9).
+      const pulls = w.last !== -Infinity && this.cardWatchers.has(w);
+      this.runCardWatcher(w);
+      if (!pulls) return;
+      // Watchers on the same interval that are waiting wake in this tick too (one read, one copy).
+      for (const o of this.cardWatchers) if (o !== w && o.scheduled && o.timer !== null && o.intervalMs === w.intervalMs) this.runCardWatcher(o);
     };
-    // Never longer than one interval: a wall clock stepped back after the last wake must not hold the wake (review P3 on
-    // e7053fc).
-    const wait = Math.min(w.intervalMs, w.last + w.intervalMs - Date.now());
+    // A watcher's first look is at once; after that it follows the shared clock. Never longer than one interval: a wall
+    // clock stepped back after the last wake must not hold the wake (review P3 on e7053fc).
+    const last = w.last === -Infinity ? -Infinity : Math.max(w.last, this.cardWakeAt);
+    const wait = Math.min(w.intervalMs, last + w.intervalMs - Date.now());
     if (wait <= 0) queueMicrotask(run);
     else w.timer = setTimeout(run, wait);
   }
@@ -352,11 +384,27 @@ export class HostClient {
       if (full) full.cards.add(frame.card.id);
       // A no-cursor catch-up replaces cached cards whatever their cardSeq (see fullSync); otherwise an older seq loses.
       else if (prev && prev.cardSeq > frame.card.cardSeq) return;
-      this.writeCard(frame.card.id, frame.card);
+      // A fenced card (lane C C5-3) is stored as stopped, so the inbox, rail, badge, notifications, bot home and faces
+      // all read it as stopped.
+      const card = presentFenced(frame.card);
+      this.writeCard(frame.card.id, card);
+      // The card says no run is live: an open thread's running tool rows stop and its leftover streamed text settles
+      // (P3-R, gap G12; the same rule as store.apply, which this card path bypasses).
+      const view = this.snapshot.state.threads[card.id];
+      if (view && cardEndsLive(card)) {
+        const ended = endLiveRows(view, card.updatedAt);
+        // Only the thread view changes here; the card draft still publishes on its own cadence, onto this state.
+        if (ended !== view) {
+          const s = this.snapshot.state;
+          this.setState({ ...s, threads: { ...s.threads, [card.id]: ended } });
+        }
+      }
       return;
     }
-    // Every other frame sees the cards before it.
-    if (this.cardDraft) this.publishCards();
+    // Every other frame sees the cards before it, except a thread's own stream (its lines, live text, token usage): those
+    // never read the cards, and publishing for them would undo the hidden cadence while a thread streams (review P1 on
+    // c35b7fb). Readers still see the latest cards: getSnapshot publishes the draft first.
+    if (this.cardDraft && !THREAD_STREAM_FRAMES.has(frame.type)) this.publishCards();
     this.applyFrame(frame);
   }
 
@@ -507,6 +555,7 @@ export class HostClient {
     if (!this.cache) return;
     const lines: Record<string, LogLine[]> = {};
     for (const t of Object.values(this.snapshot.state.threads)) if (t.lines.length) lines[t.threadId] = t.lines.slice(-CACHE_LINES);
+    this.cardsShared = true;
     this.cache.save({ cards: this.snapshot.state.cards, bots: this.snapshot.state.bots, lines });
   }
 
@@ -522,9 +571,16 @@ export class HostClient {
     return null;
   };
 
+  /** Where an outbox entry can go now: its thread, or null while that thread is fenced (lane C C5-3: the host takes
+   * nothing for it until GOAT restarts, so the message waits in the outbox). */
+  private sendTarget = (t: OutboxTarget): string | null => {
+    const threadId = this.resolveTarget(t);
+    return threadId !== null && this.snapshot.state.cards[threadId]?.fenced ? null : threadId;
+  };
+
   private flushOutbox() {
     if (this.snapshot.connection !== "open" || !this.snapshot.state.cardsCaughtUp) return;
-    this.outbox.flush(this.resolveTarget, (f) => this.send(f));
+    this.outbox.flush(this.sendTarget, (f) => this.send(f));
   }
 
   /** Send a message: shows at once (outbox), goes out once the socket is up. */
@@ -533,8 +589,13 @@ export class HostClient {
     this.flushOutbox();
   }
   resend(clientRequestId: string) {
+    // A fenced thread takes nothing until GOAT restarts: the message keeps its state (and its Delete), never "Sent"
+    // (fenced review round 2).
+    const entry = this.outbox.list().find((e) => e.clientRequestId === clientRequestId);
+    const threadId = entry ? this.resolveTarget(entry.target) : null;
+    if (threadId !== null && this.snapshot.state.cards[threadId]?.fenced) return;
     const open = this.snapshot.connection === "open" && this.snapshot.state.cardsCaughtUp;
-    this.outbox.resend(clientRequestId, open, this.resolveTarget, (f) => this.send(f));
+    this.outbox.resend(clientRequestId, open, this.sendTarget, (f) => this.send(f));
   }
   discard(clientRequestId: string) { this.outbox.remove(clientRequestId); }
 

@@ -2,21 +2,67 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { EnvironmentId, OrchestrationV2GetTurnItemResult, ProjectEntry, ThreadId, TurnItemId } from "@goat/contracts";
 import type { AsyncResult, Atom } from "effect/reactivity";
-import type { VcsListRefsResult, VcsRef } from "@goat/contracts";
-import { GOAT2_REFS_UNAVAILABLE } from "./vcs";
+import type { VcsListRefsInput, VcsListRefsResult, VcsRef } from "@goat/contracts";
+import { goat2RefsRevision, listGoat2Refs, subscribeGoat2Refs } from "./vcs";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
-// Lane F (new-thread brief, BranchToolbar): v1 usePaginatedBranches (queries.ts:202-282) with no ref pages: GOAT 2's host
-// lists no refs yet, so the selector gets v1's empty result and the host's reason as its error (when it has a folder).
+// Lane F (new-thread brief, BranchToolbar): v1 usePaginatedBranches (queries.ts:202-282) over the host's list_refs
+// (vcs.ts listGoat2Refs): pages by cursor of VCS_REF_LIST_LIMIT, merged by name as v1 does, the first page refetched
+// when the target or query changes; the same return shape.
+const VCS_REF_LIST_LIMIT = 100;
 const NO_REFS: ReadonlyArray<VcsRef> = [];
 export function usePaginatedBranches(target: { readonly environmentId: EnvironmentId | null; readonly cwd: string | null; readonly query?: string }) {
+  const query = target.query?.trim() ?? "";
+  // The refs revision (vcs.ts) reads again after a reconnect and when the picker opens.
+  const revision = useSyncExternalStore(subscribeGoat2Refs, goat2RefsRevision);
+  // base: what is listed (folder and query); key: one read of it. A new revision reads the same list again and keeps the
+  // refs shown until the answer comes; a new folder or query starts empty.
+  const base = target.environmentId !== null && target.cwd !== null ? JSON.stringify([target.environmentId, target.cwd, query]) : null;
+  const key = base === null ? null : base + "#" + revision;
+  const [state, setState] = useState<{ key: string | null; base: string | null; pages: ReadonlyArray<VcsListRefsResult>; error: string | null; pending: boolean; nextPending: boolean; generation: number }>({ key: null, base: null, pages: [], error: null, pending: false, nextPending: false, generation: 0 });
+  const load = (cursor: number | undefined, generation: number) => {
+    if (key === null || target.cwd === null) return;
+    const cwd = target.cwd;
+    void listGoat2Refs({ cwd, ...(query.length > 0 ? { query } : {}), ...(cursor === undefined ? {} : { cursor }), limit: VCS_REF_LIST_LIMIT } as VcsListRefsInput)
+      .then((page) => setState((s) => (s.key !== key || s.generation !== generation ? s : { ...s, pages: cursor === undefined ? [page] : [...s.pages, page], error: null, pending: false, nextPending: false })))
+      .catch((e: unknown) => setState((s) => (s.key !== key || s.generation !== generation ? s : { ...s, error: e instanceof Error && e.message.trim() ? e.message : "Failed to load refs.", pending: false, nextPending: false })));
+  };
+  useEffect(() => {
+    if (key === null) { setState((s) => ({ ...s, key: null, base: null, pages: [], error: null, pending: false })); return; }
+    const generation = state.generation + 1;
+    setState((s) => ({ key, base, pages: s.base === base ? s.pages : [], error: null, pending: true, nextPending: false, generation }));
+    load(undefined, generation);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  const pages = state.base === base ? state.pages : [];
+  const refs = new Map<string, VcsRef>();
+  for (const page of pages) for (const ref of page.refs) refs.set(ref.name, ref);
+  const first = pages[0] ?? null;
+  const last = pages.at(-1) ?? null;
+  const data: VcsListRefsResult | null = first === null || last === null ? null : {
+    refs: [...refs.values()], isRepo: first.isRepo, hasPrimaryRemote: first.hasPrimaryRemote, nextCursor: last.nextCursor,
+    totalCount: Math.max(...pages.map((p) => p.totalCount)),
+  } as VcsListRefsResult;
   return {
-    data: null as VcsListRefsResult | null,
-    refs: NO_REFS,
-    error: target.environmentId !== null && target.cwd !== null ? GOAT2_REFS_UNAVAILABLE : null,
-    isPending: false,
-    isFetchingNextPage: false,
-    refresh: () => {},
-    loadNext: () => {},
+    data,
+    refs: data?.refs ?? NO_REFS,
+    error: state.key === key ? state.error : null,
+    isPending: state.key === key && state.pending,
+    isFetchingNextPage: state.key === key && state.nextPending,
+    refresh: () => {
+      if (key === null) return;
+      const generation = state.generation + 1;
+      setState({ key, base, pages: [], error: null, pending: true, nextPending: false, generation });
+      load(undefined, generation);
+    },
+    loadNext: () => {
+      const next = last?.nextCursor;
+      // Not while the list is read again: the old list's cursor would append a page of it to the new first page (review
+      // P2 on 7fd9577).
+      if (key === null || next === null || next === undefined || state.nextPending || state.pending) return;
+      setState((s) => ({ ...s, nextPending: true }));
+      load(next, state.generation);
+    },
   };
 }
 

@@ -1,8 +1,9 @@
 //! Mapping of log evidence; aliases are resolved by the target harness.
 use crate::{
     scenario::SendMode,
-    trace::{Origin, QueueOp, RunEnd, TraceEvent},
+    trace::{Origin, QueueOp, RunEnd, SettleOverride, SettledAt, TraceEvent},
 };
+use goat2_contracts::SettledOverride;
 use goat2_contracts::log::{
     DeliveredAs, DeliveryOutcome, InputMode, InputSource, LogEvent, ParsedLine, RunOutcome,
 };
@@ -131,7 +132,8 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
             provider: Some(e.engine.provider_instance_id.to_string()),
             cwd: Some(e.engine.cwd.clone()),
         }),
-        // Only the archive field is trace evidence; the other changes are thread settings.
+        // The archive field is trace evidence here; the settle fields become thread.state in
+        // [AliasMap::map_at], which folds them; the other changes are thread settings.
         LogEvent::ThreadChanged(e) => {
             if let Some(at) = &e.archived_at {
                 out.push(TraceEvent::ThreadArchived {
@@ -200,8 +202,45 @@ pub struct AliasMap {
     active_runs: std::collections::BTreeSet<String>,
     wake_count: usize,
     child_counts: std::collections::BTreeMap<String, usize>,
+    /// The thread's settle choice (None: none yet) and `settledAt` so far, folded from
+    /// `thread.changed`.
+    settle: (Option<SettleOverride>, Option<String>),
+    /// The latest user input accepted, run started or run finished time in the log, in ms (the
+    /// card's `lastActivityAt`, v1's inactivity time).
+    last_activity: Option<i64>,
+    /// Wall-clock start (ms) of every host the runner started, in order.
+    host_starts: Vec<i64>,
 }
+
+/// An RFC 3339 time in milliseconds since the epoch (sub-millisecond digits dropped).
+fn time_ms(value: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|t| t.timestamp_millis())
+}
+
 impl AliasMap {
+    /// Note that the runner started a host at `ms` (wall clock), for [SettledAt].
+    pub fn register_host_start(&mut self, ms: i64) {
+        self.host_starts.push(ms);
+        self.host_starts.sort_unstable();
+    }
+    /// Where `settled_at` lies for a settle written at `at` (see [SettledAt]).
+    fn settled_at_relation(&self, settled_at: &str, at: Option<&str>) -> SettledAt {
+        let Some(settled) = time_ms(settled_at) else {
+            return SettledAt::Unknown;
+        };
+        if self.last_activity == Some(settled) {
+            return SettledAt::LastActivity;
+        }
+        let written = at.and_then(time_ms);
+        let start = written.and_then(|w| self.host_starts.iter().rev().find(|s| **s <= w));
+        match start {
+            Some(start) if settled < *start => SettledAt::BeforeHostStart,
+            Some(_) => SettledAt::SinceHostStart,
+            None => SettledAt::Unknown,
+        }
+    }
     pub fn register_request(&mut self, request_id: impl Into<String>, alias: impl Into<String>) {
         self.requests.insert(request_id.into(), alias.into());
     }
@@ -289,6 +328,16 @@ impl AliasMap {
             .ok_or_else(|| MappingError::Unmapped(id.into()))
     }
     pub fn map(&mut self, thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, MappingError> {
+        self.map_at(thread, event, None)
+    }
+    /// [AliasMap::map] for a line written at `at` (its RFC 3339 time): activity times and the
+    /// place of a `settledAt` need it.
+    pub fn map_at(
+        &mut self,
+        thread: &str,
+        event: &LogEvent,
+        at: Option<&str>,
+    ) -> Result<Vec<TraceEvent>, MappingError> {
         use crate::trace::WakeState;
         match &self.thread {
             Some(owner) if owner != thread => {
@@ -382,7 +431,40 @@ impl AliasMap {
             }
             _ => {}
         }
+        // Activity as the card folds it (goat2-thread-store fold.rs `record_activity`).
+        let activity = matches!(event, LogEvent::RunStarted(_) | LogEvent::RunFinished(_))
+            || matches!(event, LogEvent::InputAccepted(e) if e.from == InputSource::User);
+        if let Some(ms) = at.and_then(time_ms).filter(|_| activity) {
+            self.last_activity = Some(self.last_activity.map_or(ms, |last| last.max(ms)));
+        }
         let mut result = map_log_event(thread, event)?;
+        if let LogEvent::ThreadChanged(e) = event
+            && (e.settled_override.is_some() || e.settled_at.is_some())
+        {
+            if let Some(choice) = &e.settled_override {
+                self.settle.0 = Some(match choice {
+                    None => SettleOverride::None,
+                    Some(SettledOverride::Settled) => SettleOverride::Settled,
+                    Some(SettledOverride::Active) => SettleOverride::Active,
+                    Some(other) => {
+                        return Err(MappingError::Unmapped(format!("settledOverride {other:?}")));
+                    }
+                });
+            }
+            if let Some(settled_at) = &e.settled_at {
+                self.settle.1 = settled_at.clone();
+            }
+            result.push(TraceEvent::ThreadState {
+                thread: thread.to_owned(),
+                settled: self.settle.1.is_some(),
+                settled_override: self.settle.0.clone().unwrap_or(SettleOverride::None),
+                settled_at: self
+                    .settle
+                    .1
+                    .as_deref()
+                    .map(|s| self.settled_at_relation(s, at)),
+            });
+        }
         if let (LogEvent::InputAccepted(source), Some(TraceEvent::InputAccepted { mode, .. })) =
             (event, result.first_mut())
         {
@@ -445,6 +527,7 @@ impl AliasMap {
                     *request = self.ask(request)?
                 }
                 ThreadArchived { .. } => {}
+                ThreadState { .. } => {}
                 ParentWoken { .. }
                 | ToolResult { .. }
                 | HostRestarted { .. }
@@ -465,7 +548,7 @@ impl AliasMap {
         incomplete: &mut bool,
     ) -> Result<Vec<TraceEvent>, MappingError> {
         match goat2_contracts::parse_log_line(line)? {
-            ParsedLine::Known(line) => self.map(thread, &line.event),
+            ParsedLine::Known(line) => self.map_at(thread, &line.event, Some(&line.at)),
             ParsedLine::Unknown { .. } => {
                 *incomplete = true;
                 Ok(Vec::new())

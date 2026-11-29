@@ -111,7 +111,8 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
    a few copies of that one line while it is read and decoded (a snapshot also parses it as JSON to
    check the fold keys). Measured with 150 runless requests (~9 MB checkpoint, release build):
    `read_page` 4.6 ms, a `read` from seq 1 10.5 ms (`tests/large_checkpoint.rs`, ignored timing test).
-   card.json and the index row hold the same full fold, so they grow the same way. A line larger than
+   card.json and the index row hold the same fold and grow the same way, except the native agent
+   history (C5-8, up to 256 entries), which only card.json and checkpoints carry. A line larger than
    the 1 MiB page or replay budget is still returned whole: a history page then holds just that line
    (`has_more` set), and a reader whose replay would include it gets a snapshot instead.
 5. Create: row {dirty=1, creating=1} (FULL) -> mkdir -> goat.jsonl header + `thread.created` (sync) ->
@@ -206,6 +207,21 @@ if any counted request has an unknown opening time. `lastActivityAt` is the late
 `run.finished` time; restart settlement uses restart time, not crash time. `lastSnoozeWakeAt` is
 host-written through `thread.changed`. Absence on cards and checkpoints cached before C5-2c means
 unknown; consumers use conservative fallbacks.
+
+Native agent history (lane C C5-8, `Fold.nativeAgents` / `nativeAgentsTruncated` /
+`nativeAgentsFrom`): every `item.completed` with a `subagent` body, late items after its run's
+`run.finished` included, updates one entry per (driver, subagentId): runId, status, title (the item
+title) and task (the prompt), both clamped to 200 characters, childThreadId and last seq/at; first
+seq/at stay. The body names no model, so `model` stays absent. The driver is the body's slug when it
+parses as a driver, else the thread's engine-ref driver when the slug is its kind (`acpRegistry`);
+an item with neither, an empty or overlong id, or a non-RFC 3339 line time is left out. `run.finished`
+turns the run's idle/pending/running/waiting entries into `interrupted`. Only the newest 256 by
+lastSeq stay; each eviction adds one (saturating) to `nativeAgentsTruncated`. `nativeAgentsFrom` is
+1 for a thread folded from `thread.created`, and for a fold from an older build it is the seq of the
+first line this store folds onto it (absent until then). The history is in card.json and checkpoints
+but not in the index row's doc, so startup stays small: a slot loaded from an index row restores it
+from card.json on first touch (card.json at the row's exact state), else replays the log; no
+card.json or row is written before that restore.
 
 ## Cursor contract
 

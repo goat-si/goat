@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared fixtures for packages/secret-redaction/rules.json. Both engines (src/index.ts via vitest, crates/goat2-host secrets::redact via cargo test) must produce exactly these outputs.",
+  "$comment": "Shared fixtures for packages/secret-redaction/rules.json. Both engines (src/index.ts via vitest, crates/goat2-secret-redaction via cargo test) must produce exactly these outputs.",
   "fields": [
     {
       "field": {
@@ -271,6 +271,124 @@
     {
       "input": "GET /x?a?token=abc&b=1",
       "output": "GET /x?a?token=[REDACTED]&b=1"
+    },
+    {
+      "input": "commit 0123456789abcdef0123456789abcdef01234567 merged",
+      "output": "commit 0123456789abcdef0123456789abcdef01234567 merged"
+    }
+  ],
+  "diagnosticTexts": [
+    {
+      "input": "see .sk-abcdefghijklmnop.TOPSECRET now",
+      "output": "see .[REDACTED] now"
+    },
+    {
+      "input": "see *sk-abcdefghijklmnop.TOPSECRET now",
+      "output": "see *[REDACTED] now"
+    },
+    {
+      "input": "{\"token\":123456789}",
+      "output": "{\"token\":\"[REDACTED]\"}"
+    },
+    {
+      "input": "{\"key\": 12345678, \"n\": 1}",
+      "output": "{\"key\": \"[REDACTED]\", \"n\": 1}"
+    },
+    {
+      "input": "{'secret': 'abcdefgh12'}",
+      "output": "{'secret': '[REDACTED]'}"
+    },
+    {
+      "input": "bad key sk-abcdefghijklmnop.TOPSECRET here",
+      "output": "bad key [REDACTED] here"
+    },
+    {
+      "input": "Authorization: Bearer abc.def.ghijklmn\nnext",
+      "output": "Authorization: [REDACTED]\nnext"
+    },
+    {
+      "input": "401 Unauthorized: Incorrect API key provided: sk-proj-AbC123xyz_-9. See docs.",
+      "output": "401 Unauthorized: Incorrect API key provided: [REDACTED] See docs."
+    },
+    {
+      "input": "key sk-abc12***************wxyz rejected",
+      "output": "key [REDACTED] rejected"
+    },
+    {
+      "input": "header Authorization: Bearer eyJhbGciOi.payload-x/y+z= failed",
+      "output": "header Authorization: Bearer [REDACTED] failed"
+    },
+    {
+      "input": "auth failed: bearer abcdefgh12345678",
+      "output": "auth failed: bearer [REDACTED]"
+    },
+    {
+      "input": "(sk-0123456789abcdef)",
+      "output": "([REDACTED])"
+    },
+    {
+      "input": "api-key: 0123456789abcdef0123456789abcdef rejected",
+      "output": "api-key: [REDACTED] rejected"
+    },
+    {
+      "input": "upstream said 0123456789ABCDEF0123456789abcdef.",
+      "output": "upstream said [REDACTED]."
+    },
+    {
+      "input": "{\"api_key\": \"AbCdEfGh12345678\", \"X-Api-Key=zzzzzzzzzz9\"}",
+      "output": "{\"api_key\": \"[REDACTED]\", \"X-Api-Key=[REDACTED]\"}"
+    },
+    {
+      "input": "password=hunter2hunter2 token: tkn_0123456789",
+      "output": "password=[REDACTED] token: [REDACTED]"
+    },
+    {
+      "input": "client_secret = 'abcdefgh1234' end",
+      "output": "client_secret = '[REDACTED]' end"
+    },
+    {
+      "input": "sk-short",
+      "output": "sk-short"
+    },
+    {
+      "input": "task-1234567890abcdef",
+      "output": "task-1234567890abcdef"
+    },
+    {
+      "input": "risk-assessment-0123456789",
+      "output": "risk-assessment-0123456789"
+    },
+    {
+      "input": "Bearer token",
+      "output": "Bearer token"
+    },
+    {
+      "input": "turn 01a2229b-6ba8-70b2-9917-8dcb2d8b4ae4 failed",
+      "output": "turn 01a2229b-6ba8-70b2-9917-8dcb2d8b4ae4 failed"
+    },
+    {
+      "input": "한국어 sk- 텍스트",
+      "output": "한국어 sk- 텍스트"
+    },
+    {
+      "input": "turn 01a2229b6ba870b299178dcb2d8b4ae4-x",
+      "output": "turn 01a2229b6ba870b299178dcb2d8b4ae4-x"
+    },
+    {
+      "input": "commit 0123abcd",
+      "output": "commit 0123abcd"
+    },
+    {
+      "input": "the key was refused",
+      "output": "the key was refused"
+    },
+    {
+      "input": "keyboard: abcdefghijkl",
+      "output": "keyboard: abcdefghijkl"
+    },
+    {
+      "input": "item msg_03b01dcdecd340f0016b0ae85078ac87d09049416bcfdd7f84 failed",
+      "output": "item msg_03b01dcdecd340f0016b0ae85078ac87d09049416bcfdd7f84 failed"
     }
   ]
 }

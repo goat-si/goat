@@ -2,6 +2,7 @@
 import type { FoldCounters } from "./FoldCounters.ts";
 import type { HeldInputs } from "./HeldInputs.ts";
 import type { InputId } from "./InputId.ts";
+import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { QueuedInput } from "./QueuedInput.ts";
 import type { RequestOpened } from "./RequestOpened.ts";
 import type { RunId } from "./RunId.ts";
@@ -93,4 +94,16 @@ runningChildIds: Array<ThreadId>,
 /**
  * Outcome of the last finished run, for the `failed` status after later events.
  */
-lastRunOutcome: RunOutcome | null, counters: FoldCounters, };
+lastRunOutcome: RunOutcome | null, counters: FoldCounters,
+/**
+ * Store contract (implemented by the thread-store fold; until then these fields stay absent):
+ * native history, keyed by (driver, subagentId). Each item.completed, including late
+ * items after run.finished, updates runId, status, title, task, model, childThreadId and last seq/at;
+ * first seq/at stay fixed. On run.finished the run's non-terminal entries become interrupted.
+ * Keep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.
+ * This fold is carried in card.json and checkpoints, not the startup card index; the store
+ * restores it on first touch. Old data reads empty with nativeAgentsFrom absent. Tracking
+ * starts at the applied seq when first folded by the implementing store, or 1 for new threads. UI history
+ * is partial if nativeAgentsFrom is absent or > 1, or nativeAgentsTruncated > 0.
+ */
+nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, nativeAgentsFrom?: number, };

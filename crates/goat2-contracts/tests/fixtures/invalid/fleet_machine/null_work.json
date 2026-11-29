@@ -1,0 +1,10 @@
+{
+  "status": {
+    "machine": {
+      "nodeId": "n",
+      "name": "Mac"
+    },
+    "state": "online"
+  },
+  "work": null
+}

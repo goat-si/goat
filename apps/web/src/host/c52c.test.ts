@@ -61,6 +61,7 @@ it("serves a one-machine fleet snapshot", async () => {
   expect(fleet?.subId).toBe("fleet");
   expect(fleet?.snapshot.machines).toHaveLength(1);
   expect(fleet?.snapshot.machines[0]?.status).toMatchObject({ state: "online", machine: { nodeId: expect.any(String), name: expect.any(String) } });
+  expect(fleet?.snapshot.machines[0]).not.toHaveProperty("work");
   host.send({ type: "unsubscribe", subId: "fleet" });
   expect((host as unknown as { fleetSubs: Set<string> }).fleetSubs.has("fleet")).toBe(false);
   host.close();

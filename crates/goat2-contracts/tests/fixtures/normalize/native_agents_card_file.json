@@ -1,0 +1,105 @@
+{
+  "root": "card_file",
+  "input": {
+    "card": {
+      "appliedSeq": 1,
+      "archivedAt": null,
+      "botId": null,
+      "cardSeq": 1,
+      "children": {
+        "running": 1,
+        "total": 1
+      },
+      "engine": {
+        "cwd": "example",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "example"
+        },
+        "providerInstanceId": "codex",
+        "runtimeMode": "auto"
+      },
+      "engineRef": null,
+      "epoch": "example",
+      "followUpMode": "steer",
+      "id": "example",
+      "kind": "bot",
+      "latestAnswerExcerpt": "example",
+      "needsYou": null,
+      "parent": null,
+      "projectId": null,
+      "status": "idle",
+      "title": "example",
+      "updatedAt": "2026-11-28T10:00:00Z"
+    },
+    "fold": {
+      "activeRunId": null,
+      "activeRunInputIds": [],
+      "activeRunReachedEngine": true,
+      "counters": {
+        "inputs": 1,
+        "items": 1,
+        "runs": 1
+      },
+      "heldInputs": [],
+      "lastRunOutcome": null,
+      "nativeAgents": [],
+      "nativeAgentsFrom": 1,
+      "nativeAgentsTruncated": 0,
+      "openRequests": [],
+      "queuedInputs": [],
+      "runningChildIds": []
+    },
+    "v": 1
+  },
+  "output": {
+    "card": {
+      "appliedSeq": 1,
+      "archivedAt": null,
+      "botId": null,
+      "cardSeq": 1,
+      "children": {
+        "running": 1,
+        "total": 1
+      },
+      "engine": {
+        "cwd": "example",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "example"
+        },
+        "providerInstanceId": "codex",
+        "runtimeMode": "auto"
+      },
+      "engineRef": null,
+      "epoch": "example",
+      "followUpMode": "steer",
+      "id": "example",
+      "kind": "bot",
+      "latestAnswerExcerpt": "example",
+      "needsYou": null,
+      "parent": null,
+      "projectId": null,
+      "status": "idle",
+      "title": "example",
+      "updatedAt": "2026-11-28T10:00:00Z"
+    },
+    "fold": {
+      "activeRunId": null,
+      "activeRunInputIds": [],
+      "activeRunReachedEngine": true,
+      "counters": {
+        "inputs": 1,
+        "items": 1,
+        "runs": 1
+      },
+      "heldInputs": [],
+      "lastRunOutcome": null,
+      "nativeAgentsFrom": 1,
+      "openRequests": [],
+      "queuedInputs": [],
+      "runningChildIds": []
+    },
+    "v": 1
+  }
+}

@@ -1,0 +1,147 @@
+{
+  "v": 1,
+  "name": "auto_settle_at_host_start_held",
+  "summary": "a quiet thread stays unsettled at host start with automatic settlement off, and with a quiet time that has not passed",
+  "spec": [
+    "docs/parity/thread-actions.md"
+  ],
+  "v1Refs": [
+    "apps/server/src/orchestration-v2/ThreadSettlementService.ts:977-983",
+    "apps/server/src/orchestration-v2/ThreadSettlementService.ts:246-270",
+    "apps/server/src/orchestration-v2/ThreadSettlementService.ts:162-179",
+    "apps/server/src/orchestration-v2/testkit/fixtures/simple/codex_transcript.ndjson:1",
+    "apps/server/src/orchestration-v2/testkit/fixtures/simple/input.ts:1"
+  ],
+  "streams": {
+    "codex": {
+      "engine": "codex",
+      "transcript": "transcripts/codex.ndjson",
+      "provenance": {
+        "source": "apps/server/src/orchestration-v2/testkit/fixtures/simple/codex_transcript.ndjson",
+        "commit": "916b5ccc1b2b6d4ecd991ab1573172bab8fb1cc4",
+        "sourceSha256": "c82c1fc6f08764155e16ea83b28e336bd4912349adf6d263b2654a115209183e",
+        "sha256": "c82c1fc6f08764155e16ea83b28e336bd4912349adf6d263b2654a115209183e"
+      }
+    }
+  },
+  "threads": {
+    "t1": {
+      "kind": "user",
+      "stream": "codex"
+    }
+  },
+  "steps": [
+    {
+      "do": "send",
+      "id": "send1",
+      "thread": "t1",
+      "input": "i1",
+      "text": "Respond with the following text: fixture simple ok",
+      "mode": "start"
+    },
+    {
+      "do": "await",
+      "id": "idle",
+      "thread": "t1",
+      "until": "idle"
+    },
+    {
+      "do": "restart_host",
+      "id": "restart_off",
+      "stop": "clean",
+      "pauseMs": 1500,
+      "autoSettleAfterSecs": "off"
+    },
+    {
+      "do": "restart_host",
+      "id": "restart_early",
+      "stop": "clean",
+      "autoSettleAfterSecs": 60
+    },
+    {
+      "do": "restart_host",
+      "id": "restart_due",
+      "stop": "clean",
+      "autoSettleAfterSecs": 1
+    }
+  ],
+  "expect": {
+    "complete": true,
+    "exhaustive": [
+      "input.accepted",
+      "input.refused",
+      "queue.changed",
+      "run.started",
+      "steer.applied",
+      "run.finished",
+      "child.started",
+      "child.reported",
+      "parent.woken",
+      "tool.result",
+      "host.restarted",
+      "thread.state"
+    ],
+    "threads": {
+      "t1": [
+        {
+          "id": "e1",
+          "kind": "input.accepted",
+          "thread": "t1",
+          "input": "i1",
+          "from": "user",
+          "mode": "start",
+          "text": "Respond with the following text: fixture simple ok"
+        },
+        {
+          "id": "e2",
+          "kind": "run.started",
+          "thread": "t1",
+          "run": "r1",
+          "inputs": [
+            "i1"
+          ]
+        },
+        {
+          "id": "e3",
+          "kind": "run.finished",
+          "thread": "t1",
+          "run": "r1",
+          "status": "done"
+        },
+        {
+          "id": "e4",
+          "kind": "host.restarted",
+          "thread": "t1"
+        },
+        {
+          "id": "e5",
+          "kind": "host.restarted",
+          "thread": "t1"
+        },
+        {
+          "id": "e6",
+          "kind": "host.restarted",
+          "thread": "t1"
+        },
+        {
+          "id": "e7",
+          "kind": "thread.state",
+          "thread": "t1",
+          "settled": true,
+          "override": "settled",
+          "settledAt": "lastActivity"
+        }
+      ]
+    },
+    "happensBefore": []
+  },
+  "targets": {
+    "v1": {
+      "status": "pending",
+      "reason": "needs-harness-work: v1 settles by inactivity only in ThreadSettlementServiceV2 (ThreadSettlementService.ts:942-985: a full sweep when it starts, then every minute and after each run ends), and the replay harness the v1 runner drives never builds it (testkit/ProviderReplayHarness.ts:320-730 layerWithRegistry builds no ThreadSettlementService layer; its own tests build it over stubbed dependencies and TestClock, ThreadSettlementService.test.ts:626-736). Its quiet time is one day at least, 1 at least (packages/contracts/src/settingsAppearance.ts:28-35), so a wall-clock pause cannot pass it: the runner would need the service wired into the replay runtime with a TestClock moved past a day between the run and the restart, and more than the one restart per scenario it drives now (v1-runner/ParityScenarios.integration.test.ts:138)."
+    },
+    "goat2": {
+      "status": "supported"
+    }
+  }
+}

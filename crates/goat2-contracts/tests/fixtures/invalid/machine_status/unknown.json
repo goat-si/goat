@@ -3,6 +3,8 @@
     "nodeId": "node-1",
     "name": "Mac"
   },
-  "state": "online",
+  "state": {
+    "sentinel": "invalid"
+  },
   "unexpected": true
 }

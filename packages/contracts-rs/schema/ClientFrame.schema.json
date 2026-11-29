@@ -117,6 +117,28 @@
       ],
       "type": "string"
     },
+    "ClosedMachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
     "DiffScope": {
       "anyOf": [
         {
@@ -193,28 +215,6 @@
           "type": "string"
         }
       ]
-    },
-    "MachineRef": {
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "maxLength": 256,
-          "minLength": 1,
-          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
-          "type": "string"
-        },
-        "nodeId": {
-          "maxLength": 256,
-          "minLength": 1,
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-          "type": "string"
-        }
-      },
-      "required": [
-        "nodeId",
-        "name"
-      ],
-      "type": "object"
     },
     "McpAppRequestBody": {
       "description": "One app request, v1 `McpAppCallToolInput` / `McpAppToolInfoInput` / `McpAppReadResourceInput` /\n`McpAppUpdateModelContextInput` without the shared `threadId` / `itemId` target, which the\nframe carries. The host checks the v1 rules (non-blank `name` and `uri`; the producing tool\ncall restricts each app to its source server).",
@@ -911,7 +911,7 @@
           "type": "string"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef"
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "reqId": {
           "maxLength": 256,
@@ -944,7 +944,7 @@
           "$ref": "#/$defs/MachineInterest"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef"
+          "$ref": "#/$defs/ClosedMachineRef"
         },
         "reqId": {
           "maxLength": 256,
@@ -2698,7 +2698,7 @@
           "$ref": "#/$defs/ThreadKindKnown"
         },
         "machine": {
-          "$ref": "#/$defs/MachineRef",
+          "$ref": "#/$defs/ClosedMachineRef",
           "description": "Destination machine; omitted for the local host. If offline, the UI keeps the send\nqueued. It never automatically resends; `clientRequestId` makes execution at most once."
         },
         "mode": {
@@ -3226,6 +3226,36 @@
       "type": "object"
     },
     {
+      "additionalProperties": false,
+      "description": "Delete a thread: cancel its active runs and background subagents, then remove its folder\nand card-index row; card subscribers receive `card_removed`. Running work, children,\nbots and unarchived state do not prevent a person's deletion. A missing thread is\n`thread_not_found`. MCP agent deletion has its own restrictions. Until P5-T implements\nthis operation the real host returns `not_available` through normal deduplication.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "delete_thread",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "archived": {
           "type": "boolean"
@@ -3254,6 +3284,35 @@
         "clientRequestId",
         "threadId",
         "archived"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "regenerate_thread_title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId"
       ],
       "type": "object"
     },

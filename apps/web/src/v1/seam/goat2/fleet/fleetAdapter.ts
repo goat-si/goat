@@ -29,6 +29,11 @@ export interface Goat2FleetView {
    * adapter so it lasts while Fleet is open, across Table and Analysis (v1 keeps it across its console's collapse).
    */
   readonly history: HostHistory;
+  /**
+   * The host sends need-you counts (lane C's FleetMachine.work, R-C3). Until then attention is unknown and shown as a
+   * dash, never as a measured 0.
+   */
+  readonly attentionKnown: boolean;
 }
 
 /** Same reading: GOAT 2's HostSample has no time of its own, so a snapshot sent for a run-count change is not a new point. */
@@ -166,6 +171,7 @@ export function createGoat2FleetAdapter(now: () => number = Date.now) {
       entries,
       observedAt: input === lastInput && lastView !== null ? lastView.observedAt : seenAt,
       history: recordHostSamples(lastView?.history ?? new Map(), reads, seenAt),
+      attentionKnown: input.machines.some((record) => (record as { work?: unknown }).work !== undefined),
     };
     lastInput = input;
     lastLive = live;

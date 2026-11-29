@@ -64,6 +64,74 @@ pub enum CatalogCheck {
 #[must_use = "only the claim's holder can end the check"]
 pub struct CatalogClaim(u64);
 
+/// Starts the run a refresh queued behind a check, held by the fresh claim it is given.
+pub type CatalogRerun = Box<dyn Fn(CatalogClaim) + Send + Sync>;
+
+/// The task running a claimed catalog check holds it here. [Self::end] records how it ended;
+/// dropped first (the task was aborted: a sign-in cancelled, logged out or timed out, or the
+/// runtime shutting down), the check is given up for this claim only, so it is not left running
+/// under a holder that is gone: a refresh queued behind it starts, else the check is idle again
+/// and the next probe or refresh starts one. A claim a newer holder took over changes nothing.
+#[must_use = "dropping the hold gives the check up"]
+pub struct CatalogHold {
+    accounts: AntigravityAccounts,
+    profile: PathBuf,
+    instance: String,
+    claim: Option<CatalogClaim>,
+    rerun: CatalogRerun,
+}
+
+impl CatalogHold {
+    /// [AntigravityAccounts::end_catalog] for the held claim; a refresh queued meanwhile starts
+    /// through the hold's rerun. The caller tells the host the row changed.
+    pub fn end(mut self, outcome: Result<(), String>) {
+        if let Some(claim) = self.claim.take()
+            && let Some(next) = self.accounts.end_catalog(&self.profile, claim, outcome)
+        {
+            (self.rerun)(next);
+        }
+    }
+
+    /// Whether the held claim still holds the running check. A run handed its claim outside the
+    /// profiles lock (a spawned task) checks this before it starts a session: a sign-in may have
+    /// taken the check over meanwhile, and the sign-in's check then runs instead.
+    pub fn is_current(&self) -> bool {
+        let current = self
+            .claim
+            .is_some_and(|claim| self.accounts.holds(&self.profile, claim));
+        #[cfg(test)]
+        if let (Some(claim), Some(seen)) = (
+            self.claim,
+            &*self
+                .accounts
+                .check_starts
+                .lock()
+                .expect("antigravity accounts"),
+        ) {
+            let _ = seen.send((claim, current));
+        }
+        current
+    }
+}
+
+impl Drop for CatalogHold {
+    fn drop(&mut self) {
+        let Some(claim) = self.claim.take() else {
+            return;
+        };
+        // No runtime (it is shutting down): nothing could run a queued refresh.
+        let can_rerun = tokio::runtime::Handle::try_current().is_ok();
+        match self
+            .accounts
+            .abandon_catalog(&self.profile, claim, can_rerun)
+        {
+            Some(Some(next)) => (self.rerun)(next),
+            Some(None) => self.accounts.notify(&self.instance),
+            None => {}
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Profile {
     account: Option<ObservedAccount>,
@@ -92,7 +160,14 @@ pub struct AntigravityAccounts {
     /// Hands out [CatalogClaim]s, unique across profiles for the factory's life (an evicted and
     /// recreated profile never reissues an old claim).
     claims: Arc<std::sync::atomic::AtomicU64>,
+    /// Test seam: each [CatalogHold::is_current] answer, with the claim asked about.
+    #[cfg(test)]
+    check_starts: Arc<Mutex<Option<CheckStarts>>>,
 }
+
+/// Test seam: where [CatalogHold::is_current] reports its claim and answer.
+#[cfg(test)]
+type CheckStarts = tokio::sync::mpsc::UnboundedSender<(CatalogClaim, bool)>;
 
 impl std::fmt::Debug for AntigravityAccounts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -109,6 +184,24 @@ impl AntigravityAccounts {
     /// Notified (all waiters) each time [Self::sign_in_required] marks a profile signed out.
     pub fn signed_out_wake(&self) -> Arc<tokio::sync::Notify> {
         Arc::clone(&self.signed_out)
+    }
+
+    /// Hold `claim` for the task that runs the check of `profile` (the row of `instance`);
+    /// `rerun` starts a refresh queued behind it (see [CatalogHold]).
+    pub fn hold(
+        &self,
+        profile: PathBuf,
+        instance: String,
+        claim: CatalogClaim,
+        rerun: CatalogRerun,
+    ) -> CatalogHold {
+        CatalogHold {
+            accounts: self.clone(),
+            profile,
+            instance,
+            claim: Some(claim),
+            rerun,
+        }
     }
 
     /// `f` on the profile, or None when it is new and every kept profile runs a check.
@@ -133,6 +226,15 @@ impl AntigravityAccounts {
         p.catalog = CatalogCheck::Running;
         p.owner = claim;
         CatalogClaim(claim)
+    }
+
+    /// Whether `claim` holds the profile's running check.
+    fn holds(&self, profile: &Path, claim: CatalogClaim) -> bool {
+        self.profiles
+            .lock()
+            .expect("antigravity accounts")
+            .get(profile)
+            .is_some_and(|p| p.catalog == CatalogCheck::Running && p.owner == claim.0)
     }
 
     /// Who hears that a row changed outside a probe (the host refreshes that instance).
@@ -180,23 +282,24 @@ impl AntigravityAccounts {
         .flatten()
     }
 
-    /// Record how the check `claim` holds ended. True: a refresh queued another run while it
-    /// ran; the check stays running, still held by `claim`, and the caller starts that run.
-    /// A claim no longer held (a sign-in took the check over) changes nothing and returns false.
+    /// Record how the check `claim` holds ended. Some: a refresh queued another run while it
+    /// ran; the check stays running, handed in the same lock to the returned fresh claim, and the
+    /// caller starts that run (a sign-in's recheck before it starts takes it over like any
+    /// claim). A claim no longer held (a sign-in took the check over) changes nothing: None.
     #[must_use = "a queued refresh runs only if the caller starts it"]
     pub fn end_catalog(
         &self,
         profile: &Path,
         claim: CatalogClaim,
         outcome: Result<(), String>,
-    ) -> bool {
+    ) -> Option<CatalogClaim> {
         self.with(profile, |p| {
             if p.catalog != CatalogCheck::Running || p.owner != claim.0 {
-                return false;
+                return None;
             }
             if std::mem::take(&mut p.rerun) {
                 forget_signed_out(p);
-                return true;
+                return Some(self.claim(p));
             }
             p.catalog = match outcome {
                 Ok(()) => CatalogCheck::Done,
@@ -205,9 +308,40 @@ impl AntigravityAccounts {
                     at: std::time::Instant::now(),
                 },
             };
-            false
+            None
         })
-        .unwrap_or(false)
+        .flatten()
+    }
+
+    /// The holder of `claim` is gone before it ended the check ([CatalogHold]'s drop).
+    /// Some(Some): a refresh queued meanwhile and `can_rerun`; the check stays running, handed to
+    /// the returned fresh claim as in [Self::end_catalog], and the caller starts that run.
+    /// Some(None): the check is idle again (never ran to an end). None: the claim was no longer
+    /// held, nothing changed.
+    fn abandon_catalog(
+        &self,
+        profile: &Path,
+        claim: CatalogClaim,
+        can_rerun: bool,
+    ) -> Option<Option<CatalogClaim>> {
+        self.with(profile, |p| {
+            if p.catalog != CatalogCheck::Running || p.owner != claim.0 {
+                return None;
+            }
+            if std::mem::take(&mut p.rerun) && can_rerun {
+                forget_signed_out(p);
+                return Some(Some(self.claim(p)));
+            }
+            p.catalog = CatalogCheck::Idle;
+            Some(None)
+        })
+        .flatten()
+    }
+
+    /// Test seam: hear each [CatalogHold::is_current] answer.
+    #[cfg(test)]
+    pub(crate) fn watch_check_starts(&self, seen: CheckStarts) {
+        *self.check_starts.lock().expect("antigravity accounts") = Some(seen);
     }
 
     /// Forget the profile's account (a sign-in changed it) and claim its catalog check for the
@@ -593,12 +727,12 @@ mod tests {
         let profile = Path::new("/p");
         accounts.sign_in_required(profile);
         let first = accounts.begin_catalog(profile).expect("idle check is due");
-        assert!(!accounts.end_catalog(profile, first, Ok(())));
+        assert_eq!(accounts.end_catalog(profile, first, Ok(())), None);
         let claim = accounts.recheck(profile).expect("kept");
         assert_eq!(accounts.observed(profile), None);
         assert_eq!(accounts.catalog(profile), CatalogCheck::Running);
         assert_eq!(accounts.begin_catalog(profile), None);
-        assert!(!accounts.end_catalog(profile, claim, Ok(())));
+        assert_eq!(accounts.end_catalog(profile, claim, Ok(())), None);
         assert_eq!(accounts.catalog(profile), CatalogCheck::Done);
         assert_eq!(accounts.begin_catalog(profile), None);
     }
@@ -616,7 +750,8 @@ mod tests {
     }
 
     /// Review of b4bc3af362 (LOW 2): a sign-in's check takes over the running claim; the older
-    /// check's end neither marks it done nor takes the refresh queued meanwhile.
+    /// check's end neither marks it done nor takes the refresh queued meanwhile. The sign-in's end
+    /// hands that refresh's run a fresh claim, for which the sign-in's claim is stale.
     #[test]
     fn a_stale_check_end_leaves_the_sign_in_check_alone() {
         let accounts = AntigravityAccounts::default();
@@ -624,12 +759,114 @@ mod tests {
         let background = accounts.request_catalog(p).expect("starts");
         assert_eq!(accounts.request_catalog(p), None); // a refresh queued behind it
         let sign_in = accounts.recheck(p).expect("kept"); // the sign-in's check takes over
-        assert!(!accounts.end_catalog(p, background, Ok(()))); // stale: no effect
+        assert_eq!(accounts.end_catalog(p, background, Ok(())), None); // stale: no effect
         assert_eq!(accounts.catalog(p), CatalogCheck::Running);
-        assert!(accounts.end_catalog(p, sign_in, Ok(()))); // the sign-in's end runs the queued refresh
-        assert!(!accounts.end_catalog(p, background, Ok(()))); // still stale for the rerun
+        // The sign-in's end runs the queued refresh.
+        let rerun = accounts.end_catalog(p, sign_in, Ok(())).expect("queued");
+        assert_ne!(rerun, sign_in);
+        for stale in [background, sign_in] {
+            assert_eq!(accounts.end_catalog(p, stale, Ok(())), None);
+        }
         assert_eq!(accounts.catalog(p), CatalogCheck::Running);
-        assert!(!accounts.end_catalog(p, sign_in, Ok(())));
+        assert_eq!(accounts.end_catalog(p, rerun, Ok(())), None);
+        assert_eq!(accounts.catalog(p), CatalogCheck::Done);
+    }
+
+    /// The runs a hold's rerun started, and a hold whose rerun records them.
+    fn hold_on(
+        accounts: &AntigravityAccounts,
+        p: &Path,
+        claim: CatalogClaim,
+    ) -> (CatalogHold, Arc<Mutex<Vec<CatalogClaim>>>) {
+        let reruns = Arc::new(Mutex::new(Vec::new()));
+        let sink = reruns.clone();
+        let rerun: CatalogRerun = Box::new(move |c| sink.lock().unwrap().push(c));
+        let hold = accounts.hold(p.to_path_buf(), "antigravity".into(), claim, rerun);
+        (hold, reruns)
+    }
+
+    /// A task holding `hold` (parked until aborted), aborted the way a sign-in's cancel, logout or
+    /// timeout aborts it; returns once the task and its hold are dropped.
+    async fn abort_holder(hold: CatalogHold) {
+        let (started, running) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            let _hold = hold;
+            let _ = started.send(());
+            std::future::pending::<()>().await;
+        });
+        running.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+    }
+
+    /// Review 2 of refresh_models (P2): a sign-in aborted while its recheck ran leaves no check
+    /// running under a dead claim; the next refresh starts one, and the host hears the row changed.
+    #[tokio::test]
+    async fn an_aborted_recheck_gives_the_check_up() {
+        let accounts = AntigravityAccounts::default();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let sink = heard.clone();
+        accounts.on_change(Arc::new(move |id: &str| {
+            sink.lock().unwrap().push(id.to_owned())
+        }));
+        let p = Path::new("/p");
+        let claim = accounts.recheck(p).expect("kept");
+        let (hold, reruns) = hold_on(&accounts, p, claim);
+        abort_holder(hold).await;
+        assert_eq!(accounts.catalog(p), CatalogCheck::Idle);
+        assert_eq!(*heard.lock().unwrap(), ["antigravity"]);
+        assert!(reruns.lock().unwrap().is_empty());
+        assert!(accounts.request_catalog(p).is_some());
+    }
+
+    /// Review 2 of refresh_models (P2): a sign-in took the check over from a background check with
+    /// a refresh queued, then was aborted: the queued refresh starts (held by a fresh claim), the
+    /// stale ends of the background check and the aborted sign-in change nothing, and once that
+    /// run ends a refresh starts another check.
+    #[tokio::test]
+    async fn an_aborted_takeover_starts_the_queued_refresh() {
+        let accounts = AntigravityAccounts::default();
+        let p = Path::new("/p");
+        let background = accounts.request_catalog(p).expect("starts");
+        assert_eq!(accounts.request_catalog(p), None); // a refresh queued behind it
+        let sign_in = accounts.recheck(p).expect("kept");
+        let (hold, reruns) = hold_on(&accounts, p, sign_in);
+        abort_holder(hold).await;
+        let started = reruns.lock().unwrap().clone();
+        let [next] = started[..] else {
+            panic!("{started:?}")
+        };
+        assert_ne!(next, sign_in);
+        for stale in [background, sign_in] {
+            assert_eq!(accounts.end_catalog(p, stale, Ok(())), None);
+        }
+        assert_eq!(accounts.catalog(p), CatalogCheck::Running);
+        let (rerun, _) = hold_on(&accounts, p, next);
+        assert!(rerun.is_current());
+        rerun.end(Err("failed".into()));
+        assert!(matches!(accounts.catalog(p), CatalogCheck::Failed { .. }));
+        assert!(accounts.request_catalog(p).is_some());
+    }
+
+    /// An aborted holder whose claim a newer one took over leaves the newer check alone: the
+    /// refresh queued before the takeover is neither started nor consumed by the stale drop, and
+    /// runs when the newer check ends (pool review of 58fbfdc75a, P2: queued before the abort).
+    #[tokio::test]
+    async fn an_aborted_stale_holder_changes_nothing() {
+        let accounts = AntigravityAccounts::default();
+        let p = Path::new("/p");
+        let background = accounts.request_catalog(p).expect("starts");
+        let (hold, reruns) = hold_on(&accounts, p, background);
+        assert_eq!(accounts.request_catalog(p), None); // a refresh queued behind it
+        let sign_in = accounts.recheck(p).expect("kept");
+        abort_holder(hold).await;
+        assert!(reruns.lock().unwrap().is_empty());
+        assert_eq!(accounts.catalog(p), CatalogCheck::Running);
+        let rerun = accounts
+            .end_catalog(p, sign_in, Ok(()))
+            .expect("still queued");
+        assert_ne!(rerun, sign_in);
+        assert_eq!(accounts.end_catalog(p, rerun, Ok(())), None);
         assert_eq!(accounts.catalog(p), CatalogCheck::Done);
     }
 

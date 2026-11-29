@@ -212,7 +212,7 @@ func RunPipe(args []string, stdout, stderr io.Writer) int {
 		if wasRevoked.Load() {
 			return die(revokedNodeErr(m, selfRevoked))
 		}
-		return die(fail(err, true))
+		return die(onPath(used, err, fail(err, true)))
 	}
 	return 0
 }
@@ -253,4 +253,13 @@ func watchRevoked(st *state.Store, p *peer, m mesh.Member) (<-chan string, func(
 		return nil, stop, errors.New("this node left the mesh while this started; nothing was opened")
 	}
 	return nil, stop, err
+}
+
+// onPath marks an error read from a direct path's close code (raw is the error, shown what is printed): close codes travel outside Noise and a direct socket is
+// plain ws, so the member did not necessarily say it (contract "Direct listener").
+func onPath(used string, raw, shown error) error {
+	if used == relay.DirectLabel && relay.CodeOf(raw) != 0 {
+		return fmt.Errorf("%v (a close code on the direct path, which does not authenticate them)", shown)
+	}
+	return shown
 }

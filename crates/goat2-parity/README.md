@@ -34,6 +34,18 @@ distinct archive time in observation order across threads, so threads archived t
 a refused send stays `input.refused`), `request.opened {request, requestKind}`, `request.resolved {request,
 outcome}` and `needs.count {asks, resends}` (each change of the thread's needs-you counts).
 
+Host restarts and settle state (format additions of 2026-11-29, `docs/parity/thread-actions.md`
+auto_settle_at_host_start): `restart_host` takes `stop` (`crash`, the default, or `clean`), `pauseMs` (wall-clock
+time with no host running, at most 60000) and `autoSettleAfterSecs` (the restarted host's auto-settle quiet time: a
+positive whole number of seconds or `"off"`). Only the GOAT 2 runner applies them: the loader refuses them on a
+scenario whose v1 target is supported, and the v1 runner throws on them. Trace kind `thread.state {settled, override,
+settledAt?}`: one per log line that changes `settledOverride` or `settledAt` (folded, so each event is the state after
+the change). `settled` means the thread has a `settledAt`; `override` is `settled`, `active` or `none`; `settledAt`
+is `lastActivity` when it equals the thread's latest user input accepted, run started or run finished time in its
+log (the start of its quiet time), else `beforeHostStart` or `sinceHostStart` against the runner's wall-clock start of
+the host that wrote the line (`unknown` when there is none; never in an expectation). There is no end-of-run
+snapshot: a scenario proves a thread stays unsettled by listing `thread.state` as exhaustive and expecting none.
+
 Terminal frames (format additions of 2026-11-29, `docs/parity/terminal.md` terminal_frame_bounds): `terminal_input
 {thread, terminal, data, repeat?}`, `terminal_resize {thread, terminal, cols, rows}`, `terminal_subscribe {thread,
 terminal, cols, rows}` and `terminal_open {thread, cols, rows, cwd?}` each send one terminal frame. `terminal` is a core
@@ -112,8 +124,8 @@ Observed trace example:
 ```
 
 GOAT 2 log mapping recognizes all 15 `LogEvent` variants. Input acceptance,
-input changes, accepted steer delivery, run start/finish, child start/report, thread creation, the archive field
-of a thread change and request open/resolve produce trace events; the other variants do not. An unknown log type marks the
+input changes, accepted steer delivery, run start/finish, child start/report, thread creation, the archive and settle
+fields of a thread change and request open/resolve produce trace events; the other variants do not. An unknown log type marks the
 trace incomplete. The harness registers request and child aliases and binds each
 child input to its observed report with `AliasMap::bind_child_input`; absent
 correlation is an error. GOAT 2 logs do not prove enqueue, queued wake or
@@ -135,7 +147,11 @@ each request from the next recorded exchange of that method, skips v1 setup read
 turn request, compares turn/start and turn/steer text and the model of thread/start, thread/resume and turn/start (not
 approvalPolicy: the fixtures predate v1's current full-access mapping, which GOAT 2 follows), and reports per claim in `GOAT2_PARITY_FAKE_DIR`.
 GOAT 2 logs a thread's first input as steer; a requested start observed as steer with no active run maps to
-start. restart_host stops the host and starts it again on the same data dir; the thread's new fake process claims
+start. restart_host stops the host (kills it; with `stop: clean` it closes the host's stdin and the host must exit by
+itself, successfully, within 10 s), waits `pauseMs`, and starts it again on the same data dir with
+`GOAT2_AUTO_SETTLE_AFTER_SECS` from `autoSettleAfterSecs` (removed from the host's environment when absent, so its
+7-day default applies); before the next step it waits for the cards and every thread's subscription to catch up and
+for 800 ms of quiet, so the start sweep's writes land first. The thread's new fake process claims
 the recording's next session (claims are per thread started or resumed, in recorded order). Each turn/completed
 is held until the runner reaches a wait for a run to end (GOAT2_PARITY_FAKE_HOLD), so commands meant for a
 running turn reach it while it runs. The host's reply to a recorded server request (an approval decision) must be
@@ -170,3 +186,33 @@ fake codex reads two demo-only transcript records: `goat_mcp_call {name, argumen
 with the URL and bearer from thread/start) and `hostTextContains: [..]` on an `expect_outbound` (the host wrote the
 text: it must contain each string, and the report's `hostTexts` keeps what was sent).
 
+
+## mesh-30 fake host (PRD perf.md #14)
+
+`goat2-parity-mesh-host` is a fake goat2 host for lane F's renderer gate: 30 synthetic machines, 10,000 cards
+spread over 30 projects (the contracts have no machine field yet, so one project stands for one machine), one
+epoch, and 5% of the cards changing every `--churn-every-ms` (default 1000), batched host-side into one push per
+`--batch-ms` window (default 16, allowed 16-50). It speaks the real WebSocket protocol: the token check, and every
+frame a goat2-contracts `HostFrame` serialized with serde (tests round-trip them through goat2-contracts).
+`subscribe_cards` with a cursor of the current epoch resumes without `cards_reset`; `cards_reset` comes only
+after a real epoch change. A send-queue overflow (the cap, a lagging subscription, or `POST /overflow`) keeps the
+socket: the subscription's queue is dropped and it is caught up in place from its last delivered cursor in one push,
+with no `cards_reset` (PRD perf.md #6, owner 2026-11-29). Thread subscriptions, other feeds and commands are
+refused with `not_available`, and
+every `subscribe_*` and `unsubscribe` is counted per phase; no engine runs. It prints one ready line,
+`{"wsUrl","token","controlUrl","ready":true,...}`, once every card is loaded
+and churn has started, and serves `GET /ready`, `GET /metrics`, `GET|POST /phase`, `POST /drop`,
+`/overflow`, `/epoch` and `/churn` on 127.0.0.1.
+
+**It exists only to measure the renderer.** Its batching, cursor and epoch logic model the PRD's invariants; they
+are not the specification of goat2-host and must not become it.
+
+`scripts/mesh-30.sh --out DIR` is the one command and the CI hook: it builds the binary, starts the host, runs lane
+F's Playwright spec (`apps/web/e2e/mesh-30.spec.ts`; the script fails with "mesh-30 spec missing" while it is
+absent) under a timeout (`MESH30_TIMEOUT_SECS`, default 900; the whole browser tree is stopped with
+`goat2-parity-mesh-host kill-tree`), samples the CPU of the browser and the host while hidden
+(`goat2-parity-mesh-host sample-cpu`), reads the metrics and the spec's JSON, and writes `RESULT.md` and
+`RESULT.json` (`goat2-parity-mesh-host gate`, which requires `--spec-exit`), exiting nonzero on any failed gate
+or any missing or malformed measurement. `--host fake` is the only mode today; `--host real` is reserved for Part 4 phase 2 (the real goat2-host with
+30 fake remote machines). The interface for lane F (environment names, endpoints, phases, the spec's JSON, gates)
+is in `docs/parity/mesh-30.md`.

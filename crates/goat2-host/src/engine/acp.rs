@@ -499,6 +499,9 @@ impl SourceInner {
             return;
         }
         self.catalog.invalidate_index().await;
+        // A failed fetch is not shown, as in v1 at 916b5ccc1b2: the probe path drops the error
+        // of its refreshIndex (driver.ts:433-438 Effect.ignore; :575-580 orElseSucceed false), and
+        // the row keeps what the cached index says.
         let changed = self
             .catalog
             .refresh_index(None, None)

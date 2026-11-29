@@ -1,0 +1,1 @@
+{"root":"client_frame","input":{"type":"delete_thread","reqId":" r ","clientRequestId":" c ","threadId":" t "},"output":{"type":"delete_thread","reqId":" r ","clientRequestId":" c ","threadId":" t "}}

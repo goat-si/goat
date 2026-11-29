@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -26,6 +28,8 @@ const (
 	TypeHostKeys = "hostkeys"
 	TypeAccount  = "account"
 	TypeLock     = "lock"
+	// TypeAddrs lists the signer's stable direct addresses (contract "Direct listener", v1.4).
+	TypeAddrs = "addrs"
 )
 
 // ViaGoogle marks an admit made for a Google account assertion.
@@ -41,6 +45,7 @@ const (
 	maxPrev        = 64
 	maxSubjects    = 16
 	maxHostKeys    = 8
+	maxAddrs       = 8
 	foundMesh      = "-"
 	hashLen        = 43
 	nonceBytes     = 16
@@ -172,6 +177,8 @@ type Body struct {
 	Name        string   `json:"name,omitempty"`
 	Keys        []string `json:"keys,omitempty"`
 	User        *string  `json:"user,omitempty"`
+	// addrs: the signer's stable direct listener addresses, canonical "ip:port" / "[ipv6]:port".
+	Addrs []string `json:"addrs,omitempty"`
 	// account: LoginURL, LoginKey and Sub (a string, or JSON null to unbind).
 	LoginURL *string         `json:"loginUrl,omitempty"`
 	LoginKey *LoginKey       `json:"loginKey,omitempty"`
@@ -287,7 +294,7 @@ func (r *Record) Verify() error {
 }
 
 var knownTypes = map[string]bool{TypeFound: true, TypeAdmit: true, TypeRevoke: true, TypeName: true,
-	TypeHostKeys: true, TypeAccount: true, TypeLock: true}
+	TypeHostKeys: true, TypeAccount: true, TypeLock: true, TypeAddrs: true}
 
 var bodyNames = strictjson.Names(&Body{})
 
@@ -375,8 +382,10 @@ func checkBody(b *Body, raw []byte) error {
 	hasAccount := b.LoginURL != nil || b.LoginKey != nil || b.Sub != nil
 	hasLock := b.On != nil
 	hasVia := b.Via != nil || b.Email != nil || b.Assertion != nil
+	// Presence, not the decoded slice: "addrs":null decodes to nil but is still a member of another type's body.
+	hasAddrs := b.Addrs != nil || bytesHasMember(raw, "addrs")
 	extras := 0
-	for _, x := range []bool{hasCard, hasRevoke, hasName, hasKeys, hasAccount, hasLock} {
+	for _, x := range []bool{hasCard, hasRevoke, hasName, hasKeys, hasAccount, hasLock, hasAddrs} {
 		if x {
 			extras++
 		}
@@ -453,12 +462,25 @@ func checkBody(b *Body, raw []byte) error {
 		if b.On == nil {
 			return errors.New("mesh: lock needs on")
 		}
+	case TypeAddrs:
+		// A list, never null (null decodes to nil though present).
+		if b.Addrs == nil || len(b.Addrs) > maxAddrs {
+			return errors.New("mesh: addrs needs 0 to 8 addresses")
+		}
+		seen := map[string]bool{}
+		for _, a := range b.Addrs {
+			if !ValidAddr(a) || seen[a] {
+				return fmt.Errorf("mesh: bad direct address %q", a)
+			}
+			seen[a] = true
+		}
 	default:
 		return fmt.Errorf("mesh: unknown record type %q", b.Type)
 	}
 	isCardType := b.Type == TypeFound || b.Type == TypeAdmit
 	if (!isCardType && hasCard) || (b.Type != TypeRevoke && hasRevoke) || (b.Type != TypeName && hasName) || (b.Type != TypeHostKeys && hasKeys) ||
-		(b.Type != TypeAccount && hasAccount) || (b.Type != TypeLock && hasLock) || (b.Type != TypeAdmit && hasVia) {
+		(b.Type != TypeAccount && hasAccount) || (b.Type != TypeLock && hasLock) || (b.Type != TypeAdmit && hasVia) ||
+		(b.Type != TypeAddrs && hasAddrs) {
 		return errors.New("mesh: field does not belong to this record type")
 	}
 	return nil
@@ -509,6 +531,26 @@ func validLoginURL(s string) bool {
 		return false
 	}
 	return u.Scheme == "https" || u.Scheme == "http" && loopback(u.Hostname())
+}
+
+// bytesHasMember reports whether the JSON object raw has a top-level member called name.
+func bytesHasMember(raw []byte, name string) bool {
+	keys, err := strictjson.Keys(raw)
+	if err != nil {
+		return false
+	}
+	return slices.Contains(keys, name)
+}
+
+// ValidAddr reports whether s is a direct address an addrs record may carry: an IP literal without a zone and a
+// port from 1 to 65535, in canonical form ("100.64.1.2:47021", "[fd7a:115c:a1e0::1]:47021"), so one address has one
+// spelling.
+func ValidAddr(s string) bool {
+	ap, err := netip.ParseAddrPort(s)
+	if err != nil || ap.Port() == 0 || ap.Addr().Zone() != "" || ap.Addr().Is4In6() {
+		return false
+	}
+	return ap.String() == s
 }
 
 // ValidUser reports whether s is a hostkeys login name: [a-z_][a-z0-9_.-]{0,31}.
@@ -563,6 +605,8 @@ type Fields struct {
 	Bind *Account
 	// On is a lock record's state.
 	On bool
+	// Addrs is an addrs record's address list.
+	Addrs []string
 	// Via, Email and Assertion mark an admit made for a Google account assertion.
 	Via, Email, Assertion string
 }
@@ -644,6 +688,15 @@ func SignV(version int, id *ident.Identity, mesh, typ string, n uint64, prev []s
 			Keys []string `json:"keys"`
 			User string   `json:"user,omitempty"`
 		}{h, keys, f.User}
+	case TypeAddrs:
+		addrs := f.Addrs
+		if addrs == nil {
+			addrs = []string{}
+		}
+		v = struct {
+			bodyHead
+			Addrs []string `json:"addrs"`
+		}{h, addrs}
 	default:
 		return nil, fmt.Errorf("mesh: unknown record type %q", typ)
 	}

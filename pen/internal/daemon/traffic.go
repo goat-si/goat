@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
+	"github.com/goat-si/goat/apps/pen/internal/relay"
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"github.com/goat-si/goat/apps/pen/internal/stream"
 	"github.com/goat-si/goat/apps/pen/internal/strictjson"
@@ -71,11 +72,11 @@ func (d *Daemon) reportTraffic(line []byte) (any, error) {
 			return nil, errors.New("not a member of this node's mesh")
 		}
 	}
-	relay := r.Relay
-	if !slices.Contains(d.relays(), relay) {
-		relay = ""
+	path := r.Relay
+	if !slices.Contains(d.trafficPaths(), path) {
+		path = ""
 	}
-	if err := d.traffic.Add(r.Node, relay, r.In, r.Out); err != nil {
+	if err := d.traffic.Add(r.Node, path, r.In, r.Out); err != nil {
 		return nil, err
 	}
 	return map[string]string{"t": "counted"}, nil
@@ -96,6 +97,10 @@ func everyMemberSet(line []byte) bool {
 	return true
 }
 
+// trafficPaths are the paths traffic is counted under by name: this node's relays and relay.DirectLabel (sessions
+// on the direct listener, which never cross a relay). Any other path counts as "" (other relays).
+func (d *Daemon) trafficPaths() []string { return append(slices.Clip(d.relays()), relay.DirectLabel) }
+
 // meterAccepted counts an accepted session's stream bytes straight into the window.
 func (d *Daemon) meterAccepted(sec *session.Secure, relayURL string) stream.Link {
 	m, ok := d.view().MemberByNoise(sec.RemoteStatic)
@@ -112,7 +117,7 @@ func (d *Daemon) trafficTotals() (members map[string]*MemberTraffic, relays []Re
 	if len(totals) == 0 {
 		return nil, nil, 0
 	}
-	listed := d.relays()
+	listed := d.trafficPaths()
 	members = map[string]*MemberTraffic{}
 	for _, t := range totals {
 		url := t.Relay

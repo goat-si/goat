@@ -181,6 +181,90 @@ async fn ui_and_agent_paths_through_the_real_server() {
         .join("threads")
         .join(&thread_id)
         .join("goat.jsonl");
+    // Running items reach current and late subscribers, without touching the log.
+    let before_started = std::fs::read(&log_path).unwrap();
+    let live_id = goat2_contracts::ItemId::from("tool-live");
+    let live_item = goat2_host::engine::fake::assistant_item(&tid, &live_id, &turn, "running tool");
+    assert!(fake.emit(
+        &tid,
+        goat2_engine_api::EngineEvent::ItemStarted {
+            turn_id: turn.clone(),
+            item: Box::new(live_item.clone())
+        }
+    ));
+    let (frame, mut live_earlier) = until(&mut ws, |f| f["type"] == "item_started").await;
+    assert_eq!(frame["item"]["id"], "tool-live");
+    // The borrowed live frame has the contract's shape (lane E review note).
+    assert!(matches!(
+        serde_json::from_value::<goat2_contracts::HostFrame>(frame.clone()).unwrap(),
+        goat2_contracts::HostFrame::ItemStarted { .. }
+    ));
+    assert_eq!(std::fs::read(&log_path).unwrap(), before_started);
+    let (mut late, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", ready.ws_url))
+            .await
+            .unwrap();
+    late.send(Message::text(
+        json!({"type":"subscribe_thread","subId":"late","threadId":thread_id}).to_string(),
+    ))
+    .await
+    .unwrap();
+    let (frame, _) = until(&mut late, |f| f["type"] == "item_started").await;
+    assert_eq!(frame["item"]["id"], "tool-live");
+    assert!(fake.emit(
+        &tid,
+        goat2_engine_api::EngineEvent::ItemCompleted {
+            turn_id: turn.clone(),
+            item: Box::new(live_item),
+            locator: None
+        }
+    ));
+    let (_, preceding) = until(&mut ws, |f| {
+        f["type"] == "thread_event"
+            && f["line"]["type"] == "item.completed"
+            && f["line"]["item"]["id"] == "tool-live"
+    })
+    .await;
+    live_earlier.extend(preceding);
+    let marker = goat2_host::engine::fake::assistant_item(
+        &tid,
+        &goat2_contracts::ItemId::from("tool-marker"),
+        &turn,
+        "other tool",
+    );
+    assert!(fake.emit(
+        &tid,
+        goat2_engine_api::EngineEvent::ItemStarted {
+            turn_id: turn.clone(),
+            item: Box::new(marker)
+        }
+    ));
+    let (_, preceding) = until(&mut ws, |f| {
+        f["type"] == "item_started" && f["item"]["id"] == "tool-marker"
+    })
+    .await;
+    live_earlier.extend(preceding);
+    let (mut after_completion, _) =
+        tokio_tungstenite::connect_async(format!("{}?token=ui-secret", ready.ws_url))
+            .await
+            .unwrap();
+    after_completion
+        .send(Message::text(
+            json!({"type":"subscribe_thread","subId":"after","threadId":thread_id}).to_string(),
+        ))
+        .await
+        .unwrap();
+    let (_, replayed) = until(&mut after_completion, |f| {
+        f["type"] == "item_started" && f["item"]["id"] == "tool-marker"
+    })
+    .await;
+    assert!(
+        !replayed
+            .iter()
+            .any(|f| f["type"] == "item_started" && f["item"]["id"] == "tool-live")
+    );
+    late.close(None).await.unwrap();
+    after_completion.close(None).await.unwrap();
     let before_delta = std::fs::read(&log_path).unwrap();
     assert!(fake.emit(
         &tid,
@@ -195,6 +279,7 @@ async fn ui_and_agent_paths_through_the_real_server() {
         f["type"] == "text_append" && f["itemId"] == "reasoning-item"
     })
     .await;
+    earlier_lines.extend(live_earlier);
     assert_eq!(reasoning["streamKind"], "reasoning_text");
     assert_eq!(reasoning["text"], "thinking");
     assert!(fake.content_delta(

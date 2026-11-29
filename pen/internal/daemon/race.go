@@ -3,7 +3,10 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/goat-si/goat/apps/pen/internal/ident"
 	"github.com/goat-si/goat/apps/pen/internal/relay"
@@ -26,9 +29,71 @@ func OpenSession(ctx context.Context, relays []string, nodeID string, start func
 
 // openSessionVia is OpenSession that also names the relay that won the race.
 func openSessionVia(ctx context.Context, relays []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, error) {
-	if len(relays) == 0 {
+	return openPathsVia(ctx, nil, relays, nodeID, start)
+}
+
+// directHeadStart is how long the relays wait for the direct candidates before they join the race (PRD mesh-design
+// "경주": direct 300 ms first, then the relays alongside); they start at once when every direct candidate has failed.
+// Atomic: every push races paths while tests may change it.
+var directHeadStart atomic.Int64
+
+func init() { directHeadStart.Store(int64(300 * time.Millisecond)) }
+
+// DirectHeadStart is the relays' wait for the direct candidates.
+func DirectHeadStart() time.Duration { return time.Duration(directHeadStart.Load()) }
+
+// setDirectHeadStart changes it and returns the restore (tests).
+func setDirectHeadStart(d time.Duration) func() {
+	old := directHeadStart.Swap(int64(d))
+	return func() { directHeadStart.Store(old) }
+}
+
+// openPathsVia races direct candidates (URLs of members' direct listeners, contract "Direct listener") and relays for
+// one session: the direct candidates first, the relays after DirectHeadStart or as soon as every direct candidate has
+// failed. It is the relay race with more entries, so the first verified message 2 wins whichever path it came on. A
+// session won by a direct candidate is named relay.DirectLabel, so its traffic counts as direct.
+func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, error) {
+	// Each URL races once: a URL given twice, or as both a direct candidate and a relay, is one direct candidate.
+	isDirect := map[string]bool{}
+	var paths []string
+	for _, u := range direct {
+		if !isDirect[u] {
+			isDirect[u] = true
+			paths = append(paths, u)
+		}
+	}
+	direct = paths
+	seen := map[string]bool{}
+	for _, u := range relays {
+		if !isDirect[u] && !seen[u] {
+			seen[u] = true
+			paths = append(paths, u)
+		}
+	}
+	if len(paths) == 0 {
 		return nil, "", errors.New("relay: no relays")
 	}
+	// directFailed closes once every direct candidate has failed (at once when there are none).
+	directFailed := make(chan struct{})
+	directLeft := len(direct)
+	var headStart time.Duration
+	if directLeft == 0 {
+		close(directFailed)
+	} else {
+		headStart = DirectHeadStart()
+	}
+	var failMu sync.Mutex
+	failed := func(u string) {
+		if !isDirect[u] {
+			return
+		}
+		failMu.Lock()
+		defer failMu.Unlock()
+		if directLeft--; directLeft == 0 {
+			close(directFailed)
+		}
+	}
+	relays = paths
 	emit := relay.Tracer(relay.TraceOf(ctx))
 	// Losers finish their dial (an aborted WebSocket handshake would reach the node as 1006)
 	// within the race's bound, then close 1000.
@@ -65,8 +130,31 @@ func openSessionVia(ctx context.Context, relays []string, nodeID string, start f
 	}
 	for _, u := range relays {
 		go func() {
-			c, err := relay.Dial(dctx, u, nodeID)
+			if !isDirect[u] && len(direct) > 0 {
+				// Relay-only races start every relay at once, as before direct paths existed.
+				wait := time.NewTimer(headStart)
+				select {
+				case <-wait.C:
+				case <-directFailed:
+				case <-dctx.Done():
+				}
+				wait.Stop()
+				mu.Lock()
+				lost := decided
+				mu.Unlock()
+				if lost {
+					// A direct path won within its head start: this relay is never dialed.
+					results <- result{url: u, err: errLostRace}
+					return
+				}
+			}
+			dialer := relay.Dial
+			if isDirect[u] {
+				dialer = relay.DialDirect
+			}
+			c, err := dialer(dctx, u, nodeID)
 			if err != nil {
+				failed(u)
 				emit(relay.DialEvent(dctx), u)
 				results <- result{url: u, err: err}
 				return
@@ -86,7 +174,9 @@ func openSessionVia(ctx context.Context, relays []string, nodeID string, start f
 			}
 			p, err := start(ctx, c)
 			if err != nil {
-				refusal := nodeRefused(err)
+				// A refusal ends the race only on a relay: a direct address comes from a record and may be stale or
+				// another host, so its close before message 2 verifies is that candidate's failure alone.
+				refusal := nodeRefused(err) && !isDirect[u]
 				mu.Lock()
 				delete(conns, u)
 				lost := decided
@@ -98,6 +188,7 @@ func openSessionVia(ctx context.Context, relays []string, nodeID string, start f
 					results <- result{url: u, err: errLostRace}
 					return
 				}
+				failed(u)
 				if errors.Is(err, session.ErrBadMessage2) {
 					emit("bad answer", u)
 				} else {
@@ -137,14 +228,26 @@ func openSessionVia(ctx context.Context, relays []string, nodeID string, start f
 			sec, err := r.pending.Confirm()
 			if err != nil {
 				r.pending.Abort(wire.CodeNormal)
+				if isDirect[r.url] {
+					// Close codes travel outside Noise, and a direct socket is plain ws: no close on it is the node's.
+					return nil, "", fmt.Errorf("direct path: %v", err)
+				}
 				return nil, "", err
 			}
 			emit("confirmed", r.url)
+			if isDirect[r.url] {
+				return sec, relay.DirectLabel, nil
+			}
 			return sec, r.url, nil
 		}
 		if r.refusal {
 			go drain(len(relays) - i - 1)
 			return nil, "", r.err
+		}
+		if isDirect[r.url] {
+			// A direct candidate's close is unauthenticated (it may be a stale address or another host): it never
+			// becomes the race's answer, which callers read as the node's (a "refused" push counts as taken).
+			continue
 		}
 		code := relay.CodeOf(r.err)
 		switch {
@@ -161,8 +264,11 @@ func openSessionVia(ctx context.Context, relays []string, nodeID string, start f
 			return nil, "", err
 		}
 	}
-	return nil, "", last
+	return nil, "", errDirectFailed
 }
+
+// errDirectFailed ends a race in which only direct candidates ran and all failed: no close among them is the node's.
+var errDirectFailed = errors.New("no direct path answered")
 
 // nodeRefused reports a close only the node sends: 4401, or 4400 from the far side. A message 2
 // that failed to verify here also carries 4400 but may be a relay's forgery.
@@ -173,14 +279,43 @@ func nodeRefused(err error) bool {
 
 // openMember opens a kind 0x01 session with payload to the member nodeID whose Noise key is noise.
 func openMember(ctx context.Context, relays []string, id *ident.Identity, nodeID string, noise []byte, payload session.Payload) (*session.Secure, error) {
-	return OpenSession(ctx, relays, nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
-		return session.InitiateHandshake(ctx, conn, session.KindSession, nodeID, noise, id, nil, payload)
-	})
+	sec, _, err := openMemberVia(ctx, relays, id, nodeID, noise, payload)
+	return sec, err
 }
 
 // openMemberVia is openMember that also names the relay the session runs on.
 func openMemberVia(ctx context.Context, relays []string, id *ident.Identity, nodeID string, noise []byte, payload session.Payload) (*session.Secure, string, error) {
+	if ControlStream(payload) {
+		ctx = relay.WithControl(ctx)
+	}
 	return openSessionVia(ctx, relays, nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
+		return session.InitiateHandshake(ctx, conn, session.KindSession, nodeID, noise, id, nil, payload)
+	})
+}
+
+// ControlServices are the service streams a relay carries as control (contract "Relay metering"):
+// GOAT 2's commands, events and approvals, and its control record. Terminal and file bytes go on
+// other service names, which are metered.
+var ControlServices = map[string]bool{"goat2": true, "goat2.raft": true}
+
+// ControlStream reports whether a session with payload is control: mesh sync, a join, an account
+// session, a pairing or a control service. tcp and every other service are metered.
+func ControlStream(p session.Payload) bool {
+	switch p.Stream {
+	case "mesh", "join", "account", "service-pair":
+		return true
+	case "service":
+		return ControlServices[p.Name]
+	}
+	return false
+}
+
+// openMemberPathsVia is openMemberVia with direct candidates raced ahead of the relays (openPathsVia).
+func openMemberPathsVia(ctx context.Context, direct, relays []string, id *ident.Identity, nodeID string, noise []byte, payload session.Payload) (*session.Secure, string, error) {
+	if ControlStream(payload) {
+		ctx = relay.WithControl(ctx)
+	}
+	return openPathsVia(ctx, direct, relays, nodeID, func(ctx context.Context, conn relay.Conn) (*session.Pending, error) {
 		return session.InitiateHandshake(ctx, conn, session.KindSession, nodeID, noise, id, nil, payload)
 	})
 }

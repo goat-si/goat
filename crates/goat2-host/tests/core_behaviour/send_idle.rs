@@ -406,21 +406,15 @@ async fn reordering_the_waiting_rows_keeps_the_starting_input_first() {
 
 #[tokio::test]
 async fn an_idle_send_that_must_wait_for_a_process_start_slot_is_queued() {
-    // Run slots are free, but every process-start slot is taken by other threads' cold starts.
-    let t = setup(FakeScript {
-        auto_finish: false,
-        start_ms: 600,
-        ..FakeScript::default()
-    })
-    .await;
+    // Run slots are free, but every process-start slot is held by other threads' cold starts
+    // (held by the fake until released, so no timing decides it).
+    let t = setup(manual()).await;
+    t.fake.hold_starts(true);
     let others: Vec<ThreadId> = vec![
         start_user_thread(&t, "cold-1", Some("go")).await,
         start_user_thread(&t, "cold-2", Some("go")).await,
     ];
-    eventually("both starts hold a slot", || {
-        t.fake.max_concurrent_starts() >= 2
-    })
-    .await;
+    eventually("both starts hold a slot", || t.fake.starts_in_flight() == 2).await;
     let id = start_user_thread(&t, "cold-3", None).await;
     let input = send(&t, &id, "cold-3-1", "hello", InputMode::Steer)
         .await
@@ -430,6 +424,7 @@ async fn an_idle_send_that_must_wait_for_a_process_start_slot_is_queued() {
         !accepted(&t, &id, &input).starts_run,
         "no process-start slot free: it waits, reported queued"
     );
+    t.fake.hold_starts(false);
     for other in &others {
         eventually("other running", || running(&t, other)).await;
     }

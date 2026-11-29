@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apply, deriveThread, emptyState, emptyThread, isToolOutputFrame, mergeLines, type HostState } from "./store.ts";
+import { apply, deriveThread, emptyState, emptyThread, isToolOutputFrame, mergeLines, presentFenced, stoppedThread, type HostState } from "./store.ts";
 import { line, item } from "./fakeHost.ts";
 import type { HostFrame, LogLine, ThreadCard } from "./wire.ts";
 import { blankCard } from "./fakeHost.ts";
@@ -121,6 +121,14 @@ describe("text_append", () => {
     s = run(s, ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "interrupted", reason: "Stopped." })));
     expect(s.threads.t!.streaming).toEqual({});
     expect(s.threads.t!.streamKinds).toEqual({});
+    // The text received so far is kept, finished, in that run (owner G12 brief; v1 republishes a cut-off reply).
+    expect(s.threads.t!.settledStreams).toEqual({
+      early: { text: "before the start line", kind: "assistant_text", runId: "r1", at: "t" },
+      cut: { text: "1 2 3 4", kind: "assistant_text", runId: "r1", at: "t" },
+      think: { text: "hm", kind: "reasoning_text", runId: "r1", at: "t" },
+    });
+    const bot = deriveThread(s.threads.t).entries.filter((e) => e.kind === "bot");
+    expect(bot.map((e) => e.kind === "bot" && [e.text, e.streaming])).toEqual([["before the start line", false], ["1 2 3 4", false]]);
     // Late text for an ended stream is dropped, with no resync.
     const late = apply(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "cut", offset: 7, text: " 5" });
     expect(late.outgoing).toEqual([]);
@@ -129,6 +137,20 @@ describe("text_append", () => {
     s = run(s, ev(line(3, "t", { type: "run.started", runId: "r2", inputIds: [], generation: 2, engineRef: null })));
     s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "next", offset: 0, text: "1 … 200" });
     expect(s.threads.t!.streamRuns!.next).toBe("r2");
+  });
+  it("a card that leaves running settles its thread's leftover text, and the host's own item replaces it (G12)", () => {
+    let s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "1 … 87" });
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 9, { status: "idle" }) });
+    expect(s.threads.t!.streaming).toEqual({});
+    expect(s.threads.t!.settledStreams?.["a"]).toMatchObject({ text: "1 … 87", runId: "r1" });
+    expect(deriveThread(s.threads.t).entries.filter((e) => e.kind === "bot").map((e) => e.kind === "bot" && e.streaming)).toEqual([false]);
+    // Late text for it is dropped; the host's interrupted item replaces the kept copy.
+    expect(apply(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 6, text: " 88" }).outgoing).toEqual([]);
+    s = run(s, ev(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: { ...item("t", "r1", "a", "t", { type: "assistant_message", messageId: "m", text: "1 … 87", streaming: false }), status: "interrupted" } as import("./wire.ts").TurnItem })));
+    expect(s.threads.t!.settledStreams).toEqual({});
+    expect(deriveThread(s.threads.t).entries.filter((e) => e.kind === "bot")).toHaveLength(1);
   });
   it("a reconnect's snapshot of a stream whose run already ended in the replay is dropped, with its later text (G12 review P1)", () => {
     // The host captures live streams before the replay and sends their snapshots after it; Stop can land in between.
@@ -263,5 +285,79 @@ describe("send when idle never queues (lane SQ)", () => {
     const d = deriveThread(s.threads.t);
     expect(d.queued.map((q) => q.inputId)).toEqual(["w"]);
     expect(d.starting.map((q) => q.inputId)).toEqual(["s"]);
+  });
+});
+
+describe("running tool items (P3-R, HostFrame item_started)", () => {
+  const cmd = (id: string, status: "running" | "completed" = "running") =>
+    ({ ...item("t", "r1", id, "2026-11-28T01:00:00Z", { type: "command_execution", input: "pnpm test" }), status }) as never;
+  const started = (id: string, subId = "s1"): HostFrame => ({ type: "item_started", subId, threadId: "t", item: cmd(id) });
+  it("keeps one running item per id (a start sent twice replaces itself) and ignores stale subscriptions", () => {
+    let s = run(withSub(), started("c1"), started("c1"), started("c2"));
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c1", "c2"]);
+    expect(apply(s, started("c3", "stale")).state).toBe(s);
+  });
+  it("drops a running item on its item.completed, all on run.finished and thread_reset", () => {
+    let s = run(withSub(), started("c1"), started("c2"));
+    s = run(s, ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: cmd("c1", "completed") })));
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
+    s = run(s, ev(line(2, "t", { type: "run.finished", runId: "r1", outcome: "completed" })));
+    expect(s.threads.t!.running).toEqual({});
+    s = run(s, started("c3"), { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e2" });
+    expect(s.threads.t!.running).toEqual({});
+  });
+  it("a start replayed after its item.completed is ignored; needs_you keeps the rest, the run ending drops them", () => {
+    let s = run(withSub(), ev(line(1, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: cmd("c1", "completed") })), started("c1"));
+    expect(s.threads.t!.running).toEqual({});
+    s = run({ ...s, cardsSubId: "c1" }, started("c2"), { type: "card_changed", subId: "c1", card: card("t", 2, { status: "needs_you" }) });
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 3, { status: "running" }) });
+    expect(Object.keys(s.threads.t!.running)).toEqual(["c2"]);
+    s = run(s, { type: "card_changed", subId: "c1", card: card("t", 4, { status: "idle" }) });
+    expect(s.threads.t!.running).toEqual({});
+  });
+});
+
+describe("resetCount (P3-A: a reset is observable even when its replay keeps the same epoch and cursor)", () => {
+  it("counts each thread_reset of the subscription, keeps the count across the reset, ignores stale ones", () => {
+    const reset: HostFrame = { type: "thread_reset", subId: "s1", threadId: "t", reason: "epoch_changed", epoch: "e1" };
+    let s = withSub();
+    expect(s.threads.t!.resetCount).toBe(0);
+    s = run(s, ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })), reset);
+    expect(s.threads.t!.resetCount).toBe(1);
+    expect(s.threads.t!.lines).toEqual([]);
+    // Same epoch again (a coalesced reset + replay): still visible as a new reset.
+    s = run(s, ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })), reset);
+    expect(s.threads.t!.resetCount).toBe(2);
+    expect(apply(s, { ...reset, subId: "stale" } as HostFrame).state).toBe(s);
+  });
+});
+
+describe("fenced threads (lane C C5-3)", () => {
+  it("a fenced card reads as stopped: failed, nothing waiting on the person, fenced kept; others unchanged", () => {
+    const fence = { at: "2026-11-30T00:00:00Z", reason: "log_write_failed" };
+    const stale = card("a", 5, { status: "needs_you", needsYou: { kind: "approval", summary: "run" } as ThreadCard["needsYou"], openAsks: 2, openResends: 1, fenced: fence } as Partial<ThreadCard>);
+    const s = run(withSub(), { type: "card_changed", subId: "c1", card: stale });
+    expect(s.cards.a).toMatchObject({ status: "failed", needsYou: null, fenced: fence });
+    expect(s.cards.a!.openAsks).toBeUndefined();
+    expect(s.cards.a!.openResends).toBeUndefined();
+    const plain = card("b", 6, { status: "running" });
+    expect(presentFenced(plain)).toBe(plain);
+  });
+  it("a fenced thread's transcript ends its open run and drops queue, starting rows, asks and live text", () => {
+    let s = run(withSub(),
+      ev(line(1, "2026-11-30T00:00:00Z", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(line(2, "2026-11-30T00:00:01Z", { type: "input.accepted", inputId: "q1", from: { kind: "user" }, mode: "followup", text: "later", clientRequestId: "c-q1" })),
+      ev(line(3, "2026-11-30T00:00:02Z", { type: "request.opened", requestId: "rq", runId: "r1", itemId: null, kind: "approval", summary: "OK?" })));
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "half" });
+    const live = deriveThread(s.threads.t);
+    expect(live.activeRunId).toBe("r1");
+    expect(live.queued).toHaveLength(1);
+    const d = stoppedThread(live, "2026-11-30T00:01:00Z");
+    expect(d.activeRunId).toBeNull();
+    expect(d.queued).toEqual([]);
+    expect(d.openRequests).toEqual([]);
+    expect(d.entries.some((e) => e.kind === "bot" && e.streaming)).toBe(false);
+    expect(d.entries.filter((e) => e.kind === "work").every((e) => e.kind === "work" && e.finishedAt !== null)).toBe(true);
   });
 });

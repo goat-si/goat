@@ -2,6 +2,24 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "additionalProperties": false,
   "definitions": {
+    "AutoSettleAfter": {
+      "anyOf": [
+        {
+          "format": "uint64",
+          "minimum": 1.0,
+          "type": "integer"
+        },
+        {
+          "$ref": "#/definitions/AutoSettleOff"
+        }
+      ]
+    },
+    "AutoSettleOff": {
+      "enum": [
+        "off"
+      ],
+      "type": "string"
+    },
     "Engine": {
       "enum": [
         "codex"
@@ -709,8 +727,58 @@
             "thread"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The thread's settle state changed (GOAT 2 `thread.changed` with `settledOverride` or `settledAt`): `settled` when it has a `settledAt`, `override` its explicit choice and `settledAt` where that time lies (absent when not settled).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "thread.state"
+              ],
+              "type": "string"
+            },
+            "override": {
+              "$ref": "#/definitions/SettleOverride"
+            },
+            "settled": {
+              "type": "boolean"
+            },
+            "settledAt": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/SettledAt"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "kind",
+            "override",
+            "settled",
+            "thread"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "HostStop": {
+      "description": "How `restart_host` stops the host: `crash` (default) kills it without letting it settle anything, as v1's restart scenarios model it; `clean` closes its stdin, so it stops itself.",
+      "enum": [
+        "crash",
+        "clean"
+      ],
+      "type": "string"
     },
     "Origin": {
       "enum": [
@@ -855,6 +923,24 @@
         "steer",
         "queue",
         "interrupt"
+      ],
+      "type": "string"
+    },
+    "SettleOverride": {
+      "enum": [
+        "settled",
+        "active",
+        "none"
+      ],
+      "type": "string"
+    },
+    "SettledAt": {
+      "description": "Where a thread's `settledAt` lies, so a trace never holds a clock time. `lastActivity`: the thread's last activity in its own log (the latest user input accepted, run started or run finished; v1's inactivity time, the start of the quiet period). Otherwise against the start of the host that wrote the settle: `beforeHostStart` or `sinceHostStart`. `unknown`: the runner knows no host start for the line; an expectation never holds it.",
+      "enum": [
+        "lastActivity",
+        "beforeHostStart",
+        "sinceHostStart",
+        "unknown"
       ],
       "type": "string"
     },
@@ -1238,6 +1324,16 @@
         {
           "additionalProperties": false,
           "properties": {
+            "autoSettleAfterSecs": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/AutoSettleAfter"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
             "do": {
               "enum": [
                 "restart_host"
@@ -1246,6 +1342,25 @@
             },
             "id": {
               "type": "string"
+            },
+            "pauseMs": {
+              "format": "uint64",
+              "maximum": 60000.0,
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "stop": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/HostStop"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1767,7 +1882,8 @@
         "request.opened",
         "request.resolved",
         "needs.count",
-        "terminal.refused"
+        "terminal.refused",
+        "thread.state"
       ],
       "type": "string"
     },

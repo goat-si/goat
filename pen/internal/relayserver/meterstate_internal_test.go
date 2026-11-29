@@ -1,0 +1,149 @@
+package relayserver
+
+import (
+	"bytes"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/wire"
+)
+
+// snapshot is what WriteMeter streams now.
+func snapshot(t *testing.T, s *Server) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := s.WriteMeter(&b); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// A restarted relay that restores the snapshot keeps an account past its cap past it, and keeps
+// what its control allowance has left (owner 2026-11-30: a restart must not reset counts).
+func TestARestoredRelayKeepsTheCapAndTheControlAllowance(t *testing.T) {
+	lv, clk := meterLive(t, 100)
+	id := newID(t)
+	n := lv.uplink(id, true)
+	lv.answered(t, n, false, 100)
+	lv.answered(t, n, true, 3000)
+	if !lv.s.TakeMeterChange() {
+		t.Fatal("charges did not mark the meter changed")
+	}
+	if lv.s.TakeMeterChange() {
+		t.Fatal("the change mark survived being taken")
+	}
+	b := snapshot(t, lv.s)
+	before := usage(t, lv.s, n)
+
+	next, nclk := meterLive(t, 100)
+	nclk.Add(clk.Now().Sub(nclk.Now()))
+	if err := next.s.RestoreMeter(b); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := next.s.Usage(id.NodeID()); !ok || got != before {
+		t.Fatalf("restored usage %+v (%v), want %+v", got, ok, before)
+	}
+	n = next.uplink(id, true)
+	if got := readClose(t, next.dialChannel(t, n, false)); got != int(wire.CodeOverCap) {
+		t.Fatalf("after a restart a metered session past the cap closed %d, want %d", got, wire.CodeOverCap)
+	}
+	// 1000 of the 4000-byte allowance is left (a refilled one would hold 4000): those go free, and
+	// with the cap reached the next control byte ends the session.
+	c, sid := next.answered(t, n, true, 1000)
+	if got := usage(t, next.s, n); got.ControlFree != before.ControlFree+1000 || got.ControlOver != 0 {
+		t.Fatalf("usage %+v after 1000 control bytes, want them all free", got)
+	}
+	n.data(t, sid, 1)
+	if got := readClose(t, c); got != int(wire.CodeOverCap) {
+		t.Fatalf("control past the restored allowance and the cap closed %d, want %d", got, wire.CodeOverCap)
+	}
+}
+
+// restoring is a metering relay whose clock reads 2026-11-30 12:00 UTC.
+func restoring() *Server {
+	s := New(DefaultLimits())
+	s.Meter = Meter{Cap: 100, ControlRate: 1000, ControlBurst: 4000}
+	s.traffic.now = func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
+	return s
+}
+
+// A snapshot the relay cannot read whole, or whose values it could not have counted, is refused:
+// a damaged file never zeroes the counts or lifts the cap (review P3: a huge allowance or a count
+// near a wrap would).
+func TestRestoreRefusesADamagedSnapshot(t *testing.T) {
+	id := newID(t).NodeID()
+	const today = 20787 // 2026-11-30 UTC
+	acct := func(fields string) string {
+		return fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":%d%s}]}`, id, today, fields)
+	}
+	for name, b := range map[string]string{
+		"not JSON":           `{"v":2,"accounts":`,
+		"version 1":          `{"v":1,"accounts":[]}`,
+		"bad id":             strings.Replace(acct(""), id, "x", 1),
+		"bad month":          strings.Replace(acct(""), "2026-11", "2026-13", 1),
+		"month after now":    strings.Replace(acct(""), "2026-11", "2027-01", 1),
+		"day after now":      strings.Replace(acct(""), fmt.Sprint(today), fmt.Sprint(today+2), 1),
+		"negative allowance": acct(`,"tokens":-1`),
+		"count near a wrap":  acct(`,"used":9223372036854775807`),
+		"listed twice": fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":%d},{"id":%q,"month":"2026-11","day":%d}]}`,
+			id, today, id, today),
+	} {
+		if err := restoring().RestoreMeter([]byte(b)); err == nil {
+			t.Fatalf("%s: restored", name)
+		}
+	}
+	s := restoring()
+	if err := s.RestoreMeter([]byte(acct(`,"used":5,"tokens":4000,"refilledMs":1`))); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RestoreMeter([]byte(`{"v":2,"accounts":[]}`)); err == nil || !strings.Contains(err.Error(), "after") {
+		t.Fatalf("a second restore over live counts: %v", err)
+	}
+}
+
+// Review P2/P3 on d012183ef: a burst lowered since the save caps the restored allowance instead of
+// stopping the relay, and a clock a little behind the save (across midnight) still restores.
+func TestRestoreCapsTheAllowanceAndToleratesAClockSlightlyBehind(t *testing.T) {
+	id := newID(t).NodeID()
+	s := restoring() // burst 4000
+	b := fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-12","day":20788,"used":9,"tokens":9000}]}`, id)
+	if err := s.RestoreMeter([]byte(b)); err != nil {
+		t.Fatal(err)
+	}
+	if a := s.accounts[id]; a.tokens != 4000 {
+		t.Fatalf("restored allowance %v, want it capped at the burst 4000", a.tokens)
+	}
+	if u, _ := s.Usage(id); u.Used != 9 || u.Month != "2026-12" {
+		t.Fatalf("usage %+v under a clock a day behind, want the saved month kept", u)
+	}
+}
+
+// A clock set back across a month boundary keeps the month's count: counts roll only forward.
+func TestAClockSetBackNeverResetsTheCap(t *testing.T) {
+	lv, clk := meterLive(t, 1000)
+	clk.Add(12*time.Hour + 30*time.Minute) // 2026-12-01 00:30 UTC
+	n := lv.uplink(newID(t), true)
+	lv.answered(t, n, false, 100)
+	clk.Add(-time.Hour) // back into November
+	if u := usage(t, lv.s, n); u.Used != 100 || u.Month != "2026-12" || u.FromNode != 100 {
+		t.Fatalf("usage %+v after the clock went back, want December's 100 kept", u)
+	}
+}
+
+// A refill time after now (a damaged file, or a clock set back) starts refilling from now, so the
+// allowance is not frozen.
+func TestARestoredRefillTimeAfterNowStartsFromNow(t *testing.T) {
+	s := restoring()
+	id := newID(t).NodeID()
+	future := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC).UnixMilli()
+	b := fmt.Sprintf(`{"v":2,"accounts":[{"id":%q,"month":"2026-11","day":20787,"used":1,"tokens":0,"refilledMs":%d}]}`, id, future)
+	if err := s.RestoreMeter([]byte(b)); err != nil {
+		t.Fatal(err)
+	}
+	a := s.accounts[id]
+	if !a.refilled.Equal(s.traffic.clock()) {
+		t.Fatalf("refill time %v, want now", a.refilled)
+	}
+}

@@ -26,7 +26,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     CardCursor, ClientFrame, Epoch, HostFrame, ItemId, LogLine, ResetReason, ThreadCursor,
-    ThreadId, limits,
+    ThreadId, TurnItem, limits,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -420,9 +420,18 @@ async fn connection(socket: WebSocket, app: App) {
                             // Lanes E and P2-E implement these feeds (structure/71 I-1, I-2); until then the
                             // refusal carries the subId so the client can match it.
                             ClientFrame::SubscribeInbox { sub_id }
-                            | ClientFrame::SubscribeAttention { sub_id, .. }
-                            | ClientFrame::SubscribeProjects { sub_id } => {
+                            | ClientFrame::SubscribeAttention { sub_id, .. } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
+                            }
+                            ClientFrame::SubscribeProjects { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_projects() {
+                                    Ok(rx) => {
+                                        let tx=tx.for_subscription(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { projects(rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                    }
+                                    Err(reason) => error(&tx,Some(sub_id),None,"not_available",reason),
+                                }
                             }
                             ClientFrame::SubscribeSettings { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
@@ -596,6 +605,27 @@ impl CardsSeen {
         self.by_thread.insert(thread.clone(), card_seq);
         self.cursor = self.cursor.max(card_seq);
         true
+    }
+}
+
+/// `subscribe_projects` (C5-2c): the whole list of live projects at once, then again after every change.
+async fn projects(
+    mut rx: tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>,
+    tx: Tx,
+    sub_id: String,
+) {
+    loop {
+        let projects = rx.borrow_and_update().clone();
+        send(
+            &tx.unbounded(),
+            HostFrame::Projects {
+                sub_id: sub_id.clone(),
+                projects,
+            },
+        );
+        if rx.changed().await.is_err() {
+            return;
+        }
     }
 }
 
@@ -970,9 +1000,40 @@ async fn do_replay(
                 epoch: replay.epoch,
                 seq: last,
             },
+            native_agents: Vec::new(),
+            native_agents_truncated: 0,
+            native_agents_from: None,
         },
     );
     Some(last)
+}
+
+// Same wire shape as HostFrame::ItemStarted, borrowed to avoid cloning an item's body per
+// subscriber. Only the serialized frame is allocated by `send`.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemStartedFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    sub_id: &'a str,
+    thread_id: &'a ThreadId,
+    item: &'a TurnItem,
+}
+fn started_frame<'a>(sub: &'a str, id: &'a ThreadId, item: &'a TurnItem) -> ItemStartedFrame<'a> {
+    ItemStartedFrame {
+        kind: "item_started",
+        sub_id: sub,
+        thread_id: id,
+        item,
+    }
+}
+fn send_started(tx: &Tx, sub: &str, id: &ThreadId, item: &TurnItem) {
+    send(tx, started_frame(sub, id, item));
+}
+fn send_running(tx: &Tx, sub: &str, id: &ThreadId, items: Vec<Arc<TurnItem>>) {
+    for item in items {
+        send_started(tx, sub, id, &item);
+    }
 }
 async fn thread(
     host: Arc<dyn WsHost>,
@@ -990,6 +1051,7 @@ async fn thread(
     };
     let mut streams = Streams::default();
     streams.load(&full, &sub, &id, snapshot);
+    send_running(&full, &sub, &id, host.running_items(&id));
     // The agent cursor (P3-K): after the snapshot and in the same burst, the latest snapshot of each
     // live target; then the host's coalesced snapshots. Ephemeral: never part of the replayed log.
     let (cursors, mut cursor_rx) = host.watch_cursor(&id);
@@ -1062,6 +1124,13 @@ async fn thread(
                             streams.flush(&tx, &full, &sub, &id);
                         }
                     }
+                    Ok(ThreadLive::ItemStarted(item)) => {
+                        if host.item_is_running(&id, &item) {
+                            streams.flush(&tx, &full, &sub, &id);
+                            // A large start (e.g. a Write carrying a whole file) goes whole, as log lines do.
+                            send_whole_if_large(&tx, &full, started_frame(&sub, &id, &item));
+                        }
+                    }
                     Ok(ThreadLive::Usage { usage, updated_at }) => {
                         streams.flush(&tx, &full, &sub, &id);
                         send(&tx, HostFrame::ThreadUsage { machine: None,
@@ -1096,6 +1165,7 @@ async fn thread(
             };
             last = seq;
             streams.load(&full, &sub, &id, items);
+            send_running(&full, &sub, &id, host.running_items(&id));
             // The client drops what it showed on thread_reset: resend the live cursors in the burst.
             let (cursors, new_cursor_rx) = host.watch_cursor(&id);
             cursor_rx = new_cursor_rx;
@@ -1391,6 +1461,12 @@ mod tests {
                     text: "hello".into(),
                 }],
             )
+        }
+        fn running_items(&self, _: &ThreadId) -> Vec<Arc<TurnItem>> {
+            vec![]
+        }
+        fn item_is_running(&self, _: &ThreadId, _: &Arc<TurnItem>) -> bool {
+            false
         }
         fn stalled_ms_since(&self, _: Instant) -> u64 {
             self.stalled_ms.load(std::sync::atomic::Ordering::SeqCst)

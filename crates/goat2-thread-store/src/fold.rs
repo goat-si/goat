@@ -20,6 +20,8 @@ pub fn initial(
     at: &str,
 ) -> (ThreadCard, Fold) {
     let card = ThreadCard {
+        title_regeneration: None,
+        last_title_regeneration: None,
         machine: None,
         fenced: None,
         id: id.clone(),
@@ -33,6 +35,7 @@ pub fn initial(
         engine_ref: None,
         status: ThreadStatus::Idle,
         needs_you: None,
+        active_run_id: None,
         latest_answer_excerpt: String::new(),
         children: ChildCounts::default(),
         follow_up_mode: created.follow_up_mode.clone(),
@@ -62,7 +65,104 @@ pub fn initial(
         context_usage: None,
         open_resends: None,
     };
-    (card, Fold::default())
+    // Native agent history is tracked from the thread's first line.
+    let fold = Fold {
+        native_agents_from: Some(seq),
+        ..Fold::default()
+    };
+    (card, fold)
+}
+
+/// Native agents a fold keeps (lane C C5-8: the newest 256 by lastSeq).
+pub const NATIVE_AGENTS_MAX: usize = 256;
+const NATIVE_TEXT_MAX_CHARS: usize = 200;
+
+/// The summary's driver: the body's driver slug when it names a driver on its own, else the
+/// thread's own engine driver when the slug is that driver's kind (an ACP registry agent writes
+/// `acpRegistry`; its agent id is on the thread's engine ref).
+fn native_driver(card: &ThreadCard, slug: &str) -> Option<EngineDriver> {
+    serde_json::from_value::<EngineDriver>(serde_json::Value::String(slug.to_owned()))
+        .ok()
+        .or_else(|| {
+            card.engine_ref
+                .as_ref()
+                .map(|r| &r.driver)
+                .filter(|d| d.driver_kind() == slug)
+                .cloned()
+        })
+}
+
+fn native_text(s: Option<&str>) -> Option<String> {
+    s.filter(|s| !s.is_empty())
+        .map(|s| clamp_chars(s, NATIVE_TEXT_MAX_CHARS))
+}
+
+/// Note a native subagent item (C5-8 store contract): one entry per (driver, subagentId), updated
+/// by every `item.completed` for it (late items too), first seq/at fixed, the newest
+/// [NATIVE_AGENTS_MAX] by lastSeq kept and evictions counted. An item the contract cannot hold
+/// (no driver, an empty or overlong id, a line time that is not RFC 3339) is left out. The body
+/// names no model, so `model` stays absent.
+fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &ItemCompleted) {
+    let TurnItemBody::Subagent {
+        subagent_id,
+        driver,
+        child_thread_id,
+        prompt,
+        ..
+    } = &e.item.body
+    else {
+        return;
+    };
+    if subagent_id.is_empty()
+        || subagent_id.encode_utf16().count() > 256
+        || !goat2_contracts::serde_util::is_rfc3339(&line.at)
+    {
+        return;
+    }
+    let Some(driver) = native_driver(card, driver) else {
+        return;
+    };
+    let title = native_text(e.item.title.as_deref());
+    let task = native_text(Some(prompt));
+    if let Some(entry) = fold
+        .native_agents
+        .iter_mut()
+        .find(|a| a.driver == driver && &a.subagent_id == subagent_id)
+    {
+        entry.run_id = e.run_id.clone();
+        entry.status = e.item.status.clone();
+        entry.title = title;
+        entry.task = task;
+        entry.child_thread_id = child_thread_id.clone();
+        entry.last_seq = line.seq;
+        entry.last_at = line.at.clone();
+        return;
+    }
+    fold.native_agents.push(NativeAgentSummary {
+        driver,
+        subagent_id: subagent_id.clone(),
+        run_id: e.run_id.clone(),
+        status: e.item.status.clone(),
+        title,
+        task,
+        model: None,
+        child_thread_id: child_thread_id.clone(),
+        first_seq: line.seq,
+        last_seq: line.seq,
+        first_at: line.at.clone(),
+        last_at: line.at.clone(),
+    });
+    while fold.native_agents.len() > NATIVE_AGENTS_MAX {
+        let oldest = fold
+            .native_agents
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, a)| a.last_seq)
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        fold.native_agents.remove(oldest);
+        fold.native_agents_truncated = fold.native_agents_truncated.saturating_add(1);
+    }
 }
 
 fn take_queued(fold: &mut Fold, id: &InputId) -> Option<QueuedInput> {
@@ -136,6 +236,11 @@ fn is_active(fold: &Fold, run: &RunId) -> bool {
 /// Apply one line. `thread.created` after seq 1 and `checkpoint` lines change nothing but
 /// `appliedSeq` / `updatedAt`: the store never restores its own state from a checkpoint.
 pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
+    // A fold from an older build tracked no native agents: tracking starts at the first line this
+    // fold applies (C5-8; the UI shows the history as partial while this is above 1).
+    if fold.native_agents_from.is_none() {
+        fold.native_agents_from = Some(line.seq);
+    }
     apply_event(card, fold, line);
     // Every input.delivered ends a start admission, whatever the outcome: a declined delivery
     // puts the input back in the queue, waiting (lane C contract rule).
@@ -162,6 +267,19 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::ThreadChanged(e) => {
+            if let Some(pending) = &e.title_regeneration {
+                card.title_regeneration = Some(pending.clone());
+            }
+            if let Some(result) = &e.last_title_regeneration {
+                if card
+                    .title_regeneration
+                    .as_ref()
+                    .is_some_and(|p| p.request_id == result.request_id)
+                {
+                    card.title_regeneration = None;
+                }
+                card.last_title_regeneration = Some(result.clone());
+            }
             if let Some(id) = &e.provider_instance_id {
                 card.engine.provider_instance_id = id.clone();
             }
@@ -354,6 +472,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         }
         LogEvent::ItemCompleted(e) => {
             fold.counters.items += 1;
+            note_native_agent(card, fold, line, e);
             // A late item (its run already finished, e.g. a background subagent) is kept in the
             // log under its origin run but changes neither the restart evidence nor the excerpt,
             // so it cannot replace a newer run's answer.
@@ -398,6 +517,23 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::RunFinished(e) => {
+            // The run's native agents that never reported an end end with it (late items for
+            // them still update their entry afterwards). A newer build's status is left as is.
+            for agent in fold
+                .native_agents
+                .iter_mut()
+                .filter(|a| a.run_id == e.run_id)
+            {
+                if matches!(
+                    agent.status,
+                    TurnItemStatus::Idle
+                        | TurnItemStatus::Pending
+                        | TurnItemStatus::Running
+                        | TurnItemStatus::Waiting
+                ) {
+                    agent.status = TurnItemStatus::Interrupted;
+                }
+            }
             record_activity(card, &line.at);
             card.latest_run_completed_at = Some(line.at.clone());
             card.latest_run_outcome = Some(match (&e.outcome, &e.stopped_by) {
@@ -453,9 +589,10 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::ChildStarted(e) => {
+            // The bot's own record of its children (the host reports unreported ones at restart).
+            // The card's ChildCounts are derived by the store from the children themselves.
             if !fold.running_child_ids.contains(&e.child_thread_id) {
                 fold.running_child_ids.push(e.child_thread_id.clone());
-                card.children.total += 1;
             }
         }
         LogEvent::ChildReported(e) => {
@@ -474,7 +611,6 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 /// kind `resend`) -> needs_you; active run -> running; queued inputs -> queued; last run failed ->
 /// failed; else idle.
 pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
-    card.children.running = fold.running_child_ids.len() as u32;
     refresh_counts(card, fold);
     if let Some(request) = fold.open_requests.last() {
         card.status = ThreadStatus::NeedsYou;

@@ -76,3 +76,11 @@ No `command_result` before a drop → "Not confirmed" with Resend / Delete; neve
 ## Coding MCP catalog (P5-M, 2026-11-30)
 
 One registry, still reached through `goat_describe` / `goat_call`. The Part 5 coding tools are grouped in the catalog as `projects`, `worktrees`, `thread`, `workspace`, `queue` and `operation` with one adapter per group; aliases keep v1 names (`worktree.status`, `thread.status`, `thread.interrupt`, `thread.configuration_read`), `thread.launch` folds into `thread.start`, agent deletes of a project or another thread answer `needs_human`, every write is keyed and paired with a reconcile read (P5-M).
+
+## Runless approval requests from MCP (P5-M, 2026-11-30)
+
+`Host::ensure_approval_request` (actor seam) opens a deterministic runless request (id derived from the MCP key) for a coding-MCP call that needs a person (`needs_human`, e.g. agent delete of a project or another thread); the same call on retry or after a restart finds the same request instead of opening a second one. It shows in the needs-you dock and inbox like any runless request; the answer is recorded in the keyed MCP state and the call then runs once.
+
+## Screen run (P3-S, 2026-11-30)
+
+`goat_screen_run {code, reset, title, limits}`: direct, authenticated; the live `ScreenRunResult` goes to the caller only (never logged, never keyed). `HostFrame::ScreenState` drives the engine pill. The UI binds a `ScreenInputBinding` on send/start, persisted with `InputAccepted` / `QueuedInput`. Persisted rows are P3-C's narrow `ScreenCell` item (status, action kind, engine, duration, redacted image refs); thumbnails go to the asset store (P3-F `AssetService`). `/screen` WebSocket: mutual nonce + HMAC bootstrap, per-connection generation, 512 KiB JSON / 64 KiB binary chunks.

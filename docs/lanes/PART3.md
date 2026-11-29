@@ -172,7 +172,7 @@ Host module owners: `screen` P3-S, `cua` P3-U, `files` P3-F, `checkpoint` P3-D, 
 - PRD: https://goat2.lidgeai.com/prd/part3/engines (`prd-src/part3/engines.md`).
 - v1: `apps/server/src/screenCode/*` (`ScreenRunService.ts`, `ScreenRunChild.ts`, `ScreenRunLimits.ts`, `ScreenCellRowRecord.ts`),
   `screenTargetApi.ts`, `orchestration-v2/ScreenSkills.ts`; omowright `src/engines.ts` behaviour (MIT).
-- Done: Dev S22 (agent half: a Codex thread opens localhost, clicks, verifies).
+- Done: Dev S22 (agent half: a Codex thread opens localhost, clicks, verifies). Plus: screen.app / launch and a mixed tab+app cell against the typed CUA adapter port with a fake app, and real not-ready / nextStep permission answers (owner 2026-11-30). The real "tab + Keynote in one cell" acceptance belongs to P3-U.
 - Gate: P3-B + P3-V.
 - Runtime & scope alignment (2026-11-29): `crates/goat2-screen-cell` runs as a per-thread lightweight Rust child process (`rquickjs`) with memory/time caps and OS sandbox isolation (not in-process inside `goat2-host`). Raw background CDP attach to external Chrome is excluded from Part 3 (`BrowserEngine` remains unchanged; a dedicated Chrome MV3 extension is deferred to the post-Part 3 roadmap). `site.note` adds a 1-line domain-matched auto-injection on `tab.goto(url)` with source attribution and an opt-out toggle (proposed 2026-11-29).
 
@@ -185,7 +185,7 @@ Host module owners: `screen` P3-S, `cua` P3-U, `files` P3-F, `checkpoint` P3-D, 
 - PRD: https://goat2.lidgeai.com/prd/browser (`prd-src/browser.md`, computer-use sections), Paper page 컴퓨터 유즈.
 - v1: `apps/server/src/cua/*` (`ComputerUseLeases.ts`, `ComputerUseOverlay.ts`, `ComputerUseCursorTools.ts`),
   `packages/shared/src/cuaDriverManifest.ts`, helper app.
-- Done: Dev S23.
+- Done: Dev S23. Also: the real "tab + Keynote in one cell" acceptance on a Mac, with goat-cu plugged into P3-S's CUA adapter port (owner 2026-11-30).
 - Gate: P3-S + P3-K.
 - Driver pin & acceptance criteria: pin `goat-cu` at `36758aac5a95c5522287ab8fdb32f0cd7703ffc4` (owner 2026-11-30: goat-cu main after #322-#331, 3-OS CI green; includes `P3-K`'s `#319-#321`). The driver already carries the gates below; P3-U wires them into the host/UI and proves them with GOAT 2 scenarios, it does not re-implement them. Acceptance gates: 3-OS Save/Open dialog and OS security-prompt guards (macOS SecurityAgent, Windows UAC/LockApp, Linux polkit); macOS `#158` key hand-back race fix and `AlreadyKey` focus skip (`>= 95%` background pass-rate regression gate) plus a 2 ms screen-lock precheck; 3-OS crash-safe held-input journal and stray background popup cleanup; Windows background-first actuation with foreground-fallback disclosure, UIPI pre-refusal, capture-exclusion affinity (`WDA_EXCLUDEFROMCAPTURE`), and synthetic input swallow detection (`windows-harness` MIT may be referenced with a `docs/PROVENANCE.md` entry).
 

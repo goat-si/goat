@@ -1,0 +1,22 @@
+//! GOAT 2 control record (PRD home.md "실제 스택", part4/plan.md goat2-control row).
+//!
+//! A small replicated log, run by openraft 0.10, holding only what must exist once across the
+//! device mesh: bot owner leases with fencing tokens, placement attempts and desired state,
+//! schedule fire receipts, the inbox index (ids and order only) and the Home machine.
+//! Conversations, terminals and results stay on each machine (Part 1).
+//!
+//! The crate knows no network: peers are reached through [`transport::ControlTransport`], which
+//! the host backs with goat2-mesh (Pen service stream `goat2.raft`) and tests back with turmoil.
+
+pub mod disk;
+pub mod node;
+pub mod reclaim;
+pub mod state;
+pub mod store;
+pub mod transport;
+pub mod types;
+
+pub use node::{ControlNode, ControlTimings};
+pub use state::{Command, ControlEntry, ControlState, MachineId, Response};
+pub use transport::{ControlTransport, RaftReply, RaftRpc, TransportError};
+pub use types::{NodeId, TypeConfig};

@@ -13,8 +13,11 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -184,11 +187,18 @@ type serveConfig struct {
 	trafficLog io.Writer
 	// trafficNodes are the node ids that get totals and session lines.
 	trafficNodes map[string]bool
+	// meter is the relay's metering (off unless --metered-cap-mib is set).
+	meter relayserver.Meter
+	// meterState is the file that keeps the meter's counts across restarts (--meter-state);
+	// meterSaveEvery how often it is written when something changed.
+	meterState     string
+	meterSaveEvery time.Duration
 }
 
 func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	var c serveConfig
 	var trafficNodes string
+	var capMiB, controlRateKiB, controlBurstMiB int
 	fs := flag.NewFlagSet("goat2-pen relay serve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.listen, "listen", ":443", "address to listen on")
@@ -204,6 +214,10 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	fs.IntVar(&c.maxQueuedMiB, "max-queued-mib", relayserver.DefaultMaxQueued>>20, "most MiB all sockets' queued and partly read messages hold together; data past it ends its session 4408")
 	fs.IntVar(&c.maxShareMiB, "max-queued-per-source-mib", relayserver.DefaultMaxQueuedPerSource>>20, "most of --max-queued-mib one IPv4 address's or IPv6 /64's sockets hold; data past it ends the session that holds it 4408")
 	fs.StringVar(&trafficNodes, "traffic-nodes", "", "comma-separated node ids that get byte totals and session lines on stderr (relay-wide totals need none)")
+	fs.IntVar(&capMiB, "metered-cap-mib", 0, "metered MiB (terminal, files, tcp) one account may relay per UTC month; past it its metered sessions close 4430 and control keeps working (0: no metering)")
+	fs.IntVar(&controlRateKiB, "control-rate-kib", relayserver.DefaultControlRate>>10, "KiB per second of an account's free control allowance; control bytes past it count as metered")
+	fs.IntVar(&controlBurstMiB, "control-burst-mib", relayserver.DefaultControlBurst>>20, "MiB an account's free control allowance holds")
+	fs.StringVar(&c.meterState, "meter-state", "", "file that keeps metered counts across restarts (written every minute when they changed, and at shutdown); needs --metered-cap-mib")
 	if err := fs.Parse(args); err != nil {
 		return c, err
 	}
@@ -218,6 +232,14 @@ func parseServe(args []string, stderr io.Writer) (serveConfig, error) {
 	if c.maxSockets < 1 || c.maxPerIP < 1 || c.maxUnauth < 1 || c.maxQueuedMiB < 1 || c.maxShareMiB < 1 {
 		return c, errors.New("--max-sockets, --max-per-ip, --max-unauth-per-node, --max-queued-mib and --max-queued-per-source-mib must be at least 1")
 	}
+	if capMiB < 0 || controlRateKiB < 1 || controlBurstMiB < 1 {
+		return c, errors.New("--metered-cap-mib must be at least 0, --control-rate-kib and --control-burst-mib at least 1")
+	}
+	c.meter = relayserver.Meter{Cap: uint64(capMiB) << 20, ControlRate: float64(controlRateKiB << 10), ControlBurst: float64(controlBurstMiB << 20)}
+	if c.meterState != "" && capMiB == 0 {
+		return c, errors.New("--meter-state keeps metered counts: it needs --metered-cap-mib")
+	}
+	c.meterSaveEvery = time.Minute
 	modes := 0
 	for _, on := range []bool{c.autocertHost != "", c.certFile != "" || c.keyFile != "", c.plain} {
 		if on {
@@ -318,7 +340,13 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	rs.MaxQueuedPerSource = c.maxShareMiB << 20
 	rs.TrafficLog = c.trafficLog
 	rs.TrafficNodes = c.trafficNodes
+	rs.Meter = c.meter
 	rs.Hooks = hooks
+	saveMeter, err := meterKeeper(c, rs)
+	if err != nil {
+		ln.Close()
+		return err
+	}
 	readTimeout := 30 * time.Second
 	if c.readTimeout > 0 {
 		readTimeout = c.readTimeout
@@ -345,18 +373,150 @@ func serveOn(ctx context.Context, c serveConfig, ln net.Listener, ready func(add
 	if srv.TLSConfig != nil {
 		ln = tls.NewListener(ln, srv.TLSConfig)
 	}
+	// Serve failing for any reason also ends ctx, so the shutdown below always runs.
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	saved := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		rs.Close()
+		// After Close the counts no longer change; serve waits for this last save.
+		saved <- saveMeter(true)
 		srv.Shutdown(sctx)
 	}()
+	if c.meterState != "" {
+		go func() {
+			t := time.NewTicker(c.meterSaveEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					if err := saveMeter(false); err != nil && c.trafficLog != nil {
+						fmt.Fprintf(c.trafficLog, "goat2-pen relay: meter state not saved (kept in memory, tried again in %s): %v\n", c.meterSaveEvery, err)
+					}
+				}
+			}
+		}()
+	}
 	if ready != nil {
 		ready(ln.Addr().String())
 	}
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+	err = srv.Serve(ln)
+	stop()
+	serr := <-saved
+	if serr != nil {
+		serr = fmt.Errorf("meter state not saved at shutdown: %w", serr)
+	}
+	if !errors.Is(err, http.ErrServerClosed) {
+		return errors.Join(err, serr)
+	}
+	return serr
+}
+
+// meterKeeper loads --meter-state into rs and saves it once right away, so a state file the relay
+// cannot write stops it now rather than letting a later restart start from zero. It returns the
+// function that saves it again: when the counts changed, after a failed save, or always when
+// final. A missing file starts from zero; a file it cannot read whole stops the relay. Without
+// --meter-state, a metering relay says on its log that a restart zeroes the counts, and the
+// returned function does nothing.
+func meterKeeper(c serveConfig, rs *relayserver.Server) (func(final bool) error, error) {
+	if c.meterState == "" {
+		if c.meter.Cap > 0 && c.trafficLog != nil {
+			fmt.Fprintln(c.trafficLog, "goat2-pen relay: metering without --meter-state: a restart starts every count at zero")
+		}
+		return func(bool) error { return nil }, nil
+	}
+	removeStaleTemps(c.meterState)
+	b, err := os.ReadFile(c.meterState)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return nil, fmt.Errorf("--meter-state: %w", err)
+	default:
+		if err := rs.RestoreMeter(b); err != nil {
+			return nil, fmt.Errorf("--meter-state %s: %w", c.meterState, err)
+		}
+	}
+	var mu sync.Mutex
+	save := func(final bool) error {
+		mu.Lock()
+		defer mu.Unlock()
+		// Nothing to write unless an account was charged since the last save; a failed save marks
+		// the meter changed again, so it is retried.
+		if !rs.TakeMeterChange() && !final {
+			return nil
+		}
+		if err := writeFileAtomic(c.meterState, 0o600, rs.WriteMeter); err != nil {
+			rs.MarkMeterChanged()
+			return err
+		}
+		return nil
+	}
+	if err := save(true); err != nil {
+		return nil, fmt.Errorf("--meter-state %s cannot be written: %w", c.meterState, err)
+	}
+	return save, nil
+}
+
+// writeFileAtomic streams write into a temporary file beside path, syncs it and renames it over
+// removeStaleTemps removes the temporary files that saves of path the process did not live to
+// finish left beside it: exactly writeFileAtomic's names, "."+base+".tmp" and the digits
+// os.CreateTemp adds, matched by name (never a pattern built from the path), so no other file goes.
+func removeStaleTemps(path string) {
+	dir, prefix := filepath.Dir(path), "."+filepath.Base(path)+".tmp"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		rest, ok := strings.CutPrefix(e.Name(), prefix)
+		if !ok || rest == "" || strings.Trim(rest, "0123456789") != "" || !e.Type().IsRegular() {
+			continue
+		}
+		os.Remove(filepath.Join(dir, e.Name()))
+	}
+}
+
+// writeFileAtomic streams write into a temporary file beside path, syncs it and renames it over
+// path, so a reader sees the old file or the whole new one.
+func writeFileAtomic(path string, perm os.FileMode, write func(io.Writer) error) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
+	if err != nil {
 		return err
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(tmp)
+		}
+	}()
+	if err = f.Chmod(perm); err != nil {
+		return err
+	}
+	if err = write(f); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = state.Replace(tmp, path); err != nil {
+		return err
+	}
+	// Sync the folder so a power cut cannot bring the old file back. Windows cannot open a folder
+	// for syncing, so only unix systems try.
+	if runtime.GOOS != "windows" {
+		if d, derr := os.Open(filepath.Dir(path)); derr == nil {
+			d.Sync()
+			d.Close()
+		}
 	}
 	return nil
 }

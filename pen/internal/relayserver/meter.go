@@ -1,0 +1,335 @@
+package relayserver
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/goat-si/goat/apps/pen/internal/wire"
+)
+
+// Relay metering (contract "Relay metering", v1.4). A client declares its session's channel when
+// it dials (wire.ChannelParam): control sessions (mesh sync, joins, account sessions, the goat2 service
+// stream) are never metered and draw on a free allowance per account; every other session
+// (terminal, files, tcp) is metered. An account may move Meter.Cap metered bytes per UTC calendar
+// month; past it the relay ends the account's metered sessions with wire.CodeOverCap and refuses
+// new ones, and its control sessions keep working. Until account rooms exist, a session is charged
+// to the node it reaches: each node id is its own account.
+const (
+	// DefaultControlRate (bytes per second) and DefaultControlBurst are an account's free control
+	// allowance: a bucket of DefaultControlBurst bytes that refills at DefaultControlRate.
+	DefaultControlRate  = 8 << 10
+	DefaultControlBurst = 32 << 20
+	// MaxAccounts bounds the accounts the relay keeps; one past it gets no metered session (4429).
+	MaxAccounts = 1 << 20
+	// PruneEvery is how often a full account map is scanned for idle accounts: a full map then
+	// costs each new room one map lookup, never a scan under the relay's lock.
+	PruneEvery = time.Minute
+)
+
+// Meter turns metering on; the zero value meters nothing. Set it before the relay serves.
+type Meter struct {
+	// Cap is the metered payload bytes one account may move in a UTC calendar month, both ways
+	// together; 0 turns metering off.
+	Cap uint64
+	// ControlRate (bytes per second) and ControlBurst size each account's free control allowance
+	// (0 means the default). Control bytes past it count as metered.
+	ControlRate  float64
+	ControlBurst float64
+}
+
+// Usage is what an account moved in the current month and day.
+type Usage struct {
+	// Month is the UTC month counted ("2026-11"); Used the metered bytes in it.
+	Month string
+	Used  uint64
+	// ToNode and FromNode are today's (UTC) metered bytes toward and from the node; ControlFree
+	// today's control bytes the allowance covered and ControlOver today's control bytes past it
+	// (counted as metered, in Used, ToNode and FromNode too).
+	ToNode, FromNode, ControlFree, ControlOver uint64
+}
+
+// account is one account's counts. rooms is guarded by Server.meterMu, the rest by mu (a leaf).
+type account struct {
+	rooms int
+
+	mu    sync.Mutex
+	month int // UTC year*12 + month - 1
+	day   int64
+	usage Usage
+	// tokens is the control allowance left, as of refilled.
+	tokens   float64
+	refilled time.Time
+}
+
+func (s *Server) metering() bool { return s.Meter.Cap > 0 }
+
+// accountLocked is nodeID's account, held once more by a room, or nil when the relay keeps
+// MaxAccounts already and none of them is idle from an earlier month. s.mu held.
+func (s *Server) accountLocked(nodeID string) *account {
+	s.meterMu.Lock()
+	defer s.meterMu.Unlock()
+	a := s.accounts[nodeID]
+	if a == nil {
+		max := MaxAccounts
+		if s.maxAccounts > 0 {
+			max = s.maxAccounts
+		}
+		if now := s.traffic.clock(); len(s.accounts) >= max && (s.pruned.IsZero() || now.Sub(s.pruned) >= PruneEvery) {
+			s.pruned = now
+			s.prunes++
+			s.pruneAccountsLocked()
+		}
+		if len(s.accounts) >= max {
+			return nil
+		}
+		if s.accounts == nil {
+			s.accounts = map[string]*account{}
+		}
+		a = &account{month: -1}
+		s.accounts[nodeID] = a
+	}
+	a.rooms++
+	return a
+}
+
+// pruneAccountsLocked forgets accounts no room holds whose counts are from an earlier month, or
+// that metered nothing this month and whose control allowance has refilled.
+func (s *Server) pruneAccountsLocked() {
+	now := s.traffic.clock()
+	for id, a := range s.accounts {
+		if a.rooms == 0 && a.idle(now, s.Meter) {
+			delete(s.accounts, id)
+		}
+	}
+}
+
+// dropAccountLocked lets go of a room's account; an idle one is forgotten once no room holds it,
+// so a reconnect never resets metered bytes or the control allowance. s.mu held.
+func (s *Server) dropAccountLocked(nodeID string, a *account) {
+	if a == nil {
+		return
+	}
+	s.meterMu.Lock()
+	defer s.meterMu.Unlock()
+	if a.rooms--; a.rooms > 0 {
+		return
+	}
+	if a.idle(s.traffic.clock(), s.Meter) && s.accounts[nodeID] == a {
+		delete(s.accounts, nodeID)
+	}
+}
+
+// controlOverLine is logged once per control session that runs past its account's allowance.
+type controlOverLine struct {
+	Event string `json:"event"`
+	Node  string `json:"node"`
+	At    string `json:"at"`
+}
+
+// controlOver counts a control session that ran past its account's allowance (bytes a dialer may
+// have declared control wrongly) and, for a listed node, queues a line under the session-line
+// limit. It may run under a room's lock: it takes only traffic.mu.
+func (t *traffic) controlOver(nodeID string, listed bool, at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.sinceLocked(at)
+	t.relay.controlOver++
+	t.changed = true
+	if !listed {
+		return
+	}
+	if !t.takeTokenLocked(at) {
+		t.relay.linesDropped++
+		return
+	}
+	t.emitLocked(controlOverLine{Event: "control-over", Node: prefix(nodeID), At: stamp(at)})
+}
+
+// idle reports whether forgetting the account loses nothing: it metered nothing this month and
+// its control allowance is full again.
+func (a *account) idle(now time.Time, m Meter) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rollLocked(now)
+	_, burst := a.refillLocked(now, m)
+	return a.usage.Used == 0 && a.tokens >= burst
+}
+
+// Usage is account's counts now (an account is a node id until account rooms exist).
+func (s *Server) Usage(account string) (Usage, bool) {
+	s.meterMu.Lock()
+	a := s.accounts[account]
+	s.meterMu.Unlock()
+	if a == nil {
+		return Usage{}, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rollLocked(s.traffic.clock())
+	return a.usage, true
+}
+
+func monthOf(t time.Time) int {
+	t = t.UTC()
+	return t.Year()*12 + int(t.Month()) - 1
+}
+
+// rollLocked starts a new month's or day's counts when now has passed into one. It only rolls
+// forward: a clock set back keeps the counts it has (it never resets the cap).
+func (a *account) rollLocked(now time.Time) {
+	now = now.UTC()
+	if m := monthOf(now); m > a.month {
+		a.month = m
+		a.usage.Month = fmt.Sprintf("%04d-%02d", now.Year(), int(now.Month()))
+		a.usage.Used = 0
+	}
+	if d := now.Unix() / 86400; d > a.day {
+		a.day = d
+		a.usage.ToNode, a.usage.FromNode, a.usage.ControlFree, a.usage.ControlOver = 0, 0, 0, 0
+	}
+}
+
+// refillLocked brings the control allowance up to now and returns the rate and burst in force.
+// Out-of-order clock readings never refill the same seconds twice.
+func (a *account) refillLocked(now time.Time, m Meter) (rate, burst float64) {
+	rate, burst = m.ControlRate, m.ControlBurst
+	if rate <= 0 {
+		rate = DefaultControlRate
+	}
+	if burst <= 0 {
+		burst = DefaultControlBurst
+	}
+	if a.refilled.IsZero() {
+		a.tokens, a.refilled = burst, now
+	} else if d := now.Sub(a.refilled); d > 0 {
+		a.tokens, a.refilled = min(burst, a.tokens+d.Seconds()*rate), now
+	}
+	return rate, burst
+}
+
+// splitLocked is how much of n the control allowance covers (none for a metered session) and how
+// much is metered.
+func (a *account) splitLocked(now time.Time, n uint64, control bool, m Meter) (free, metered uint64) {
+	if control {
+		a.refillLocked(now, m)
+		free = min(n, uint64(a.tokens))
+	}
+	return free, n - free
+}
+
+// over reports whether the account has no metered bytes left this month.
+func (a *account) over(now time.Time, m Meter) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rollLocked(now)
+	return a.usage.Used >= m.Cap
+}
+
+// fits reports whether n payload bytes of a session may go: control bytes the allowance covers
+// always may, metered ones only while the month's cap is not reached.
+func (a *account) fits(now time.Time, n uint64, control bool, m Meter) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rollLocked(now)
+	_, metered := a.splitLocked(now, n, control, m)
+	return metered == 0 || a.usage.Used < m.Cap
+}
+
+// charge counts n payload bytes the relay queued for a session; control bytes come from the
+// allowance first. reached reports that the cap is reached once they are counted (the message
+// that reaches it still went, so the cap is passed by at most one message per room); over, that
+// control bytes ran past the allowance.
+func (a *account) charge(now time.Time, n uint64, control, toNode bool, m Meter) (reached, over bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.rollLocked(now)
+	free, metered := a.splitLocked(now, n, control, m)
+	a.tokens -= float64(free)
+	a.usage.ControlFree += free
+	a.usage.Used += metered
+	if toNode {
+		a.usage.ToNode += metered
+	} else {
+		a.usage.FromNode += metered
+	}
+	if control {
+		a.usage.ControlOver += metered
+	}
+	return metered > 0 && a.usage.Used >= m.Cap, control && metered > 0
+}
+
+// admit reports whether a new session may open in this room: a control one always, a metered one
+// while the account is under its cap. A room that got no account (the relay kept MaxAccounts
+// then) asks again. rm.mu held.
+func (rm *room) admit(control bool) (bool, uint16) {
+	s := rm.srv
+	if !s.metering() {
+		return true, 0
+	}
+	if rm.acct == nil {
+		// Set under s.mu as well: release reads it there.
+		s.mu.Lock()
+		rm.acct = s.accountLocked(rm.nodeID)
+		s.mu.Unlock()
+	}
+	if control {
+		return true, 0
+	}
+	if rm.acct == nil {
+		return false, wire.CodeCaps
+	}
+	if rm.acct.over(s.traffic.clock(), s.Meter) {
+		return false, wire.CodeOverCap
+	}
+	return true, 0
+}
+
+// mayForward reports whether c may forward n payload bytes. Past the cap c ends
+// wire.CodeOverCap, and so does every other metered session in the room. rm.mu held.
+func (rm *room) mayForward(c *sock, n int) bool {
+	s := rm.srv
+	if rm.acct == nil || n == 0 {
+		// No account: metering is off, or the relay had no room for one and admits only control.
+		return true
+	}
+	if rm.acct.fits(s.traffic.clock(), uint64(n), c.control, s.Meter) {
+		return true
+	}
+	rm.endSession(c, wire.CodeOverCap)
+	rm.overCap()
+	return false
+}
+
+// forwarded counts n payload bytes the relay queued for c (toward the node when toNode). When
+// they reach the cap every metered session in the room ends after them; the first time a control
+// session runs past the allowance it is counted and, for a listed node, logged. rm.mu held.
+func (rm *room) forwarded(c *sock, n int, toNode bool) {
+	s := rm.srv
+	if rm.acct == nil || n == 0 {
+		return
+	}
+	now := s.traffic.clock()
+	reached, over := rm.acct.charge(now, uint64(n), c.control, toNode, s.Meter)
+	// Load first: a store on every message would bounce the flag's cache line between all cores.
+	if !s.meterDirty.Load() {
+		s.meterDirty.Store(true)
+	}
+	if over && !c.controlOver {
+		c.controlOver = true
+		s.traffic.controlOver(rm.nodeID, s.TrafficNodes[rm.nodeID], now)
+	}
+	if reached {
+		rm.overCap()
+	}
+}
+
+// overCap ends every metered session in the room wire.CodeOverCap, after what they have queued.
+// rm.mu held.
+func (rm *room) overCap() {
+	for _, o := range rm.clients {
+		if !o.control {
+			rm.endSession(o, wire.CodeOverCap)
+		}
+	}
+}

@@ -1,0 +1,14 @@
+{
+  "root": "fleet_agent_work",
+  "input": {
+    "instanceId": "codex",
+    "running": 2,
+    "attention": 1,
+    "future": true
+  },
+  "output": {
+    "instanceId": "codex",
+    "running": 2,
+    "attention": 1
+  }
+}

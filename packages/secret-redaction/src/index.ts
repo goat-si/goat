@@ -1,5 +1,5 @@
 // The single secret redaction engine for TypeScript (lane P3-V). All rules live in rules.json;
-// this file only interprets them. crates/goat2-host/src/secrets/redact.rs interprets the same
+// this file only interprets them. crates/goat2-secret-redaction (src/lib.rs) interprets the same
 // file, and both must pass fixtures.json (see test/fixtures.test.ts and the Rust tests).
 // Dialect (rules.json $comment): ASCII-only patterns, RegExp without the u flag, so flag i folds
 // ASCII case only and classes match UTF-16 units, as the Rust engine's byte regexes do.
@@ -14,7 +14,7 @@ export interface FieldAttributes {
 }
 
 type TextRule =
-  | { id: string; kind: "regex"; pattern: string; flags: string; keep: number[]; separator: string }
+  | { id: string; kind: "regex"; pattern: string; flags: string; keep: number[]; separator: string; wrap?: string; notFollowedBy?: string }
   | { id: string; kind: "named"; pattern: string; flags: string; nameGroup: number; keep: number[]; wrap: string; decodeName?: "percent-ascii" | "json-ascii" }
   | {
       id: string;
@@ -26,17 +26,24 @@ type TextRule =
       minDigits: number;
       maxDigits: number;
       issuerPrefix: string;
+      notFollowedBy?: string;
     };
 
 const REPLACEMENT: string = rules.replacement;
 const fieldTypes = new Set(rules.fields.types.map(asciiLower));
 const fieldAutocomplete = new Set(rules.fields.autocomplete.map(asciiLower));
 const secretName = new RegExp(rules.secretName.pattern, rules.secretName.flags);
-const textRules = (rules.text as TextRule[]).map((rule) => ({
-  rule,
-  regex: new RegExp(rule.pattern, `g${rule.flags}`),
-  issuer: rule.kind === "luhn" ? new RegExp(rule.issuerPrefix) : null,
-}));
+type CompiledRule = { rule: TextRule; regex: RegExp; issuer: RegExp | null; notFollowedBy: RegExp | null };
+const compileRules = (list: TextRule[]): CompiledRule[] =>
+  list.map((rule) => ({
+    rule,
+    regex: new RegExp(rule.pattern, `g${rule.flags}`),
+    issuer: rule.kind === "luhn" ? new RegExp(rule.issuerPrefix) : null,
+    notFollowedBy: rule.kind !== "named" && rule.notFollowedBy ? new RegExp(`^(?:${rule.notFollowedBy})$`) : null,
+  }));
+const textRules = compileRules(rules.text as TextRule[]);
+const profiles = (rules as { profiles?: Record<string, TextRule[]> }).profiles ?? {};
+const diagnosticRules = compileRules(profiles.diagnostic ?? []);
 
 /** ASCII-only lower case, as the Rust engine (and the i flag without u) folds. */
 function asciiLower(value: string): string {
@@ -84,8 +91,6 @@ function decodeName(raw: string, how: "percent-ascii" | "json-ascii" | undefined
   return raw;
 }
 
-const isAsciiDigit = (char: string | undefined) => char !== undefined && char >= "0" && char <= "9";
-
 function luhn(digits: string): boolean {
   let sum = 0;
   for (let i = 0; i < digits.length; i++) {
@@ -101,16 +106,20 @@ function luhn(digits: string): boolean {
 
 const kept = (groups: (string | undefined)[], keep: number[]) => keep.map((g) => groups[g] ?? "").join("");
 
-function applyRule(text: string, rule: TextRule, regex: RegExp, issuer: RegExp | null): string {
+function applyRule(text: string, { rule, regex, issuer, notFollowedBy }: CompiledRule): string {
   return text.replace(regex, (match: string, ...rest: unknown[]) => {
     // replace() passes (match, ...groups, offset, input[, namedGroups]); offset is the first number.
     const offsetAt = rest.findIndex((v) => typeof v === "number");
     const groups = [match, ...(rest.slice(0, offsetAt) as (string | undefined)[])];
     const offset = rest[offsetAt] as number;
     const input = rest[offsetAt + 1] as string;
+    // No lookahead in the dialect: a match followed by a character in the rule's notFollowedBy
+    // class is part of a longer run and stays as it is (one UTF-16 unit, as Rust tests one byte).
+    const next = input[offset + match.length];
+    if (notFollowedBy && next !== undefined && notFollowedBy.test(next)) return match;
     switch (rule.kind) {
       case "regex":
-        return kept(groups, rule.keep) + rule.separator + REPLACEMENT;
+        return kept(groups, rule.keep) + rule.separator + (rule.wrap ?? "") + REPLACEMENT + (rule.wrap ?? "");
       case "named": {
         const raw = groups[rule.nameGroup] ?? "";
         const name = decodeName(raw, rule.decodeName);
@@ -118,9 +127,7 @@ function applyRule(text: string, rule: TextRule, regex: RegExp, issuer: RegExp |
       }
       case "luhn": {
         const digits = (groups[rule.digitsGroup] ?? "").replace(/[^0-9]/g, "");
-        // No lookaround in the dialect: a candidate followed by a digit is part of a longer run.
         const valid =
-          !isAsciiDigit(input[offset + match.length]) &&
           digits.length >= rule.minDigits &&
           digits.length <= rule.maxDigits &&
           (issuer?.test(digits) ?? true) &&
@@ -134,8 +141,19 @@ function applyRule(text: string, rule: TextRule, regex: RegExp, issuer: RegExp |
 /** Replaces every secret the ruleset recognises in `text` with the replacement marker. */
 export function redactText(text: string): string {
   let out = text;
-  for (const { rule, regex, issuer } of textRules) out = applyRule(out, rule, regex, issuer);
+  for (const compiled of textRules) out = applyRule(out, compiled);
   return out;
+}
+
+/** The diagnostic profile, then redactText's rules, for diagnostic text (failed-turn and exit reasons, RPC
+ *  errors, probe messages): credential-named fields in free text, bare hex runs of 32+ characters
+ *  and short sk- keys. Not for logs or snapshots (it removes git SHAs). */
+export function redactDiagnosticText(text: string): string {
+  // The profile first: its matches are wider (an sk- key with a "." part), so a base rule never
+  // cuts a credential short and leaves its tail behind (review r1).
+  let out = text;
+  for (const compiled of diagnosticRules) out = applyRule(out, compiled);
+  return redactText(out);
 }
 
 export const REDACTION_REPLACEMENT = REPLACEMENT;

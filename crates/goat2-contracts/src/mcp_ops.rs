@@ -39,10 +39,10 @@ pub struct ThreadStartMcpInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::serde_util::present_nonnull"
+        deserialize_with = "crate::subscribe::closed_optional_machine_ref"
     )]
     #[ts(optional)]
-    #[schemars(with = "crate::MachineRef")]
+    #[schemars(with = "crate::subscribe::ClosedMachineRef")]
     pub machine: Option<crate::MachineRef>,
 }
 
@@ -64,7 +64,10 @@ impl<'de> Deserialize<'de> for ThreadStartMcpInput {
             timeout_ms: Option<u64>,
             #[serde(default)]
             client_request_id: Option<String>,
-            #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+            #[serde(
+                default,
+                deserialize_with = "crate::subscribe::closed_optional_machine_ref"
+            )]
             machine: Option<crate::MachineRef>,
         }
         let r = Raw::deserialize(deserializer)

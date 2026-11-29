@@ -5,7 +5,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "./paper/parts.tsx";
 import { useClient, useHostContext, useHostSelector, useThread } from "./host/HostProvider.tsx";
 import { useComposerDock } from "./requests/useDock.tsx";
-import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
+import { botRows, FENCED_TEXT, workerThreads, type BotRowData } from "./host/store.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { bindUiHistory } from "./ui-state/history.ts";
@@ -24,6 +24,7 @@ import { NotificationsSettingsMain, SETTINGS_NOTIFICATIONS_PATH } from "./settin
 import { ThreadNotifications } from "./notifications/ThreadNotifications.tsx";
 import { GeneralSettingsScreen, Goat2BrowserHost, installProviderPort, setV1Location, setV1Navigator, useV1InboxSummary, V1Boundary, V1BotFaceAt, V1BotMarkdown, V1InboxScreen } from "@v1/surfaces";
 import { FleetMode } from "./fleet/FleetMode.tsx";
+import { MachinesSettingsMain, SETTINGS_MACHINES_PATH } from "./settings/MachinesSettingsPage.tsx";
 import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
@@ -237,6 +238,9 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
               </V1Boundary>} />
           : ui.settingsPath === SETTINGS_NOTIFICATIONS_PATH
             ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<NotificationsSettingsMain />} />
+          : ui.settingsPath === SETTINGS_MACHINES_PATH
+            ? <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null}
+                main={<MachinesSettingsMain machineId={ui.settingsSearch?.machine ?? null} onSelect={(machine) => setUi({ settingsSearch: { machine } })} />} />
           : (ui.settingsPath ?? SETTINGS_PROVIDERS_PATH) === SETTINGS_PROVIDERS_PATH
             ? <ProvidersMode ui={ui} setUi={setUi} top={top} rail={rail} nav={settingsNav} />
             : <P.Frame top={top} rail={rail} sidebar={ui.sidebarOpen ? settingsNav : null} main={<PlannedSettingsPage label={settingsSection(ui.settingsPath!)?.label ?? "Settings"} />} />}
@@ -391,7 +395,10 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
   const outbox = snap.outbox.filter((e) => e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId));
   // Needs-you dock (structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
   const dock = useComposerDock({ threadId: bot.threadId, openRequests: thread.openRequests, requestItems: thread.requestItems, hasOlder: thread.hasOlder, draft, setDraft });
+  // Lane C C5-3: the host stopped writing this bot's thread; nothing can be sent until GOAT restarts.
+  const fenced = bot.card?.fenced !== undefined && bot.card?.fenced !== null;
   const send = async () => {
+    if (fenced) return;
     // A question in the dock: Enter answers it (Next question / Submit).
     if (dock.active === "question") { await dock.beforeSend(); return; }
     const text = draft.trim();
@@ -433,6 +440,7 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
     <P.ChatColumn
       transcript={<P.Transcript root={{ "data-transcript": "" }}>{items}</P.Transcript>}
       composer={<>
+        {fenced && <div role="alert" data-thread-fenced="" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px" }}>{FENCED_TEXT}</div>}
         {dock.error && <div role="alert" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px" }}>{dock.error}</div>}
         <P.Composer
         drawer={dock.drawer}
