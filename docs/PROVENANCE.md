@@ -1061,3 +1061,11 @@ Project input model selections adapt v1 `packages/contracts/src/project.ts:194-2
 |---|---|---|
 | docs/measure/pen-relay-sample.py | none lifted; reads v1 Pen `pen ls --json` `relays24h` (`apps/pen/internal/daemon/control.go:82-85,398-402`) and OpenCodex `ocx link status` `traffic` (`opencodex src/link/traffic.ts:14-37,56-67`) | new: operator script, stdlib Python, no code shared with v1 |
 | docs/measure/pen-relay.md | v1 `docs/internals/pen.md`, `docs/operations/pen.md` (cited by line) | new: method and a synthetic example (measured numbers are in the private PRD); v1 text cited, not copied |
+
+## GOAT 2 session TUI hand-off (lane P3-T)
+
+| GOAT 2 | Decision and reference | Treatment |
+|---|---|---|
+| `goat2-contracts/src/subscribe.rs`, generated contracts, `apps/web/src/host/fakeHost.ts` | `docs/DECISIONS.md` Execution and CLI runner, `docs/lanes/PART3.md` P3-T | New in GOAT 2. Add `terminal_open_tui` with the existing `TerminalSummary` reply. The demo host reports the command unavailable. |
+| `goat2-host/src/core/{actor,commands}.rs`, `terminal/service.rs` | `docs/DECISIONS.md` Execution, `docs/lanes/PART1.md` one engine per thread and follow-ups. v1 `916b5ccc1b2:apps/server/src/orchestration-v2/Adapters/ClaudeExternalMessages.ts` detects external Claude transcript writes. | New in GOAT 2. The thread actor owns admission and idle shutdown. A local marker and hc's `goat2.role=tui` record fence engine start across host and core-daemon outages. The next send after exit uses the existing native session pointer. |
+| `goat2-engine-api/src/lib.rs`, `goat2-engine-{codex,claude}/src/engine.rs`, `goat2-host/src/{main.rs,terminal/tui.rs}` | `docs/DECISIONS.md` Execution and CLI runner, herdr-core `v0.1.22` `api/run.rs` `start` and `terminals.rs` `restart_env` | New in GOAT 2. Reuse driver binary and instance-home resolution for native resume. A one-use Unix socket carries the filtered environment into the PTY so hc's persisted overrides contain only the spent socket path. |

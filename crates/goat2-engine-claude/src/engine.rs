@@ -43,8 +43,8 @@ use goat2_contracts::{
 };
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, SteerStatus, TurnOutcome,
-    TurnSettings, TurnStartResult,
+    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, SteerStatus, TerminalLaunch,
+    TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -153,6 +153,36 @@ impl ClaudeEngineFactory {
 impl EngineFactory for ClaudeEngineFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         start_session(self.options.clone(), spec).await
+    }
+
+    fn terminal_resume(
+        &self,
+        target: &ProviderTarget,
+        session: &EngineRef,
+    ) -> Result<TerminalLaunch, EngineError> {
+        if session.driver != EngineDriver::ClaudeAgent {
+            return Err(EngineError::Unsupported("terminal_resume".into()));
+        }
+        let (launch, _) = instance_launch(&self.options.launch, Some(target));
+        let (removed, overrides) = crate::probe::cli_env(&launch);
+        let env = std::env::vars_os()
+            .chain(
+                overrides
+                    .into_iter()
+                    .map(|(key, value)| (key.into(), value.into())),
+            )
+            .filter(|(key, _)| {
+                !removed.contains(key)
+                    && !crate::launch::REMOVED_ENV_PREFIXES
+                        .iter()
+                        .any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_bytes()))
+            })
+            .collect();
+        Ok(TerminalLaunch {
+            program: launch.binary,
+            args: vec!["--resume".into(), session.id.clone().into()],
+            env,
+        })
     }
 
     fn capabilities(&self) -> ProviderCapabilities {

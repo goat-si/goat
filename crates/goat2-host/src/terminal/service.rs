@@ -13,7 +13,7 @@
 //! of growing a queue. Credit goes back to the core only after output is in the buffer, so the core
 //! bounds what is in flight.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -31,6 +31,8 @@ use super::paths;
 
 pub const LABEL_THREAD: &str = "goat2.thread";
 pub const LABEL_DATA: &str = "goat2.data";
+pub(crate) const LABEL_ROLE: &str = "goat2.role";
+const TUI_ROLE: &str = "tui";
 
 /// Return credit to the core once this much output is buffered.
 const CREDIT_BATCH: usize = 64 << 10;
@@ -83,6 +85,8 @@ pub enum TerminalError {
     BadAddress(String),
     #[error("clientRequestId was already used with different arguments")]
     IdempotencyConflict,
+    #[error("could not {0} the session's terminal hand-off")]
+    Tui(&'static str),
     #[error(transparent)]
     Core(#[from] HcError),
 }
@@ -321,20 +325,25 @@ impl Owner {
                 .unwrap_or(0)
                 .min(u16::MAX.into()) as u16
         };
+        let mut argv: Vec<String> = record
+            .get("argv")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|arg| arg.as_str().map(str::to_owned))
+            .collect();
+        if tui_record(record)
+            && argv
+                .get(1)
+                .is_some_and(|arg| arg == super::tui::LAUNCH_FLAG)
+        {
+            argv.drain(..2);
+        }
         Some(TerminalInfo {
             address: str_of("address"),
             thread_id,
             cwd: str_of("cwd"),
-            argv: record
-                .get("argv")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            argv,
             cols: u16_of("cols"),
             rows: u16_of("rows"),
             live: record.get("state").and_then(Value::as_str) == Some("live"),
@@ -353,6 +362,10 @@ impl Owner {
                 .and_then(|c| i32::try_from(c).ok()),
         })
     }
+}
+
+fn tui_record(record: &Value) -> bool {
+    record["labels"][LABEL_ROLE].as_str() == Some(TUI_ROLE)
 }
 
 /// After `t` and a first digit 1-9, core ids count in these 30 symbols (herdr-core
@@ -401,6 +414,13 @@ type OpenRecord = (
     String,
     Arc<tokio::sync::OnceCell<Result<TerminalInfo, TerminalError>>>,
 );
+
+#[derive(Default)]
+struct OpenOptions {
+    argv: Vec<String>,
+    labels: BTreeMap<String, String>,
+    env: BTreeMap<String, String>,
+}
 
 impl TerminalService {
     pub fn new(config: TerminalConfig) -> Self {
@@ -487,14 +507,38 @@ impl TerminalService {
         cols: u16,
         rows: u16,
     ) -> Result<TerminalInfo, TerminalError> {
+        self.open_with(
+            thread_id,
+            cwd,
+            (cols, rows),
+            OpenOptions {
+                argv,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    async fn open_with(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        (cols, rows): (u16, u16),
+        mut options: OpenOptions,
+    ) -> Result<TerminalInfo, TerminalError> {
+        options.labels.extend([
+            (LABEL_THREAD.to_owned(), thread_id.to_owned()),
+            (LABEL_DATA.to_owned(), self.owner.data_label.to_string()),
+        ]);
         let client = self.client().await?;
         let record = client
             .call(
                 "terminal.run",
                 json!({
-                    "argv": argv,
+                    "argv": options.argv,
                     "cwd": cwd,
-                    "labels": {LABEL_THREAD: thread_id, LABEL_DATA: &*self.owner.data_label},
+                    "labels": options.labels,
+                    "env": options.env,
                     "size": {"cols": cols, "rows": rows},
                     "no_parent": true,
                 }),
@@ -508,6 +552,98 @@ impl TerminalService {
         match self.attach(&info.address, cols, rows).await {
             Err(e @ TerminalError::NotOwned(_)) => Err(e),
             Ok(_) | Err(_) => Ok(info),
+        }
+    }
+
+    fn tui_marker(&self, thread_id: &str) -> PathBuf {
+        self.config
+            .data_dir
+            .join("threads")
+            .join(thread_id)
+            .join(".terminal-tui")
+    }
+
+    /// Serialized by the thread actor with engine admission. The marker survives a host restart
+    /// and keeps admission fenced if hc's daemon is down while its holder still runs the CLI.
+    pub(crate) async fn tui_holds(&self, thread_id: &str) -> Result<bool, TerminalError> {
+        let marker = self.tui_marker(thread_id);
+        if !tokio::fs::try_exists(&marker)
+            .await
+            .map_err(|_| TerminalError::Tui("check"))?
+        {
+            return Ok(false);
+        }
+        let client = self.client().await?;
+        let result = client.call(
+            "terminal.list",
+            json!({"labels": {LABEL_THREAD: thread_id, LABEL_DATA: &*self.owner.data_label, LABEL_ROLE: TUI_ROLE}}),
+        ).await?;
+        let terminals = result["terminals"]
+            .as_array()
+            .ok_or(TerminalError::Tui("check"))?;
+        if terminals.iter().any(|record| {
+            tui_record(record)
+                && record["state"].as_str() == Some("live")
+                && self.owner.thread_of_labels(record.get("labels")).as_deref() == Some(thread_id)
+        }) {
+            return Ok(true);
+        }
+        tokio::fs::remove_file(&marker)
+            .await
+            .map_err(|_| TerminalError::Tui("release"))?;
+        Ok(false)
+    }
+
+    /// Called only from the thread actor, after the idle engine has shut down.
+    pub(crate) async fn open_tui(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        size: (u16, u16),
+        launch: crate::engine::TerminalLaunch,
+    ) -> Result<TerminalInfo, TerminalError> {
+        #[cfg(not(unix))]
+        {
+            let _ = (thread_id, cwd, size, launch);
+            Err(TerminalError::Tui("start"))
+        }
+        #[cfg(unix)]
+        {
+            use super::tui::{LAUNCH_FLAG, LAUNCH_SOCKET, Relay};
+            let host = std::env::current_exe().map_err(|_| TerminalError::Tui("start"))?;
+            let argv = [
+                host.into_os_string(),
+                LAUNCH_FLAG.into(),
+                launch.program.into_os_string(),
+            ]
+            .into_iter()
+            .chain(launch.args)
+            .map(|arg| arg.into_string().map_err(|_| TerminalError::Tui("start")))
+            .collect::<Result<_, _>>()?;
+            self.client().await?;
+            let relay = Relay::bind().map_err(|_| TerminalError::Tui("start"))?;
+            let options = OpenOptions {
+                argv,
+                labels: [(LABEL_ROLE.to_owned(), TUI_ROLE.to_owned())].into(),
+                env: [(
+                    LAUNCH_SOCKET.to_owned(),
+                    relay.socket.to_string_lossy().into_owned(),
+                )]
+                .into(),
+            };
+            // Always establish the fence before asking hc to spawn. If delivery is uncertain,
+            // the next admission confirms the terminal state with hc before releasing the fence.
+            tokio::fs::File::create_new(self.tui_marker(thread_id))
+                .await
+                .map_err(|_| TerminalError::Tui("reserve"))?;
+            let (info, ()) =
+                tokio::try_join!(self.open_with(thread_id, cwd, size, options), async {
+                    relay
+                        .send(launch.env)
+                        .await
+                        .map_err(|_| TerminalError::Tui("start"))
+                })?;
+            Ok(info)
         }
     }
 

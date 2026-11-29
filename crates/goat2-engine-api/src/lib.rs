@@ -91,6 +91,14 @@ impl std::fmt::Debug for LaunchSpec {
     }
 }
 
+/// An interactive resume command and its effective environment. Keep it out of logs and wire
+/// replies: the environment may contain provider credentials.
+pub struct TerminalLaunch {
+    pub program: PathBuf,
+    pub args: Vec<std::ffi::OsString>,
+    pub env: BTreeMap<std::ffi::OsString, std::ffi::OsString>,
+}
+
 /// One input handed to the engine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineInput {
@@ -335,6 +343,14 @@ impl std::fmt::Debug for EngineHandle {
 #[async_trait]
 pub trait EngineFactory: Send + Sync + 'static {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError>;
+    /// Prepare the interactive CLI for an already-owned native session, without starting it.
+    fn terminal_resume(
+        &self,
+        _target: &ProviderTarget,
+        _session: &EngineRef,
+    ) -> Result<TerminalLaunch, EngineError> {
+        Err(EngineError::Unsupported("terminal_resume".into()))
+    }
     /// v1 capability flags for this driver kind; the host chooses steer vs interrupt-restart and
     /// whether to call [EngineSession::set_config] from them.
     fn capabilities(&self) -> ProviderCapabilities;

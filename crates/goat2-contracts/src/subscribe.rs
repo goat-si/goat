@@ -340,8 +340,17 @@ pub enum ClientFrame {
         cols: u16,
         rows: u16,
     },
+    /// Hand an idle thread's engine session to its interactive CLI in a terminal.
+    /// Answer: `command_result` with `terminal`.
+    TerminalOpenTui {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        cols: u16,
+        rows: u16,
+    },
     /// A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and
-    /// `terminal_close` are idempotent by nature; only `terminal_open` dedupes its `clientRequestId`.
+    /// `terminal_close` are idempotent by nature; the open commands dedupe their `clientRequestId`.
     TerminalList {
         req_id: String,
         client_request_id: String,
@@ -734,6 +743,9 @@ impl ClientFrame {
             | Self::TerminalOpen {
                 client_request_id, ..
             }
+            | Self::TerminalOpenTui {
+                client_request_id, ..
+            }
             | Self::TerminalList {
                 client_request_id, ..
             }
@@ -834,7 +846,7 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deduped: Option<bool>,
-    /// `terminal_open`: the terminal started.
+    /// `terminal_open` / `terminal_open_tui`: the terminal started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub terminal: Option<crate::terminal::TerminalSummary>,

@@ -37,6 +37,16 @@ fn main() {
         }
     };
     #[cfg(unix)]
+    {
+        use goat2_host::terminal::tui;
+        let mut argv = std::env::args_os().skip(1);
+        if argv.next().as_deref() == Some(std::ffi::OsStr::new(tui::LAUNCH_FLAG)) {
+            let err = tui::exec(argv);
+            eprintln!("Could not launch the session's terminal UI: {err}");
+            std::process::exit(1);
+        }
+    }
+    #[cfg(unix)]
     // SAFETY: setpgid(0, 0) puts this process in its own group so the shell can stop the whole
     // host tree with one signal; no memory is touched.
     unsafe {

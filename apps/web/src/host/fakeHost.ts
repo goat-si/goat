@@ -275,6 +275,8 @@ export class FakeHost implements Transport {
   private run(frame: Exclude<Extract<ClientFrame, { reqId: string; clientRequestId: string }>, { type: "terminal_open" }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      case "terminal_open_tui":
+        return this.unavailable("not_available", "unavailable", "Session hand-off is not available in the demo host.");
       case "terminal_list":
         return this.ok({ threadId: frame.threadId, terminals: this.terminals.list(frame.threadId) });
       case "terminal_close":

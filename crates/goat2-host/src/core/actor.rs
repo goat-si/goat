@@ -20,10 +20,11 @@ use goat2_contracts::limits::CHILD_SUMMARY_MAX_BYTES;
 use goat2_contracts::text::clamp_bytes;
 use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, DeliveredAs,
-    DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged, InputDelivered,
-    InputId, InputMode, InputSource, InputSteering, ItemCompleted, LogEvent, QueuedInput,
-    RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted,
-    RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, TurnItemBody,
+    DeliveryOutcome, EngineDriver, EngineTurnRef, FollowUpMode, InputAccepted, InputChanged,
+    InputDelivered, InputId, InputMode, InputSource, InputSteering, ItemCompleted, LogEvent,
+    QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved,
+    RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId,
+    TurnItemBody,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -41,9 +42,10 @@ impl Drop for SettleStart {
     }
 }
 use crate::engine::{
-    EngineEvent, EngineHandle, EngineSession, McpEndpoint, RequestAnswer, SessionSpec, SteerResult,
-    TurnOutcome, TurnSettings, TurnStartResult,
+    EngineError, EngineEvent, EngineHandle, EngineSession, McpEndpoint, RequestAnswer, SessionSpec,
+    SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
 };
+use crate::terminal::TerminalInfo;
 use crate::util::new_id;
 
 /// A new input for a thread.
@@ -103,6 +105,7 @@ pub struct Resolution {
 
 pub enum Msg {
     Input(NewInput, Reply<InputAck>),
+    OpenTui((u16, u16), Reply<TerminalInfo>),
     /// `hold`: the Stop button (holds the queue). Without hold: `thread.stop` from a parent.
     Stop {
         hold: bool,
@@ -138,6 +141,7 @@ impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Msg::Input(..) => "input",
+            Msg::OpenTui(..) => "open_tui",
             Msg::Stop { .. } => "stop",
             Msg::ResumeQueue(_) => "resume_queue",
             Msg::Resolve(..) => "resolve",
@@ -191,6 +195,10 @@ struct Actor {
     session: Option<Session>,
     pgen: u64,
     held: bool,
+    /// A cancelled start can still return a live process. Keep the hand-off fenced until reaped.
+    pending_starts: usize,
+    /// Read the durable TUI marker on the first admission and after every hand-off attempt.
+    tui_check_needed: bool,
     not_before: Option<Instant>,
     idle_gen: u64,
     /// When an engine's AuthRequired last re-probed this thread's provider instance.
@@ -243,6 +251,8 @@ pub(crate) fn spawn(host: Host, card: ThreadCard) -> mpsc::UnboundedSender<Msg> 
         session: None,
         pgen: 0,
         held: false,
+        pending_starts: 0,
+        tui_check_needed: true,
         not_before: None,
         idle_gen: 0,
         auth_reprobed_at: None,
@@ -409,7 +419,14 @@ impl Actor {
     async fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Input(input, reply) => {
-                let result = self.accept(input).await;
+                let result = match self.check_tui_free().await {
+                    Ok(()) => self.accept(input).await,
+                    Err(refusal) => Err(refusal),
+                };
+                let _ = reply.send(result);
+            }
+            Msg::OpenTui(size, reply) => {
+                let result = self.open_tui(size).await;
                 let _ = reply.send(result);
             }
             Msg::Stop { hold, reply } => {
@@ -419,9 +436,12 @@ impl Actor {
                 }
             }
             Msg::ResumeQueue(reply) => {
-                self.held = false;
-                let _ = reply.send(Ok(()));
-                self.maybe_start();
+                let result = self.check_tui_free().await;
+                if result.is_ok() {
+                    self.held = false;
+                    self.maybe_start();
+                }
+                let _ = reply.send(result);
             }
             Msg::Resolve(resolution, reply) => {
                 let result = self.resolve(resolution).await;
@@ -442,7 +462,10 @@ impl Actor {
                 pgen,
                 start,
                 result,
-            } => self.on_started(pgen, start, result).await,
+            } => {
+                self.on_started(pgen, start, result).await;
+                self.pending_starts -= 1;
+            }
             Msg::Engine { pgen, event } => {
                 if pgen == self.pgen {
                     self.on_engine(event).await;
@@ -481,6 +504,115 @@ impl Actor {
                 }
             }
         }
+    }
+
+    async fn check_tui_free(&mut self) -> Result<(), Refusal> {
+        if !self.tui_check_needed {
+            return Ok(());
+        }
+        match self.host.inner.terminals.tui_holds(self.id.as_str()).await {
+            Ok(false) => {
+                self.tui_check_needed = false;
+                Ok(())
+            }
+            Ok(true) => Err(Refusal::new(
+                Reason::NotAllowed,
+                "This session is open in the terminal. Close it or send from there.",
+            )),
+            Err(_) => Err(Refusal::new(
+                Reason::NotAvailable,
+                "Could not verify that the session's terminal UI has closed. Try again when the terminal core is available.",
+            )),
+        }
+    }
+
+    async fn open_tui(&mut self, size: (u16, u16)) -> Result<TerminalInfo, Refusal> {
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        self.prune_ended_subagents();
+        if !matches!(self.phase, Phase::Idle)
+            || self.pending_starts != 0
+            || !self.pending().is_empty()
+            || !self.live_subagents.is_empty()
+            || !self.session_requests.is_empty()
+        {
+            return Err(Refusal::new(
+                Reason::NotAllowed,
+                "Wait for the current run and queued or background work to finish before opening the session in the terminal.",
+            ));
+        }
+        self.check_tui_free().await?;
+        let card = self
+            .host
+            .inner
+            .store
+            .card(&self.id)
+            .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found"))?;
+        let native = card.engine_ref.ok_or_else(|| {
+            Refusal::new(
+                Reason::NotAllowed,
+                "Send a message in this thread to create an engine session first.",
+            )
+        })?;
+        let unsupported = || {
+            Refusal::new(
+                Reason::NotAvailable,
+                "This engine has no terminal UI to resume",
+            )
+        };
+        if !matches!(
+            native.driver,
+            EngineDriver::Codex | EngineDriver::ClaudeAgent
+        ) {
+            return Err(unsupported());
+        }
+        if native.id.is_empty() || native.id.starts_with('-') || native.id.contains('\0') {
+            return Err(Refusal::new(
+                Reason::NotAvailable,
+                "The engine session has no usable native ID.",
+            ));
+        }
+        if !tokio::fs::metadata(&card.engine.cwd)
+            .await
+            .is_ok_and(|meta| meta.is_dir())
+        {
+            return Err(Refusal::new(
+                Reason::NotAvailable,
+                "The thread's working directory is unavailable.",
+            ));
+        }
+        let (factory, target) = self
+            .host
+            .inner
+            .providers
+            .factory_for_start(card.engine.provider_instance_id.as_str())
+            .map_err(|message| Refusal::new(Reason::NotAvailable, message))?;
+        let launch = factory
+            .terminal_resume(&target, &native)
+            .map_err(|err| match err {
+                EngineError::Unsupported(_) => unsupported(),
+                _ => Refusal::new(
+                    Reason::NotAvailable,
+                    "Could not prepare the provider instance's terminal UI.",
+                ),
+            })?;
+        self.stop_session("handing off to terminal UI").await;
+        if self.is_fenced() {
+            return Err(fenced_refusal());
+        }
+        self.tui_check_needed = true;
+        self.host
+            .inner
+            .terminals
+            .open_tui(self.id.as_str(), &card.engine.cwd, size, launch)
+            .await
+            .map_err(|_| {
+                Refusal::new(
+                    Reason::NotAvailable,
+                    "Could not open the session's terminal UI.",
+                )
+            })
     }
 
     // ------------------------------------------------------------------ inputs
@@ -985,6 +1117,11 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         }
+        // Internal wakes and replayed inputs can reach the scheduler without a fresh send.
+        if self.check_tui_free().await.is_err() {
+            self.phase = Phase::Idle;
+            return;
+        }
         if self.session.is_some() {
             self.begin_run(permit, None).await;
             return;
@@ -1018,6 +1155,7 @@ impl Actor {
             instance: None,
         };
         self.phase = Phase::Starting(permit);
+        self.pending_starts += 1;
         let host = self.host.clone();
         let tx = self.tx.clone();
         let instance = card.engine.provider_instance_id.to_string();

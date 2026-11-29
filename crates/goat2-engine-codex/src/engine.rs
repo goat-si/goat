@@ -16,8 +16,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings,
-    TurnStartResult,
+    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TerminalLaunch, TurnOutcome,
+    TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -146,6 +146,37 @@ impl CodexEngineFactory {
 impl EngineFactory for CodexEngineFactory {
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         start_session(self.options.clone(), spec, Arc::clone(&self.auth.rejected)).await
+    }
+
+    fn terminal_resume(
+        &self,
+        target: &ProviderTarget,
+        session: &EngineRef,
+    ) -> Result<TerminalLaunch, EngineError> {
+        if session.driver != EngineDriver::Codex {
+            return Err(EngineError::Unsupported("terminal_resume".into()));
+        }
+        let layout = instance_layout(&self.options, Some(target));
+        if let Some(layout) = &layout {
+            materialize(layout).map_err(EngineError::StartFailed)?;
+        }
+        let options = instance_options(&self.options, target.launch.as_ref());
+        let launch = base_launch(&options, &options.program, PathBuf::new(), layout.as_ref());
+        let env = std::env::vars_os()
+            .chain(launch.env_set)
+            .filter(|(key, _)| {
+                !launch.env_remove.contains(key)
+                    && !launch
+                        .env_remove_prefixes
+                        .iter()
+                        .any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_bytes()))
+            })
+            .collect();
+        Ok(TerminalLaunch {
+            program: launch.program,
+            args: vec!["resume".into(), session.id.clone().into()],
+            env,
+        })
     }
 
     /// v1 `CodexProviderCapabilitiesV2` (src/capabilities.rs, compared whole by a test).
