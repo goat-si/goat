@@ -57,7 +57,9 @@ export function usePaginatedBranches(target: { readonly environmentId: Environme
     },
     loadNext: () => {
       const next = last?.nextCursor;
-      if (key === null || next === null || next === undefined || state.nextPending) return;
+      // Not while the list is read again: the old list's cursor would append a page of it to the new first page (review
+      // P2 on 7fd9577).
+      if (key === null || next === null || next === undefined || state.nextPending || state.pending) return;
       setState((s) => ({ ...s, nextPending: true }));
       load(next, state.generation);
     },
