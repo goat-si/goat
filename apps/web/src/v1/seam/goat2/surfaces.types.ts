@@ -2,7 +2,7 @@
 // to this file, so its typecheck never walks v1 internals (v1 needs its own compiler options); vite resolves it to
 // surfaces.ts, and tsconfig.v1.json checks that surfaces.ts implements exactly these declarations. Declarations only,
 // valid under both compiler setups.
-import type { ComponentType, HTMLAttributes, SVGProps } from "react";
+import type { ComponentType, HTMLAttributes, ReactNode, SVGProps } from "react";
 
 /** The [data-v1] boundary a lifted v1 surface renders inside (v1 CSS is scoped to it). */
 export declare const V1Boundary: ComponentType<HTMLAttributes<HTMLDivElement>>;
@@ -12,6 +12,22 @@ export declare const V1Fixture: ComponentType;
 export declare const GoatWordmark: ComponentType<SVGProps<SVGSVGElement>>;
 /** v1's project icon without a favicon (ProjectFavicon fallback: ProjectMonogram from the project name). */
 export declare const ProjectAvatar: ComponentType<{ name: string; className?: string }>;
+/** Thread-mode title bar controls from v1 (sidebar toggle, back, forward, GOAT logo; seam goat2/ThreadSidebarTopBar.tsx). */
+export declare const ThreadTitlebarControls: ComponentType<{
+  readonly sidebarOpen: boolean;
+  readonly onToggleSidebar: () => void;
+  readonly onOpenGoat: () => void;
+  /** Open sidebar: the row's width (to the sidebar's right edge) and the bell + needs-you count at its end. */
+  readonly width?: number | undefined;
+  readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
+}>;
+/** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar
+ * row). Render `probe` (invisible) inside a V1Boundary. */
+export declare function useThreadSidebarWidth(input: {
+  readonly insetLeft: number;
+  readonly railWidth: number;
+  readonly bellCount: number;
+}): { readonly width: number; readonly collapsedInset: number; readonly probe: ReactNode };
 
 /** v1 method names the lifted provider screens call; GOAT 2's adapter (apps/web/src/providers/hostProviderPort.ts)
  * answers each with a provider frame (docs/part2/provider-wire.md) or refuses it. */
