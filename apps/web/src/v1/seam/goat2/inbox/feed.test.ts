@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { goat2InboxFeed } from "./feed.ts";
 import type { Goat2InboxSource } from "./source.ts";
 
-const card = (id: string) => ({ id, title: "Thread " + id }) as unknown as Goat2InboxSource["cards"][string];
+type Card = Goat2InboxSource["cards"][string];
+const card = (id: string, patch: Partial<Card> = {}) => ({ id, title: "Thread " + id, updatedAt: "2026-11-29T00:00:00Z", parent: null, ...patch }) as unknown as Card;
 const approval = (requestId: string, at: string) => ({ type: "request.opened", requestId, runId: "r", itemId: null, kind: "approval", summary: "Run it?", at }) as unknown as Goat2InboxSource["threads"][string]["open"][number];
+const count = (source: Goat2InboxSource) => goat2InboxFeed(source).items.length;
 
 describe("GOAT 2 inbox feed", () => {
   it("lists each open request of the waiting threads, so two approvals in one thread count two", () => {
@@ -14,11 +16,28 @@ describe("GOAT 2 inbox feed", () => {
       threads: { a: { open: [approval("req-1", "2026-11-29T00:00:00Z"), approval("req-2", "2026-11-29T00:01:00Z")], items: {}, caughtUp: true } },
     };
     const feed = goat2InboxFeed(source);
-    expect(feed?.items.map((i) => i.pending?.requestId)).toEqual(["req-1", "req-2"]);
-    expect(feed?.items.every((i) => i.status === "open" && i.routedTo === "person" && i.source === "pending_request")).toBe(true);
+    expect(feed.items.map((i) => i.pending?.requestId)).toEqual(["req-1", "req-2"]);
+    expect(feed.items.every((i) => i.status === "open" && i.routedTo === "person" && i.source === "pending_request")).toBe(true);
   });
-  it("is not complete (null) while a waiting thread has not loaded", () => {
-    expect(goat2InboxFeed({ connected: true, waiting: ["a"], cards: { a: card("a") }, threads: {} })).toBeNull();
-    expect(goat2InboxFeed({ connected: true, waiting: ["a"], cards: { a: card("a") }, threads: { a: { open: [], items: {}, caughtUp: false } } })).toBeNull();
+  it("keeps the count per request while a thread loads: an unloaded thread counts its card's open asks", () => {
+    const loaded = { open: [approval("req-1", "2026-11-29T00:00:00Z"), approval("req-2", "2026-11-29T00:01:00Z")], items: {}, caughtUp: true };
+    const base: Goat2InboxSource = { connected: true, waiting: ["a"], cards: { a: card("a") }, threads: { a: loaded } };
+    expect(count(base)).toBe(2);
+    // A second thread starts waiting with three asks: 2 + 3 while it loads, never fewer.
+    const loading: Goat2InboxSource = { ...base, waiting: ["a", "b"], cards: { ...base.cards, b: card("b", { openAsks: 3 } as Partial<Card>) } };
+    expect(count(loading)).toBe(5);
+    // A reconnect resets caughtUp: the thread counts its card's asks until it catches up again.
+    expect(count({ ...base, cards: { a: card("a", { openAsks: 2 } as Partial<Card>) }, threads: { a: { ...loaded, caughtUp: false } } })).toBe(2);
+    // A waiting card without an ask count still counts once.
+    expect(count({ connected: true, waiting: ["c"], cards: { c: card("c") }, threads: {} })).toBe(1);
+  });
+  it("names the launching thread, which v1 shows as Asked by an agent in", () => {
+    const source: Goat2InboxSource = {
+      connected: true,
+      waiting: ["kid"],
+      cards: { kid: card("kid", { parent: { threadId: "dad", byItemId: "x" } } as Partial<Card>), dad: card("dad", { title: "Reviewer" } as Partial<Card>) },
+      threads: { kid: { open: [approval("req-1", "2026-11-29T00:00:00Z")], items: {}, caughtUp: true } },
+    };
+    expect(goat2InboxFeed(source).items[0]?.from).toMatchObject({ threadId: "kid", parentThreadId: "dad", parentThreadTitle: "Reviewer" });
   });
 });

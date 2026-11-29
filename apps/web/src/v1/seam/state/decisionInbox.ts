@@ -85,7 +85,7 @@ const other = <A>(value: A) => Atom.make(value);
 const OTHER_PENDING = other<PendingThreadRequests | null>(null);
 const OTHER_STATUS = other<EnvironmentThreadStatus>("empty");
 
-const feedAtom = Atom.make((get) => goat2InboxFeed(get(inboxSourceAtom)));
+const feedAtom = Atom.make((get): DecisionFeed | null => goat2InboxFeed(get(inboxSourceAtom)));
 const NO_FEED = Atom.make<DecisionFeed | null>(null);
 
 export const decisionInbox = createDecisionInboxAtoms({

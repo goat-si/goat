@@ -142,7 +142,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       </>}
       search={<P.ThreadSidebarSearch search={plannedProps("search")} compose={btn("New thread", () => setUi({ threadId: null }), { title: "New thread" })} />}
       list={<V1Boundary data-thread-sidebar-list="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflowY: "auto" }}>
-        {/* The needs-you inbox row (v1 DecisionInboxSidebarRow; structure/71): GOAT 2 shows it above the list, v1 with search results. */}
+        {/* The needs-you inbox row (v1 DecisionInboxSidebarRow; structure/71), first in the list as in v1 (Sidebar.tsx:3131). */}
         <V1InboxSidebarRow />
         <ThreadSidebarList cards={listCards} activeThreadId={ui.threadId} providers={providers}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}

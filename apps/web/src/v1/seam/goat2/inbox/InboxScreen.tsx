@@ -6,7 +6,8 @@
 // parent-routing and escalation notes), listed in v1's order (orderDecisionQueue: the person's first, oldest first);
 // v1's answer forms (DecisionCard's forms, useDecisionInbox) stay lifted but are not mounted. The items are v1's
 // (decisionInbox.itemsAtom). v1 sizes the page to the window (h-dvh); inbox.css sizes it to the workspace frame.
-// The thread sidebar's row is v1's DecisionInboxSidebarRow inside a v1 SidebarProvider (as SettingsNavFrame does); its
+// The thread sidebar's row is v1's DecisionInboxSidebarRow, first in the list as v1 has it (Sidebar.tsx:3131), inside a v1
+// SidebarProvider (as SettingsNavFrame does); its
 // /decisions link opens the inbox through the GOAT 2 navigator. The rail count is v1's summary count.
 import { useAtomValue } from "@effect/atom-react";
 import { orderDecisionQueue, type DecisionItem } from "@goat/client-runtime/state/decision-inbox";
@@ -34,7 +35,8 @@ function decisionAge(createdAt: string) {
 /** What the item asks, in one line: the approval's detail, the first question, a decision's title. */
 function itemSummary(item: DecisionItem): string {
   if (item.kind === "approval") return item.request.detail ?? item.request.reason ?? "Approval";
-  if (item.kind === "user_input") return item.request.questions[0]?.question ?? "Question";
+  // A bot decision's question carries its context after a blank line; the list shows the first line.
+  if (item.kind === "user_input") return item.request.questions[0]?.question.split("\n")[0] ?? "Question";
   if (item.kind === "decision") return item.decision.title;
   return "Approval";
 }

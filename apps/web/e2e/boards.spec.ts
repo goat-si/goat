@@ -964,12 +964,16 @@ test("rail Inbox lists what waits on the person, counted per request; an item op
   // The inbox never answers (structure/71): no answer controls on the page.
   await expect(inbox.getByRole("button", { name: "Approve", exact: true })).toHaveCount(0);
   await page.screenshot({ path: "e2e/out/inbox.png" });
+  // The bridge watches each waiting thread; answering one must not re-watch the others.
+  const subscribes = async (threadId: string) => (await received(page, "subscribe_thread")).filter((f) => f.threadId === threadId).length;
+  const before = { csv: await subscribes("t-csv"), reviewer: await subscribes("t-reviewer") };
   // An item opens its thread with the needs-you dock; answering there takes it out of the inbox.
   await items.nth(2).click();
   await expect(drawer(page)).toBeVisible();
   await drawer(page).getByRole("button", { name: "Approve", exact: true }).click();
   await expect.poll(() => received(page, "resolve_request")).toEqual([expect.objectContaining({ threadId: "t-auth", requestId: "req-e2e", outcome: "accept" })]);
   await expect(railInbox).toContainText("2");
+  expect({ csv: await subscribes("t-csv"), reviewer: await subscribes("t-reviewer") }).toEqual(before);
   // The thread sidebar's row (v1 DecisionInboxSidebarRow) says how many wait and opens the inbox.
   const row = page.locator("[data-thread-sidebar-list]").getByRole("link", { name: "2 decisions waiting" });
   await expect(row).toBeVisible();
@@ -980,4 +984,17 @@ test("rail Inbox lists what waits on the person, counted per request; an item op
   await expect(page.getByRole("button", { name: "Inbox, 2 waiting on you" })).not.toHaveAttribute("aria-current", "page");
   await expect(page.locator("[data-goat2-inbox]")).toHaveCount(0);
   await expect(page.getByText("Merge PR #7712 into main?").first()).toBeVisible();
+});
+
+test("an archived thread's open request stays in the inbox until it is answered (structure/71 §7)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await expect(page.locator("[data-rail-inbox]")).toContainText("3");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { threads: Record<string, { card: Record<string, unknown> }> }; emit: (f: unknown) => void } }).__goat2Fake;
+    const card = { ...fake.world.threads["t-csv"]!.card, archivedAt: "2026-11-28T15:40:00Z", cardSeq: 9500 };
+    for (const subId of fake.cardSubs) fake.emit({ type: "card_changed", subId, card });
+  });
+  await page.locator("[data-rail-inbox]").getByRole("button").click();
+  await expect(page.locator("[data-goat2-inbox]").getByRole("button", { name: /^Add CSV export to reports: Question/ })).toBeVisible();
+  await expect(page.locator("[data-rail-inbox]")).toContainText("3");
 });
