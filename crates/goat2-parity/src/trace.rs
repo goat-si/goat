@@ -1,4 +1,4 @@
-use crate::scenario::SendMode;
+use crate::scenario::{RuntimeMode, SendMode, ThreadKind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -43,6 +43,32 @@ string_enum!(ToolStatus {
     Error,
     NeedsHuman
 });
+// A request kind as the host logs it (GOAT 2 `RequestKind`; v1 runtime request kinds map onto
+// approval and question).
+string_enum!(RequestKind {
+    Approval,
+    Question,
+    Signin,
+    Resend,
+    Decision,
+    Secret,
+    UsageLimit
+});
+/// How a request ended, with the host's literals (v1 `ProviderApprovalDecision` for approvals).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum RequestEnd {
+    Accept,
+    AcceptForSession,
+    AcceptAlways,
+    Decline,
+    Cancel,
+    Answered,
+    Decided,
+    Resend,
+    Dropped,
+    Expired,
+}
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 pub enum TraceKind {
     #[serde(rename = "input.accepted")]
@@ -67,6 +93,18 @@ pub enum TraceKind {
     ToolResult,
     #[serde(rename = "host.restarted")]
     HostRestarted,
+    #[serde(rename = "thread.created")]
+    ThreadCreated,
+    #[serde(rename = "thread.archived")]
+    ThreadArchived,
+    #[serde(rename = "command.refused")]
+    CommandRefused,
+    #[serde(rename = "request.opened")]
+    RequestOpened,
+    #[serde(rename = "request.resolved")]
+    RequestResolved,
+    #[serde(rename = "needs.count")]
+    NeedsCount,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -144,6 +182,66 @@ pub enum TraceEvent {
     },
     #[serde(rename = "host.restarted")]
     HostRestarted { thread: String },
+    /// A thread came into being. `sideChatOf` and `parent` name scenario threads; `model` and
+    /// `runtimeMode` are the engine settings it was created with (a side chat's inherited ones),
+    /// `provider` the provider instance its engine runs on and `cwd` its working folder (the
+    /// run's workspace written `<workspace>`, so no expectation holds a machine path).
+    #[serde(rename = "thread.created")]
+    ThreadCreated {
+        thread: String,
+        #[serde(rename = "threadKind")]
+        thread_kind: ThreadKind,
+        #[serde(rename = "sideChatOf", skip_serializing_if = "Option::is_none")]
+        side_chat_of: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(rename = "runtimeMode", skip_serializing_if = "Option::is_none")]
+        runtime_mode: Option<RuntimeMode>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cwd: Option<String>,
+    },
+    /// A thread was archived or unarchived. `stamp` aliases the archive time (`a1`, `a2`, ... in
+    /// first-seen order across all threads), so threads archived together share one stamp.
+    #[serde(rename = "thread.archived")]
+    ThreadArchived {
+        thread: String,
+        archived: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stamp: Option<String>,
+    },
+    /// A command step (named by its step id) was refused with a stable error code. A refused
+    /// send is `input.refused`.
+    #[serde(rename = "command.refused")]
+    CommandRefused {
+        thread: String,
+        command: String,
+        code: String,
+    },
+    /// A request needing a person opened; `request` is `q1`, `q2`, ... per thread in open order.
+    #[serde(rename = "request.opened")]
+    RequestOpened {
+        thread: String,
+        request: String,
+        #[serde(rename = "requestKind")]
+        request_kind: RequestKind,
+    },
+    #[serde(rename = "request.resolved")]
+    RequestResolved {
+        thread: String,
+        request: String,
+        outcome: RequestEnd,
+    },
+    /// The thread's needs-you counts changed (GOAT 2 card `openAsks` / `openResends`).
+    #[serde(rename = "needs.count")]
+    NeedsCount {
+        thread: String,
+        asks: u32,
+        resends: u32,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExpectedEvent {

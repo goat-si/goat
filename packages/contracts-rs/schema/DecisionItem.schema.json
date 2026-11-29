@@ -208,6 +208,7 @@
             "resend",
             "decision",
             "secret",
+            "handoff",
             "usage_limit"
           ],
           "type": "string"

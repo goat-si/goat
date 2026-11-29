@@ -204,6 +204,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
             cwd: Some("/tmp".into()),
             text: text.map(str::to_owned),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -225,6 +226,7 @@ async fn send(
             text: text.into(),
             mode,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()
@@ -732,6 +734,7 @@ async fn commands_are_deduped_by_client_request_id() {
             text: "different".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap_err();
@@ -1156,6 +1159,7 @@ async fn refused_steer_fails_closed_and_unknown_steer_asks_a_person() {
             text: "x".into(),
             mode: InputMode::Steer,
             attachments: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap_err();
@@ -3090,6 +3094,7 @@ async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap()
@@ -3409,6 +3414,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -3498,6 +3504,7 @@ async fn a_linked_provider_home_is_never_used() {
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
             mode: None,
+            workspace_strategy: None,
         })
         .await
         .unwrap();
@@ -4276,6 +4283,12 @@ impl goat2_host::store::ThreadStore for FlakyStore {
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> goat2_host::store::StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
     }
+    fn latest_run_started(
+        &self,
+        id: &ThreadId,
+    ) -> goat2_host::store::StoreResult<Option<goat2_contracts::RunId>> {
+        self.inner.latest_run_started(id)
+    }
     fn flush(&self) -> goat2_host::store::StoreResult<()> {
         self.inner.flush()
     }
@@ -4329,6 +4342,7 @@ fn send_frame(id: &ThreadId, key: &str, mode: InputMode) -> ClientFrame {
         text: key.into(),
         mode,
         attachments: None,
+        workspace_strategy: None,
     }
 }
 
@@ -4497,6 +4511,7 @@ async fn a_failed_log_write_fences_the_thread() {
             text: "more".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -4535,6 +4550,7 @@ async fn a_session_signin_left_by_a_restart_is_closed() {
             text: "hello again".into(),
             mode: InputMode::Followup,
             attachments: None,
+            workspace_strategy: None,
         })
         .await;
     eventually("stale sign-in closed", || {
@@ -6041,6 +6057,7 @@ fn start_frame(
         cwd: Some("/tmp".into()),
         text: None,
         mode: None,
+        workspace_strategy: None,
     }
 }
 
@@ -6673,5 +6690,149 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
             .iter()
             .any(|r| r.kind == RequestKind::Question && r.run_id.is_none()),
         "the agent's question is still open"
+    );
+}
+
+/// Lane P3-V stage 0: handoff_take_over is checked against the open request, then refused as
+/// not available until a screen owner (P3-B tab, P3-U desktop) is in the host.
+#[tokio::test]
+async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff", None).await;
+    let open =
+        |request_id: &str, kind: RequestKind, handoff: Option<goat2_contracts::RequestHandoff>| {
+            LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                opened_at: None,
+                request_id: request_id.into(),
+                run_id: None,
+                item_id: None,
+                kind,
+                summary: "Finish a step in Sign in".into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: Some(goat2_contracts::RequestOrigin::Agent),
+                expires_at: None,
+                secret: None,
+                handoff,
+            })
+        };
+    let card: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
+        "target": {"kind": "browser", "tabId": "tab-1"},
+        "title": "Finish a step in Sign in",
+        "location": "The agent's browser tab on this environment.",
+    }))
+    .unwrap();
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![
+                open("handoff:1", RequestKind::Handoff, Some(card)),
+                open("question:1", RequestKind::Question, None),
+            ],
+        )
+        .unwrap();
+    let take = |thread_id: ThreadId, request_id: &str, key: &str| ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id,
+        request_id: request_id.into(),
+    };
+    let reason = |frame| async { t.host.command(frame).await.unwrap_err().reason };
+    assert_eq!(
+        reason(take("missing".into(), "handoff:1", "k1")).await,
+        "thread_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:9", "k2")).await,
+        "request_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "question:1", "k3")).await,
+        "invalid_request"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    // Nothing was written for any of them.
+    assert_eq!(count(&t, &id, "request.resolved"), 0);
+    // Not deduped: the same clientRequestId is checked again, before and after the request closes.
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![LogEvent::RequestResolved(
+                goat2_contracts::RequestResolved {
+                    request_id: "handoff:1".into(),
+                    outcome: RequestOutcome::Accept,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                },
+            )],
+        )
+        .unwrap();
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "request_not_found"
+    );
+    // The key is still reserved with the take over's arguments: another command reusing it is a
+    // conflict, in either order.
+    let other = |key: &str| ClientFrame::UnsettleThread {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+    };
+    assert_eq!(reason(other("k4")).await, "idempotency_conflict");
+    // unsettle_thread runs since P5-T wired the C5-2c frames to Host::organize (it was
+    // not_available when this test was written); either way it records k5 with its own arguments.
+    assert!(t.host.command(other("k5")).await.is_ok());
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k5")).await,
+        "idempotency_conflict"
+    );
+}
+
+/// Lane C round 3: repeating a take over at the dedupe cache's capacity (4,096) never evicts it,
+/// so an unrelated command's retry still gets its cached reply.
+#[tokio::test]
+async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff-cap", None).await;
+    let pin: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "pin_thread", "reqId": "r", "clientRequestId": "keep", "threadId": id, "orderKey": "a0"
+    }))
+    .unwrap();
+    assert!(t.host.command(pin.clone()).await.unwrap().deduped.is_none());
+    let take = ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: "take".into(),
+        thread_id: id.clone(),
+        request_id: "handoff:none".into(),
+    };
+    let _ = t.host.command(take.clone()).await;
+    // The start, the pin and the take over hold three entries; fill to exactly 4,096.
+    for n in 0..4093 {
+        let _ = t
+            .host
+            .command(ClientFrame::UnsettleThread {
+                req_id: "r".into(),
+                client_request_id: format!("fill-{n}"),
+                thread_id: id.clone(),
+            })
+            .await;
+    }
+    let _ = t.host.command(take).await;
+    assert_eq!(
+        t.host.command(pin).await.unwrap().deduped,
+        Some(true),
+        "the pin's cached reply survived the repeat"
     );
 }

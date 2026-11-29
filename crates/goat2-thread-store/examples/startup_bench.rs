@@ -134,6 +134,7 @@ fn run_events(r: usize, done: bool, accepted: bool) -> Vec<LogEvent> {
         events.push(item(&run, &format!("{run}-cmd"), json!({"type": "command_execution", "input": "cargo test -p something", "outputOmitted": true, "exitCode": 0})));
         events.push(item(&run, &format!("{run}-ans"), json!({"type": "assistant_message", "messageId": format!("m{r}"), "text": "x".repeat(800), "streaming": false})));
         events.push(LogEvent::RunFinished(RunFinished {
+            stopped_by: None,
             run_id: RunId::new(&run),
             outcome: RunOutcome::Completed,
             reason: None,

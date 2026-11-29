@@ -105,7 +105,12 @@ fn settle_quiet(host: &Host, card: &ThreadCard, at: i64, now: i64) -> bool {
         &snapshot,
         vec![LogEvent::ThreadChanged(Box::new(change))],
     ) {
-        Ok(Some(_)) => true,
+        Ok(Some(_)) => {
+            // A live engine session stops as on a manual settle. Only a thread whose actor is
+            // already running can hold one; no actor is started for this.
+            host.send_if_live(id, crate::core::actor::Msg::Settled);
+            true
+        }
         // v1 logs and skips (ThreadSettlementService.ts:515-525); the next sweep looks again.
         Ok(None) => {
             tracing::debug!(thread = %id, "automatic thread settlement skipped: the thread changed");

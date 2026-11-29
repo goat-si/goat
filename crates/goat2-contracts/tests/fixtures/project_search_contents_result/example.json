@@ -1,0 +1,16 @@
+{
+  "matches": [
+    {
+      "path": "a",
+      "lineNumber": 1,
+      "lineContent": "hello",
+      "matchRanges": [
+        {
+          "start": 0,
+          "end": 2
+        }
+      ]
+    }
+  ],
+  "truncated": false
+}

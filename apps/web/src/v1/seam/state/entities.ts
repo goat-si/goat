@@ -1,9 +1,10 @@
 // Seam for v1 apps/web/src/state/entities.ts (goat 916b5ccc1b2), shared by lanes F and P2-M. The provider screens read
 // projects (ACP custom-model editor) and thread shells (which threads a provider change would stop). GOAT 2 has no
-// v1 projects, and P2-M does not wire thread shells: both lists are empty.
+// v1 projects of its own (lane F lists the host projects and the no-project folder), and P2-M does not wire thread shells.
 // Lane F: useThreadShell answers a GOAT 2 card's shell (G6), except inside the thread sidebar.
-import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type ScopedThreadRef, ThreadId } from "@goat/contracts";
-import type { EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { type EnvironmentId, type ProjectId, type ProviderInstanceId, type RepositoryIdentity, type ScopedThreadRef, ThreadId } from "@goat/contracts";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat/client-runtime/state/models";
+import { useListedProjects } from "../goat2/newThreadDraft";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { useContext, useMemo } from "react";
 import { useHostSelector } from "../../../host/HostProvider.tsx";
@@ -21,6 +22,8 @@ export interface Goat2ProjectShell {
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly workspaceRoot: string;
+  /** P3-W (lifted RightPanelTab.tsx: a pull request tab's forge host). GOAT 2 projects carry none yet. */
+  readonly repositoryIdentity?: RepositoryIdentity | null;
 }
 
 export interface Goat2ThreadShell {
@@ -28,15 +31,29 @@ export interface Goat2ThreadShell {
   readonly environmentId: EnvironmentId;
   readonly providerInstanceId: ProviderInstanceId;
   readonly runtime: { readonly activeRunId: string | null } | null;
+  /** P3-W (lifted RightPanelTab.tsx resolves a pull request tab's link from thread shells). */
+  readonly pullRequests: EnvironmentThreadShell["pullRequests"];
 }
 
-export function useProjects(): ReadonlyArray<Goat2ProjectShell> {
+/** Lane F (owner new-thread brief part 1): the host's projects (subscribe_projects, published by thread mode) and the
+ * no-project folder, as v1 EnvironmentProjects (seam goat2/newThreadDraft.ts), for the draft hero's project picker. */
+export function useProjects(): ReadonlyArray<EnvironmentProject> {
+  return useListedProjects();
+}
+
+export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return [];
 }
 
-export function useThreadShells(): ReadonlyArray<Goat2ThreadShell> {
-  return [];
+/** P3-W (lifted RightPanelTab.tsx reads an environment's pull request capabilities). GOAT 2 serves no v1 server
+ * config, so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
+export function useServerConfigs(): ReadonlyMap<
+  EnvironmentId,
+  { readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean } } }
+> {
+  return NO_SERVER_CONFIGS;
 }
+const NO_SERVER_CONFIGS = new Map();
 
 // Lane F, gap G6: a thread's shell from its GOAT 2 card (seam goat2/sidebar/cardShell.ts), so the inbox and the timeline's
 // thread links show the thread's title. Inside the thread sidebar rows read none (seam goat2/sidebar/inThreadSidebar.ts).

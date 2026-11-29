@@ -385,6 +385,239 @@
             "thread"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A thread came into being. `sideChatOf` and `parent` name scenario threads; `model` and `runtimeMode` are the engine settings it was created with (a side chat's inherited ones), `provider` the provider instance its engine runs on and `cwd` its working folder (the run's workspace written `<workspace>`, so no expectation holds a machine path).",
+          "properties": {
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "enum": [
+                "thread.created"
+              ],
+              "type": "string"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "provider": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "runtimeMode": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/RuntimeMode"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "sideChatOf": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "thread": {
+              "type": "string"
+            },
+            "threadKind": {
+              "$ref": "#/definitions/ThreadKind"
+            }
+          },
+          "required": [
+            "kind",
+            "seq",
+            "thread",
+            "threadKind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A thread was archived or unarchived. `stamp` aliases the archive time (`a1`, `a2`, ... in first-seen order across all threads), so threads archived together share one stamp.",
+          "properties": {
+            "archived": {
+              "type": "boolean"
+            },
+            "kind": {
+              "enum": [
+                "thread.archived"
+              ],
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "stamp": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "archived",
+            "kind",
+            "seq",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A command step (named by its step id) was refused with a stable error code. A refused send is `input.refused`.",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "command": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "command.refused"
+              ],
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "command",
+            "kind",
+            "seq",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A request needing a person opened; `request` is `q1`, `q2`, ... per thread in open order.",
+          "properties": {
+            "kind": {
+              "enum": [
+                "request.opened"
+              ],
+              "type": "string"
+            },
+            "request": {
+              "type": "string"
+            },
+            "requestKind": {
+              "$ref": "#/definitions/RequestKind"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "request",
+            "requestKind",
+            "seq",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "request.resolved"
+              ],
+              "type": "string"
+            },
+            "outcome": {
+              "$ref": "#/definitions/RequestEnd"
+            },
+            "request": {
+              "type": "string"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "outcome",
+            "request",
+            "seq",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The thread's needs-you counts changed (GOAT 2 card `openAsks` / `openResends`).",
+          "properties": {
+            "asks": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "kind": {
+              "enum": [
+                "needs.count"
+              ],
+              "type": "string"
+            },
+            "resends": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "seq": {
+              "type": "integer"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "asks",
+            "kind",
+            "resends",
+            "seq",
+            "thread"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -504,6 +737,34 @@
       ],
       "type": "string"
     },
+    "RequestEnd": {
+      "description": "How a request ended, with the host's literals (v1 `ProviderApprovalDecision` for approvals).",
+      "enum": [
+        "accept",
+        "acceptForSession",
+        "acceptAlways",
+        "decline",
+        "cancel",
+        "answered",
+        "decided",
+        "resend",
+        "dropped",
+        "expired"
+      ],
+      "type": "string"
+    },
+    "RequestKind": {
+      "enum": [
+        "approval",
+        "question",
+        "signin",
+        "resend",
+        "decision",
+        "secret",
+        "usage_limit"
+      ],
+      "type": "string"
+    },
     "RunEnd": {
       "enum": [
         "done",
@@ -511,6 +772,16 @@
         "interrupted",
         "cancelled",
         "unknown"
+      ],
+      "type": "string"
+    },
+    "RuntimeMode": {
+      "description": "A thread's runtime mode, with GOAT 2's literals (v1 runtime modes carry the same names).",
+      "enum": [
+        "approval-required",
+        "auto-accept-edits",
+        "auto",
+        "full-access"
       ],
       "type": "string"
     },
@@ -547,6 +818,14 @@
         "outboundMismatches"
       ],
       "type": "object"
+    },
+    "ThreadKind": {
+      "enum": [
+        "user",
+        "bot",
+        "worker"
+      ],
+      "type": "string"
     },
     "ToolStatus": {
       "enum": [

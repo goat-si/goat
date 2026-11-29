@@ -19,6 +19,7 @@ use crate::api::{
     command_error,
 };
 use crate::store::{StoreError, ThreadStore};
+use crate::thread_actions::OrganizeOp;
 use crate::util::new_id;
 
 /// A remembered command result. `args: None` = rebuilt from the log at startup (arguments
@@ -27,6 +28,10 @@ use crate::util::new_id;
 pub struct DedupeEntry {
     pub args: Option<Value>,
     pub reply: CommandReply,
+    /// A state-free command (`handoff_take_over`): the key is reserved with its arguments, so
+    /// another command reusing it is a conflict, but an identical repeat runs again instead of
+    /// replaying `reply`.
+    pub rerun: bool,
 }
 
 /// A command running without the command lock: its arguments and, once it answered, its reply.
@@ -215,17 +220,20 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     }
     let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
-    if let Some(entry) = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned() {
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+    if let Some(entry) = cached {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
             return Err(command_error(
                 Reason::IdempotencyConflict,
                 "clientRequestId was already used with different arguments",
             ));
         }
-        return entry.reply.map(|mut v| {
-            v.deduped = Some(true);
-            v
-        });
+        if !entry.rerun {
+            return entry.reply.map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
     }
     // The same key still running without the lock: its reply, once it has one (it is recorded
     // before the lock was let go, so a repeat never runs the command again).
@@ -255,6 +263,36 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v.deduped = Some(true);
             v
         });
+    }
+    // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
+    // arguments for conflict checks, but the reply is never replayed, so each call checks the
+    // request again (a repeat after it closed says so).
+    if let Command::HandoffTakeOver {
+        thread_id,
+        request_id,
+        ..
+    } = &frame
+    {
+        let reply = handoff_take_over(host, thread_id, request_id);
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        // Only a new reservation may evict: an identical repeat never clears the cache, so an
+        // unrelated command's retry still gets its cached reply.
+        if !dedupe.contains_key(&key) {
+            if dedupe.len() >= DEDUPE_KEEP {
+                dedupe.clear();
+            }
+            dedupe.insert(
+                key,
+                DedupeEntry {
+                    args: Some(args),
+                    reply: reply.clone(),
+                    rerun: true,
+                },
+            );
+        }
+        drop(dedupe);
+        drop(guard);
+        return reply;
     }
     // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
@@ -298,6 +336,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             DedupeEntry {
                 args: Some(args),
                 reply: reply.clone(),
+                rerun: false,
             },
         );
     }
@@ -387,8 +426,15 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             text,
             mode,
             attachments,
+            workspace_strategy,
             ..
         } => {
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
             send_input(
                 host,
                 &thread_id,
@@ -413,8 +459,15 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             runtime_mode,
             cwd,
             text,
+            workspace_strategy,
             ..
         } => {
+            if workspace_strategy.is_some() {
+                return Err(command_error(
+                    Reason::NotAvailable,
+                    "workspace strategy is not available",
+                ));
+            }
             let main = match &side_chat_of {
                 Some(id) => {
                     if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {
@@ -590,6 +643,37 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..thread_value(&thread_id)
             })
         }
+        // P5-T: the settle / snooze frames (lane C C5-2c, v1 orchestrationV2.ts:2955-2993) run as
+        // thread actions in the thread's actor.
+        Command::SettleThread {
+            thread_id,
+            expected_latest_run_id,
+            ..
+        } => {
+            organize(
+                host,
+                &thread_id,
+                OrganizeOp::Settle {
+                    settled_at: None,
+                    expected_latest_run_id,
+                },
+            )
+            .await
+        }
+        Command::UnsettleThread { thread_id, .. } => {
+            organize(host, &thread_id, OrganizeOp::Unsettle).await
+        }
+        Command::SnoozeThread {
+            thread_id,
+            snoozed_until,
+            ..
+        } => organize(host, &thread_id, OrganizeOp::Snooze { snoozed_until }).await,
+        Command::UnsnoozeThread { thread_id, .. } => {
+            organize(host, &thread_id, OrganizeOp::Unsnooze).await
+        }
+        Command::SetAutoSettle {
+            thread_id, enabled, ..
+        } => organize(host, &thread_id, OrganizeOp::SetAutoSettle { enabled }).await,
         Command::PinThread {
             thread_id,
             order_key,
@@ -906,11 +990,9 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
         | Command::WriteBotNotes { .. }
         | Command::GetTurnItem { .. }
         | Command::MarkRead { .. }
-        | Command::SettleThread { .. }
-        | Command::UnsettleThread { .. }
-        | Command::SnoozeThread { .. }
-        | Command::UnsnoozeThread { .. }
-        | Command::SetAutoSettle { .. } => Err(command_error(
+        | Command::RetryThread { .. }
+        | Command::ChangeThreadWorkspace { .. }
+        | Command::HandoffWorktree { .. } => Err(command_error(
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )),
@@ -1003,6 +1085,15 @@ async fn accept_url_auth(
     ask(host, &link.thread_id, |tx| Msg::Resolve(resolution, tx))
         .await
         .is_ok()
+}
+
+/// A thread action through the thread's actor; the reply names the thread.
+// CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
+// [change]).
+#[allow(clippy::result_large_err)]
+async fn organize(host: &Host, thread_id: &ThreadId, op: OrganizeOp) -> CommandReply {
+    host.organize(thread_id, op).await.map_err(refusal)?;
+    Ok(thread_value(thread_id))
 }
 
 /// A `thread.changed` decided on the thread's current card and committed only on that card;
@@ -1251,6 +1342,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
     for (key, thread_id, input_id) in found {
         dedupe.entry(key).or_insert(DedupeEntry {
             args: None,
+            rerun: false,
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id),
                 input_id: Some(input_id),
@@ -1323,6 +1415,16 @@ impl WsHost for Host {
         Some(self.inner.terminals.clone())
     }
 
+    fn cards_caught_up(&self) {
+        // The search backfill of an incomplete index waits for the first cards frame (owner
+        // 2026-11-29); started once.
+        if let Some(index) = self.search_index() {
+            index.start_backfill(
+                Arc::downgrade(self.store()),
+                Arc::new(crate::search::LoadPressure),
+            );
+        }
+    }
     fn watch_cursor(
         &self,
         thread_id: &ThreadId,
@@ -1332,6 +1434,38 @@ impl WsHost for Host {
     ) {
         self.inner.cursor.subscribe(thread_id)
     }
+}
+
+/// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over
+/// itself goes to the lane that owns the tab (P3-B) or desktop (P3-U), which this host build does
+/// not have yet.
+#[allow(clippy::result_large_err)]
+fn handoff_take_over(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+    request_id: &goat2_contracts::RequestId,
+) -> CommandReply {
+    let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
+        command_error(
+            Reason::ThreadNotFound,
+            format!("thread {thread_id} not found"),
+        )
+    })?;
+    let request = fold
+        .open_requests
+        .iter()
+        .find(|q| q.request_id == *request_id)
+        .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
+    if request.kind != goat2_contracts::RequestKind::Handoff {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "only a handoff request can be taken over",
+        ));
+    }
+    Err(command_error(
+        Reason::NotAvailable,
+        "taking over an agent's screen is not available in this host build yet",
+    ))
 }
 
 #[cfg(test)]

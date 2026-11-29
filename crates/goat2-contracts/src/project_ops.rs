@@ -26,19 +26,19 @@ use crate::project::{
 };
 
 // Input-only schema companions: persisted project records remain forward compatible.
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema, TS)]
 #[serde(untagged)]
 enum ClosedOptionValue {
     Text(ProjectText),
     Flag(bool),
 }
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClosedProviderOptionSelection {
     pub id: ProjectText,
     pub value: ClosedOptionValue,
 }
-#[derive(Deserialize, JsonSchema)]
+#[derive(Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ClosedModelSelection {
     pub instance_id: ProviderInstanceId,
@@ -49,6 +49,7 @@ struct ClosedModelSelection {
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
     #[schemars(with = "Vec<ClosedProviderOptionSelection>")]
+    #[ts(optional)]
     pub options: Option<Vec<ClosedProviderOptionSelection>>,
 }
 impl From<ClosedModelSelection> for ModelSelection {
@@ -295,7 +296,7 @@ pub struct ProjectCreateInput {
     pub create_workspace_root_if_missing: Option<bool>,
     /// Absent or null: no default model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional = nullable)]
+    #[ts(optional = nullable, as = "Option<ClosedModelSelection>")]
     #[schemars(with = "Option<ClosedModelSelection>")]
     pub default_model_selection: Option<ModelSelection>,
     #[serde(
@@ -361,7 +362,7 @@ pub struct ProjectUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::present_nullable"
     )]
-    #[ts(optional)]
+    #[ts(optional, as = "Option<Option<ClosedModelSelection>>")]
     #[schemars(with = "Option<ClosedModelSelection>")]
     pub default_model_selection: Option<Option<ModelSelection>>,
     #[serde(

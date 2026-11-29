@@ -14,6 +14,7 @@ pub mod lifecycle;
 pub mod mcp;
 pub mod pressure;
 pub mod providers;
+pub mod search;
 pub mod server;
 pub mod stall;
 pub mod store;
