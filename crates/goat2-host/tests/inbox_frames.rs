@@ -60,6 +60,7 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
         fx_bin: None,
         antigravity_bin: None,
         exit_on_stdin_close: false,
+        owner: Default::default(),
     };
     let running = goat2_host::server::start_with_engine(cfg, Some(Arc::new(fake)))
         .await
