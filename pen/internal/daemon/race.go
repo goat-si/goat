@@ -39,13 +39,25 @@ var DirectHeadStart = 300 * time.Millisecond
 // failed. It is the relay race with more entries, so the first verified message 2 wins whichever path it came on. A
 // session won by a direct candidate is named relay.DirectLabel, so its traffic counts as direct.
 func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, start func(context.Context, relay.Conn) (*session.Pending, error)) (*session.Secure, string, error) {
-	paths := append(append([]string(nil), direct...), relays...)
+	// Each URL races once: a URL given twice, or as both a direct candidate and a relay, is one direct candidate.
+	isDirect := map[string]bool{}
+	var paths []string
+	for _, u := range direct {
+		if !isDirect[u] {
+			isDirect[u] = true
+			paths = append(paths, u)
+		}
+	}
+	direct = paths
+	seen := map[string]bool{}
+	for _, u := range relays {
+		if !isDirect[u] && !seen[u] {
+			seen[u] = true
+			paths = append(paths, u)
+		}
+	}
 	if len(paths) == 0 {
 		return nil, "", errors.New("relay: no relays")
-	}
-	isDirect := map[string]bool{}
-	for _, u := range direct {
-		isDirect[u] = true
 	}
 	// directFailed closes once every direct candidate has failed (at once when there are none).
 	directFailed := make(chan struct{})
@@ -104,7 +116,8 @@ func openPathsVia(ctx context.Context, direct, relays []string, nodeID string, s
 	}
 	for _, u := range relays {
 		go func() {
-			if !isDirect[u] {
+			if !isDirect[u] && len(direct) > 0 {
+				// Relay-only races start every relay at once, as before direct paths existed.
 				wait := time.NewTimer(headStart)
 				select {
 				case <-wait.C:

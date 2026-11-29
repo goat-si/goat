@@ -8,7 +8,11 @@ import (
 	"github.com/goat-si/goat/apps/pen/internal/session"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -237,7 +241,8 @@ func echoes(t *testing.T, ctx context.Context, sec *session.Secure) {
 	}
 }
 
-// A live direct path wins inside its head start, and the relays are never dialed.
+// A live direct path wins inside its head start, and the relays are never dialed: the relay is reached through a
+// counting front used only by this race (b's own mesh syncs use the relay itself), checked after the head start.
 func TestPathRaceTakesTheDirectPathAndNeverDialsTheRelay(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -245,14 +250,48 @@ func TestPathRaceTakesTheDirectPathAndNeverDialsTheRelay(t *testing.T) {
 	defer rs.Close()
 	a := directFounder(t, ctx, rs, "a")
 	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
-	sec, used, events := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{directURL(a)}, []string{rs.URL})
+	var dials atomic.Int32
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dials.Add(1)
+		rs.Handler().ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	sec, used, _ := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{directURL(a)}, []string{front.URL})
 	if used != relay.DirectLabel {
 		t.Fatalf("won by %q, want %q", used, relay.DirectLabel)
 	}
-	if ev := events[rs.URL]; len(ev) != 0 {
-		t.Fatalf("the relay was dialed (%v); a direct answer within the head start keeps it out", ev)
-	}
 	echoes(t, ctx, sec)
+	time.Sleep(DirectHeadStart + 200*time.Millisecond)
+	if n := dials.Load(); n != 0 {
+		t.Fatalf("the relay was dialed %d times; a direct answer within the head start keeps it out", n)
+	}
+}
+
+// A URL given both as a direct candidate and as a relay races once, as a direct candidate, so its failure alone does
+// not end the head start while another direct candidate is still pending.
+func TestPathRaceCountsAURLInBothListsOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	a := directFounder(t, ctx, rs, "a")
+	b := joiner(t, ctx, rs, a.invite(t, time.Minute), "b")
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	dead := "ws://" + ln.Addr().String()
+	ln.Close()
+	// The live direct path answers late: held until the dead URL (listed twice) has failed.
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: a.d.DirectAddr()}).ServeHTTP(w, r)
+	}))
+	defer slow.Close()
+	old := DirectHeadStart
+	DirectHeadStart = time.Hour
+	defer func() { DirectHeadStart = old }()
+	_, used, _ := tcpPaths(t, ctx, b, memberNamed(t, b, "a"), echoServer(t), []string{dead, "ws" + slow.URL[len("http"):]}, []string{dead, rs.URL})
+	if used != relay.DirectLabel {
+		t.Fatalf("won by %q; the relay joined before the second direct candidate had failed", used)
+	}
 }
 
 // A direct candidate that refuses the connection fails fast, and the relays join at once and win.
