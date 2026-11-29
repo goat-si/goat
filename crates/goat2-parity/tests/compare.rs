@@ -407,3 +407,155 @@ fn complete_scenarios_reject_any_extra_semantic_event() {
         "{checked:?}"
     );
 }
+
+/// The goat2 expectation of a committed scenario as an observed trace, events in `order` (ids).
+fn observed_from(name: &str, order: &[&str]) -> (LoadedScenario, ObservedTrace) {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("scenarios")
+        .join(name);
+    let mut loaded = LoadedScenario::load(&dir).unwrap();
+    let target = loaded.scenario.targets.get_mut("goat2").unwrap();
+    target.status = SupportStatus::Supported;
+    let expect = target
+        .expect
+        .clone()
+        .unwrap_or(loaded.scenario.expect.clone());
+    let by_id: BTreeMap<_, _> = expect
+        .threads
+        .values()
+        .flatten()
+        .map(|e| (e.id.as_str(), e.event.clone()))
+        .collect();
+    assert_eq!(by_id.len(), order.len(), "order names every expected event");
+    let events = order
+        .iter()
+        .enumerate()
+        .map(|(i, id)| goat2_parity::trace::ObservedEvent {
+            seq: i as u64 + 1,
+            event: by_id[id].clone(),
+        })
+        .collect();
+    let observed = ObservedTrace {
+        v: 1,
+        target: "goat2".into(),
+        scenario: name.into(),
+        outcome: Outcome::Ok,
+        events,
+        streams: loaded
+            .outbound_counts
+            .iter()
+            .map(|(name, n)| {
+                (
+                    name.clone(),
+                    goat2_parity::trace::StreamReport {
+                        consumed_all: true,
+                        outbound_checked: *n as u32,
+                        outbound_mismatches: Vec::new(),
+                    },
+                )
+            })
+            .collect(),
+        incomplete: false,
+    };
+    loaded.outbound_counts = loaded.outbound_counts.clone();
+    (loaded, observed)
+}
+
+/// Side chat archive cascade: one shared stamp, side chats before the main thread, and nothing
+/// more; each wrong variant fails.
+#[test]
+fn archive_cascade_stamps_order_and_extras_are_compared() {
+    use goat2_parity::trace::TraceEvent;
+    let order = [
+        "c1", "c5", "c10", "c11", "c6", "c2", "c7", "c3", "c8", "c4", "c9",
+    ];
+    let (s, o) = observed_from("side_chat_archive_cascade", &order);
+    assert!(compare(&s, &o).passed(), "{:?}", compare(&s, &o));
+    // The directly archived side chat must keep its own stamp, not the cascade's.
+    let mut wrong = o.clone();
+    if let TraceEvent::ThreadArchived { stamp, .. } = &mut wrong.events[3].event {
+        *stamp = Some("a2".into());
+    }
+    assert!(!compare(&s, &wrong).passed());
+    // The main thread archived before its side chat violates the cascade order.
+    let mut swapped = order;
+    swapped.swap(4, 5);
+    let (_, late) = observed_from("side_chat_archive_cascade", &swapped);
+    let report = compare(&s, &late);
+    assert!(
+        report.mismatches.iter().any(|m| m.contains("c6 -> c2")),
+        "{report:?}"
+    );
+    // An extra unarchive of the directly archived side chat is one event too many.
+    let mut extra = o.clone();
+    extra.events.push(goat2_parity::trace::ObservedEvent {
+        seq: 99,
+        event: TraceEvent::ThreadArchived {
+            thread: "side2".into(),
+            archived: false,
+            stamp: None,
+        },
+    });
+    assert!(!compare(&s, &extra).passed());
+}
+
+/// Side chat guards: the refusal code and the inherited engine settings are compared.
+#[test]
+fn side_chat_refusal_codes_and_inheritance_are_compared() {
+    use goat2_parity::trace::TraceEvent;
+    let order = [
+        "g1", "g4", "g7", "g8", "g9", "g10", "g5", "g2", "g11", "g6", "g3", "g12",
+    ];
+    let (s, o) = observed_from("side_chat_create_guards", &order);
+    assert!(compare(&s, &o).passed(), "{:?}", compare(&s, &o));
+    let position = |id: &str| order.iter().position(|x| *x == id).unwrap();
+    let mut wrong_code = o.clone();
+    if let TraceEvent::CommandRefused { code, .. } = &mut wrong_code.events[position("g8")].event {
+        *code = "not_allowed".into();
+    }
+    assert!(!compare(&s, &wrong_code).passed());
+    let mut not_inherited = o.clone();
+    if let TraceEvent::ThreadCreated { runtime_mode, .. } =
+        &mut not_inherited.events[position("g12")].event
+    {
+        *runtime_mode = Some(goat2_parity::scenario::RuntimeMode::FullAccess);
+    }
+    assert!(!compare(&s, &not_inherited).passed());
+    let mut created = o.clone();
+    created.events.push(goat2_parity::trace::ObservedEvent {
+        seq: 99,
+        event: TraceEvent::ThreadCreated {
+            thread: "side_of_side".into(),
+            thread_kind: goat2_parity::scenario::ThreadKind::User,
+            side_chat_of: Some("side".into()),
+            parent: None,
+            model: None,
+            runtime_mode: None,
+        },
+    });
+    assert!(!compare(&s, &created).passed());
+}
+
+/// Inbox approval: the ask count must go 1 then 0 around the answer.
+#[test]
+fn needs_count_and_request_outcome_are_compared() {
+    use goat2_parity::trace::{RequestEnd, TraceEvent};
+    let order = ["e1", "e2", "e3", "e4", "e5", "e6", "e7"];
+    let (s, o) = observed_from("inbox_approval_counted_then_answered", &order);
+    assert!(compare(&s, &o).passed(), "{:?}", compare(&s, &o));
+    let mut stuck = o.clone();
+    if let TraceEvent::NeedsCount { asks, .. } = &mut stuck.events[5].event {
+        *asks = 1;
+    }
+    assert!(!compare(&s, &stuck).passed());
+    let mut declined = o.clone();
+    if let TraceEvent::RequestResolved { outcome, .. } = &mut declined.events[4].event {
+        *outcome = RequestEnd::Decline;
+    }
+    assert!(!compare(&s, &declined).passed());
+    let mut early = o.clone();
+    early.events.swap(3, 4);
+    early.events[3].seq = 4;
+    early.events[4].seq = 5;
+    assert!(!compare(&s, &early).passed());
+}

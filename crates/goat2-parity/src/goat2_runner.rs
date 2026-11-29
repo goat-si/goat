@@ -2,15 +2,16 @@
 use std::collections::BTreeMap;
 
 use goat2_contracts::{
-    card::ThreadKind,
-    ids::{InputId, ThreadId},
-    log::InputMode,
-    model::{ModelSelection, RuntimeMode},
+    card::ThreadKind as HostKind,
+    ids::{InputId, RequestId, ThreadId},
+    log::{InputMode, RequestOutcome},
+    model::{ModelSelection, RuntimeMode as HostMode},
     subscribe::ClientFrame,
 };
 use serde_json::Value;
 
-use crate::scenario::{SendMode, Step};
+use crate::scenario::{RuntimeMode, SendMode, Step, ThreadDecl, ThreadKind};
+use crate::trace::RequestEnd;
 
 /// Replace placeholders in JSON frame values only, retaining all other record metadata.
 pub fn materialize_transcript(bytes: &[u8], workspace: &str) -> Result<Vec<u8>, String> {
@@ -36,100 +37,235 @@ pub fn materialize_transcript(bytes: &[u8], workspace: &str) -> Result<Vec<u8>, 
     Ok(out)
 }
 
+fn host_kind(kind: &ThreadKind) -> HostKind {
+    match kind {
+        ThreadKind::User => HostKind::User,
+        ThreadKind::Bot => HostKind::Bot,
+        ThreadKind::Worker => HostKind::Worker,
+    }
+}
+
+fn host_mode(mode: &RuntimeMode) -> HostMode {
+    match mode {
+        RuntimeMode::ApprovalRequired => HostMode::ApprovalRequired,
+        RuntimeMode::AutoAcceptEdits => HostMode::AutoAcceptEdits,
+        RuntimeMode::Auto => HostMode::Auto,
+        RuntimeMode::FullAccess => HostMode::FullAccess,
+    }
+}
+
+fn host_outcome(outcome: &RequestEnd) -> Result<RequestOutcome, String> {
+    serde_json::to_value(outcome)
+        .and_then(serde_json::from_value)
+        .map_err(|e| format!("request outcome: {e}"))
+}
+
+/// What a step needs from the run so far to become a host command.
+pub struct StepContext<'a> {
+    pub decls: &'a BTreeMap<String, ThreadDecl>,
+    /// Host ids by scenario alias: started threads, and the made-up ids of absent ones.
+    pub threads: &'a BTreeMap<String, ThreadId>,
+    /// Accepted inputs by their scenario alias (the client request id).
+    pub inputs: &'a BTreeMap<String, InputId>,
+    /// Each thread's requests by alias, in open order (`q1` is the first).
+    pub requests: &'a BTreeMap<String, Vec<RequestId>>,
+    pub workspace: &'a str,
+    /// The recording's model, for threads that do not inherit one.
+    pub model: &'a str,
+}
+
 /// Translate a command step using IDs previously observed in the host log.
 /// Await and unsupported control steps are handled by the driver, not this function.
-pub fn command_for_step(
-    step: &Step,
-    thread_id: Option<&ThreadId>,
-    inputs: &BTreeMap<String, InputId>,
-    workspace: &str,
-    model: &str,
-) -> Result<Option<ClientFrame>, String> {
-    let thread = || {
-        thread_id
+pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<ClientFrame>, String> {
+    let thread = |alias: &str| {
+        ctx.threads
+            .get(alias)
             .cloned()
-            .ok_or_else(|| "thread has not started".to_owned())
+            .ok_or_else(|| format!("thread {alias} has not started"))
     };
     let input_id = |alias: &str| {
-        inputs
+        ctx.inputs
             .get(alias)
             .cloned()
             .ok_or_else(|| format!("input {alias} has not been accepted"))
     };
+    let decl = |alias: &str| {
+        ctx.decls
+            .get(alias)
+            .ok_or_else(|| format!("unknown thread {alias}"))
+    };
+    let selection = |model: &str| ModelSelection {
+        instance_id: "codex".into(),
+        model: model.into(),
+        options: None,
+    };
     let frame = match step {
         Step::Send {
             id,
+            thread: alias,
             input,
             text,
             mode,
             ..
-        } => {
-            if let Some(thread_id) = thread_id {
-                ClientFrame::SendInput {
-                    req_id: id.clone(),
-                    client_request_id: input.clone(),
-                    thread_id: thread_id.clone(),
-                    text: text.clone(),
-                    mode: match mode {
-                        SendMode::Start | SendMode::Queue => InputMode::Followup,
-                        SendMode::Steer => InputMode::Steer,
-                        SendMode::Interrupt => InputMode::Interrupt,
-                    },
-                    attachments: None,
-                    workspace_strategy: None,
-                }
-            } else {
+        } => match ctx.threads.get(alias) {
+            Some(thread_id) => ClientFrame::SendInput {
+                req_id: id.clone(),
+                client_request_id: input.clone(),
+                thread_id: thread_id.clone(),
+                text: text.clone(),
+                mode: match mode {
+                    SendMode::Start | SendMode::Queue => InputMode::Followup,
+                    SendMode::Steer => InputMode::Steer,
+                    SendMode::Interrupt => InputMode::Interrupt,
+                },
+                attachments: None,
+                workspace_strategy: None,
+            },
+            // A thread's first send starts it, as v1's first message does.
+            None => {
+                let decl = decl(alias)?;
                 ClientFrame::StartThread {
                     req_id: id.clone(),
                     client_request_id: input.clone(),
-                    kind: ThreadKind::User,
+                    kind: host_kind(&decl.kind),
                     title: None,
                     bot_id: None,
-                    parent: None,
+                    parent: decl.parent.as_deref().map(thread).transpose()?,
                     side_chat_of: None,
-                    model_selection: Some(ModelSelection {
-                        instance_id: "codex".into(),
-                        model: model.into(),
-                        options: None,
-                    }),
-                    runtime_mode: Some(RuntimeMode::FullAccess),
-                    cwd: Some(workspace.into()),
+                    model_selection: Some(selection(ctx.model)),
+                    runtime_mode: Some(HostMode::FullAccess),
+                    cwd: Some(ctx.workspace.into()),
                     text: Some(text.clone()),
                     mode: None,
                     workspace_strategy: None,
                 }
             }
+        },
+        Step::Start {
+            id,
+            thread: alias,
+            kind,
+            side_chat_of,
+            input,
+            text,
+            model,
+            runtime_mode,
+        } => {
+            if ctx.threads.contains_key(alias) {
+                return Err(format!("thread {alias} has already started"));
+            }
+            let side = side_chat_of.as_deref().map(thread).transpose()?;
+            // A side chat sends no engine settings: the host copies the main thread's.
+            ClientFrame::StartThread {
+                req_id: id.clone(),
+                client_request_id: input.clone().unwrap_or_else(|| id.clone()),
+                kind: host_kind(kind),
+                title: None,
+                bot_id: None,
+                parent: decl(alias)?.parent.as_deref().map(thread).transpose()?,
+                model_selection: match (model, &side) {
+                    (Some(model), _) => Some(selection(model)),
+                    (None, Some(_)) => None,
+                    (None, None) => Some(selection(ctx.model)),
+                },
+                runtime_mode: match (runtime_mode, &side) {
+                    (Some(mode), _) => Some(host_mode(mode)),
+                    (None, Some(_)) => None,
+                    (None, None) => Some(HostMode::FullAccess),
+                },
+                cwd: side.is_none().then(|| ctx.workspace.into()),
+                side_chat_of: side,
+                text: text.clone(),
+                mode: None,
+                workspace_strategy: None,
+            }
         }
-        Step::Interrupt { id, .. } => ClientFrame::StopThread {
+        Step::Archive {
+            id,
+            thread: alias,
+            archived,
+        } => ClientFrame::ArchiveThread {
             req_id: id.clone(),
             client_request_id: id.clone(),
-            thread_id: thread()?,
+            thread_id: thread(alias)?,
+            archived: *archived,
+        },
+        Step::Resolve {
+            id,
+            thread: alias,
+            request,
+            outcome,
+            text,
+            answers,
+        } => {
+            let n: usize = request
+                .strip_prefix('q')
+                .and_then(|n| n.parse().ok())
+                .ok_or_else(|| format!("invalid request alias {request}"))?;
+            let request_id = ctx
+                .requests
+                .get(alias)
+                .and_then(|r| r.get(n.checked_sub(1)?))
+                .cloned()
+                .ok_or_else(|| format!("request {request} of {alias} has not opened"))?;
+            ClientFrame::ResolveRequest {
+                req_id: id.clone(),
+                client_request_id: id.clone(),
+                thread_id: thread(alias)?,
+                request_id,
+                outcome: host_outcome(outcome)?,
+                text: text.clone(),
+                answers: answers.clone(),
+                option_id: None,
+            }
+        }
+        Step::Interrupt {
+            id, thread: alias, ..
+        } => ClientFrame::StopThread {
+            req_id: id.clone(),
+            client_request_id: id.clone(),
+            thread_id: thread(alias)?,
         },
         Step::QueueEdit {
-            id, input, text, ..
+            id,
+            thread: alias,
+            input,
+            text,
         } => ClientFrame::EditQueued {
             req_id: id.clone(),
             client_request_id: id.clone(),
-            thread_id: thread()?,
+            thread_id: thread(alias)?,
             input_id: input_id(input)?,
             text: text.clone(),
         },
-        Step::QueueCancel { id, input, .. } => ClientFrame::CancelQueued {
+        Step::QueueCancel {
+            id,
+            thread: alias,
+            input,
+        } => ClientFrame::CancelQueued {
             req_id: id.clone(),
             client_request_id: id.clone(),
-            thread_id: thread()?,
+            thread_id: thread(alias)?,
             input_id: input_id(input)?,
         },
-        Step::QueuePromote { id, input, .. } => ClientFrame::PromoteToSteer {
+        Step::QueuePromote {
+            id,
+            thread: alias,
+            input,
+        } => ClientFrame::PromoteToSteer {
             req_id: id.clone(),
             client_request_id: id.clone(),
-            thread_id: thread()?,
+            thread_id: thread(alias)?,
             input_id: input_id(input)?,
         },
-        Step::QueueReorder { id, order, .. } => ClientFrame::ReorderQueued {
+        Step::QueueReorder {
+            id,
+            thread: alias,
+            order,
+        } => ClientFrame::ReorderQueued {
             req_id: id.clone(),
             client_request_id: id.clone(),
-            thread_id: thread()?,
+            thread_id: thread(alias)?,
             input_ids: order
                 .iter()
                 .map(|s| input_id(s))
@@ -149,21 +285,21 @@ pub fn command_for_step(
 
 /// Drives one scenario through a real goat2-host process with the fake codex (see README).
 pub mod drive {
-    use super::{command_for_step, materialize_transcript};
+    use super::{StepContext, command_for_step, materialize_transcript};
     use crate::{
-        goat2_map::AliasMap,
-        scenario::{AwaitCond, LoadedScenario, Step},
+        goat2_map::{AliasMap, alias_stamps},
+        scenario::{AwaitCond, LoadedScenario, SendMode, Step},
         trace::{ObservedEvent, ObservedTrace, Outcome, StreamReport, TraceEvent},
     };
     use goat2_contracts::{
         ParsedLine,
-        ids::{InputId, ThreadId},
+        ids::{InputId, RequestId, ThreadId},
         log::{LogEvent, RunOutcome},
         subscribe::ClientFrame,
     };
     use serde_json::Value;
     use std::{
-        collections::BTreeMap,
+        collections::{BTreeMap, BTreeSet},
         io::{BufRead, BufReader},
         net::TcpStream,
         path::{Path, PathBuf},
@@ -174,18 +310,45 @@ pub mod drive {
 
     const STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
-    /// What the runner saw, in arrival order: log lines and command refusals of sends.
+    /// A position in the host's global card order: (host generation, cardSeq). Every append
+    /// changes its thread's card, and `cardSeq` orders card changes across threads, so a log
+    /// line is placed at the first card change that folded it.
+    type Key = (u64, u64);
+    const END: Key = (u64::MAX, u64::MAX);
+
+    /// What the runner saw, in arrival order.
     enum Seen {
         /// A log line by its per-thread sequence.
-        Line(u64, String),
-        /// A refused send, after the latest line seen when the refusal arrived.
+        Line {
+            thread: ThreadId,
+            seq: u64,
+            text: String,
+        },
+        /// A refused command: `input` set for a send (input.refused), otherwise command.refused.
+        /// `after` is the thread's latest line when the refusal arrived (none for a thread the
+        /// host never created).
         Refused {
-            after: u64,
-            input: String,
+            thread: String,
+            after: Option<u64>,
+            key: Key,
+            input: Option<String>,
+            command: String,
             code: String,
         },
-        /// The runner restarted the host, after the latest line seen before it.
-        Restarted { after: u64 },
+        /// The runner restarted the host, after the thread's latest line before it.
+        Restarted {
+            thread: ThreadId,
+            after: u64,
+            key: Key,
+        },
+        /// The thread's card changed its needs-you counts once it had folded line `applied`.
+        Needs {
+            thread: ThreadId,
+            applied: u64,
+            key: Key,
+            asks: u32,
+            resends: u32,
+        },
     }
 
     #[derive(Default)]
@@ -196,13 +359,13 @@ pub mod drive {
         inputs: BTreeMap<String, InputId>,
         /// Inputs accepted but not yet in a started run.
         waiting: Vec<InputId>,
-        last_change: Option<Instant>,
+        /// Requests in open order.
+        requests: Vec<RequestId>,
         /// Reasons of failed runs, for the outcome when no engine session started.
         failures: Vec<String>,
     }
     impl Fold {
         fn apply(&mut self, event: &LogEvent) {
-            self.last_change = Some(Instant::now());
             match event {
                 LogEvent::InputAccepted(e) => {
                     self.inputs
@@ -229,6 +392,9 @@ pub mod drive {
                     {
                         run.1 = Some(e.outcome.clone());
                     }
+                }
+                LogEvent::RequestOpened(e) if !self.requests.contains(&e.request_id) => {
+                    self.requests.push(e.request_id.clone())
                 }
                 _ => {}
             }
@@ -285,14 +451,26 @@ pub mod drive {
         }
     }
 
+    #[derive(Default)]
     struct Session {
         /// None only while the host restarts.
         host: Option<Host>,
-        fold: Fold,
+        folds: BTreeMap<ThreadId, Fold>,
         seen: Vec<Seen>,
+        lines: BTreeSet<(ThreadId, u64)>,
         results: BTreeMap<String, Value>,
-        thread: Option<ThreadId>,
-        latest: u64,
+        /// Host ids by scenario alias (started threads and absent ones).
+        threads: BTreeMap<String, ThreadId>,
+        latest: BTreeMap<ThreadId, u64>,
+        /// Per thread, in arrival order: (appliedSeq, key) of each card change.
+        cards: BTreeMap<ThreadId, Vec<(u64, Key)>>,
+        needs: BTreeMap<ThreadId, (u32, u32)>,
+        /// Threads the host had before the scenario's first step (the GOAT bot's home thread).
+        preexisting: BTreeSet<ThreadId>,
+        cards_caught_up: bool,
+        generation: u64,
+        max_key: Key,
+        last_change: Option<Instant>,
     }
     impl Session {
         fn ws(&mut self) -> &mut WebSocket<MaybeTlsStream<TcpStream>> {
@@ -303,6 +481,21 @@ pub mod drive {
             self.ws()
                 .send(Message::text(text))
                 .map_err(|e| e.to_string())
+        }
+        fn fold(&self, alias: &str) -> Option<&Fold> {
+            self.folds.get(self.threads.get(alias)?)
+        }
+        fn inputs(&self) -> BTreeMap<String, InputId> {
+            self.folds.values().flat_map(|f| f.inputs.clone()).collect()
+        }
+        fn subscribe(&mut self, alias: &str) -> Result<(), String> {
+            let thread_id = self.threads[alias].clone();
+            self.folds.entry(thread_id.clone()).or_default();
+            self.send(&ClientFrame::SubscribeThread {
+                sub_id: format!("t:{alias}"),
+                thread_id,
+                after: None,
+            })
         }
         /// Read frames until pred holds or the deadline passes.
         fn pump(&mut self, deadline: Instant, mut pred: impl FnMut(&Self) -> bool) -> bool {
@@ -332,26 +525,29 @@ pub mod drive {
             if std::env::var_os("GOAT2_PARITY_TRACE_FRAMES").is_some() {
                 eprintln!("host frame: {}", text.chars().take(400).collect::<String>());
             }
+            let thread = || ThreadId::from(frame["threadId"].as_str().unwrap_or_default());
             match frame["type"].as_str() {
-                Some("thread_event") => self.line(&frame["line"]),
+                Some("thread_event") => self.line(thread(), &frame["line"]),
                 // Subscribing replays from the latest checkpoint; read the lines before it.
                 Some("thread_caught_up") => {
-                    if let (Some(thread), Some(seq)) =
-                        (self.thread.clone(), frame["cursor"]["seq"].as_u64())
-                    {
+                    if let Some(seq) = frame["cursor"]["seq"].as_u64() {
+                        let thread_id = thread();
                         let _ = self.send(&ClientFrame::ReadPage {
-                            req_id: "parity-page".into(),
-                            thread_id: thread,
+                            req_id: format!("page:{thread_id}"),
+                            thread_id,
                             before: seq + 1,
                             limit: 500,
                         });
                     }
                 }
                 Some("page") => {
+                    let thread_id = thread();
                     for line in frame["lines"].as_array().into_iter().flatten() {
-                        self.line(line);
+                        self.line(thread_id.clone(), line);
                     }
                 }
+                Some("card_changed") => self.card(&frame["card"]),
+                Some("cards_caught_up") => self.cards_caught_up = true,
                 Some("command_result") => {
                     if let Some(id) = frame["reqId"].as_str() {
                         self.results.insert(id.to_owned(), frame.clone());
@@ -360,23 +556,58 @@ pub mod drive {
                 _ => {}
             }
         }
-        fn line(&mut self, line: &Value) {
+        fn card(&mut self, card: &Value) {
+            let (Some(id), Some(applied), Some(card_seq)) = (
+                card["id"].as_str(),
+                card["appliedSeq"].as_u64(),
+                card["cardSeq"].as_u64(),
+            ) else {
+                return;
+            };
+            let thread = ThreadId::from(id);
+            if !self.cards_caught_up && self.generation == 0 {
+                self.preexisting.insert(thread.clone());
+            }
+            let key = (self.generation, card_seq);
+            self.max_key = self.max_key.max(key);
+            self.last_change = Some(Instant::now());
+            self.cards
+                .entry(thread.clone())
+                .or_default()
+                .push((applied, key));
+            let counts = (
+                card["openAsks"].as_u64().unwrap_or(0) as u32,
+                card["openResends"].as_u64().unwrap_or(0) as u32,
+            );
+            let before = self.needs.insert(thread.clone(), counts);
+            if before.unwrap_or((0, 0)) != counts {
+                self.seen.push(Seen::Needs {
+                    thread,
+                    applied,
+                    key,
+                    asks: counts.0,
+                    resends: counts.1,
+                });
+            }
+        }
+        fn line(&mut self, thread: ThreadId, line: &Value) {
             let Some(seq) = line["seq"].as_u64() else {
                 return;
             };
-            if self
-                .seen
-                .iter()
-                .any(|s| matches!(s, Seen::Line(n, _) if *n == seq))
-            {
+            if !self.lines.insert((thread.clone(), seq)) {
                 return;
             }
-            self.latest = self.latest.max(seq);
+            let latest = self.latest.entry(thread.clone()).or_default();
+            *latest = (*latest).max(seq);
+            self.last_change = Some(Instant::now());
             let text = line.to_string();
             if let Ok(ParsedLine::Known(parsed)) = goat2_contracts::parse_log_line(&text) {
-                self.fold.apply(&parsed.event);
+                self.folds
+                    .entry(thread.clone())
+                    .or_default()
+                    .apply(&parsed.event);
             }
-            self.seen.push(Seen::Line(seq, text));
+            self.seen.push(Seen::Line { thread, seq, text });
         }
         fn command(&mut self, req_id: &str, frame: &ClientFrame) -> Result<Value, String> {
             self.send(frame)?;
@@ -385,6 +616,13 @@ pub mod drive {
                 return Err(format!("no command_result for {req_id}"));
             }
             Ok(self.results[req_id].clone())
+        }
+        /// The key of a thread's line: the first card change that folded it.
+        fn line_key(&self, thread: &ThreadId, seq: u64) -> Key {
+            self.cards
+                .get(thread)
+                .and_then(|c| c.iter().find(|(applied, _)| *applied >= seq))
+                .map_or(END, |(_, key)| *key)
         }
     }
 
@@ -413,7 +651,19 @@ pub mod drive {
         format!("{:016x}{:08x}", h.finish(), std::process::id())
     }
 
-    fn start_host(base: &Path, transcript: &Path) -> Result<Host, String> {
+    /// The environment that keeps a parity host away from this machine's terminal core: the
+    /// core socket and its state dir are in the run's folder, and the `hc` program that would
+    /// start a core does not exist (crates/goat2-host/src/terminal/paths.rs).
+    pub fn terminal_isolation(base: &Path) -> Vec<(&'static str, PathBuf)> {
+        vec![
+            ("HC_SOCKET", base.join("hc/core.sock")),
+            ("HC_SESSION", PathBuf::from("goat2-parity")),
+            ("XDG_STATE_HOME", base.join("hc/state")),
+            ("GOAT2_HC_BIN", base.join("hc/absent-hc")),
+        ]
+    }
+
+    fn start_host(base: &Path, transcript: Option<&Path>) -> Result<Host, String> {
         let host_bin = std::env::var_os("GOAT2_HOST_BIN")
             .map(PathBuf::from)
             .unwrap_or_else(|| sibling("goat2-host"));
@@ -437,15 +687,22 @@ pub mod drive {
             .append(true)
             .open(base.join("host.stderr"))
             .map_err(|e| e.to_string())?;
-        let mut child = Command::new(&host_bin)
+        let mut command = Command::new(&host_bin);
+        command
             .env("GOAT2_DATA_DIR", base.join("data"))
             .env("GOAT2_HOST_PORT", "0")
             .env("GOAT2_HOST_TOKEN", &token)
             .env("GOAT2_ENGINE", "codex")
             .env("GOAT2_CODEX_BIN", &fake)
-            .env("GOAT2_PARITY_FAKE_TRANSCRIPT", transcript)
             .env("GOAT2_PARITY_FAKE_DIR", base.join("fake"))
             .env("GOAT2_PARITY_FAKE_HOLD", "1")
+            .envs(terminal_isolation(base));
+        // Without a recording no engine turn may start; a fake that is started anyway fails.
+        command.env(
+            "GOAT2_PARITY_FAKE_TRANSCRIPT",
+            transcript.map_or_else(|| base.join("no-recording.ndjson"), Path::to_path_buf),
+        );
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr)
@@ -552,11 +809,8 @@ pub mod drive {
     /// Why this runner cannot drive the scenario, if it cannot.
     pub fn unsupported(scenario: &LoadedScenario) -> Option<String> {
         let s = &scenario.scenario;
-        if s.threads.len() != 1 || s.streams.len() != 1 {
-            return Some(
-                "the GOAT 2 runner drives single-thread, single-stream scenarios only so far"
-                    .into(),
-            );
+        if s.streams.len() > 1 {
+            return Some("the GOAT 2 runner replays one recording per scenario so far".into());
         }
         s.steps.iter().find_map(|step| match step {
             Step::Mcp { .. } | Step::AwaitCall { .. } => {
@@ -571,14 +825,12 @@ pub mod drive {
 
     pub fn run(scenario_dir: &Path) -> Result<ObservedTrace, String> {
         let scenario = LoadedScenario::load(scenario_dir)?;
-        let (stream_name, stream) = scenario.scenario.streams.iter().next().ok_or("no stream")?;
-        let empty = BTreeMap::new();
         if let Some(reason) = unsupported(&scenario) {
             return Ok(trace(
                 &scenario,
                 Outcome::Unsupported { reason },
                 Vec::new(),
-                empty,
+                BTreeMap::new(),
                 false,
             ));
         }
@@ -589,63 +841,79 @@ pub mod drive {
         ));
         std::fs::create_dir_all(base.join("workspace")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(base.join("fake")).map_err(|e| e.to_string())?;
-        let result = run_in(
-            &scenario,
-            stream_name,
-            &scenario.dir.join(&stream.transcript),
-            &base,
-        );
-        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("hc/state")).map_err(|e| e.to_string())?;
+        let result = run_in(&scenario, &base);
+        // Diagnosis: keep the data dir, host stderr and fake reports of this run.
+        if std::env::var_os("GOAT2_PARITY_KEEP_DIR").is_some() {
+            eprintln!("kept {}", base.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&base);
+        }
         result
     }
 
-    fn run_in(
-        scenario: &LoadedScenario,
-        stream_name: &str,
-        source: &Path,
-        base: &Path,
-    ) -> Result<ObservedTrace, String> {
+    fn run_in(scenario: &LoadedScenario, base: &Path) -> Result<ObservedTrace, String> {
         let workspace = base.join("workspace");
-        let bytes = std::fs::read(source).map_err(|e| e.to_string())?;
-        let transcript = base.join("transcript.ndjson");
-        std::fs::write(
-            &transcript,
-            materialize_transcript(&bytes, &workspace.to_string_lossy())?,
-        )
-        .map_err(|e| e.to_string())?;
-        let model = crate::transcript::parse(&bytes)
-            .ok()
-            .and_then(|records| {
+        let workspace_text = workspace.to_string_lossy().into_owned();
+        let stream = scenario.scenario.streams.iter().next();
+        let mut model = "gpt-5.4".to_owned();
+        let mut transcript = None;
+        if let Some((_, stream)) = stream {
+            let bytes =
+                std::fs::read(scenario.dir.join(&stream.transcript)).map_err(|e| e.to_string())?;
+            let path = base.join("transcript.ndjson");
+            std::fs::write(&path, materialize_transcript(&bytes, &workspace_text)?)
+                .map_err(|e| e.to_string())?;
+            if let Some(recorded) = crate::transcript::parse(&bytes).ok().and_then(|records| {
                 records.into_iter().find_map(|r| match r {
                     crate::transcript::Record::Start { metadata, .. } => {
                         metadata?.get("model")?.as_str().map(str::to_owned)
                     }
                     _ => None,
                 })
-            })
-            .unwrap_or_else(|| "gpt-5.4".into());
-        let thread_alias = scenario
-            .scenario
-            .threads
+            }) {
+                model = recorded;
+            }
+            transcript = Some(path);
+        }
+        let decls = &scenario.scenario.threads;
+        let mut aliases: BTreeMap<String, AliasMap> = decls
             .keys()
-            .next()
-            .cloned()
-            .unwrap_or_default();
-        let mut aliases = AliasMap::default();
+            .map(|alias| (alias.clone(), AliasMap::default()))
+            .collect();
         let mut failure: Option<String> = None;
         let mut session = Session {
-            host: Some(start_host(base, &transcript)?),
-            fold: Fold::default(),
-            seen: Vec::new(),
-            results: BTreeMap::new(),
-            thread: None,
-            latest: 0,
+            host: Some(start_host(base, transcript.as_deref())?),
+            ..Session::default()
         };
+        session.send(&ClientFrame::SubscribeCards {
+            sub_id: "cards".into(),
+            after: None,
+        })?;
+        if !session.pump(Instant::now() + STEP_TIMEOUT, |s| s.cards_caught_up) {
+            return Err("the host never sent cards_caught_up".into());
+        }
+        // An absent thread gets an id the host never made.
+        for (alias, decl) in decls {
+            if decl.absent {
+                session.threads.insert(
+                    alias.clone(),
+                    ThreadId::from(format!("parity-absent-{alias}")),
+                );
+            }
+        }
         let mut released: u64 = 0;
         let release = |n: u64| {
             let tmp = base.join("fake/.release.tmp");
             let _ = std::fs::write(&tmp, n.to_string());
             let _ = std::fs::rename(&tmp, base.join("fake/release"));
+        };
+        let started = |s: &Session| -> Vec<(String, ThreadId)> {
+            s.threads
+                .iter()
+                .filter(|(alias, _)| !decls[*alias].absent)
+                .map(|(a, t)| (a.clone(), t.clone()))
+                .collect()
         };
         for step in &scenario.scenario.steps {
             if let Step::RestartHost { .. } = step {
@@ -655,19 +923,26 @@ pub mod drive {
                     let _ = host.child.kill();
                     let _ = host.child.wait();
                 }
-                session.host = Some(start_host(base, &transcript)?);
-                let after = session.latest;
-                session.seen.push(Seen::Restarted { after });
-                if let Some(thread_id) = session.thread.clone() {
-                    session.send(&ClientFrame::SubscribeThread {
-                        sub_id: "parity".into(),
-                        thread_id,
-                        after: None,
-                    })?;
+                let key = session.max_key;
+                for (_, thread) in started(&session) {
+                    let after = session.latest.get(&thread).copied().unwrap_or(0);
+                    session.seen.push(Seen::Restarted { thread, after, key });
+                }
+                session.generation += 1;
+                session.host = Some(start_host(base, transcript.as_deref())?);
+                session.send(&ClientFrame::SubscribeCards {
+                    sub_id: "cards".into(),
+                    after: None,
+                })?;
+                for (alias, _) in started(&session) {
+                    session.subscribe(&alias)?;
                 }
                 continue;
             }
-            if let Step::Await { id, until, .. } = step {
+            if let Step::Await {
+                id, thread, until, ..
+            } = step
+            {
                 let cond = until.clone();
                 // A wait for a run to end lets the fake finish one more turn.
                 let ends = match &cond {
@@ -679,7 +954,9 @@ pub mod drive {
                     released += 1;
                     release(released);
                 }
-                if !session.pump(Instant::now() + STEP_TIMEOUT, |s| s.fold.holds(&cond)) {
+                if !session.pump(Instant::now() + STEP_TIMEOUT, |s| {
+                    s.fold(thread).is_some_and(|f| f.holds(&cond))
+                }) {
                     failure = Some(format!("timed out at {id}"));
                     break;
                 }
@@ -695,18 +972,45 @@ pub mod drive {
             };
             if !named.is_empty()
                 && !session.pump(Instant::now() + STEP_TIMEOUT, |s| {
-                    named.iter().all(|a| s.fold.inputs.contains_key(a))
+                    let inputs = s.inputs();
+                    named.iter().all(|a| inputs.contains_key(a))
                 })
             {
                 failure = Some(format!("inputs {named:?} were never accepted"));
                 break;
             }
+            // A resolve waits for its request to open.
+            if let Step::Resolve {
+                id,
+                thread,
+                request,
+                ..
+            } = step
+            {
+                let n: usize = request[1..].parse().unwrap_or(usize::MAX);
+                if !session.pump(Instant::now() + STEP_TIMEOUT, |s| {
+                    s.fold(thread).is_some_and(|f| f.requests.len() >= n)
+                }) {
+                    failure = Some(format!("{id}: request {request} never opened"));
+                    break;
+                }
+            }
+            let inputs = session.inputs();
+            let requests: BTreeMap<String, Vec<RequestId>> = session
+                .threads
+                .keys()
+                .filter_map(|a| Some((a.clone(), session.fold(a)?.requests.clone())))
+                .collect();
             let frame = match command_for_step(
                 step,
-                session.thread.as_ref(),
-                &session.fold.inputs,
-                &workspace.to_string_lossy(),
-                &model,
+                &StepContext {
+                    decls,
+                    threads: &session.threads,
+                    inputs: &inputs,
+                    requests: &requests,
+                    workspace: &workspace_text,
+                    model: &model,
+                },
             ) {
                 Ok(Some(frame)) => frame,
                 Ok(None) => continue,
@@ -715,8 +1019,25 @@ pub mod drive {
                     break;
                 }
             };
-            if let Step::Send { input, mode, .. } = step {
-                aliases.register_request_mode(input.clone(), input.clone(), mode.clone());
+            match step {
+                Step::Send {
+                    thread,
+                    input,
+                    mode,
+                    ..
+                } => aliases
+                    .get_mut(thread)
+                    .expect("declared")
+                    .register_request_mode(input.clone(), input.clone(), mode.clone()),
+                Step::Start {
+                    thread,
+                    input: Some(input),
+                    ..
+                } => aliases
+                    .get_mut(thread)
+                    .expect("declared")
+                    .register_request_mode(input.clone(), input.clone(), SendMode::Start),
+                _ => {}
             }
             let req_id = match &frame {
                 ClientFrame::SendInput { req_id, .. }
@@ -725,7 +1046,9 @@ pub mod drive {
                 | ClientFrame::EditQueued { req_id, .. }
                 | ClientFrame::CancelQueued { req_id, .. }
                 | ClientFrame::PromoteToSteer { req_id, .. }
-                | ClientFrame::ReorderQueued { req_id, .. } => req_id.clone(),
+                | ClientFrame::ReorderQueued { req_id, .. }
+                | ClientFrame::ArchiveThread { req_id, .. }
+                | ClientFrame::ResolveRequest { req_id, .. } => req_id.clone(),
                 _ => unreachable!("command_for_step returns commands only"),
             };
             let result = match session.command(&req_id, &frame) {
@@ -735,19 +1058,42 @@ pub mod drive {
                     break;
                 }
             };
+            let (step_id, step_thread) = match step {
+                Step::Send { id, thread, .. }
+                | Step::Start { id, thread, .. }
+                | Step::Archive { id, thread, .. }
+                | Step::Resolve { id, thread, .. }
+                | Step::Interrupt { id, thread, .. }
+                | Step::QueueEdit { id, thread, .. }
+                | Step::QueueCancel { id, thread, .. }
+                | Step::QueuePromote { id, thread, .. }
+                | Step::QueueReorder { id, thread, .. } => (id.clone(), thread.clone()),
+                _ => unreachable!("only commands reach the host"),
+            };
             if result["ok"] != true {
                 let code = result["error"]["reason"]
                     .as_str()
                     .unwrap_or("error")
                     .to_owned();
+                let after = session
+                    .threads
+                    .get(&step_thread)
+                    .and_then(|t| session.latest.get(t).copied());
+                let key = session.max_key;
+                let refused = |input| Seen::Refused {
+                    thread: step_thread.clone(),
+                    after,
+                    key,
+                    input,
+                    command: step_id.clone(),
+                    code: code.clone(),
+                };
                 match step {
-                    Step::Send { input, .. } if session.thread.is_some() => {
-                        let after = session.latest;
-                        session.seen.push(Seen::Refused {
-                            after,
-                            input: input.clone(),
-                            code,
-                        })
+                    Step::Send { input, .. } if session.threads.contains_key(&step_thread) => {
+                        session.seen.push(refused(Some(input.clone())))
+                    }
+                    Step::Start { .. } | Step::Archive { .. } | Step::Resolve { .. } => {
+                        session.seen.push(refused(None))
                     }
                     _ => {
                         failure = Some(format!("{req_id} refused: {}", result["error"]));
@@ -756,84 +1102,173 @@ pub mod drive {
                 }
                 continue;
             }
-            if session.thread.is_none() {
+            if let ClientFrame::StartThread { .. } = frame {
                 let Some(id) = result["value"]["threadId"].as_str() else {
                     failure = Some("start_thread returned no threadId".into());
                     break;
                 };
-                let thread_id: ThreadId = id.into();
-                session.thread = Some(thread_id.clone());
-                session.send(&ClientFrame::SubscribeThread {
-                    sub_id: "parity".into(),
-                    thread_id,
-                    after: None,
-                })?;
+                session.threads.insert(step_thread.clone(), id.into());
+                session.subscribe(&step_thread)?;
             }
         }
         release(u64::MAX);
-        // Let the host finish: idle and quiet for a moment, or give up after the step timeout.
+        // Let the host finish: every thread that took input idle, and quiet for a moment, or
+        // give up after the step timeout.
         let quiet = Duration::from_millis(800);
         session.pump(Instant::now() + STEP_TIMEOUT, |s| {
-            s.fold.idle() && s.fold.last_change.is_some_and(|t| t.elapsed() > quiet)
+            s.folds
+                .values()
+                .filter(|f| !f.inputs.is_empty())
+                .all(Fold::idle)
+                && s.last_change.is_some_and(|t| t.elapsed() > quiet)
         });
-        let failures = session.fold.failures.clone();
-        let mut seen = std::mem::take(&mut session.seen);
-        // Lines in log order; a refusal right after the line it followed.
-        seen.sort_by_key(|s| match s {
-            Seen::Line(seq, _) => (*seq, 0),
-            Seen::Refused { after, .. } | Seen::Restarted { after } => (*after, 1),
-        });
-        drop(session);
-        let report = fake_reports(
-            &base.join("fake"),
-            crate::fake_codex::claim_count(&transcript)?,
-        );
-        let mut events = Vec::new();
-        let mut incomplete = false;
-        for item in seen {
-            match item {
-                Seen::Line(_, line) => {
-                    match aliases.map_line(&thread_alias, &line, &mut incomplete) {
-                        Ok(mapped) => events.extend(mapped),
-                        Err(e) => {
-                            failure.get_or_insert(format!("mapping: {e}"));
-                        }
-                    }
-                }
-                Seen::Refused { input, code, .. } => events.push(TraceEvent::InputRefused {
-                    thread: thread_alias.clone(),
-                    input,
-                    code,
-                }),
-                Seen::Restarted { .. } => events.push(TraceEvent::HostRestarted {
-                    thread: thread_alias.clone(),
-                }),
+        // A refused start must leave no thread behind: a card the scenario cannot name is an error.
+        let named: BTreeSet<&ThreadId> = session.threads.values().collect();
+        let strays: Vec<String> = session
+            .needs
+            .keys()
+            .filter(|id| !named.contains(id) && !session.preexisting.contains(*id))
+            .map(ToString::to_string)
+            .collect();
+        if !strays.is_empty() {
+            failure.get_or_insert(format!(
+                "the host has threads the scenario does not name: {}",
+                strays.join(", ")
+            ));
+        }
+        let failures: Vec<String> = session
+            .folds
+            .values()
+            .flat_map(|f| f.failures.clone())
+            .collect();
+        let by_id: BTreeMap<ThreadId, String> = session
+            .threads
+            .iter()
+            .map(|(alias, id)| (id.clone(), alias.clone()))
+            .collect();
+        for map in aliases.values_mut() {
+            for (id, alias) in &by_id {
+                map.register_thread(id.to_string(), alias.clone());
             }
         }
-        let host_err = std::fs::read_to_string(base.join("host.stderr")).unwrap_or_default();
-        if failure.is_none()
-            && report
-                .outbound_mismatches
-                .iter()
-                .any(|m| m.contains("never started"))
-        {
-            let refusal: Vec<&str> = host_err
-                .lines()
-                .filter(|l| l.contains("ERROR") || l.contains("WARN") || l.contains("refus"))
-                .collect();
-            let said = if failures.is_empty() {
-                refusal.join(" | ")
-            } else {
-                failures.join(" | ")
+        // Each thread's evidence in its own order (log seq; a card change, refusal or restart
+        // after the line it followed), then merged across threads by card order.
+        let mut per_thread: BTreeMap<String, Vec<(u64, u8, Key, Seen)>> = BTreeMap::new();
+        let mut order: Vec<String> = Vec::new();
+        let seen = std::mem::take(&mut session.seen);
+        for item in seen {
+            let (alias, position, rank, key) = match &item {
+                Seen::Line { thread, seq, .. } => (
+                    by_id.get(thread).cloned(),
+                    *seq,
+                    0,
+                    session.line_key(thread, *seq),
+                ),
+                Seen::Needs {
+                    thread,
+                    applied,
+                    key,
+                    ..
+                } => (by_id.get(thread).cloned(), *applied, 1, *key),
+                Seen::Refused {
+                    thread, after, key, ..
+                } => (Some(thread.clone()), after.unwrap_or(0), 2, *key),
+                Seen::Restarted { thread, after, key } => {
+                    (by_id.get(thread).cloned(), *after, 2, *key)
+                }
             };
-            failure = Some(format!("no engine session started: {said}"));
+            // Cards of threads the scenario does not name are not its evidence.
+            let Some(alias) = alias else { continue };
+            if !order.contains(&alias) {
+                order.push(alias.clone());
+            }
+            per_thread
+                .entry(alias)
+                .or_default()
+                .push((position, rank, key, item));
+        }
+        drop(session);
+        let stream_report = transcript.as_ref().map(|path| {
+            crate::fake_codex::claim_count(path).map(|n| fake_reports(&base.join("fake"), n))
+        });
+        let mut merged: Vec<(Key, usize, usize, Vec<TraceEvent>)> = Vec::new();
+        let mut incomplete = false;
+        for (alias, mut items) in per_thread {
+            items.sort_by_key(|(position, rank, _, _)| (*position, *rank));
+            let rank = order.iter().position(|a| a == &alias).unwrap_or(usize::MAX);
+            let map = aliases.get_mut(&alias).expect("declared");
+            let mut floor: Key = (0, 0);
+            for (i, (_, _, key, item)) in items.into_iter().enumerate() {
+                floor = floor.max(key);
+                let events = match item {
+                    Seen::Line { text, .. } => match map.map_line(&alias, &text, &mut incomplete) {
+                        Ok(mapped) => mapped,
+                        Err(e) => {
+                            failure.get_or_insert(format!("mapping: {e}"));
+                            Vec::new()
+                        }
+                    },
+                    Seen::Needs { asks, resends, .. } => vec![TraceEvent::NeedsCount {
+                        thread: alias.clone(),
+                        asks,
+                        resends,
+                    }],
+                    Seen::Refused {
+                        input: Some(input),
+                        code,
+                        ..
+                    } => vec![TraceEvent::InputRefused {
+                        thread: alias.clone(),
+                        input,
+                        code,
+                    }],
+                    Seen::Refused {
+                        input: None,
+                        command,
+                        code,
+                        ..
+                    } => vec![TraceEvent::CommandRefused {
+                        thread: alias.clone(),
+                        command,
+                        code,
+                    }],
+                    Seen::Restarted { .. } => vec![TraceEvent::HostRestarted {
+                        thread: alias.clone(),
+                    }],
+                };
+                merged.push((floor, rank, i, events));
+            }
+        }
+        merged.sort_by_key(|(key, rank, i, _)| (*key, *rank, *i));
+        let mut events: Vec<TraceEvent> = merged.into_iter().flat_map(|m| m.3).collect();
+        alias_stamps(&mut events);
+        let host_err = std::fs::read_to_string(base.join("host.stderr")).unwrap_or_default();
+        let mut streams = BTreeMap::new();
+        if let (Some((name, _)), Some(report)) = (stream, stream_report) {
+            let report = report?;
+            if failure.is_none()
+                && report
+                    .outbound_mismatches
+                    .iter()
+                    .any(|m| m.contains("never started"))
+            {
+                let refusal: Vec<&str> = host_err
+                    .lines()
+                    .filter(|l| l.contains("ERROR") || l.contains("WARN") || l.contains("refus"))
+                    .collect();
+                let said = if failures.is_empty() {
+                    refusal.join(" | ")
+                } else {
+                    failures.join(" | ")
+                };
+                failure = Some(format!("no engine session started: {said}"));
+            }
+            streams.insert(name.clone(), report);
         }
         let outcome = match failure {
             Some(reason) => Outcome::Error { reason },
             None => Outcome::Ok,
         };
-        let mut streams = BTreeMap::new();
-        streams.insert(stream_name.to_owned(), report);
         Ok(trace(scenario, outcome, events, streams, incomplete))
     }
 
@@ -885,12 +1320,26 @@ pub mod drive {
                     .any(|m| m.contains("session 1 was never opened"))
             );
         }
+
+        /// Every host the runner starts points the terminal core's socket, state and program
+        /// into the run's folder, so nothing reaches this machine's own core.
+        #[test]
+        fn hosts_get_an_isolated_terminal_core() {
+            let base = Path::new("/scratch/run");
+            let env: BTreeMap<_, _> = terminal_isolation(base).into_iter().collect();
+            for name in ["HC_SOCKET", "XDG_STATE_HOME", "GOAT2_HC_BIN"] {
+                assert!(env[name].starts_with(base), "{name}: {:?}", env[name]);
+            }
+            assert!(!env["GOAT2_HC_BIN"].exists());
+            assert_eq!(env["HC_SESSION"], PathBuf::from("goat2-parity"));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenario::LoadedScenario;
     use serde_json::json;
 
     #[test]
@@ -910,20 +1359,54 @@ mod tests {
         crate::transcript::parse(&result).unwrap();
     }
 
+    fn decls() -> BTreeMap<String, ThreadDecl> {
+        serde_json::from_value(json!({
+            "t": {"kind": "user", "stream": "codex"},
+            "m": {"kind": "user"},
+            "w": {"kind": "worker", "parent": "m"},
+            "gone": {"kind": "user", "absent": true}
+        }))
+        .unwrap()
+    }
+
+    fn frame(
+        step: &Step,
+        threads: &BTreeMap<String, ThreadId>,
+        inputs: &BTreeMap<String, InputId>,
+        requests: &BTreeMap<String, Vec<RequestId>>,
+    ) -> Result<Value, String> {
+        let decls = decls();
+        let ctx = StepContext {
+            decls: &decls,
+            threads,
+            inputs,
+            requests,
+            workspace: "/work",
+            model: "model",
+        };
+        command_for_step(step, &ctx).map(|f| serde_json::to_value(f.unwrap()).unwrap())
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn empties() -> (
+        BTreeMap<String, ThreadId>,
+        BTreeMap<String, InputId>,
+        BTreeMap<String, Vec<RequestId>>,
+    ) {
+        Default::default()
+    }
+
+    fn step(value: Value) -> Step {
+        serde_json::from_value(value).unwrap()
+    }
+
     #[test]
     fn translates_start_followup_and_queue_actions() {
-        let send = Step::Send {
-            id: "s".into(),
-            thread: "t".into(),
-            input: "i".into(),
-            text: "hi".into(),
-            mode: SendMode::Queue,
-            run: None,
-        };
-        let start = command_for_step(&send, None, &BTreeMap::new(), "/work", "model")
-            .unwrap()
-            .unwrap();
-        let wire = serde_json::to_value(start).unwrap();
+        let (nt, ni, nr) = empties();
+        let send = step(
+            json!({"do": "send", "id": "s", "thread": "t", "input": "i", "text": "hi", "mode": "queue"}),
+        );
+        let wire = frame(&send, &nt, &ni, &nr).unwrap();
         assert_eq!(wire["type"], "start_thread");
         assert_eq!(wire["clientRequestId"], "i");
         assert_eq!(
@@ -931,28 +1414,218 @@ mod tests {
             json!({"instanceId":"codex", "model":"model"})
         );
         assert_eq!(wire["runtimeMode"], "full-access");
-        let thread = ThreadId::from("thread");
-        let followup = command_for_step(&send, Some(&thread), &BTreeMap::new(), "/work", "model")
-            .unwrap()
-            .unwrap();
-        assert_eq!(serde_json::to_value(followup).unwrap()["mode"], "followup");
-        let edit = Step::QueueEdit {
-            id: "e".into(),
-            thread: "t".into(),
-            input: "i".into(),
-            text: "new".into(),
-        };
-        assert!(
-            command_for_step(&edit, Some(&thread), &BTreeMap::new(), "/work", "model").is_err()
+        let threads = BTreeMap::from([("t".to_owned(), ThreadId::from("thread"))]);
+        let followup = frame(&send, &threads, &ni, &nr).unwrap();
+        assert_eq!(followup["mode"], "followup");
+        assert_eq!(followup["threadId"], "thread");
+        let edit = step(
+            json!({"do": "queue_edit", "id": "e", "thread": "t", "input": "i", "text": "new"}),
         );
+        assert!(frame(&edit, &threads, &ni, &nr).is_err());
         let inputs = BTreeMap::from([("i".into(), InputId::from("host-input"))]);
-        let wire = serde_json::to_value(
-            command_for_step(&edit, Some(&thread), &inputs, "/work", "model")
-                .unwrap()
-                .unwrap(),
-        )
-        .unwrap();
+        let wire = frame(&edit, &threads, &inputs, &nr).unwrap();
         assert_eq!(wire["inputId"], "host-input");
         assert_eq!(wire["text"], "new");
+    }
+
+    /// A side chat sends no engine settings (the host copies the main thread's); its main thread
+    /// is the started thread's id, and an absent alias is the made-up id the runner gives it.
+    #[test]
+    fn translates_side_chat_starts() {
+        let (nt, ni, nr) = empties();
+        let threads = BTreeMap::from([
+            ("m".to_owned(), ThreadId::from("main-id")),
+            ("gone".to_owned(), ThreadId::from("parity-absent-gone")),
+        ]);
+        let side = step(
+            json!({"do": "start", "id": "s1", "thread": "t", "kind": "user", "sideChatOf": "m"}),
+        );
+        let wire = frame(&side, &threads, &ni, &nr).unwrap();
+        assert_eq!(wire["type"], "start_thread");
+        assert_eq!(wire["sideChatOf"], "main-id");
+        assert_eq!(wire["clientRequestId"], "s1");
+        for field in ["modelSelection", "runtimeMode", "cwd", "text"] {
+            assert!(wire.get(field).is_none(), "{field}: {wire}");
+        }
+        let missing = step(
+            json!({"do": "start", "id": "s2", "thread": "t", "kind": "user", "sideChatOf": "gone"}),
+        );
+        assert_eq!(
+            frame(&missing, &threads, &ni, &nr).unwrap()["sideChatOf"],
+            "parity-absent-gone"
+        );
+        let worker = step(
+            json!({"do": "start", "id": "s3", "thread": "w", "kind": "worker", "sideChatOf": "m"}),
+        );
+        let wire = frame(&worker, &threads, &ni, &nr).unwrap();
+        assert_eq!(
+            (wire["kind"].as_str(), wire["parent"].as_str()),
+            (Some("worker"), Some("main-id"))
+        );
+        let plain = step(
+            json!({"do": "start", "id": "s4", "thread": "m", "kind": "user", "input": "i", "text": "go", "runtimeMode": "approval-required"}),
+        );
+        assert!(
+            frame(&plain, &threads, &ni, &nr)
+                .unwrap_err()
+                .contains("already started")
+        );
+        let wire = frame(&plain, &nt, &ni, &nr).unwrap();
+        assert_eq!(wire["runtimeMode"], "approval-required");
+        assert_eq!(wire["modelSelection"]["model"], "model");
+        assert_eq!(
+            (
+                wire["clientRequestId"].as_str(),
+                wire["text"].as_str(),
+                wire["cwd"].as_str()
+            ),
+            (Some("i"), Some("go"), Some("/work"))
+        );
+        let unstarted = step(
+            json!({"do": "start", "id": "s5", "thread": "t", "kind": "user", "sideChatOf": "m"}),
+        );
+        assert!(
+            frame(&unstarted, &nt, &ni, &nr)
+                .unwrap_err()
+                .contains("has not started")
+        );
+    }
+
+    #[test]
+    fn translates_archive_and_resolve() {
+        let (_nt, ni, nr) = empties();
+        let threads = BTreeMap::from([("t".to_owned(), ThreadId::from("thread"))]);
+        let archive = step(json!({"do": "archive", "id": "a", "thread": "t", "archived": false}));
+        let wire = frame(&archive, &threads, &ni, &nr).unwrap();
+        assert_eq!(
+            (wire["type"].as_str(), wire["archived"].as_bool()),
+            (Some("archive_thread"), Some(false))
+        );
+        let resolve = step(
+            json!({"do": "resolve", "id": "r", "thread": "t", "request": "q2", "outcome": "accept"}),
+        );
+        let one = BTreeMap::from([("t".to_owned(), vec![RequestId::from("first")])]);
+        assert!(
+            frame(&resolve, &threads, &ni, &one)
+                .unwrap_err()
+                .contains("has not opened")
+        );
+        let two = BTreeMap::from([(
+            "t".to_owned(),
+            vec![RequestId::from("first"), RequestId::from("second")],
+        )]);
+        let wire = frame(&resolve, &threads, &ni, &two).unwrap();
+        assert_eq!(wire["type"], "resolve_request");
+        assert_eq!(wire["requestId"], "second");
+        assert_eq!(wire["outcome"], "accept");
+        let answered = step(
+            json!({"do": "resolve", "id": "r", "thread": "t", "request": "q1", "outcome": "acceptForSession"}),
+        );
+        assert_eq!(
+            frame(&answered, &threads, &ni, &two).unwrap()["outcome"],
+            "acceptForSession"
+        );
+    }
+
+    /// Scenario steps that the loader refuses before any target runs.
+    #[test]
+    fn invalid_start_archive_and_resolve_steps_are_refused() {
+        let base = || {
+            json!({
+                "v": 1, "name": "x", "summary": "x", "spec": [], "v1Refs": ["a.ts:1"], "streams": {},
+                "threads": {"m": {"kind": "user"}, "s": {"kind": "user"}, "gone": {"kind": "user", "absent": true}},
+                "steps": [],
+                "expect": {"complete": true, "exhaustive": ["command.refused", "thread.archived"], "threads": {}, "happensBefore": []},
+                "targets": {"goat2": {"status": "supported"}}
+            })
+        };
+        let load = |json: Value| {
+            let dir = std::env::temp_dir().join(format!(
+                "goat2-parity-steps-{}-{}",
+                std::process::id(),
+                json.to_string().len()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("scenario.json"), json.to_string()).unwrap();
+            let result = LoadedScenario::load(&dir).map(|_| ());
+            let _ = std::fs::remove_dir_all(&dir);
+            result
+        };
+        let ok = {
+            let mut s = base();
+            s["steps"] = json!([
+                {"do": "start", "id": "a", "thread": "m", "kind": "user"},
+                {"do": "start", "id": "b", "thread": "s", "kind": "user", "sideChatOf": "gone"},
+                {"do": "archive", "id": "c", "thread": "m", "archived": true}
+            ]);
+            s["expect"]["threads"] = json!({"s": [{"id": "e1", "kind": "command.refused", "thread": "s", "command": "b", "code": "thread_not_found"}], "m": [{"id": "e2", "kind": "thread.archived", "thread": "m", "archived": true, "stamp": "a1"}]});
+            s
+        };
+        load(ok.clone()).unwrap();
+        type Change = Box<dyn Fn(&mut Value)>;
+        let cases: Vec<(&str, Change)> = vec![
+            (
+                "kind differs",
+                Box::new(|s| s["steps"][0]["kind"] = json!("worker")),
+            ),
+            (
+                "started twice",
+                Box::new(|s| {
+                    s["steps"][2] = json!({"do": "start", "id": "c", "thread": "m", "kind": "user"})
+                }),
+            ),
+            (
+                "unknown sideChatOf",
+                Box::new(|s| s["steps"][1]["sideChatOf"] = json!("nobody")),
+            ),
+            (
+                "input and text",
+                Box::new(|s| s["steps"][0]["text"] = json!("hi")),
+            ),
+            (
+                "has no stream",
+                Box::new(|s| {
+                    s["steps"][0]["text"] = json!("hi");
+                    s["steps"][0]["input"] = json!("i1");
+                }),
+            ),
+            (
+                "absent thread",
+                Box::new(|s| s["steps"][2]["thread"] = json!("gone")),
+            ),
+            (
+                "request must be",
+                Box::new(
+                    |s| s["steps"][2] = json!({"do": "resolve", "id": "c", "thread": "m", "request": "r1", "outcome": "accept"}),
+                ),
+            ),
+            (
+                "unknown command step",
+                Box::new(|s| s["expect"]["threads"]["s"][0]["command"] = json!("zz")),
+            ),
+            (
+                "stamp",
+                Box::new(|s| s["expect"]["threads"]["m"][0]["archived"] = json!(false)),
+            ),
+            (
+                "unknown expected thread",
+                Box::new(|s| {
+                    s["expect"]["threads"]["gone"] = s["expect"]["threads"]["s"].clone();
+                    s["expect"]["threads"]["gone"][0]["thread"] = json!("gone");
+                    s["expect"]["threads"]["gone"][0]["id"] = json!("e9");
+                }),
+            ),
+            (
+                "unknown field",
+                Box::new(|s| s["steps"][2]["extra"] = json!(1)),
+            ),
+        ];
+        for (want, change) in cases {
+            let mut s = ok.clone();
+            change(&mut s);
+            let err = load(s).unwrap_err();
+            assert!(err.contains(want), "{want}: {err}");
+        }
     }
 }

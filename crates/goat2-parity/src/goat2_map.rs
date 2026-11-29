@@ -17,6 +17,15 @@ pub enum MappingError {
     Unmapped(String),
 }
 
+/// A host literal read as the trace's enum of the same literals; an unknown one is unmapped.
+fn literal<T: serde::de::DeserializeOwned>(
+    what: &str,
+    value: &impl serde::Serialize,
+) -> Result<T, MappingError> {
+    let raw = serde_json::to_value(value)?;
+    serde_json::from_value(raw.clone()).map_err(|_| MappingError::Unmapped(format!("{what} {raw}")))
+}
+
 fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, MappingError> {
     let thread = thread.to_owned();
     let mut out = Vec::new();
@@ -112,17 +121,57 @@ fn map_log_event(thread: &str, event: &LogEvent) -> Result<Vec<TraceEvent>, Mapp
                 .unwrap_or_default()
                 .to_owned(),
         }),
-        LogEvent::ThreadCreated(_)
-        | LogEvent::ThreadChanged(_)
-        | LogEvent::RunAccepted(_)
+        LogEvent::ThreadCreated(e) => out.push(TraceEvent::ThreadCreated {
+            thread,
+            thread_kind: literal("thread kind", &e.kind)?,
+            side_chat_of: e.side_chat_of.as_ref().map(ToString::to_string),
+            parent: e.parent.as_ref().map(|p| p.thread_id.to_string()),
+            model: Some(e.engine.model_selection.model.clone()),
+            runtime_mode: Some(literal("runtime mode", &e.engine.runtime_mode)?),
+        }),
+        // Only the archive field is trace evidence; the other changes are thread settings.
+        LogEvent::ThreadChanged(e) => {
+            if let Some(at) = &e.archived_at {
+                out.push(TraceEvent::ThreadArchived {
+                    thread,
+                    archived: at.is_some(),
+                    stamp: at.clone(),
+                });
+            }
+        }
+        LogEvent::RequestOpened(e) => out.push(TraceEvent::RequestOpened {
+            thread,
+            request: e.request_id.to_string(),
+            request_kind: literal("request kind", &e.kind)?,
+        }),
+        LogEvent::RequestResolved(e) => out.push(TraceEvent::RequestResolved {
+            thread,
+            request: e.request_id.to_string(),
+            outcome: literal("request outcome", &e.outcome)?,
+        }),
+        LogEvent::RunAccepted(_)
         | LogEvent::ItemCompleted(_)
-        | LogEvent::RequestOpened(_)
-        | LogEvent::RequestResolved(_)
         | LogEvent::UserNotified(_)
         | LogEvent::InputSteering(_)
         | LogEvent::Checkpoint(_) => {}
     }
     Ok(out)
+}
+
+/// Replace each raw archive time in `thread.archived` with `a1`, `a2`, ... in first-seen order
+/// across all threads, so threads archived in one cascade share a stamp. Run it once over the
+/// whole trace, in observation order, after [AliasMap::map] left the raw times in place.
+pub fn alias_stamps(events: &mut [TraceEvent]) {
+    let mut seen = std::collections::BTreeMap::<String, String>::new();
+    for e in events {
+        if let TraceEvent::ThreadArchived {
+            stamp: Some(stamp), ..
+        } = e
+        {
+            let next = format!("a{}", seen.len() + 1);
+            *stamp = seen.entry(stamp.clone()).or_insert(next).clone();
+        }
+    }
 }
 
 /// Correlation state for a single parent thread. Register command request IDs and child IDs
@@ -133,6 +182,10 @@ pub struct AliasMap {
     pub requests: std::collections::BTreeMap<String, String>,
     request_modes: std::collections::BTreeMap<String, SendMode>,
     pub children: std::collections::BTreeMap<String, String>,
+    /// Host thread ids of every scenario thread, for `sideChatOf` and `parent`.
+    threads: std::collections::BTreeMap<String, String>,
+    /// Host request ids by alias `q1`, `q2`, ... in open order.
+    asks: std::collections::BTreeMap<String, String>,
     inputs: std::collections::BTreeMap<String, String>,
     runs: std::collections::BTreeMap<String, String>,
     wakes: std::collections::BTreeMap<String, (String, String)>,
@@ -161,6 +214,22 @@ impl AliasMap {
     }
     pub fn register_child(&mut self, id: impl Into<String>, alias: impl Into<String>) {
         self.children.insert(id.into(), alias.into());
+    }
+    /// Name a scenario thread's host id, for the thread references of `thread.created`.
+    pub fn register_thread(&mut self, id: impl Into<String>, alias: impl Into<String>) {
+        self.threads.insert(id.into(), alias.into());
+    }
+    fn thread_alias(&self, id: &str) -> Result<String, MappingError> {
+        self.threads
+            .get(id)
+            .cloned()
+            .ok_or_else(|| MappingError::Unmapped(format!("thread {id}")))
+    }
+    fn ask(&self, id: &str) -> Result<String, MappingError> {
+        self.asks
+            .get(id)
+            .cloned()
+            .ok_or_else(|| MappingError::Unmapped(format!("request {id}")))
     }
     /// Bind a child input to a previously observed child.reported wake using harness evidence.
     pub fn bind_child_input(
@@ -264,6 +333,10 @@ impl AliasMap {
                     }
                 }
             }
+            LogEvent::RequestOpened(e) if !self.asks.contains_key(e.request_id.as_str()) => {
+                let alias = format!("q{}", self.asks.len() + 1);
+                self.asks.insert(e.request_id.to_string(), alias);
+            }
             LogEvent::InputDelivered(e)
                 if e.delivered_as == DeliveredAs::Steer
                     && e.outcome == DeliveryOutcome::Accepted =>
@@ -335,7 +408,24 @@ impl AliasMap {
                 ChildStarted { child, .. } | ChildReported { child, .. } => {
                     *child = self.child(child)?
                 }
-                ParentWoken { .. } | ToolResult { .. } | HostRestarted { .. } => {
+                ThreadCreated {
+                    side_chat_of,
+                    parent,
+                    ..
+                } => {
+                    for id in side_chat_of.iter_mut().chain(parent.iter_mut()) {
+                        *id = self.thread_alias(id)?;
+                    }
+                }
+                RequestOpened { request, .. } | RequestResolved { request, .. } => {
+                    *request = self.ask(request)?
+                }
+                ThreadArchived { .. } => {}
+                ParentWoken { .. }
+                | ToolResult { .. }
+                | HostRestarted { .. }
+                | CommandRefused { .. }
+                | NeedsCount { .. } => {
                     unreachable!("not produced by log mapper")
                 }
             }

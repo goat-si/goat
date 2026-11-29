@@ -82,3 +82,15 @@ fn a_wrong_prompt_fails_on_goat2() {
     );
     assert!(!compare(&loaded, &trace).passed());
 }
+
+/// Two side chats of one main thread through the real host: no engine, no recording; the
+/// cascade's shared stamp and order come from the host's card order.
+#[test]
+fn side_chat_archive_cascade_passes_on_goat2() {
+    let dir = scenarios().join("side_chat_archive_cascade");
+    let Some(trace) = run(&dir) else { return };
+    assert_eq!(trace.outcome, Outcome::Ok, "{trace:?}");
+    assert!(trace.streams.is_empty(), "{trace:?}");
+    let report = compare(&LoadedScenario::load(&dir).unwrap(), &trace);
+    assert!(report.passed(), "{report:?}");
+}

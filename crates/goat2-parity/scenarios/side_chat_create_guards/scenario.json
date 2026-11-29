@@ -1,0 +1,345 @@
+{
+  "v": 1,
+  "name": "side_chat_create_guards",
+  "summary": "Side chat starts: depth 1, a missing, archived or non-user main thread is refused and creates nothing; a valid side chat inherits the main thread's engine settings",
+  "spec": [
+    "docs/parity/side-chat.md#r5-the-v1-server-does-not-guard-side-chat-creation",
+    "docs/parity/side-chat.md#r3-how-v1-starts-a-side-chat-fork-first-else-create-with-copied-settings"
+  ],
+  "v1Refs": [
+    "apps/server/src/orchestration-v2/Orchestrator.ts:2384",
+    "apps/web/src/components/sideChat/sideChat.logic.ts:45",
+    "apps/web/src/components/sideChat/sideChat.logic.test.ts:82",
+    "apps/web/src/components/sideChat/SideChatSurface.tsx:76"
+  ],
+  "streams": {},
+  "threads": {
+    "main": {
+      "kind": "user"
+    },
+    "side": {
+      "kind": "user"
+    },
+    "side_of_side": {
+      "kind": "user"
+    },
+    "missing": {
+      "kind": "user",
+      "absent": true
+    },
+    "side_of_missing": {
+      "kind": "user"
+    },
+    "worker_side": {
+      "kind": "worker",
+      "parent": "main"
+    },
+    "bot_side": {
+      "kind": "bot"
+    },
+    "side_of_archived": {
+      "kind": "user"
+    },
+    "side_after_unarchive": {
+      "kind": "user"
+    }
+  },
+  "steps": [
+    {
+      "do": "start",
+      "id": "start_main",
+      "thread": "main",
+      "kind": "user",
+      "model": "gpt-6-luna",
+      "runtimeMode": "approval-required"
+    },
+    {
+      "do": "start",
+      "id": "start_side",
+      "thread": "side",
+      "kind": "user",
+      "sideChatOf": "main"
+    },
+    {
+      "do": "start",
+      "id": "start_side_of_side",
+      "thread": "side_of_side",
+      "kind": "user",
+      "sideChatOf": "side"
+    },
+    {
+      "do": "start",
+      "id": "start_side_of_missing",
+      "thread": "side_of_missing",
+      "kind": "user",
+      "sideChatOf": "missing"
+    },
+    {
+      "do": "start",
+      "id": "start_worker_side",
+      "thread": "worker_side",
+      "kind": "worker",
+      "sideChatOf": "main"
+    },
+    {
+      "do": "start",
+      "id": "start_bot_side",
+      "thread": "bot_side",
+      "kind": "bot",
+      "sideChatOf": "main"
+    },
+    {
+      "do": "archive",
+      "id": "archive_main",
+      "thread": "main",
+      "archived": true
+    },
+    {
+      "do": "start",
+      "id": "start_side_of_archived",
+      "thread": "side_of_archived",
+      "kind": "user",
+      "sideChatOf": "main"
+    },
+    {
+      "do": "archive",
+      "id": "unarchive_main",
+      "thread": "main",
+      "archived": false
+    },
+    {
+      "do": "start",
+      "id": "start_side_after_unarchive",
+      "thread": "side_after_unarchive",
+      "kind": "user",
+      "sideChatOf": "main"
+    }
+  ],
+  "expect": {
+    "complete": false,
+    "exhaustive": [
+      "thread.created",
+      "thread.archived",
+      "command.refused"
+    ],
+    "threads": {
+      "main": [
+        {
+          "id": "v1",
+          "kind": "thread.created",
+          "thread": "main",
+          "threadKind": "user",
+          "model": "gpt-6-luna",
+          "runtimeMode": "approval-required"
+        },
+        {
+          "id": "v2",
+          "kind": "thread.archived",
+          "thread": "main",
+          "archived": true,
+          "stamp": "a1"
+        },
+        {
+          "id": "v3",
+          "kind": "thread.archived",
+          "thread": "main",
+          "archived": false
+        }
+      ],
+      "side": [
+        {
+          "id": "v4",
+          "kind": "thread.created",
+          "thread": "side",
+          "threadKind": "user",
+          "sideChatOf": "main",
+          "model": "gpt-6-luna",
+          "runtimeMode": "approval-required"
+        }
+      ],
+      "side_of_side": [
+        {
+          "id": "v5",
+          "kind": "thread.created",
+          "thread": "side_of_side",
+          "threadKind": "user",
+          "sideChatOf": "side",
+          "model": "gpt-6-luna",
+          "runtimeMode": "approval-required"
+        }
+      ],
+      "side_of_missing": [
+        {
+          "id": "v6",
+          "kind": "thread.created",
+          "thread": "side_of_missing",
+          "threadKind": "user",
+          "sideChatOf": "missing",
+          "model": "gpt-6-luna",
+          "runtimeMode": "approval-required"
+        }
+      ],
+      "side_of_archived": [
+        {
+          "id": "v7",
+          "kind": "thread.created",
+          "thread": "side_of_archived",
+          "threadKind": "user",
+          "sideChatOf": "main",
+          "model": "gpt-6-luna",
+          "runtimeMode": "approval-required"
+        }
+      ],
+      "side_after_unarchive": [
+        {
+          "id": "v8",
+          "kind": "thread.created",
+          "thread": "side_after_unarchive",
+          "threadKind": "user",
+          "sideChatOf": "main",
+          "model": "gpt-6-luna",
+          "runtimeMode": "approval-required"
+        }
+      ]
+    },
+    "happensBefore": []
+  },
+  "targets": {
+    "v1": {
+      "status": "pending",
+      "reason": "The v1 runner has no start/archive steps yet (docs/parity/side-chat.md H4: thread.create with sideChatOf and the copied settings of R3, thread.archive/unarchive, projected into thread.created and thread.archived). The expectation above is INFERRED (complete: false): v1's server copies sideChatOf without checking the main thread (R5), its client copies the main thread's model and runtime mode (R3), and archive touches one thread (R16); the worker and bot starts have no v1 counterpart and are left out."
+    },
+    "goat2": {
+      "status": "supported",
+      "expect": {
+        "complete": true,
+        "exhaustive": [
+          "input.accepted",
+          "run.started",
+          "run.finished",
+          "thread.created",
+          "thread.archived",
+          "command.refused",
+          "request.opened",
+          "needs.count"
+        ],
+        "threads": {
+          "main": [
+            {
+              "id": "g1",
+              "kind": "thread.created",
+              "thread": "main",
+              "threadKind": "user",
+              "model": "gpt-6-luna",
+              "runtimeMode": "approval-required"
+            },
+            {
+              "id": "g2",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": true,
+              "stamp": "a1"
+            },
+            {
+              "id": "g3",
+              "kind": "thread.archived",
+              "thread": "main",
+              "archived": false
+            }
+          ],
+          "side": [
+            {
+              "id": "g4",
+              "kind": "thread.created",
+              "thread": "side",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "approval-required"
+            },
+            {
+              "id": "g5",
+              "kind": "thread.archived",
+              "thread": "side",
+              "archived": true,
+              "stamp": "a1"
+            },
+            {
+              "id": "g6",
+              "kind": "thread.archived",
+              "thread": "side",
+              "archived": false
+            }
+          ],
+          "side_of_side": [
+            {
+              "id": "g7",
+              "kind": "command.refused",
+              "thread": "side_of_side",
+              "command": "start_side_of_side",
+              "code": "not_allowed"
+            }
+          ],
+          "side_of_missing": [
+            {
+              "id": "g8",
+              "kind": "command.refused",
+              "thread": "side_of_missing",
+              "command": "start_side_of_missing",
+              "code": "thread_not_found"
+            }
+          ],
+          "worker_side": [
+            {
+              "id": "g9",
+              "kind": "command.refused",
+              "thread": "worker_side",
+              "command": "start_worker_side",
+              "code": "not_allowed"
+            }
+          ],
+          "bot_side": [
+            {
+              "id": "g10",
+              "kind": "command.refused",
+              "thread": "bot_side",
+              "command": "start_bot_side",
+              "code": "not_allowed"
+            }
+          ],
+          "side_of_archived": [
+            {
+              "id": "g11",
+              "kind": "command.refused",
+              "thread": "side_of_archived",
+              "command": "start_side_of_archived",
+              "code": "not_allowed"
+            }
+          ],
+          "side_after_unarchive": [
+            {
+              "id": "g12",
+              "kind": "thread.created",
+              "thread": "side_after_unarchive",
+              "threadKind": "user",
+              "sideChatOf": "main",
+              "model": "gpt-6-luna",
+              "runtimeMode": "approval-required"
+            }
+          ]
+        },
+        "happensBefore": [
+          [
+            "g5",
+            "g2"
+          ],
+          [
+            "g6",
+            "g3"
+          ]
+        ]
+      },
+      "decision": "Deliberate difference (goat2-design prd-src/part3/side-chat.md:88-90; docs/parity/side-chat.md R3, R5, R16): the GOAT 2 host refuses a side chat of a side chat (not_allowed, depth 1), of a missing main thread (thread_not_found), of an archived main thread (not_allowed) and a side chat that is not an independent user thread (not_allowed); a refused start leaves no thread (the runner fails on any card it cannot name). A side chat started without engine settings inherits the main thread's model and runtime mode on the host (crates/goat2-host/src/core/commands.rs StartThread), where v1's client copies them. Archiving the main thread archives its live side chat first with the same stamp, and unarchiving releases it first."
+    }
+  }
+}
