@@ -60,6 +60,7 @@ export declare const NewThreadToolbar: ComponentType;
 export declare const NewThreadCanvas: ComponentType<{ readonly children: ReactNode }>;
 /** The header's thread panel control for the new thread's details card (v1 PanelLayoutControls, thread panel only). */
 export declare const NewThreadDetailsToggle: ComponentType;
+export declare const V1ThreadDetailsPopover: ComponentType<{ threadId: string; card: import("@goat2/contracts-rs").ThreadCard; cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>; agents?: ReactNode }>;
 /** After a started thread: the next new thread starts on the project checkout (v1 drops the draft after a send). */
 export declare function resetNewThreadWorkspace(): void;
 /** Thread mode publishes the host's projects for v1's project lists (the hero's picker). */

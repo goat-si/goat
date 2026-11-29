@@ -1,5 +1,5 @@
 // P3-W: the thread header's five fixed buttons (PRD part3/sidebar.md R0 and section 4: notes · side chat · ≡ · terminal ·
-// panel). Notes (no notes service in GOAT 2) and ≡ (the details popover is still to come) are Planned shells
+// panel). Notes (no notes service in GOAT 2) is a Planned shell
 // (structure/60_planned.md): disabled, described by their Planned tooltip.
 import { expect, test, type Page } from "@playwright/test";
 
@@ -16,13 +16,13 @@ test("an open thread's header shows notes, side chat, details, terminal and pane
   expect(labels).toEqual([
     "Notes for this thread · not built yet",
     "Toggle side chat",
-    "This thread's workspace, git and agents · not built yet",
+    "Toggle thread details panel",
     "Toggle terminal drawer",
     "Toggle right panel",
   ]);
   await expect(controls.getByRole("button", { name: "Notes for this thread · not built yet" })).toBeDisabled();
   await expect(controls.locator('[data-planned="thread-notes"]')).toHaveCount(1);
-  await expect(controls.locator('[data-planned="thread-details"]')).toHaveAttribute("aria-disabled", "true");
+  await expect(controls.getByRole("button", { name: "Toggle thread details panel" })).toBeEnabled();
 });
 
 // Gap G11: the header's pieces in order, measured after MiddleTruncate has fitted (it fits in a frame).
