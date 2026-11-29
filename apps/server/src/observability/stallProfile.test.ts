@@ -36,3 +36,38 @@ it.live("writes a V8 profile and retains the newest three", () =>
     assert.isNumber(profile.startTime);
   }).pipe(Effect.scoped),
 );
+
+it.live("skips oversized profiles and contains write failures", () =>
+  Effect.gen(function* () {
+    const directory = yield* Effect.acquireRelease(
+      Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "goat-stall-limits-"))),
+      (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
+    );
+    yield* StallProfile.writeProfile(
+      directory,
+      Date.UTC(2023, 0, 1),
+      "x".repeat(32 * 1024 * 1024 + 1),
+    );
+    assert.deepEqual(yield* Effect.promise(() => NodeFSP.readdir(directory)), []);
+    const file = NodePath.join(directory, "not-a-directory");
+    yield* Effect.promise(() => NodeFSP.writeFile(file, ""));
+    yield* StallProfile.writeProfile(file, Date.UTC(2023, 0, 1), "{}");
+  }).pipe(Effect.scoped),
+);
+
+it.live("prunes old profiles before exceeding the directory byte limit", () =>
+  Effect.gen(function* () {
+    const directory = yield* Effect.acquireRelease(
+      Effect.promise(() => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "goat-stall-bytes-"))),
+      (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
+    );
+    for (const year of [2020, 2021, 2022]) {
+      const path = NodePath.join(directory, `${year}-01-01T00-00-00.000Z.cpuprofile`);
+      yield* Effect.promise(() => NodeFSP.writeFile(path, "x".repeat(32 * 1024 * 1024)));
+    }
+    yield* StallProfile.writeProfile(directory, Date.UTC(2023, 0, 1), "{}");
+    const names = yield* Effect.promise(() => NodeFSP.readdir(directory));
+    assert.notInclude(names, "2020-01-01T00-00-00.000Z.cpuprofile");
+    assert.include(names, "2023-01-01T00-00-00.000Z.cpuprofile");
+  }).pipe(Effect.scoped),
+);

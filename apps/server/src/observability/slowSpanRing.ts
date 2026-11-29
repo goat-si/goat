@@ -11,14 +11,31 @@ export class SlowSpanRing extends Context.Reference<{
   readonly recent: (now: number) => ReadonlyArray<SlowSpan>;
 }>("goat/observability/SlowSpanRing", { defaultValue: () => ({ recent: () => [] }) }) {}
 
+export const makeBuffer = () => {
+  const spans: Array<SlowSpan> = [];
+  return {
+    add: (span: SlowSpan) => {
+      for (let i = spans.length - 1; i >= 0; i--) {
+        const entry = spans[i];
+        if (entry !== undefined && entry.endTime < span.endTime - 60_000) spans.splice(i, 1);
+      }
+      const index = spans.findIndex((entry) => entry.durationMs < span.durationMs);
+      if (index === -1) {
+        if (spans.length < 16) spans.push(span);
+      } else {
+        spans.splice(index, 0, span);
+        if (spans.length > 16) spans.pop();
+      }
+    },
+    size: () => spans.length,
+    recent: (now: number) =>
+      spans.filter((span) => span.endTime >= now - 60_000 && span.endTime <= now),
+  };
+};
+
 export const make = (tracer: Tracer.Tracer) => {
-  const buckets = new Map<number, Map<number, Array<SlowSpan>>>();
-  const recent = (now: number) =>
-    [...buckets.values()]
-      .flatMap((bucket) => [...bucket.values()].flat())
-      .filter((span) => span.endTime >= now - 60_000 && span.endTime <= now)
-      .toSorted((a, b) => b.durationMs - a.durationMs)
-      .slice(0, 16);
+  const buffer = makeBuffer();
+  const recent = buffer.recent;
   const wrapped = Tracer.make({
     ...(tracer.context === undefined ? {} : { context: tracer.context }),
     span(options) {
@@ -28,15 +45,7 @@ export const make = (tracer: Tracer.Tracer) => {
         const durationMs = Number(endTime - options.startTime) / 1_000_000;
         if (durationMs >= 200) {
           const ended = Number(endTime / 1_000_000n);
-          const second = Math.floor(ended / 1000);
-          for (const key of buckets.keys()) if (key < second - 60) buckets.delete(key);
-          const bucket = buckets.get(second) ?? new Map<number, Array<SlowSpan>>();
-          const entries = bucket.get(ended) ?? [];
-          entries.push({ name: options.name, durationMs, endTime: ended });
-          entries.sort((a, b) => b.durationMs - a.durationMs);
-          if (entries.length > 16) entries.pop();
-          bucket.set(ended, entries);
-          buckets.set(second, bucket);
+          buffer.add({ name: options.name, durationMs, endTime: ended });
         }
         end(endTime, exit);
       };

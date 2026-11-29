@@ -61,19 +61,41 @@ export const capture = Effect.fn("StallProfile.capture")(function* (
   const json = yield* encodeProfile(profile).pipe(
     Effect.mapError((cause) => new StallProfileError({ cause })),
   );
+  yield* writeProfile(directory, at, json);
+}, Effect.scoped);
+
+export const writeProfile = Effect.fn("StallProfile.writeProfile")(function* (
+  directory: string,
+  at: number,
+  json: string,
+) {
+  const size = Buffer.byteLength(json);
+  if (size > 32 * 1024 * 1024) {
+    yield* Effect.logWarning("stall CPU profile exceeds size limit", { size });
+    return;
+  }
   yield* Effect.tryPromise({
     try: async () => {
       await NodeFSP.mkdir(directory, { recursive: true });
       const name = `${DateTime.formatIso(DateTime.makeUnsafe(at)).replaceAll(":", "-")}.cpuprofile`;
-      await NodeFSP.writeFile(NodePath.join(directory, name), json);
       const names = (await NodeFSP.readdir(directory))
         .filter((entry) => /^\d{4}-\d\d-\d\dT.*\.cpuprofile$/.test(entry))
-        .sort()
-        .reverse();
-      await Promise.all(
-        names.slice(3).map((entry) => NodeFSP.unlink(NodePath.join(directory, entry))),
+        .sort();
+      const files = await Promise.all(
+        names.map(async (entry) => ({
+          name: entry,
+          size: (await NodeFSP.stat(NodePath.join(directory, entry))).size,
+        })),
       );
+      let total = files.reduce((sum, file) => sum + file.size, 0);
+      while (files.length > 0 && (files.length >= 3 || total + size > 96 * 1024 * 1024)) {
+        const oldest = files.shift();
+        if (oldest === undefined) break;
+        await NodeFSP.unlink(NodePath.join(directory, oldest.name));
+        total -= oldest.size;
+      }
+      await NodeFSP.writeFile(NodePath.join(directory, name), json);
     },
     catch: (cause) => new StallProfileError({ cause }),
-  });
-}, Effect.scoped);
+  }).pipe(Effect.catch((cause) => Effect.logWarning("stall CPU profile write failed", { cause })));
+});
