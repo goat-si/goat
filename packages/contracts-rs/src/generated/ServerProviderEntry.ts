@@ -5,12 +5,20 @@ import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { ProviderProbeResult } from "./ProviderProbeResult.ts";
 import type { ProviderSetup } from "./ProviderSetup.ts";
+import type { ProviderWireUsage } from "./ProviderWireUsage.ts";
 
 /**
  * One row of the `providers` frame: the v1 `ServerProvider` fields the UI needs, with the probe result
  * and any running sign-in or install flow.
  */
 export type ServerProviderEntry = { instanceId: ProviderInstanceId, driver: string, displayName?: string, enabled: boolean, acpAgentId?: string, setup?: ProviderSetup, capabilities: ProviderCapabilities, probe: ProviderProbeResult, authFlow?: ProviderAuthState, install?: ProviderInstallState,
+/**
+ * Wire-only latest engine-reported usage, never persisted. At this version no producer exists,
+ * so the host sends it absent. Lane E2's EngineEvent::ProviderUsage and Host::provider_usage
+ * (goat2 9514279a23d clears account_id), plus lane B's Codex driver, fill it in their slices.
+ * The host publishes the entire providers frame on changes; account identifiers stay off wire.
+ */
+usage?: ProviderWireUsage,
 /**
  * Names of the config keys set on this instance (see `ProviderConfigPatch`), never values.
  */

@@ -223,12 +223,35 @@ pub struct NeedsYou {
     pub summary: String,
 }
 
-/// Child counts for a parent card.
+/// Current store behavior: total and running come from the parent log's child.started events
+/// and unreported child IDs, respectively. needs_you, failed and done are new wire-only fields:
+/// the store strips them before persistence and leaves them zero until lane A derives them.
+///
+/// Agreed next store contract for lane A, derived from v1: derive all five wire-only counts
+/// from local child cards, rebuild them from the index at open, and recompute on child
+/// publication. Republish the parent only when counts change; strip all five from persisted
+/// cards, checkpoints and index. Remote children are excluded; archived children remain in total
+/// and in done/failed for recorded terminal outcomes, but not running or needs_you.
+/// Running means an active run; needs_you means open asks plus resends > 0 (not usage limits),
+/// and can overlap running. Done requires no active run or queued inputs and a completed
+/// latest outcome; failed requires no active run and a failed latest outcome. Interrupted,
+/// stopped by person, unknown and absent outcomes contribute only to total.
+/// Under that next contract, parent-log child.started/reported remain the bot's record, used by
+/// the host for unreported children, including restart reporting; they do not define running.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChildCounts {
     pub running: u32,
     pub total: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(optional, as = "Option<u32>")]
+    pub needs_you: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(optional, as = "Option<u32>")]
+    pub failed: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[ts(optional, as = "Option<u32>")]
+    pub done: u32,
 }
 
 crate::open_enum! {

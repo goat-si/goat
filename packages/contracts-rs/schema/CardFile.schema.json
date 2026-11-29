@@ -230,8 +230,26 @@
       "type": "string"
     },
     "ChildCounts": {
-      "description": "Child counts for a parent card.",
+      "description": "Current store behavior: total and running come from the parent log's child.started events\nand unreported child IDs, respectively. needs_you, failed and done are new wire-only fields:\nthe store strips them before persistence and leaves them zero until lane A derives them.\n\nAgreed next store contract for lane A, derived from v1: derive all five wire-only counts\nfrom local child cards, rebuild them from the index at open, and recompute on child\npublication. Republish the parent only when counts change; strip all five from persisted\ncards, checkpoints and index. Remote children are excluded; archived children remain in total\nand in done/failed for recorded terminal outcomes, but not running or needs_you.\nRunning means an active run; needs_you means open asks plus resends > 0 (not usage limits),\nand can overlap running. Done requires no active run or queued inputs and a completed\nlatest outcome; failed requires no active run and a failed latest outcome. Interrupted,\nstopped by person, unknown and absent outcomes contribute only to total.\nUnder that next contract, parent-log child.started/reported remain the bot's record, used by\nthe host for unreported children, including restart reporting; they do not define running.",
       "properties": {
+        "done": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "needsYou": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "running": {
           "format": "uint32",
           "maximum": 4294967295,
