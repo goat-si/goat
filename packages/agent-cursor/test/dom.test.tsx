@@ -106,7 +106,8 @@ it("breathes 4 times while thinking and ripples once when acting", () => {
   expect(breathe?.options.duration).toBe(1200);
   render({ snapshot: snap("acting", 2), size });
   const ripple = animations.find((a) => a.options.duration === 600);
-  expect(ripple?.options.easing).toBe("ease-out");
+  // CSS ease-out, written out so the canvas painter evaluates the identical curve.
+  expect(ripple?.options.easing).toBe("cubic-bezier(0, 0, 0.58, 1)");
   // Same point again: no glide is replayed in place.
   expect(animations.filter((a) => a.options.easing === "linear")).toHaveLength(0);
   expect(animations.every((a) => Number.isFinite(a.options.iterations ?? 1))).toBe(true);

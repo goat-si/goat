@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { paintAgentCursor } from "../src/canvas/index.ts";
+import { paintAgentCursor, rippleProgress } from "../src/canvas/index.ts";
+import { cubicBezier } from "../src/motion/index.ts";
 
 /** A 2D context that records the calls and state the painter makes. */
 function recorder() {
@@ -66,4 +67,19 @@ it("draws the name tag with the blue dot only when the agent needs you, and noth
   const hidden = recorder();
   expect(paintAgentCursor(hidden.ctx, { x: 0, y: 0, scale: 1, opacity: 0 })).toBeNull();
   expect(hidden.calls).toEqual([]);
+});
+
+it("eases the ripple on the DOM layer's curve (CSS ease-out) at every point of its 600 ms", () => {
+  for (const ms of [60, 150, 300, 450, 540]) {
+    expect(rippleProgress(ms)).toBeCloseTo(cubicBezier(0, 0, 0.58, 1, ms / 600), 12);
+  }
+  // CSS ease-out is not the cubic ease-out this painter used before.
+  expect(rippleProgress(150)).not.toBeCloseTo(1 - (1 - 0.25) ** 3, 3);
+  expect(rippleProgress(600)).toBeNull();
+});
+
+it("stacks a further name tag one step lower, as the DOM layer does", () => {
+  const stacked = recorder();
+  paintAgentCursor(stacked.ctx, { x: 0, y: 0, scale: 1, opacity: 1, label: "Writer", labelStackIndex: 2 });
+  expect(stacked.calls.some((c) => c.startsWith(`roundRect(14,${18 + 2 * 22},`))).toBe(true);
 });
