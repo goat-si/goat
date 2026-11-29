@@ -1135,6 +1135,95 @@ async fn an_instance_variable_reaches_the_agent_that_signs_in() {
     );
 }
 
+// Fix round 2 (review of 0ea8c40403): redaction on every sign-in path, before the cut.
+
+/// A signed-out agent listed with `OPENAI_BASE_URL` as an instance variable, whose
+/// `failing` request answers "Internal error" echoing that value in `data.details`.
+async fn echoing_agent(dir: &Path, failing: &str, base_url: &str) -> Setup {
+    let mut scenario = sign_in_scenario(dir);
+    scenario.push(("GOAT_ACP_FAIL_ECHOING", failing.into()));
+    scenario.push(("GOAT_ACP_LOGOUT", "1".into()));
+    let s = setup(&scenario).await;
+    command(&s.host, prepare("example-agent")).await;
+    command(
+        &s.host,
+        add_agent_with_env("example-agent", &[("OPENAI_BASE_URL", base_url)]),
+    )
+    .await;
+    row(&s.host, "acp-example-agent", checked).await;
+    s
+}
+
+/// Finding 1: sign-in method discovery (an `initialize` that fails) replaces an instance value
+/// the agent echoes.
+#[tokio::test]
+async fn a_failed_discovery_replaces_an_echoed_instance_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = echoing_agent(dir.path(), "initialize", BASE_URL_SECRET).await;
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    let flow = done.auth_flow.unwrap();
+    assert_eq!(flow.phase, ProviderAuthPhase::Failed, "{flow:?}");
+    assert_eq!(
+        flow.message.as_deref(),
+        Some(
+            "Could not discover this agent's sign-in methods. Internal error: bad baseUrl <redacted>"
+        )
+    );
+}
+
+/// Finding 1: a failed ACP `logout` replaces an instance value the agent echoes in the
+/// command's error.
+#[tokio::test]
+async fn a_failed_logout_replaces_an_echoed_instance_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = echoing_agent(dir.path(), "logout", BASE_URL_SECRET).await;
+    let error = s
+        .host
+        .command(logout("acp-example-agent"))
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.ends_with(
+            "This ACP agent could not sign out. It may not advertise logout support. \
+             Internal error: bad baseUrl <redacted>"
+        ),
+        "{error:?}"
+    );
+    assert!(!format!("{error:?}").contains("secret-9031"));
+}
+
+/// Finding 2: a value that crosses v1's 500-character cut leaves no part of itself.
+#[tokio::test]
+async fn a_long_echoed_value_is_replaced_before_the_cut() {
+    let long = format!("https://u:sk-live-{}@proxy.invalid/x", "A".repeat(600));
+    let dir = tempfile::tempdir().unwrap();
+    let s = qwen_like_agent(dir.path(), &[("OPENAI_BASE_URL", &long)]).await;
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    let message = done.auth_flow.unwrap().message.unwrap();
+    assert!(
+        message.contains("baseUrl: '<redacted>'") && !message.contains("sk-live"),
+        "{message}"
+    );
+}
+
+/// Finding 3: a short instance value is not plausibly secret; ordinary words stay readable.
+#[tokio::test]
+async fn a_short_instance_value_is_left_in_the_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = qwen_like_agent(dir.path(), &[("OPENAI_BASE_URL", "openai")]).await;
+    command(&s.host, auth_start("acp-example-agent", "agent-login")).await;
+    let done = row(&s.host, "acp-example-agent", ended).await;
+    let message = done.auth_flow.unwrap().message.unwrap();
+    assert!(
+        message.contains("Missing API key for openai auth.")
+            && message.contains("baseUrl: 'openai'")
+            && !message.contains("<redacted>"),
+        "{message}"
+    );
+}
+
 /// An agent whose `authenticate` prints `lines` on stderr, then waits until the returned pipe
 /// is written (the person finished in the browser).
 async fn device_login_agent(dir: &Path, lines: &[&str]) -> (Setup, PathBuf) {

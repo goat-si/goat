@@ -91,6 +91,8 @@
 //!   arrives (Cline 3.0.76's device-code login prints its link there).
 //! - `GOAT_ACP_AUTH_HOLD_FIFO=<path>` (GOAT 2): then answer `authenticate` only once the named
 //!   pipe was written and closed (the person finished in the browser).
+//! - `GOAT_ACP_FAIL_ECHOING=<method>` (GOAT 2): that request (`initialize`, `logout`, ...) fails
+//!   with -32603 "Internal error" and `data.details` echoing `OPENAI_BASE_URL`.
 //! - `GOAT_ACP_SESSION_MODELS=<json>`: `models` of the `session/new` answer (ACP session models).
 //! - `GOAT_ACP_NO_MODEL_OPTION=1`: no model select among the config options.
 //! - `GOAT_ACP_MODEL_VALUES=<a,b,..>` (GOAT 2): the model select's values, the first current at
@@ -300,6 +302,14 @@ fn log_inbound(message: &Value) {
 }
 
 fn handle_request(agent: Arc<Agent>, id: Value, method: String, params: Value) {
+    if env("GOAT_ACP_FAIL_ECHOING").as_deref() == Some(method.as_str()) {
+        let base_url = env("OPENAI_BASE_URL").unwrap_or_default();
+        agent.write(json!({"jsonrpc": "2.0", "id": id, "error": {
+            "code": -32603, "message": "Internal error",
+            "data": {"details": format!("bad baseUrl {base_url}")}
+        }}));
+        return;
+    }
     if antigravity_fx::handle_request(&agent, &id, &method, &params) {
         return;
     }

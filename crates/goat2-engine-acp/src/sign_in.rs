@@ -91,6 +91,8 @@ pub struct SignInRun {
     on_verifying: Box<dyn Fn() + Send + Sync>,
     on_link: Box<LinkHandler>,
     link: Mutex<LinkWatch>,
+    /// The values of the agent's launch environment (see [SignInRun::agent_failure]).
+    secrets: Mutex<Vec<String>>,
     result: Mutex<Option<Result<SignInOutcome, String>>>,
 }
 
@@ -113,6 +115,7 @@ impl SignInRun {
             on_verifying: Box::new(|| {}),
             on_link: Box::new(|_, _| {}),
             link: Mutex::new(LinkWatch::default()),
+            secrets: Mutex::new(Vec::new()),
             result: Mutex::new(None),
         }
     }
@@ -184,8 +187,36 @@ impl SignInRun {
         }
     }
 
-    /// Record a failure (the first one wins) and end the start with it.
+    /// Values the agent may echo in an error: replaced in every failure of this run.
+    fn keep_secrets(&self, values: impl IntoIterator<Item = String>) {
+        self.secrets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(values);
+    }
+
+    /// A failed ACP request of this run: v1's detail, then the agent's text ([error_text]) with
+    /// the run's secrets replaced before v1's 500-character cut, so no part of one survives it.
+    pub(crate) fn agent_failure(
+        &self,
+        detail: &str,
+        message: &str,
+        data: Option<&Value>,
+    ) -> EngineError {
+        let text = self.redacted(error_text(message, data));
+        self.fail(failure_detail(detail, Some(&text)))
+    }
+
+    fn redacted(&self, text: String) -> String {
+        redact(
+            text,
+            &self.secrets.lock().unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
+    /// Record a failure (the first one wins, secrets replaced) and end the start with it.
     pub(crate) fn fail(&self, detail: String) -> EngineError {
+        let detail = self.redacted(detail);
         let mut result = self.result.lock().unwrap_or_else(|e| e.into_inner());
         if result.is_none() {
             *result = Some(Err(detail.clone()));
@@ -219,10 +250,15 @@ pub(crate) fn stderr_sign_in_url(line: &str) -> Option<String> {
 }
 
 /// A device code on a stderr line without a link, as Cline prints it (`Enter this code in your
-/// browser: HFDJ-KZGB`): the word after the last colon of a line that mentions a code, made of
-/// upper-case letters and digits in groups joined by `-`, 4 to 32 characters.
+/// browser: HFDJ-KZGB`): the word after the last colon of a line that asks to enter a code
+/// ("enter" before "code"), made of upper-case letters and digits in groups joined by `-`, 4 to
+/// 32 characters. Error codes (`error code: E-500`) are not prompts.
 pub(crate) fn device_code(line: &str) -> Option<String> {
-    if line.contains("://") || !line.to_ascii_lowercase().contains("code") {
+    let lower = line.to_ascii_lowercase();
+    let prompt = lower
+        .find("enter")
+        .is_some_and(|at| lower[at..].contains("code"));
+    if line.contains("://") || !prompt {
         return None;
     }
     let (_, rest) = line.rsplit_once(':')?;
@@ -329,6 +365,14 @@ pub async fn run_on_agent(
             .env
             .extend(extra_env.iter().map(|(k, v)| (k.clone(), v.clone())));
     }
+    // Every value of the agent's environment (the instance's variables and `extra_env`) is
+    // replaced in this run's failures: discovery, sign-in and sign-out alike.
+    run.keep_secrets(
+        target
+            .launch
+            .iter()
+            .flat_map(|launch| launch.env.values().cloned()),
+    );
     let mut factory = factory
         .for_target(Some(&target))
         .map_err(|_| START_FAILED.to_owned())?
@@ -445,14 +489,6 @@ pub async fn sign_in(
     method: &ProbeAuthMethod,
     flow: &FlowHandle,
 ) -> Result<BTreeMap<String, String>, String> {
-    // The instance's own variables reach this agent too: a value it echoes in an error is
-    // replaced like a value the person gives here.
-    flow.keep_secrets(
-        target
-            .launch
-            .iter()
-            .flat_map(|launch| launch.env.values().cloned()),
-    );
     let mut values = BTreeMap::new();
     let mut url_auth = None;
     if method.kind == "env_var" {
@@ -692,9 +728,20 @@ fn cancelled(state: &ProviderAuthState) -> ProviderAuthState {
     }
 }
 
-/// `text` with every given secret replaced.
+/// Shorter values are not replaced: they are not plausibly secret, and replacing `openai` or
+/// `1` would blank ordinary words of a message.
+pub const MIN_REDACTED_CHARS: usize = 8;
+
+/// `text` with every given secret of at least [MIN_REDACTED_CHARS] characters replaced, the
+/// longest first, so a value inside another leaves no fragment of the longer one.
 fn redact(mut text: String, secrets: &[String]) -> String {
-    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+    let mut secrets: Vec<&String> = secrets
+        .iter()
+        .filter(|s| s.chars().count() >= MIN_REDACTED_CHARS)
+        .collect();
+    secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    secrets.dedup();
+    for secret in secrets {
         text = text.replace(secret.as_str(), "<redacted>");
     }
     text
@@ -718,18 +765,6 @@ impl FlowHandle {
     /// v1 providerAuthFlow.ts:301-302: the methods the agent advertised, read by the flow's work.
     pub fn methods(&self, methods: Vec<ProviderAuthMethod>) {
         self.publish(|flow| flow.state.methods = Some(methods));
-    }
-
-    /// Values to replace in the flow's failure message (never shown or logged).
-    fn keep_secrets(&self, values: impl IntoIterator<Item = String>) {
-        let mut flows = self.flows.lock();
-        if let Some(flow) = flows
-            .get_mut(&self.instance_id)
-            .filter(|f| f.id == self.flow_id)
-        {
-            flow.secrets
-                .extend(values.into_iter().filter(|v| !v.is_empty()));
-        }
     }
 
     /// GOAT 2 addition (P2-B sign-in fix round): a sign-in link the agent printed while
@@ -930,9 +965,50 @@ mod tests {
     #[test]
     fn secrets_are_replaced_in_messages() {
         assert_eq!(
-            redact("bad key sk-1 here".into(), &["sk-1".into()]),
+            redact("bad key sk-12345678 here".into(), &["sk-12345678".into()]),
             "bad key <redacted> here"
         );
+    }
+
+    /// Fix round 2, finding 3: short values are not plausibly secret and stay; a value inside a
+    /// longer one leaves no fragment of the longer one.
+    #[test]
+    fn only_plausible_secrets_are_replaced_longest_first() {
+        let secrets = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            redact(
+                "Missing API key for openai auth, mode 1.".into(),
+                &secrets(&["openai", "1", ""])
+            ),
+            "Missing API key for openai auth, mode 1."
+        );
+        assert_eq!(
+            redact(
+                "a sk-live-123456 b sk-live-123456-extra c".into(),
+                &secrets(&["sk-live-123456", "sk-live-123456-extra", "sk-live-123456"])
+            ),
+            "a <redacted> b <redacted> c"
+        );
+    }
+
+    /// Fix round 2, finding 2: the agent's text is redacted before v1's 500-character cut, so a
+    /// value crossing the cut leaves nothing of itself.
+    #[test]
+    fn a_value_crossing_the_cut_is_replaced_whole() {
+        let secret = format!("https://u:sk-live-{}@proxy.invalid/x", "A".repeat(600));
+        let run = SignInRun::new(SignInAction::Discover);
+        run.keep_secrets([secret.clone(), "short".to_owned()]);
+        let details = serde_json::json!({"details": format!("bad baseUrl '{secret}' (short)")});
+        let EngineError::StartFailed(detail) =
+            run.agent_failure("Could not sign in.", "Internal error", Some(&details))
+        else {
+            panic!("a start failure");
+        };
+        assert_eq!(
+            detail,
+            "Could not sign in. Internal error: bad baseUrl '<redacted>' (short)"
+        );
+        assert_eq!(run.take(), Some(Err(detail)));
     }
 
     /// P2-B sign-in fix round: Qwen Code 0.29.0 answers a failed `authenticate` with
@@ -1006,6 +1082,8 @@ mod tests {
             "[acp/auth] https://authkit.cline.bot/device?user_code=HFDJ-KZGB",
             "exit code: 1",
             "error code: E-500x",
+            "error code: E-500",
+            "Error code: ABCD-1234",
             "Enter this code: ABCDEFGH",
             "something else: AB12-CD34",
         ] {

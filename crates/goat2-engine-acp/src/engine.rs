@@ -3235,13 +3235,11 @@ impl AcpEngineFactory {
             Ok(value) => value,
             Err(error) => {
                 if let Some(run) = &self.sign_in {
-                    return Err(run.fail(crate::sign_in::failure_detail(
+                    return Err(run.agent_failure(
                         run.initialize_failure(),
-                        Some(&crate::sign_in::error_text(
-                            &error.message,
-                            error.data.as_ref(),
-                        )),
-                    )));
+                        &error.message,
+                        error.data.as_ref(),
+                    ));
                 }
                 return Err(handshake_error("initialize", error, &stderr().await));
             }
@@ -3404,13 +3402,11 @@ impl AcpEngineFactory {
             // v1 auth.ts:320-326: the session check after sign-in.
             Err(error) if self.sign_in.is_some() => {
                 let run = self.sign_in.as_ref().expect("checked");
-                return Err(run.fail(crate::sign_in::failure_detail(
+                return Err(run.agent_failure(
                     "The provider could not create a session after sign-in.",
-                    Some(&crate::sign_in::error_text(
-                        &error.message,
-                        error.data.as_ref(),
-                    )),
-                )));
+                    &error.message,
+                    error.data.as_ref(),
+                ));
             }
             Err(error) if is_auth_required(&error) && self.probe => {
                 return Err(EngineError::StartFailed(format!(
@@ -3544,7 +3540,7 @@ impl AcpEngineFactory {
         init: &InitializeInfo,
         run: &crate::sign_in::SignInRun,
     ) -> Result<(), EngineError> {
-        use crate::sign_in::{SignInAction, SignInOutcome, error_text, failure_detail};
+        use crate::sign_in::{SignInAction, SignInOutcome};
         match run.action() {
             SignInAction::Discover => Err(run.finish(SignInOutcome::Discovered(init.raw.clone()))),
             SignInAction::Logout => {
@@ -3560,14 +3556,14 @@ impl AcpEngineFactory {
                 let failed = shared
                     .request("logout", json!({}), self.timeouts.request)
                     .await
-                    .err()
-                    .map(|e| error_text(&e.message, e.data.as_ref()));
+                    .err();
                 Err(match failed {
                     None => run.finish(SignInOutcome::SignedOut),
-                    Some(message) => run.fail(failure_detail(
+                    Some(error) => run.agent_failure(
                         "This ACP agent could not sign out. It may not advertise logout support.",
-                        Some(&message),
-                    )),
+                        &error.message,
+                        error.data.as_ref(),
+                    ),
                 })
             }
             SignInAction::Authenticate { method_id } => {
@@ -3594,10 +3590,11 @@ impl AcpEngineFactory {
                             .await;
                         run.authenticating(false);
                         if let Err(error) = answered {
-                            return Err(run.fail(failure_detail(
+                            return Err(run.agent_failure(
                                 "The ACP agent could not complete sign-in.",
-                                Some(&error_text(&error.message, error.data.as_ref())),
-                            )));
+                                &error.message,
+                                error.data.as_ref(),
+                            ));
                         }
                     }
                     // v1 auth.ts:210-214 without a PTY (GOAT 2 has no login terminal).
