@@ -10,8 +10,9 @@ import type { ConnectionState, Transport } from "../../../../host/transport.ts";
 import type { ClientFrame, HostFrame, TerminalSummary } from "../../../../host/wire.ts";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
 import { installTerminalHost } from "../../state/terminal";
+import { threadTerminals } from "../../state/threadTerminals";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
-import { CANNOT_CHANGE_PROJECT_ACTIONS, projectScriptForShortcut, runProjectScriptInDrawer, threadProjectScriptsOf } from "./projectScriptRun";
+import { CANNOT_CHANGE_PROJECT_ACTIONS, projectScriptForShortcut, runProjectScriptInDrawer, scriptRunCwd, threadProjectScriptsOf } from "./projectScriptRun";
 
 // P3-T project scripts, run side: the thread's project lookup, one new drawer terminal per run with v1's typed input,
 // the failures a run reports, and script.<id>.run shortcuts.
@@ -29,8 +30,9 @@ function host(state: ConnectionState = "open") {
   const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
   const emit = (frame: HostFrame) => { for (const receive of receivers) receive(frame); };
   const remove = installTerminalHost(client);
-  const reply = (type: ClientFrame["type"], answer: Record<string, unknown>) => {
-    const frame = sent.findLast((entry) => entry.type === type) as { reqId: string } | undefined;
+  const reply = (type: ClientFrame["type"], answer: Record<string, unknown>, nth?: number) => {
+    const frames = sent.filter((entry) => entry.type === type) as Array<{ reqId: string }>;
+    const frame = nth === undefined ? frames.at(-1) : frames[nth];
     if (!frame) throw new Error(`no ${type} sent`);
     emit({ type: "command_result", reqId: frame.reqId, ...answer } as HostFrame);
   };
@@ -111,6 +113,67 @@ describe("runProjectScriptInDrawer", () => {
     } finally {
       remove();
     }
+  });
+
+  it("a run started before the previous run's terminal opened waits for it, so both runs get a terminal", async () => {
+    const { client, sent, reply, remove } = host();
+    const threadId = "t-two-runs";
+    const opens = () => sent.filter((frame) => frame.type === "terminal_open");
+    try {
+      const first = runProjectScriptInDrawer({ client, threadId, cwd: "/w/web", script: dev });
+      reply("terminal_list", { ok: true, value: { terminals: [] } });
+      await settle();
+      expect(opens()).toHaveLength(1);
+      // B starts while A's terminal_open is unanswered: it waits (v1 opens a terminal per run), it does not fail.
+      const second = runProjectScriptInDrawer({ client, threadId, cwd: "/w/web", script: { name: "Test", command: "pnpm test" } });
+      await settle();
+      expect(opens()).toHaveLength(1);
+      reply("terminal_open", { ok: true, value: { terminal: summary(threadId, "a", "/w/web") } }, 0);
+      expect(await first).toBeNull();
+      await settle();
+      expect(opens()).toHaveLength(2);
+      reply("terminal_open", { ok: true, value: { terminal: summary(threadId, "b", "/w/web") } }, 1);
+      expect(await second).toBeNull();
+      expect(sent.filter((frame) => frame.type === "terminal_input")).toEqual([
+        { type: "terminal_input", terminalId: "a", data: " pnpm dev\r" },
+        { type: "terminal_input", terminalId: "b", data: " pnpm test\r" },
+      ]);
+    } finally {
+      remove();
+    }
+  });
+
+  it("a run waits for a drawer terminal_open that is still in flight, then opens its own", async () => {
+    const { client, sent, reply, remove } = host();
+    const threadId = "t-plus";
+    const registry = threadTerminals(client, threadId);
+    const release = registry.acquire();
+    try {
+      reply("terminal_list", { ok: true, value: { terminals: [] } });
+      await settle();
+      // The drawer's "+" opens a terminal; the script run starts before the host answers it.
+      const plus = registry.launch("/w/web", "drawer", () => {});
+      const run = runProjectScriptInDrawer({ client, threadId, cwd: "/w/web", script: dev });
+      await settle();
+      expect(sent.filter((frame) => frame.type === "terminal_open")).toHaveLength(1);
+      reply("terminal_open", { ok: true, value: { terminal: summary(threadId, "plus", "/w/web") } }, 0);
+      expect(await plus).toMatchObject({ terminalId: "plus" });
+      await settle();
+      reply("terminal_open", { ok: true, value: { terminal: summary(threadId, "script", "/w/web") } }, 1);
+      expect(await run).toBeNull();
+      expect(sent.filter((frame) => frame.type === "terminal_input")).toEqual([{ type: "terminal_input", terminalId: "script", data: " pnpm dev\r" }]);
+    } finally {
+      release();
+      remove();
+    }
+  });
+});
+
+describe("scriptRunCwd", () => {
+  it("runs in the thread's folder, or the project's root for a thread without one (v1 targetCwd)", () => {
+    expect(scriptRunCwd("/w/web/.worktrees/a", { workspaceRoot: "/w/web" })).toBe("/w/web/.worktrees/a");
+    expect(scriptRunCwd("", { workspaceRoot: "/w/web" })).toBe("/w/web");
+    expect(scriptRunCwd(null, { workspaceRoot: "/w/web" })).toBe("/w/web");
   });
 });
 

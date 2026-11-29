@@ -7,12 +7,16 @@
 // - The thread's project comes from the host's projects feed (subscribe_projects, decoded with v1's project shell like
 //   the sidebar, sidebarProjects.ts) by the card's projectId; its scripts are the project's own (GOAT 2 has no
 //   settings-level script defaults or overrides, so v1 resolveProjectScripts would return them unchanged).
-// - Every run opens a new drawer terminal: v1 reuses an idle drawer terminal only when it knows the thread's running
-//   subprocesses (ChatView.tsx:987 canReuseTerminal from known sessions); goat2-host lists no subprocess state, so v1's
-//   own canReuseTerminal=false branch applies (storeNewTerminal, SCRIPT_TERMINAL_COLS x ROWS 120x30).
-// - The terminal opens in the thread's folder (card engine.cwd; v1 gitCwd = worktree path or project root) through the
-//   thread's terminal registry (seam/state/threadTerminals.ts), so it is one host session that the drawer <-> panel move
-//   carries like any other. The host checks the folder (terminal/service.rs check_cwd) and its refusal is reported.
+// - Every run opens a new drawer terminal. v1 would reuse the active drawer terminal when it is idle: once the thread's
+//   session list is known (ChatView.tsx:987 canReuseTerminal = known sessions not null), findReusableProjectScriptTerminal
+//   picks it unless it runs a subprocess. GOAT 2 cannot tell whether a shell is busy (goat2-host reports no subprocess
+//   state), so it always opens a new tab (PRD "서랍 새 탭으로 열림"; storeNewTerminal, SCRIPT_TERMINAL_COLS x ROWS 120x30).
+// - Runs of one thread queue: a run started while another is still opening its terminal waits for it, so each run gets
+//   its own terminal as in v1 (the registry opens one terminal at a time).
+// - The terminal opens in the thread's folder (card engine.cwd; v1 gitCwd = worktree path or project root), or the
+//   project's workspaceRoot for a thread without one (v1 useChatTerminalActions.ts:212), through the thread's terminal
+//   registry (seam/state/threadTerminals.ts), so it is one host session that the drawer <-> panel move carries like any
+//   other. The host checks the folder (terminal/service.rs check_cwd) and its refusal is reported.
 // - v1 also sets GOAT_PROJECT_ROOT / GOAT_WORKTREE_PATH in the script's shell (projectScriptRuntimeEnv); terminal_open has
 //   no env field on the wire (goat2-contracts ClientFrame), so they are not set until lane C adds one.
 // - A failed run shows one alert line under the chat (v1 setThreadError shows it in the thread's error banner).
@@ -30,7 +34,7 @@ import { resolveChatShortcutCommand } from "../../../keybindings";
 import { focusTerminal } from "../../../lib/terminalFocus";
 import { projectScriptIdFromCommand } from "../../../projectScripts";
 import { useTerminalUiStateStore } from "../../../terminalUiStateStore";
-import { threadTerminals } from "../../state/threadTerminals";
+import { threadTerminals, type ThreadTerminals } from "../../state/threadTerminals";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { environmentProjectsOf } from "../sidebar/sidebarProjects";
 
@@ -41,6 +45,11 @@ export const SCRIPT_TERMINAL_GRID = { cols: 120, rows: 30 };
 export const CANNOT_CHANGE_PROJECT_ACTIONS = "This connection cannot change project actions.";
 
 export const threadRefOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
+
+/** The folder a script runs in (v1 useChatTerminalActions.ts:212 targetCwd = gitCwd ?? activeProject.workspaceRoot):
+ * the thread's folder, or its project's root for a thread without one. */
+export const scriptRunCwd = (cwd: string | null | undefined, project: Pick<EnvironmentProject, "workspaceRoot">): string =>
+  cwd || project.workspaceRoot;
 
 export interface ThreadProjectScripts {
   /** The thread's project as v1 reads it; null for a thread without one, or while the host does not serve it. */
@@ -82,42 +91,51 @@ export const projectScriptRunErrors = {
 };
 
 /**
- * Runs script in a new drawer terminal of the thread (v1 runProjectScript with canReuseTerminal false): terminal_open in
- * cwd, the terminal placed as a new drawer tab and focused, then the command typed into its shell with v1's leading
- * space (shell history skips it). Resolves the failure message, or null when the command was sent.
+ * Runs script in a new drawer terminal of the thread (v1 runProjectScript; GOAT 2 never reuses a shell, see above):
+ * terminal_open in cwd, the terminal placed as a new drawer tab and focused, then the command typed into its shell with
+ * v1's leading space (shell history skips it). A run waits for the thread's earlier runs. Resolves the failure message,
+ * or null when the command was sent.
  */
-export async function runProjectScriptInDrawer(input: {
+export function runProjectScriptInDrawer(input: {
   readonly client: HostClient;
   readonly threadId: string;
   readonly cwd: string;
   readonly script: Pick<ProjectScript, "name" | "command">;
 }): Promise<string | null> {
-  const { client, threadId, cwd, script } = input;
-  const failed = `Failed to run script "${script.name}".`;
-  const registry = threadTerminals(client, threadId);
+  const registry = threadTerminals(input.client, input.threadId);
   // The drawer may be closed (not mounted): the run holds the registry itself until the drawer has taken the terminal.
+  // It holds it from the start, also while it waits for an earlier run, so the list stays in.
   const release = registry.acquire();
-  try {
-    if (!(await registry.ready())) return registry.getState().listError ?? failed;
-    const threadRef = threadRefOf(threadId);
-    const terminal = await registry.launch(cwd, "drawer", ({ terminalId }) => {
-      // The drawer opens with the terminal already placed (v1: opening it empty would claim the default terminal id).
-      useTerminalUiStateStore.getState().newTerminal(threadRef, terminalId);
-      focusTerminal(threadRef, terminalId);
-    }, SCRIPT_TERMINAL_GRID);
-    if (!terminal) return registry.getState().errors.drawer ?? failed;
-    try {
-      await client.writeTerminal(terminal.terminalId, projectScriptTerminalInput(script.command));
-    } catch (failure) {
-      const error = failure instanceof Error ? failure.message : failed;
-      registry.reportError("drawer", error);
-      return error;
-    }
-    return null;
-  } finally {
+  const run = (runQueues.get(registry) ?? Promise.resolve()).then(() => runNow(registry, input));
+  const settled = run.finally(() => {
     // The drawer acquires in the commit that mounts it; release waits a microtask after that (threadTerminals acquire).
     queueMicrotask(release);
+  });
+  runQueues.set(registry, settled.then(() => undefined, () => undefined));
+  return settled;
+}
+
+const runQueues = new WeakMap<ThreadTerminals, Promise<void>>();
+
+async function runNow(registry: ThreadTerminals, input: Parameters<typeof runProjectScriptInDrawer>[0]): Promise<string | null> {
+  const { client, threadId, cwd, script } = input;
+  const failed = `Failed to run script "${script.name}".`;
+  if (!(await registry.ready())) return registry.getState().listError ?? failed;
+  const threadRef = threadRefOf(threadId);
+  const terminal = await registry.launch(cwd, "drawer", ({ terminalId }) => {
+    // The drawer opens with the terminal already placed (v1: opening it empty would claim the default terminal id).
+    useTerminalUiStateStore.getState().newTerminal(threadRef, terminalId);
+    focusTerminal(threadRef, terminalId);
+  }, SCRIPT_TERMINAL_GRID);
+  if (!terminal) return registry.getState().errors.drawer ?? failed;
+  try {
+    await client.writeTerminal(terminal.terminalId, projectScriptTerminalInput(script.command));
+  } catch (failure) {
+    const error = failure instanceof Error ? failure.message : failed;
+    registry.reportError("drawer", error);
+    return error;
   }
+  return null;
 }
 
 /** The keybindings v1 reads script shortcuts from (ChatView.tsx:1662-1664 scriptKeybindings): GOAT 2 has no keybindings

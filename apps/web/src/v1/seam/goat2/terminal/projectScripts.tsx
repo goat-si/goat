@@ -2,10 +2,12 @@
 // project, over the run logic in projectScriptRun.ts (which lists every GOAT 2 difference). docs/PROVENANCE.md
 // "P3-T project scripts".
 import type { EnvironmentId, ProjectScript } from "@goat/contracts";
+import type { EnvironmentProject } from "@goat/client-runtime/state/models";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
-import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
-import { useClient, useHostSelector } from "../../../../host/HostProvider.tsx";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
+import type { ProjectsFeed } from "../../../../host/client.ts";
+import { useClient, useHostSelector, useOptionalHostClient } from "../../../../host/HostProvider.tsx";
 import { useHostProjects } from "../../../../host/useHostProjects.ts";
 import { LAST_INVOKED_SCRIPT_BY_PROJECT_KEY, LastInvokedScriptByProjectSchema } from "../../../components/ChatView.logic";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../../../components/ProjectScriptsControl";
@@ -15,7 +17,7 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../t
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import {
   CANNOT_CHANGE_PROJECT_ACTIONS, projectScriptForShortcut, projectScriptRunErrors, runProjectScriptInDrawer, scriptKeybindings,
-  setProjectScriptRunError, threadProjectScriptsOf, threadRefOf, type ThreadProjectScripts,
+  scriptRunCwd, setProjectScriptRunError, threadProjectScriptsOf, threadRefOf, type ThreadProjectScripts,
 } from "./projectScriptRun";
 
 export function useThreadProjectScripts(threadId: string | null): ThreadProjectScripts {
@@ -28,8 +30,25 @@ export function useProjectScriptRunError(threadId: string | null) {
   return { error, dismiss: () => { if (threadId !== null) setProjectScriptRunError(threadId, null); } };
 }
 
+/** The folder the thread's terminals open in (v1 gitCwd = worktree path or project root, and a script run's targetCwd
+ * becomes the drawer's launch folder): the thread's own, or its project's root for a thread without one; null without
+ * either (v1 terminalAvailable = an active project). Works without a host (null, unless the thread has a folder) and
+ * watches the projects feed only for a thread without a folder. */
+export function useThreadTerminalCwd(threadId: string | null, cwd: string | null): string | null {
+  const client = useOptionalHostClient();
+  const projectId = useSyncExternalStore(client?.subscribe ?? noSubscribe, () =>
+    (client === null || threadId === null || cwd ? null : (client.getSnapshot().state.cards[threadId]?.projectId ?? null)));
+  const [feed, setFeed] = useState<ProjectsFeed>(NO_PROJECTS);
+  useEffect(() => (client === null || projectId === null ? undefined : client.watchProjects(setFeed)), [client, projectId]);
+  if (cwd) return cwd;
+  return threadProjectScriptsOf(projectId, feed).project?.workspaceRoot || null;
+}
+
+const NO_PROJECTS: ProjectsFeed = { projects: [], unavailable: null };
+const noSubscribe = () => () => {};
+
 /** The thread's run action and its last-run memory (v1 useChatTerminalActions runProjectScript +
- * lastInvokedScriptByProjectId). run is null when the thread has no folder (v1: no terminal for it). */
+ * lastInvokedScriptByProjectId). A thread without a folder runs in its project's root (v1 targetCwd). */
 export function useProjectScriptRunner(threadId: string | null, cwd: string | null) {
   const client = useClient();
   const [lastInvokedScriptByProjectId, setLastInvokedScriptByProjectId] = useLocalStorage(
@@ -37,11 +56,12 @@ export function useProjectScriptRunner(threadId: string | null, cwd: string | nu
     {},
     LastInvokedScriptByProjectSchema,
   );
-  const run = threadId === null || !cwd ? null : (script: ProjectScript, projectId: string) => {
+  const run = threadId === null ? null : (script: ProjectScript, project: EnvironmentProject) => {
+    const projectId = project.id;
     setLastInvokedScriptByProjectId((current) =>
       current[projectId as keyof typeof current] === script.id ? current : { ...current, [projectId]: script.id });
     setProjectScriptRunError(threadId, null);
-    void runProjectScriptInDrawer({ client, threadId, cwd, script }).then((error) => {
+    void runProjectScriptInDrawer({ client, threadId, cwd: scriptRunCwd(cwd, project), script }).then((error) => {
       if (error !== null) setProjectScriptRunError(threadId, error);
     });
   };
@@ -61,7 +81,7 @@ export function useProjectScriptShortcuts(threadId: string | null, cwd: string |
     if (!script) return;
     event.preventDefault();
     event.stopPropagation();
-    run(script, project.id);
+    run(script, project);
   });
   useEffect(() => {
     const listener = (event: KeyboardEvent) => onKey(event);
@@ -96,7 +116,7 @@ export function ThreadProjectScriptsControl({ threadId, cwd, displayMode = "pane
       displayMode={displayMode}
       scripts={scripts}
       preferredScriptId={project ? (lastInvokedScriptByProjectId[project.id] ?? null) : null}
-      onRunScript={run && project ? (script) => run(script, project.id) : undefined}
+      onRunScript={run && project ? (script) => run(script, project) : undefined}
       onAddScript={() => fail(refused)}
       onUpdateScript={() => fail(refused)}
       onDeleteScript={() => fail(refused)}

@@ -12,7 +12,7 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../term
 import { V1Boundary } from "../V1Boundary";
 import { installTerminalHost } from "../state/terminal";
 import { GOAT2_ENVIRONMENT_ID } from "./environment";
-import { ThreadProjectScriptsControl, useProjectScriptRunError, useProjectScriptShortcuts } from "./terminal/projectScripts";
+import { ThreadProjectScriptsControl, useProjectScriptRunError, useProjectScriptShortcuts, useThreadTerminalCwd } from "./terminal/projectScripts";
 
 const refOf = (threadId: string) => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
 
@@ -31,12 +31,13 @@ export function toggleThreadTerminalDrawer(threadId: string): boolean {
 }
 
 /** The header's terminal drawer toggle (v1 PanelLayoutControls "Toggle terminal drawer", ChatView terminalAvailable:
- * a thread with a workspace folder). */
+ * a thread with a workspace folder, its own or its project's root). */
 export function useThreadTerminalDrawer(threadId: string | null, cwd: string | null) {
   const threadRef = threadId === null ? null : refOf(threadId);
   const open = useTerminalUiStateStore((state) =>
     selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef).terminalOpen);
-  const available = threadId !== null && cwd !== null && cwd !== "";
+  const folder = useThreadTerminalCwd(threadId, cwd);
+  const available = threadId !== null && folder !== null;
   return {
     open: available && open,
     available,
@@ -52,6 +53,8 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
   const open = useTerminalUiStateStore((state) =>
     selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef).terminalOpen);
   useLayoutEffect(() => installTerminalHost(client), [client]);
+  // A thread without a folder opens its terminals in its project's root (v1 gitCwd), script runs included.
+  const folder = useThreadTerminalCwd(threadId, cwd);
   // P3-T project scripts: script.<id>.run shortcuts for the thread's project, and a failed run's message.
   useProjectScriptShortcuts(threadId, cwd);
   const runError = useProjectScriptRunError(threadId);
@@ -84,7 +87,7 @@ export function V1ThreadTerminal({ threadId, cwd }: { threadId: string | null; c
             activeThreadKey={threadRef ? scopedThreadKey(threadRef) : null}
             activeTerminalOpen={open}
             composerHeight={0}
-            launchContext={cwd ? { cwd } : null}
+            launchContext={folder ? { cwd: folder } : null}
             splitShortcutLabel={shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "terminal.split") ?? undefined}
             splitVerticalShortcutLabel={shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "terminal.splitVertical") ?? undefined}
             newShortcutLabel={shortcutLabelForCommand(DEFAULT_RESOLVED_KEYBINDINGS, "terminal.new") ?? undefined}

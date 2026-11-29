@@ -101,6 +101,18 @@ it("runs a project script in a new drawer terminal per run, remembers the last o
   expect(opens()).toHaveLength(2);
 });
 
+it("a thread without a folder runs the script in its project's root (v1 targetCwd = gitCwd ?? workspaceRoot)", async () => {
+  const world = withProjectScripts(demoWorld());
+  const thread = world.threads["t-copy"]!;
+  thread.card = { ...thread.card, engine: { ...thread.card.engine, cwd: "" } };
+  const { opens, inputs, button, painted } = await mount(world, "t-copy");
+  await expect.poll(() => button("Run Dev server")).not.toBeNull();
+  await userEvent.click(button("Run Dev server")!);
+  await expect.poll(() => inputs().length).toBe(1);
+  await expect.poll(() => painted("pnpm dev")).toBe(true);
+  expect(opens().map(({ cwd }) => cwd)).toEqual(["~/Developer/web-dashboard"]);
+});
+
 it("a project without scripts offers Add action; saving shows that this connection cannot change project actions", async () => {
   const { opens, button } = await mount(withProjectScripts(demoWorld()), "t-mem");
   await expect.poll(() => button("Add action")).not.toBeNull();

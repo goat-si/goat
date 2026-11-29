@@ -157,12 +157,13 @@ export class ThreadTerminals {
     this.setError(place, error);
   }
 
-  /** P3-T project scripts: resolves true once the host's list for this thread is in and no list is in flight, false
-   * once the list failed or the host is not connected (a run then reports the failure instead of waiting). */
+  /** P3-T project scripts: resolves true once the host's list for this thread is in and no list or terminal_open is in
+   * flight (launch opens one terminal at a time), false once the list failed or the host is not connected (a run then
+   * reports the failure instead of waiting). */
   ready(): Promise<boolean> {
     const settled = (): boolean | null => {
       if (this.client.getSnapshot().connection !== "open") return false;
-      if (this.listing) return null;
+      if (this.listing || this.opening) return null;
       if (this.state.listError !== null) return false;
       return this.state.summaries !== null ? true : null;
     };
