@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { isSideChatThread } from "@goat/contracts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
 import { hasUnseenCompletion, resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
@@ -30,5 +31,12 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     expect(hasUnseenCompletion(cardShell(unread, all)! as never)).toBe(true);
     const read = { ...unread, id: "x-read", unread: false };
     expect(hasUnseenCompletion(cardShell(read, all)! as never)).toBe(false);
+  });
+  it("marks a side chat, so v1's isSideChatThread keeps it out of the thread list (P3-T wp5b)", () => {
+    const all = cards();
+    const main = Object.values(all)[0]!;
+    const side = { ...main, id: "x-side", sideChatOf: main.id, pinnedAt: undefined };
+    expect(isSideChatThread(cardShell(side, { ...all, [side.id]: side })!)).toBe(true);
+    expect(isSideChatThread(cardShell(main, all)!)).toBe(false);
   });
 });

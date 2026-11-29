@@ -127,6 +127,34 @@ export declare const BotModelSettings: ComponentType<{
  * projected turn items; every row, markdown included, is v1's.
  */
 export declare const V1ThreadTerminal: ComponentType<{ threadId: string | null; cwd: string | null }>;
+
+/**
+ * The side chat tab (P3-T wp5b, v1 components/sideChat/SideChatSurface.tsx): header with the main thread's title and
+ * status, start over, open as a full thread; starts the side chat (start_thread sideChatOf) when there is none and asks a
+ * pending `/side` question once it exists. renderThread draws the side thread (GOAT 2's thread column).
+ */
+export declare const V1SideChatSurface: ComponentType<{
+  readonly parent: import("@goat2/contracts-rs").ThreadCard;
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly renderThread: (threadId: string) => ReactNode;
+  readonly onOpenThread: (threadId: string) => void;
+}>;
+/** v1 ChatHeader's side chat toggle (MessagesSquare icon, "Toggle side chat"). */
+export declare const V1SideChatToggle: ComponentType<{ readonly pressed: boolean; readonly onToggle: () => void; readonly shortcutLabel?: string | null }>;
+/** Side chat entry points on the right-panel seam (seam/goat2/sideChat/sideChatPort.ts). */
+export declare const sideChat: {
+  /** Opens the thread's side chat tab; a non-empty prompt is asked there once the side chat exists (v1 queueSideChatQuestion). */
+  readonly openSideChat: (threadId: string, prompt: string) => void;
+  /** `/side` or `/side <question>` (v1 parseSideChatCommand), else null. */
+  readonly sideChatCommand: (text: string) => { readonly prompt: string } | null;
+  /** v1 composerSideChatIsLocal: `/side …` in a thread that offers a side chat keeps Send instead of Stop while a turn runs. */
+  readonly composerTextIsLocal: (prompt: string, sideChatAvailable: boolean) => boolean;
+  readonly toggleSideChat: (threadId: string) => void;
+  readonly useSideChatOpen: (threadId: string | null) => boolean;
+  /** v1's sideChat.toggle binding (mod+/, not in a focused terminal). */
+  readonly isSideChatToggleShortcut: (event: KeyboardEvent) => boolean;
+  readonly sideChatShortcutLabel: string | null;
+};
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;
