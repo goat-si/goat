@@ -490,6 +490,16 @@ static TOKEN_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     re(r"gh[pousr]_|github_pat_|[sr]k-|[sr]k_(?:live|test)_|AKIA|AIza|xox[a-z]-|xapp-")
 });
 
+/// Whether the text's last `-----BEGIN` is a header the text does not finish (no closing `-----`),
+/// as when a line is cut inside it. A cut line answering true must fail closed.
+pub fn has_unfinished_key_opening(text: &str) -> bool {
+    const OPEN: &str = "-----BEGIN";
+    match text.rfind(OPEN) {
+        Some(i) => !text[i + OPEN.len()..].contains("-----"),
+        None => false,
+    }
+}
+
 /// `maskUnfinishedToken` (`:374-379`).
 fn mask_unfinished_token(text: &str) -> String {
     let b = text.as_bytes();
