@@ -176,6 +176,10 @@ struct PhaseState {
     next_token: u64,
     /// Runs whose agent turned the cursor off: their transitions still happen, nothing is delivered.
     disabled_runs: std::collections::HashSet<String>,
+    /// The highest generation published for a target whose state was removed (ended). A later
+    /// state for the same target starts above it, so surfaces never see a generation they already
+    /// passed (GOAT 2; toggles and A -> B -> A lift the generation above the ref's own).
+    published_floor: HashMap<TargetKey, u64>,
 }
 
 struct Inner {
@@ -244,7 +248,14 @@ impl PhaseState {
             // A newer ref replaces the target's state below; its calls' tokens go with it.
             self.call_tokens.retain(|(k, _), _| *k != key);
         }
-        let state = self.targets.entry(key).or_insert_with(|| fresh(r, false));
+        let floor = self.published_floor.get(&key).copied();
+        let state = self.targets.entry(key).or_insert_with(|| {
+            let mut state = fresh(r, false);
+            if let Some(floor) = floor {
+                state.owner.generation = state.owner.generation.max(floor + 1);
+            }
+            state
+        });
         if state.ref_generation > r.generation {
             return Some(state);
         }
@@ -355,6 +366,8 @@ impl PhaseState {
         state.ended = true;
         state.pending.clear();
         self.call_tokens.retain(|(k, _), _| *k != key);
+        self.published_floor
+            .insert(key.clone(), state.owner.generation);
         self.terminal_generations.insert(key, r.generation);
         let phase = if reason == CursorHideReason::Takeover {
             AgentCursorPhase::Yielded
@@ -468,6 +481,8 @@ impl PhaseState {
             .retain(|(_, run, turn, _), _| !same(run, turn));
         self.call_tokens
             .retain(|((_, run, turn, _), _), _| !same(run, turn));
+        self.published_floor
+            .retain(|(_, run, turn, _), _| !same(run, turn));
     }
 }
 
@@ -482,6 +497,7 @@ impl ScreenCursorPhases {
                     call_tokens: HashMap::new(),
                     next_token: 0,
                     disabled_runs: std::collections::HashSet::new(),
+                    published_floor: HashMap::new(),
                 }),
                 dispatch: Dispatch::new(Arc::new(sink)),
             }),
@@ -1149,6 +1165,66 @@ mod tests {
             last.identity.generation > 3,
             "generation {}",
             last.identity.generation
+        );
+    }
+    /// Replays every delivered event through the surface rule; returns the snapshot left on screen.
+    fn replay(events: &[CursorPhaseEvent]) -> AgentCursorSnapshot {
+        let mut held: Option<AgentCursorSnapshot> = None;
+        for event in events {
+            assert!(
+                surface_accepts(held.as_ref(), &event.snapshot),
+                "surface dropped {:?}",
+                event.snapshot
+            );
+            held = Some(event.snapshot.clone());
+        }
+        held.expect("some event")
+    }
+
+    #[test]
+    fn a_target_ended_while_off_and_reopened_shows_again_above_the_generation_surfaces_hold() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        p.host_call_started(&target("target", 1), 1.into());
+        for _ in 0..2 {
+            p.set_enabled("run", false);
+            p.set_enabled("run", true); // generation 3 on screen
+        }
+        p.set_enabled("run", false); // hide at generation 3
+        p.ended(&target("target", 1), CursorHideReason::Ended); // removed while off: nothing delivered
+        p.host_call_started(&target("target", 2), 2.into()); // reopened while off
+        p.set_enabled("run", true);
+        let shown = replay(&events.lock().unwrap());
+        assert_eq!(shown.phase, AgentCursorPhase::Thinking);
+        assert!(
+            shown.identity.generation > 3,
+            "generation {}",
+            shown.identity.generation
+        );
+        p.set_enabled("run", false);
+        assert_eq!(
+            replay(&events.lock().unwrap()).phase,
+            AgentCursorPhase::Hidden
+        );
+    }
+
+    #[test]
+    fn a_target_ended_and_reopened_while_on_never_goes_below_the_published_generation() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        p.host_call_started(&target("target", 1), 1.into());
+        p.set_enabled("run", false);
+        p.set_enabled("run", true); // generation 2 on screen
+        p.ended(&target("target", 1), CursorHideReason::Ended); // hidden at generation 2
+        p.host_call_started(&target("target", 2), 2.into()); // a ref generation equal to the published one
+        let shown = replay(&events.lock().unwrap());
+        assert_eq!(shown.phase, AgentCursorPhase::Thinking);
+        assert!(
+            shown.identity.generation > 2,
+            "generation {}",
+            shown.identity.generation
         );
     }
 }
