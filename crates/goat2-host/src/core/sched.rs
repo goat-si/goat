@@ -409,6 +409,11 @@ impl Scheduler {
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
+    /// Wake [Scheduler::watch] for a change outside admission (a new pressure reading).
+    pub fn touch(&self) {
+        self.changed();
+    }
+
     fn release(self: &Arc<Self>) {
         {
             let mut state = self.state.lock().expect("sched");

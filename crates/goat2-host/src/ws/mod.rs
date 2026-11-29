@@ -199,9 +199,18 @@ async fn connection(socket: WebSocket, app: App) {
                             ClientFrame::SubscribeInbox { sub_id }
                             | ClientFrame::SubscribeAttention { sub_id, .. }
                             | ClientFrame::SubscribeProjects { sub_id }
-                            | ClientFrame::SubscribeHostStatus { sub_id }
                             | ClientFrame::SubscribeSettings { sub_id } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
+                            }
+                            ClientFrame::SubscribeHostStatus { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_host_status() {
+                                    Some(rx) => {
+                                        let host=app.host.clone(); let tx=tx.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { host_status(host,rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                    }
+                                    None => error(&tx,Some(sub_id),None,"not_available","this feed is not available yet"),
+                                }
                             }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
                         }
@@ -281,6 +290,37 @@ impl CardsSeen {
         self.by_thread.insert(thread.clone(), card_seq);
         self.cursor = self.cursor.max(card_seq);
         true
+    }
+}
+
+/// The whole host status at subscribe and after every change (lane C's host_status; never
+/// stored). Changes coalesce: a burst of admission changes sends the latest value once.
+async fn host_status(
+    host: Arc<dyn WsHost>,
+    mut rx: tokio::sync::watch::Receiver<u64>,
+    tx: Tx,
+    sub_id: String,
+) {
+    let mut last = None;
+    loop {
+        rx.borrow_and_update();
+        if let Some(value) = host.host_status()
+            && last.as_ref() != Some(&value)
+        {
+            send(
+                &tx,
+                HostFrame::HostStatus {
+                    sub_id: sub_id.clone(),
+                    pressure: value.pressure.clone(),
+                    disk: value.disk.clone(),
+                    admission: value.admission.clone(),
+                },
+            );
+            last = Some(value);
+        }
+        if rx.changed().await.is_err() {
+            return;
+        }
     }
 }
 

@@ -437,6 +437,65 @@ impl Snapshot {
             format!("This Mac is busy: {}", reasons.join("; "))
         }
     }
+
+    /// Lane C's HostPressure and HostDiskPressure (v1 shapes, no disk path). A platform that
+    /// cannot read its disk reports 0 bytes of 0.
+    pub fn to_contract(
+        &self,
+    ) -> (
+        goat2_contracts::HostPressure,
+        goat2_contracts::HostDiskPressure,
+    ) {
+        use goat2_contracts::{
+            HostPressureLevel as L, HostPressureReasonLevel as R, HostPressureSignal as S,
+        };
+        let level = |l: Level| match l {
+            Level::Ok => L::Ok,
+            Level::Elevated => L::Elevated,
+            Level::Critical => L::Critical,
+        };
+        let rfc3339 = |t: SystemTime| {
+            chrono::DateTime::<chrono::Utc>::from(t)
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        };
+        let reasons = self
+            .reasons
+            .iter()
+            .take(16)
+            .map(|r| goat2_contracts::HostPressureReason {
+                signal: match r.signal {
+                    Signal::Load => S::Load,
+                    Signal::Cpu => S::Cpu,
+                    Signal::Memory => S::Memory,
+                    Signal::Disk => S::Disk,
+                    Signal::EventLoop => S::EventLoop,
+                },
+                level: if r.level == Level::Critical {
+                    R::Critical
+                } else {
+                    R::Elevated
+                },
+                message: r.message.chars().take(500).collect(),
+            })
+            .collect();
+        (
+            goat2_contracts::HostPressure {
+                level: level(self.level),
+                since: rfc3339(self.since),
+                reasons,
+                load_per_core: self.load_per_core.filter(|v| v.is_finite() && *v >= 0.0),
+                event_loop_delay_ms: self
+                    .event_loop_delay_ms
+                    .map(|ms| u32::try_from(ms).unwrap_or(u32::MAX)),
+            },
+            goat2_contracts::HostDiskPressure {
+                level: level(self.disk_level),
+                since: rfc3339(self.disk_since),
+                available_bytes: self.disk_available_bytes.unwrap_or(0),
+                total_bytes: self.disk_total_bytes.unwrap_or(0),
+            },
+        )
+    }
 }
 
 /// Reads one sample of this machine. Blocking (CPU needs a short interval).

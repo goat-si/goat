@@ -199,3 +199,52 @@ async fn elevated_pressure_still_admits_new_runs() {
     let id = start_thread(&t, "elevated").await;
     eventually("it runs", || running(&t, &id)).await;
 }
+
+#[tokio::test]
+async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_frame() {
+    let t = setup().await;
+    let mut watch = t
+        .host
+        .watch_host_status()
+        .expect("the host serves host status");
+    let calm_value = t.host.host_status().unwrap();
+    assert_eq!(
+        calm_value.pressure.level,
+        goat2_contracts::HostPressureLevel::Ok
+    );
+    assert_eq!(calm_value.admission.max_runs, None);
+
+    t.machine.set(memory_critical());
+    eventually("critical", || t.host.pressure().level == Level::Critical).await;
+    let held = start_thread(&t, "held").await;
+    eventually("held by pressure", || {
+        t.host.host_status().unwrap().admission.waiting_thread_ids == vec![held.clone()]
+    })
+    .await;
+    assert!(
+        watch.has_changed().unwrap(),
+        "readings and admission wake the feed"
+    );
+    watch.borrow_and_update();
+    let value = t.host.host_status().unwrap();
+    assert_eq!(
+        value.pressure.level,
+        goat2_contracts::HostPressureLevel::Critical
+    );
+    assert_eq!(
+        value.pressure.reasons[0].message,
+        "memory 1% free (threshold 5%)"
+    );
+    assert_eq!(value.admission.waiting, 1);
+    let frame = serde_json::to_value(goat2_contracts::HostFrame::HostStatus {
+        sub_id: "s".into(),
+        pressure: value.pressure,
+        disk: value.disk,
+        admission: value.admission,
+    })
+    .expect("passes the contract's checks");
+    assert_eq!(frame["type"], "host_status");
+    assert_eq!(frame["pressure"]["reasons"][0]["signal"], "memory");
+    assert_eq!(frame["admission"]["waitingThreadIds"][0], held.as_str());
+    assert!(frame["admission"]["maxRuns"].is_null());
+}
