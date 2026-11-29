@@ -299,11 +299,15 @@ pub enum EngineEvent {
         status: SteerStatus,
     },
     /// The turn GOAT started for `run_id` is running in the engine. Sent once per such turn by a
-    /// driver whose [EngineSession::reports_turn_started] is true, before any item, request or
-    /// delta of that turn and before any tool call the engine makes in it; it can arrive before
-    /// `start_turn` returns. Never sent for a turn the driver did not start for GOAT (a turn it
-    /// waited on before starting, a native or foreign turn, or a turn GOAT stopped that starts
-    /// late). The host binds the agent's GOAT calls to the run it names (lane E).
+    /// driver whose [EngineSession::reports_turn_started] is true, for a `start_turn` that
+    /// carried a `run_id`, as soon as the driver knows the turn is GOAT's and running, and before
+    /// any other event of that turn (item, request, delta), also before a request the driver
+    /// answers itself. It can arrive before `start_turn` returns. Never sent for a turn the
+    /// driver did not start for GOAT (a turn it waited on before starting, a native or foreign
+    /// turn) or for a turn GOAT is stopping (also one stopped before the engine answered its
+    /// start). The agent's GOAT calls travel to the host on their own connection, so one can
+    /// reach the host just before this event: a host binding calls to the run it names must hold
+    /// a call that arrives while a start is in flight until this event or the start's answer.
     TurnStarted { run_id: RunId, turn: EngineTurnRef },
     TurnFinished {
         turn_id: String,
@@ -538,10 +542,12 @@ pub trait EngineSession: Send + Sync {
         let _ = locator;
         Err(EngineError::Unsupported("read_item".into()))
     }
-    /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn before any tool call it
-    /// makes, so the host can wait for it before it binds the agent's GOAT calls to the run.
-    /// false (default): no such event; the host binds them when it starts the turn. This is an
-    /// engine-api promise, separate from the v1 `emitsTurnStarted` capability flag.
+    /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn whose `start_turn`
+    /// carried a `run_id` (the host always fills it), before any other event of that turn, so
+    /// the host can bind the agent's GOAT calls to that run; the calls themselves can reach the
+    /// host just before the event (see [EngineEvent::TurnStarted]). false (default): no such
+    /// event; the host binds them when it starts the turn. This is an engine-api promise,
+    /// separate from the v1 `emitsTurnStarted` capability flag.
     fn reports_turn_started(&self) -> bool {
         false
     }

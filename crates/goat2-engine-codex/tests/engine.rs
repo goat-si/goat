@@ -2109,3 +2109,121 @@ async fn stop_then_start_names_each_run_only_for_its_own_turn() {
     );
     finish(h).await;
 }
+
+/// Review r1 P1: GOAT stops a start while turn/start is unanswered. The turn is stopping from
+/// the moment Codex names it, so no TurnStarted comes: neither when the answer says inProgress
+/// (answer first), nor when turn/started arrives first and is held until the answer.
+async fn stopped_pending_start(name: &str, started_first: bool) {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let info = |status: &str| json!({"id": turn, "items": [], "status": status, "error": null});
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/start"));
+    let started = json!({"method": "turn/started", "params": {"threadId": thread, "turn": info("inProgress")}});
+    if started_first {
+        entries.push(emit_after(started.clone(), 300));
+        entries.push(emit_after(
+            json!({"id": 4, "result": {"turn": info("queued")}}),
+            300,
+        ));
+    } else {
+        entries.push(emit_after(
+            json!({"id": 4, "result": {"turn": info("inProgress")}}),
+            500,
+        ));
+    }
+    entries.push(expect(json!({"id": 5, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}})));
+    entries.push(emit(json!({"id": 5, "result": {}})));
+    if !started_first {
+        entries.push(emit(started));
+    }
+    entries.push(turn_completed(&thread, &turn, "interrupted"));
+    let t = synthetic(name, entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, realtime).await;
+    let go = settings(RuntimeMode::ApprovalRequired);
+    let (result, stopped) = tokio::join!(
+        h.session
+            .start_turn(input("goat-input-1", "Reply with exactly: GOAT2-OK"), &go),
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            h.session.interrupt("any").await
+        }
+    );
+    stopped.unwrap();
+    assert_eq!(accepted(result), turn);
+    let events = until(&mut h, is_finished).await;
+    assert!(turn_started_events(&events).is_empty(), "{events:#?}");
+    assert_eq!(
+        events.last(),
+        Some(&EngineEvent::TurnFinished {
+            turn_id: turn,
+            outcome: TurnOutcome::Interrupted
+        })
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn a_start_stopped_before_its_answer_is_never_announced() {
+    stopped_pending_start("stopped-pending-answer-first", false).await;
+}
+
+#[tokio::test]
+async fn a_start_stopped_before_its_answer_is_never_announced_even_if_started_first() {
+    stopped_pending_start("stopped-pending-started-first", true).await;
+}
+
+/// Review r1 P1: a request the driver answers itself (full-access command approval) for a turn
+/// whose start answer did not say inProgress, with no turn/started yet, still comes after the
+/// turn's TurnStarted.
+#[tokio::test]
+async fn a_request_answered_by_the_driver_is_preceded_by_turn_started() {
+    let t = load("codex-0.167.0/approval.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries: Vec<Entry> = Vec::new();
+    for (i, e) in t.entries.iter().enumerate() {
+        match i {
+            // The answer does not say inProgress; no turn/started or item before the request.
+            9 => {
+                let Entry::EmitInbound { frame, .. } = e else {
+                    panic!("entry 9 is the turn/start answer")
+                };
+                let mut frame = frame.clone();
+                frame["result"]["turn"]["status"] = json!("queued");
+                entries.push(emit(frame));
+            }
+            11 | 12 | 13 | 15 => {}
+            17.. => break,
+            _ => entries.push(e.clone()),
+        }
+    }
+    for e in &mut entries {
+        if let Entry::ExpectOutbound {
+            frame, wildcards, ..
+        } = e
+            && frame["method"] == "turn/start"
+        {
+            wildcards.extend(
+                [
+                    "/params/approvalPolicy",
+                    "/params/sandboxPolicy",
+                    "/params/approvalsReviewer",
+                ]
+                .map(String::from),
+            );
+        }
+    }
+    entries.push(expect(json!({"id": 0, "result": {"decision": "accept"}})));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("auto-approved-announced", entries);
+    let (mut h, started) = start_approval(&t, RuntimeMode::FullAccess).await;
+    assert_eq!(started, turn);
+    let events = until(&mut h, is_finished).await;
+    assert_eq!(
+        turn_started_events(&events),
+        [("run-1".to_string(), turn)],
+        "{events:#?}"
+    );
+    finish(h).await;
+}

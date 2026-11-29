@@ -1196,6 +1196,9 @@ impl Actor {
     fn announce(&self) {
         if let Some(owned) = &self.owned
             && !owned.announced.get()
+            // A turn GOAT is stopping (also one stopped before Codex answered its start) is
+            // never announced: the host must not bind calls to a stopped run.
+            && !owned.interrupting
             && let Some(run_id) = &owned.run_id
         {
             owned.announced.set(true);
@@ -1966,6 +1969,9 @@ impl Actor {
             }
             return;
         };
+        // A request for the turn GOAT started proves it runs: its TurnStarted comes first, also
+        // when the request is answered here without reaching the host (full-access approval).
+        self.announce();
         let mode = self.runtime_mode.clone();
         let key = format!("codex:{}:{id}", self.process_generation);
         let request_id = RequestId::new(key.clone());
@@ -2296,10 +2302,13 @@ impl Actor {
                         .dispatch
                         .as_ref()
                         .and_then(|d| d.settings.run_id.clone());
+                    // GOAT stopped this start before Codex answered: the turn is stopping from
+                    // the moment it is known, so it is never announced (review r1 P1).
+                    let interrupt = std::mem::take(&mut self.interrupt_pending);
                     self.owned = Some(Owned {
                         turn_id: turn.to_string(),
                         started,
-                        interrupting: false,
+                        interrupting: interrupt,
                         ordinal: 0,
                         ticket,
                         run_id,
@@ -2308,7 +2317,6 @@ impl Actor {
                     if started {
                         self.announce();
                     }
-                    let interrupt = std::mem::take(&mut self.interrupt_pending);
                     self.finish_dispatch(TurnStartResult::Accepted {
                         turn_id: turn.to_string(),
                     });
