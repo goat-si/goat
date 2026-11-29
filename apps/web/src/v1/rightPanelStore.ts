@@ -202,8 +202,10 @@ interface RightPanelStoreState {
   /** GOAT 2 (P3-T): shows the side chat's tab (added at the end when new) and makes it active. */
   openSideChat: (ref: ScopedThreadRef, tab: SideChatTab) => void;
   /**
-   * GOAT 2 (P3-T): one tab per live side chat of the thread. `live` (oldest first) gains missing tabs at the end and
-   * renames tabs whose title changed; `gone` side chats (archived, or no longer this thread's) and the v1 singleton lose
+   * GOAT 2 (P3-T): one tab per live side chat of the thread. `live` (in "Side N" number order) gains missing tabs, each
+   * placed before the first existing side chat tab that comes later in `live` (else at the end), so tabs read in number
+   * order whatever order the cards arrive in; existing tabs keep their places (a person's reorder stays). Tabs whose
+   * title changed are renamed; `gone` side chats (archived, or no longer this thread's) and the v1 singleton lose
    * theirs. A side chat in neither list (its card has not arrived yet) keeps its tab.
    */
   reconcileSideChatSurfaces: (
@@ -1049,17 +1051,24 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return [surface];
           });
           const knownIds = new Set(kept.map((surface) => surface.id));
-          const added = live
-            .filter((tab) => !knownIds.has(sideChatSurfaceId(tab.threadId)))
-            .map((tab): RightPanelSurface => ({
-              id: sideChatSurfaceId(tab.threadId),
-              kind: "side-chat",
-              threadId: tab.threadId,
-              title: tab.title,
-            }));
-          if (!changed && added.length === 0) return state;
+          const liveRank = new Map<string, number>(
+            live.map((tab, index) => [sideChatSurfaceId(tab.threadId), index]),
+          );
+          const surfaces = [...kept];
+          let added = 0;
+          live.forEach((tab, rank) => {
+            const id = sideChatSurfaceId(tab.threadId);
+            if (knownIds.has(id)) return;
+            const before = surfaces.findIndex(
+              (surface) => surface.kind === "side-chat" && (liveRank.get(surface.id) ?? -1) > rank,
+            );
+            const surface: RightPanelSurface = { id, kind: "side-chat", threadId: tab.threadId, title: tab.title };
+            surfaces.splice(before === -1 ? surfaces.length : before, 0, surface);
+            knownIds.add(id);
+            added += 1;
+          });
+          if (!changed && added === 0) return state;
           return automaticUpdate(state, scopedThreadKey(ref), (thread) => {
-            const surfaces = [...kept, ...added];
             const activeIndex = thread.surfaces.findIndex(
               (surface) => surface.id === thread.activeSurfaceId,
             );

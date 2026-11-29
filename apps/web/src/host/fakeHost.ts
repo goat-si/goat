@@ -68,9 +68,12 @@ export function item(threadId: string, runId: string, id: string, at: string, bo
   } as TurnItem;
 }
 
-/** A parent archive's cascade stamp: nanosecond precision, as goat2-host (`SecondsFormat::Nanos`). */
+/**
+ * A parent archive's cascade stamp: nanosecond precision, as goat2-host (`SecondsFormat::Nanos`). The clock's stamp is
+ * first written with milliseconds, so a stamp without them still differs from a direct archive's.
+ */
 function cascadeStamp(at: string): string {
-  return at.replace(/\.(\d{3})Z$/, ".$1000000Z");
+  return new Date(at).toISOString().replace(/\.(\d{3})Z$/, ".$1000000Z");
 }
 
 export class FakeHost implements Transport {
@@ -404,7 +407,8 @@ export class FakeHost implements Transport {
             const sides = Object.values(this.world.threads).filter((x) => x.card.sideChatOf === t.card.id);
             const was = t.card.archivedAt;
             const cascade = cascadeStamp(now);
-            // Side chats first, as the host does, so a failure leaves the main thread open for a retry.
+            // Side chats first, in the host's order (where a failure part way leaves the main thread open for a retry;
+            // the demo host never fails part way).
             for (const side of sides) {
               if (frame.archived && side.card.archivedAt === null) setArchived(side, cascade);
               if (!frame.archived && was !== null && side.card.archivedAt === was) setArchived(side, null);

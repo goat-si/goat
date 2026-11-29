@@ -58,11 +58,12 @@ const UI_TOKEN: &str = "synthetic-host-ui-token";
 const ARG_SECRET: &str = "SECRET_PROBE_123";
 
 /// Opens the data dir's store for a restarted host. These tests restart the host inside one
-/// runtime (a real restart is a new process), so short-lived tasks the previous host spawned
-/// (engine start and terminal tasks holding a host clone) can still hold its store, and the
-/// file lock, for a few scheduler turns after `shutdown()`. Wait for them, bounded, instead of
-/// failing with `Locked` (seen once under `cargo test --workspace` load). Long-lived holders
-/// would still fail after the deadline.
+/// runtime (a real restart is a new process). `Host::shutdown()` aborts the previous host's
+/// tasks without awaiting them, so its thread actors, the 500 ms card flusher and the memory
+/// sampler, each holding a host clone, can still hold its store, and the file lock, until the
+/// runtime drops them a few scheduler turns later. Wait for that, bounded, instead of failing
+/// with `Locked` (seen once under `cargo test --workspace` load). A holder that outlives the
+/// deadline would still fail.
 async fn open_store(root: &Path) -> LaneAStore {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
