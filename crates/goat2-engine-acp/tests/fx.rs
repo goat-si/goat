@@ -266,16 +266,52 @@ async fn newer_fx_takes_auto() {
 #[tokio::test]
 async fn unadvertised_mode_fails_session_setup() {
     let model = fx_model("fx-default");
-    let error = start(Fx::default(), RuntimeMode::FullAccess, &model, &[])
-        .await
-        .err()
-        .unwrap();
+    let error = start(
+        Fx::default(),
+        RuntimeMode::Auto,
+        &model,
+        &[("GOAT_ACP_FX_MODES", "ask")],
+    )
+    .await
+    .err()
+    .unwrap();
     assert_eq!(
         error,
         goat2_engine_api::EngineError::StartFailed(
-            "fx cannot run in mode \"full-access\"; it advertises ask, code.".into()
+            "fx cannot run in mode \"auto\"; it advertises ask.".into()
         )
     );
+}
+
+/// Full access on fx without a full-access mode (GOAT 2 starts threads in full access; v1 runs fx in
+/// `ask` then, RuntimePolicy.ts:63-71): the session starts in `ask`; with the mode it runs it.
+#[tokio::test]
+async fn full_access_without_the_mode_runs_ask() {
+    let model = fx_model("fx-default");
+    let run = start(Fx::default(), RuntimeMode::FullAccess, &model, &[])
+        .await
+        .unwrap();
+    let log = read_log(&run.log);
+    assert!(logged(&log, "session/set_mode").is_empty());
+    let writes = logged(&log, "session/set_config_option");
+    assert!(
+        writes
+            .iter()
+            .any(|p| p["configId"] == "mode" && p["value"] == "ask"),
+        "{writes:?}"
+    );
+    run.handle.session.shutdown().await;
+    let run = start(
+        Fx::default(),
+        RuntimeMode::FullAccess,
+        &model,
+        &[("GOAT_ACP_FX_MODES", "ask,code,full-access")],
+    )
+    .await
+    .unwrap();
+    let log = read_log(&run.log);
+    assert_eq!(logged(&log, "session/set_mode")[0]["modeId"], "full-access");
+    run.handle.session.shutdown().await;
 }
 
 /// v1 applyFxModelSelection + applyFxEffortDefault (acpSupport.ts:159-206): a picked model is sent

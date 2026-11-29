@@ -244,13 +244,24 @@ impl AcpFlavor for Fx {
     /// v1 `withFxSessionMode` (acpSupport.ts:100-157): fx 0.0.13 reports `ask` on a new or loaded
     /// session but enforces its saved default until a client writes the mode, so the first write
     /// after start or load always goes out, even when it matches the reported mode. A mode fx
-    /// does not advertise fails before anything is sent.
+    /// does not advertise fails before anything is sent, except full access: v1 offers full
+    /// access only when fx reports that mode (status.ts:39-44, 254-255) and otherwise runs fx in
+    /// `ask` (RuntimePolicy.ts:63-71 -> `fxSessionModeForPolicy`). GOAT 2 has no such clamp and
+    /// starts threads in full access, so fx without the mode runs in `ask` while full access's
+    /// permission policy answers its requests ([Self::permission_disposition]), and its entry
+    /// says so ([crate::probe_fx::fx_full_access_note]).
     fn mode_write(&self, mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
-        let requested = fx_session_mode_for_policy(mode);
         let advertised: Vec<String> = context
             .modes
             .map(|m| m.available.iter().map(|(id, _)| id.clone()).collect())
             .unwrap_or_default();
+        let mut requested = fx_session_mode_for_policy(mode);
+        if requested == FX_FULL_ACCESS_MODE_ID
+            && fx_mode_id(requested, &advertised).is_none()
+            && fx_mode_id("ask", &advertised).is_some()
+        {
+            requested = "ask";
+        }
         let Some(target) = fx_mode_id(requested, &advertised) else {
             return ModeWrite::Unavailable(format!(
                 "fx cannot run in mode \"{requested}\"; it advertises {}.",
@@ -377,12 +388,6 @@ mod tests {
             fx.mode_write(RuntimeMode::ApprovalRequired, &later),
             ModeWrite::Keep
         );
-        assert_eq!(
-            fx.mode_write(RuntimeMode::FullAccess, &later),
-            ModeWrite::Unavailable(
-                "fx cannot run in mode \"full-access\"; it advertises ask, code.".into()
-            )
-        );
         let none = ModeContext {
             modes: None,
             config_options: &[],
@@ -393,6 +398,72 @@ mod tests {
             ModeWrite::Unavailable(
                 "fx cannot run in mode \"auto\"; it advertises no modes.".into()
             )
+        );
+    }
+
+    /// fx without a full-access mode runs full access in `ask` (v1 RuntimePolicy.ts:63-71),
+    /// with full access's permission policy; with the mode it runs it (v1 acpSupport.ts:61-68).
+    #[test]
+    fn full_access_without_the_mode_runs_ask() {
+        let fx = Fx::default();
+        let state = modes("code", &["ask", "code"]);
+        let first = ModeContext {
+            modes: Some(&state),
+            config_options: &[],
+            first_write: true,
+        };
+        assert_eq!(
+            fx.mode_write(RuntimeMode::FullAccess, &first),
+            ModeWrite::SetMode("ask".into())
+        );
+        let full = modes("ask", &["ask", "code", "full-access"]);
+        assert_eq!(
+            fx.mode_write(
+                RuntimeMode::FullAccess,
+                &ModeContext {
+                    modes: Some(&full),
+                    ..first
+                }
+            ),
+            ModeWrite::SetMode("full-access".into())
+        );
+        let code_only = modes("code", &["code"]);
+        assert_eq!(
+            fx.mode_write(
+                RuntimeMode::FullAccess,
+                &ModeContext {
+                    modes: Some(&code_only),
+                    ..first
+                }
+            ),
+            ModeWrite::Unavailable(
+                "fx cannot run in mode \"full-access\"; it advertises code.".into()
+            )
+        );
+        let tool_call = json!({"toolCall": {"kind": "execute", "title": "rm -rf build"}});
+        let policy = |runtime_mode| crate::policy::RuntimePolicy {
+            runtime_mode,
+            cwd: Some("/tmp".into()),
+            extra_roots: Vec::new(),
+        };
+        assert_eq!(
+            fx.permission_disposition(&policy(RuntimeMode::FullAccess), &tool_call),
+            crate::policy::Disposition::Allow
+        );
+    }
+
+    #[test]
+    fn unknown_mode_runs_ask() {
+        let fx = Fx::default();
+        let state = modes("code", &["ask", "code", "full-access"]);
+        let first = ModeContext {
+            modes: Some(&state),
+            config_options: &[],
+            first_write: true,
+        };
+        assert_eq!(
+            fx.mode_write(RuntimeMode::Unknown("future-mode".into()), &first),
+            ModeWrite::SetMode("ask".into())
         );
     }
 

@@ -913,3 +913,30 @@ async fn other_runtime_modes_leave_a_reported_full_access_mode() {
         [("session/set_mode".to_owned(), "default".to_owned())]
     );
 }
+
+/// A runtime mode this build does not know (lane C 3h-1) runs the most restrictive mode that still
+/// works: an agent starting in an auto mode is moved to the first mode that asks, never to plan.
+#[tokio::test]
+async fn an_unknown_runtime_mode_runs_the_most_restrictive_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let modes = r#"[{"id":"auto","name":"Auto"},{"id":"plan","name":"Plan"},{"id":"default","name":"Default"},{"id":"yolo","name":"YOLO"}]"#;
+    assert_eq!(
+        mode_writes_at_start(
+            dir.path(),
+            &[("GOAT_ACP_MODES", modes)],
+            RuntimeMode::Unknown("future-mode".into())
+        )
+        .await,
+        [("session/set_mode".to_owned(), "default".to_owned())]
+    );
+    // A known mode that asks leaves the agent's own auto mode alone, as v1 does.
+    assert_eq!(
+        mode_writes_at_start(
+            dir.path(),
+            &[("GOAT_ACP_MODES", modes)],
+            RuntimeMode::ApprovalRequired
+        )
+        .await,
+        []
+    );
+}

@@ -959,6 +959,22 @@ async fn fx_status_rules() {
     assert_eq!(ready.models[0].name, "Default (fx-1)");
     assert_eq!(descriptor_ids(&ready, "fx-2"), ["effort"]);
 
+    // Full access (owner decision): fx without a full-access mode runs it in `ask` and says so.
+    assert_eq!(
+        ready.message.as_deref(),
+        Some(
+            "fx reports no full-access mode. Full access runs it in its \"ask\" mode, and GOAT approves the permission requests fx sends."
+        )
+    );
+    let full = fx_with(
+        dir.path(),
+        r#"{"auth":"oauth","model":"fx-1","modes":[{"id":"ask"},{"id":"full-access"}]}"#,
+        r#"{"ids":["fx-1"]}"#,
+    )
+    .await;
+    assert_eq!(full.status, ServerProviderState::Ready, "{full:?}");
+    assert_eq!(full.message, None);
+
     let signed_out = fx_with(dir.path(), r#"{"auth":"missing"}"#, r#"{"ids":[]}"#).await;
     assert_eq!(signed_out.status, ServerProviderState::Error);
     assert_eq!(

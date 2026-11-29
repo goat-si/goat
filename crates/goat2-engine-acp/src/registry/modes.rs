@@ -113,9 +113,12 @@ pub fn widest_mode(choices: &[(String, String)]) -> Option<(&str, &str, ModeReac
     best
 }
 
-/// The mode write for a registry agent. Full access writes the widest mode. Any other runtime mode
-/// leaves a full-access mode the session is in (a resumed or loaded session can report one) for
-/// the first offered mode that asks and is not a plan mode; otherwise the agent's mode stays.
+/// The mode write for a registry agent. Full access writes the widest mode. A runtime mode this
+/// build does not know (`RuntimeMode::Unknown`) gets the most restrictive mode that still works:
+/// any session mode that acts without asking is left for the first offered mode that asks and is
+/// not a plan mode (a plan mode never carries out the turn). Any other runtime mode leaves only a
+/// full-access mode the session is in (a resumed or loaded session can report one) for that same
+/// mode; otherwise the agent's mode stays.
 pub fn registry_mode_write(mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
     let (choices, current) = mode_choices(context.modes, context.config_options);
     if mode == RuntimeMode::FullAccess {
@@ -131,7 +134,12 @@ pub fn registry_mode_write(mode: RuntimeMode, context: &ModeContext<'_>) -> Mode
             .map_or(current, |(_, name)| name.as_str());
         mode_reach(current, name)
     });
-    if current_reach != Some(ModeReach::Full) {
+    // The reach a current mode must have to be left.
+    let leave_from = match mode {
+        RuntimeMode::Unknown(_) => ModeReach::Edits,
+        _ => ModeReach::Full,
+    };
+    if current_reach.is_none_or(|reach| reach < leave_from) {
         return ModeWrite::Keep;
     }
     match choices
@@ -302,6 +310,41 @@ mod tests {
         let normal = modes("default", &[("default", "Default"), ("yolo", "YOLO")]);
         assert_eq!(
             registry_mode_write(RuntimeMode::AutoAcceptEdits, &context(Some(&normal), &[])),
+            ModeWrite::Keep
+        );
+        let auto = modes(
+            "auto",
+            &[("plan", "Plan"), ("auto", "Auto"), ("ask", "Ask")],
+        );
+        assert_eq!(
+            registry_mode_write(RuntimeMode::ApprovalRequired, &context(Some(&auto), &[])),
+            ModeWrite::Keep
+        );
+    }
+
+    #[test]
+    fn an_unknown_runtime_mode_gets_the_most_restrictive_mode() {
+        let unknown = || RuntimeMode::Unknown("future-mode".into());
+        let edits = modes(
+            "acceptEdits",
+            &[
+                ("plan", "Plan"),
+                ("acceptEdits", "Accept Edits"),
+                ("default", "Default"),
+            ],
+        );
+        assert_eq!(
+            registry_mode_write(unknown(), &context(Some(&edits), &[])),
+            ModeWrite::SetMode("default".into())
+        );
+        let yolo = modes("yolo", &[("yolo", "YOLO"), ("ask", "Ask")]);
+        assert_eq!(
+            registry_mode_write(unknown(), &context(Some(&yolo), &[])),
+            ModeWrite::SetMode("ask".into())
+        );
+        let asks = modes("ask", &[("ask", "Ask"), ("yolo", "YOLO")]);
+        assert_eq!(
+            registry_mode_write(unknown(), &context(Some(&asks), &[])),
             ModeWrite::Keep
         );
     }
