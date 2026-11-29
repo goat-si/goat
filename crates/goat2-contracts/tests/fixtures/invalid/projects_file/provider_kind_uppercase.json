@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "prj_x",
+      "title": "x",
+      "workspaceRoot": "/x",
+      "defaultModelSelection": null,
+      "scripts": [],
+      "createdAt": "2026-11-05T09:00:00.000Z",
+      "updatedAt": "2026-11-05T09:00:00.000Z",
+      "deletedAt": null,
+      "repositoryIdentity": {
+        "canonicalKey": "k",
+        "locator": {
+          "source": "git-remote",
+          "remoteName": "o",
+          "remoteUrl": "u"
+        },
+        "provider": "GitHub"
+      }
+    }
+  ]
+}

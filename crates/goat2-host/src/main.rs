@@ -1,41 +1,109 @@
-//! `goat2-host`: started by GOAT 2's Electron main (lane G). See README.md.
+//! `goat2-host`: started by GOAT 2's Electron main (lane G), or `goat2-host serve` as this
+//! machine's service. See README.md.
 
 use std::io::Read;
 
-use goat2_host::config::HostConfig;
+use goat2_host::config::Command;
+use goat2_host::server::{ALREADY_RUNNING_EXIT, StartError};
+
+/// Runs the calling thread at macOS QoS user-initiated, so the host stays responsive when the
+/// machine is loaded (PRD perf.md: measured host stalls of 0.45 s median at load 40+). Engine
+/// processes keep their own lower priority (nice 10 in the drivers).
+fn user_initiated_qos() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: sets the QoS class of the calling thread only; no memory is touched.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INITIATED, 0);
+    }
+}
 
 fn main() {
+    // herdr-core runs `goat2-host --terminal-tui <cli> <args>` for a session's terminal UI. It
+    // execs the CLI before any host argument parsing, logging, process group or runtime.
+    #[cfg(unix)]
+    {
+        use goat2_host::terminal::tui;
+        let mut argv = std::env::args_os().skip(1);
+        if argv.next().as_deref() == Some(std::ffi::OsStr::new(tui::LAUNCH_FLAG)) {
+            let err = tui::exec(argv);
+            eprintln!("Could not launch the session's terminal UI: {err}");
+            std::process::exit(1);
+        }
+    }
+    let (cfg, wait) = match Command::from_env_and_args(std::env::args().skip(1)) {
+        Ok(Command::Run { cfg, wait }) => (cfg, wait),
+        Ok(Command::Version) => {
+            println!(
+                "{}",
+                serde_json::json!({ "version": goat2_host::server::version() })
+            );
+            return;
+        }
+        Ok(Command::Status { data_dir }) => {
+            let status = goat2_host::server::status(&data_dir);
+            println!("{status}");
+            std::process::exit(if status["running"] == true { 0 } else { 1 });
+        }
+        Ok(Command::Stop { data_dir }) => match goat2_host::server::request_stop(&data_dir) {
+            Ok(report) => {
+                println!("{report}");
+                return;
+            }
+            Err(err) => {
+                eprintln!("goat2-host stop: {err}");
+                std::process::exit(1);
+            }
+        },
+        Err(err) => {
+            eprintln!("goat2-host: {err}");
+            std::process::exit(2);
+        }
+    };
     #[cfg(unix)]
     // SAFETY: setpgid(0, 0) puts this process in its own group so the shell can stop the whole
     // host tree with one signal; no memory is touched.
     unsafe {
         libc::setpgid(0, 0);
     }
+    user_initiated_qos();
+    // Tracing is off by default (warnings and errors only); GOAT2_LOG turns more on.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        // host.log and the service log are files: colour only on a terminal.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("GOAT2_LOG")
-                .unwrap_or_else(|_| "info".into()),
+                .unwrap_or_else(|_| "warn".into()),
         )
         .init();
-    let cfg = match HostConfig::from_env_and_args(std::env::args().skip(1)) {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            eprintln!("goat2-host: {err}");
-            std::process::exit(2);
-        }
-    };
     let exit_on_stdin_close = cfg.exit_on_stdin_close;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .on_thread_start(user_initiated_qos)
         .build()
         .expect("tokio runtime");
     runtime.block_on(async move {
-        let running = match goat2_host::server::start(cfg).await {
-            Ok(running) => running,
-            Err(err) => {
-                eprintln!("goat2-host: {err}");
-                std::process::exit(1);
+        let mut waiting = false;
+        let running = loop {
+            match goat2_host::server::start(cfg.clone()).await {
+                Ok(running) => break running,
+                Err(err @ StartError::AlreadyRunning { .. }) if wait => {
+                    // A service waits for the app-owned host to leave (no restart loop).
+                    if !waiting {
+                        eprintln!("goat2-host: {err}; waiting for it to stop");
+                        waiting = true;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                Err(err @ StartError::AlreadyRunning { .. }) => {
+                    // One server per machine: the caller attaches to the running one.
+                    eprintln!("goat2-host: {err}");
+                    std::process::exit(ALREADY_RUNNING_EXIT);
+                }
+                Err(err) => {
+                    eprintln!("goat2-host: {err}");
+                    std::process::exit(1);
+                }
             }
         };
         println!(
@@ -45,32 +113,27 @@ fn main() {
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
         if exit_on_stdin_close {
             let tx = stop_tx.clone();
+            let lifecycle = running.lifecycle.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 256];
                 let mut stdin = std::io::stdin();
                 while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
-                let _ = tx.send("stdin closed");
-            });
-        }
-        {
-            let tx = stop_tx.clone();
-            tokio::spawn(async move {
-                let _ = tokio::signal::ctrl_c().await;
-                let _ = tx.send("interrupt");
-            });
-        }
-        #[cfg(unix)]
-        {
-            let tx = stop_tx.clone();
-            tokio::spawn(async move {
-                if let Ok(mut term) =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                {
-                    term.recv().await;
-                    let _ = tx.send("terminate");
+                // The app went: an owned stop, decided under the lifecycle lock, so a detach that
+                // won first keeps the host running and a detach after this is refused.
+                if lifecycle.stop_if_owned().is_ok() {
+                    let _ = tx.send("stdin closed");
                 }
             });
         }
+        {
+            let tx = stop_tx.clone();
+            let lifecycle = running.lifecycle.clone();
+            tokio::spawn(async move {
+                lifecycle.stopped().await;
+                let _ = tx.send("stop requested");
+            });
+        }
+        goat2_host::lifecycle::stop_on_signals(running.lifecycle.clone(), stop_tx.clone());
         let why = stop_rx.recv().await.unwrap_or("stopped");
         tracing::info!(why, "shutting down");
         running.shutdown().await;

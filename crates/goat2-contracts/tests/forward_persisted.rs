@@ -49,6 +49,10 @@ fn persisted_string_enums_preserve_future_values() {
         NoticeSeverity,
         ProviderFailureClass,
         SubagentOrigin,
+        ThreadEnvMode,
+        WorktreePreparation,
+        TitleSource,
+        SettledOverride,
         RightPanelKind,
         AgentCursorPhase,
         ScreenRunStatus,
@@ -67,6 +71,7 @@ fn persisted_string_enums_preserve_future_values() {
         PullRequestReviewDecision,
         PullRequestChecksState,
         PullRequestMergeability,
-        PullRequestDetailTab
+        PullRequestDetailTab,
+        RequestSecretStatus
     );
 }

@@ -2,8 +2,15 @@
 macro_rules! open_enum {
     ($(#[$meta:meta])* pub enum $name:ident => $known:ident { $($(#[$variant_meta:meta])* $variant:ident => $wire:literal,)* }) => {
         crate::open_enum! { $(#[$meta])* pub enum $name { $($(#[$variant_meta])* $variant => $wire,)* } }
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, ts_rs::TS, schemars::JsonSchema)]
         pub enum $known { $(#[serde(rename = $wire)] $variant,)* }
+        impl<'de> serde::Deserialize<'de> for $known {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let value = <String as serde::Deserialize>::deserialize(deserializer)
+                    .map_err(|_| serde::de::Error::custom("invalid enum value"))?;
+                match value.as_str() { $($wire => Ok(Self::$variant),)* _ => Err(serde::de::Error::custom("invalid enum value")) }
+            }
+        }
         impl From<$known> for $name {
             fn from(value: $known) -> Self { match value { $($known::$variant => Self::$variant,)* } }
         }

@@ -33,3 +33,12 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | `crates/goat2-engine-acp` | Rust | ACP driver on Zed `agent-client-protocol` + registry (Grok, fx, Antigravity, registry agents) | P2-B | real: `a12d6c5`; host registers grok/fx/antigravity `86dab7e`; registry agents not yet registered in host |
 | `crates/goat2-acp-mcp-bridge` | Rust (lib + bin) | v1 `goat acp-mcp-bridge`: stdio MCP <-> GOAT HTTP MCP for agents without HTTP MCP; deps tokio/reqwest/serde_json only, no goat2-* deps; credential via env `GOAT_ACP_MCP_AUTHORIZATION`, never argv | P2-B | real: `a12d6c5` |
 | `apps/engine-helper` | Node/TS | One helper process per thread wrapping the Node-only SDKs; protocol `apps/engine-helper/PROTOCOL.md` | P2-S | on `goat2_engine_sdk` |
+
+
+## Added 2026-11-29
+
+| Piece | Lang | What | Lane |
+|---|---|---|---|
+| `crates/goat2-host/src/worktree/` | Rust | runs the `git` program (no libgit2); owns the managed folder `<data dir>/worktrees` (override `worktreesDirectory`); create/remove/list, start-from-origin fetch, preparation log, setup script, preflight; card wiring after C5 | P5-W |
+| `crates/goat2-host/src/terminal/` | Rust | terminals in herdr-core `hc` (bundled pinned `hc`, labels `goat2.thread` / `goat2.data`; touches only its own labelled terminals) | P3-T |
+| `packages/agent-cursor` | TS | one cursor spec (`cursorSpec.json`, theme `goat.default`), goat-cu cursor-motion port (vendored MIT source), v1 cursor ordering on `AgentCursorSnapshot`; no runtime deps | P3-K |

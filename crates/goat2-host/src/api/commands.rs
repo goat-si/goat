@@ -25,6 +25,8 @@ pub enum Reason {
     BotNotFound,
     NotAllowed,
     SteerRefused,
+    /// The thread received another run before settlement.
+    StaleRun,
     IdempotencyConflict,
     NotQueued,
     ChildBudget,
@@ -49,6 +51,7 @@ impl Reason {
             Self::BotNotFound => "bot_not_found",
             Self::NotAllowed => "not_allowed",
             Self::SteerRefused => "steer_refused",
+            Self::StaleRun => "stale_run",
             Self::IdempotencyConflict => "idempotency_conflict",
             Self::NotQueued => "not_queued",
             Self::ChildBudget => "child_budget",
@@ -73,7 +76,9 @@ impl Reason {
             | Self::ProviderNotFound => AgentSurfaceErrorCode::NotFound,
             Self::NotAllowed => AgentSurfaceErrorCode::PermissionDenied,
             Self::SteerRefused => AgentSurfaceErrorCode::FailedPrecondition,
-            Self::IdempotencyConflict | Self::NotQueued => AgentSurfaceErrorCode::Conflict,
+            Self::IdempotencyConflict | Self::NotQueued | Self::StaleRun => {
+                AgentSurfaceErrorCode::Conflict
+            }
             Self::ChildBudget => AgentSurfaceErrorCode::ResourceExhausted,
             Self::PayloadTooLarge | Self::InvalidRequest => AgentSurfaceErrorCode::InvalidRequest,
             Self::NotAvailable => AgentSurfaceErrorCode::Unavailable,

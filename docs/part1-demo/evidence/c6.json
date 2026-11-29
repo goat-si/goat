@@ -1,0 +1,240 @@
+{
+  "threadFolders": 3,
+  "removed": [
+    "cards.sqlite"
+  ],
+  "storeOpen": {
+    "at": "2026-11-29T07:45:30.407Z",
+    "kind": "store_open",
+    "ms": 0,
+    "threads": 3,
+    "index": {
+      "kind": "rebuilt",
+      "reason": "missing",
+      "complete": true
+    },
+    "logsOpened": 3,
+    "refolded": [],
+    "settled": [],
+    "repaired": [],
+    "abandonedCreates": [],
+    "removedDeleted": [],
+    "corrupt": [],
+    "unsupported": [],
+    "unindexed": [],
+    "timings": {
+      "lockMs": 0.046667,
+      "indexOpenMs": 15.32625,
+      "loadMs": 0.0,
+      "rebuildMs": 13.324792,
+      "recoverMs": 0.007917,
+      "settleMs": 0.004208,
+      "totalMs": 28.868708
+    }
+  },
+  "cardsBefore": {
+    "thr_01d3e506896344bda1e02c7b31a9edb5": {
+      "id": "thr_01d3e506896344bda1e02c7b31a9edb5",
+      "kind": "bot",
+      "title": "GOAT",
+      "projectId": null,
+      "botId": "goat",
+      "parent": null,
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6-astra"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "<work>/c4/home"
+      },
+      "engineRef": null,
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "",
+      "children": {
+        "running": 0,
+        "total": 0
+      },
+      "followUpMode": "followup",
+      "archivedAt": null,
+      "updatedAt": "2026-11-29T07:45:25.595718Z",
+      "appliedSeq": 1
+    },
+    "thr_15630acbd22f442daa5282092a8e814c": {
+      "id": "thr_15630acbd22f442daa5282092a8e814c",
+      "kind": "worker",
+      "title": "Respond with the following text: fixture simple ok",
+      "projectId": null,
+      "botId": "goat",
+      "parent": {
+        "threadId": "thr_30190f9a11da4a05954e2e2c5707c677",
+        "byItemId": "mcp:run_8281805ebaac48ebace64c22693e7e2d:thread.start:part1-demo-worker"
+      },
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6-luna"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "<work>/c4/workspace"
+      },
+      "engineRef": {
+        "driver": "codex",
+        "id": "d0a00014-f0c0-7481-a417-5e8871805cbc"
+      },
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "part1 demo worker result 7f3a: fixture simple ok",
+      "children": {
+        "running": 0,
+        "total": 0
+      },
+      "followUpMode": "steer",
+      "archivedAt": null,
+      "lastActivityAt": "2026-11-29T07:45:25.686958Z",
+      "latestRunCompletedAt": "2026-11-29T07:45:25.686958Z",
+      "updatedAt": "2026-11-29T07:45:25.686958Z",
+      "appliedSeq": 8
+    },
+    "thr_30190f9a11da4a05954e2e2c5707c677": {
+      "id": "thr_30190f9a11da4a05954e2e2c5707c677",
+      "kind": "bot",
+      "title": "part1 demo c4-parent",
+      "projectId": null,
+      "botId": "goat",
+      "parent": null,
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6-luna"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "<work>/c4/workspace"
+      },
+      "engineRef": {
+        "driver": "codex",
+        "id": "d0a0000a-f0c0-7481-a417-5e8871805cbc"
+      },
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "fixture simple ok",
+      "children": {
+        "running": 0,
+        "total": 1
+      },
+      "followUpMode": "followup",
+      "archivedAt": null,
+      "lastActivityAt": "2026-11-29T07:45:26.21691Z",
+      "latestRunCompletedAt": "2026-11-29T07:45:26.21691Z",
+      "updatedAt": "2026-11-29T07:45:26.21691Z",
+      "appliedSeq": 17
+    }
+  },
+  "cardsAfter": {
+    "thr_01d3e506896344bda1e02c7b31a9edb5": {
+      "id": "thr_01d3e506896344bda1e02c7b31a9edb5",
+      "kind": "bot",
+      "title": "GOAT",
+      "projectId": null,
+      "botId": "goat",
+      "parent": null,
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6-astra"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "<work>/c4/home"
+      },
+      "engineRef": null,
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "",
+      "children": {
+        "running": 0,
+        "total": 0
+      },
+      "followUpMode": "followup",
+      "archivedAt": null,
+      "updatedAt": "2026-11-29T07:45:25.595718Z",
+      "appliedSeq": 1
+    },
+    "thr_15630acbd22f442daa5282092a8e814c": {
+      "id": "thr_15630acbd22f442daa5282092a8e814c",
+      "kind": "worker",
+      "title": "Respond with the following text: fixture simple ok",
+      "projectId": null,
+      "botId": "goat",
+      "parent": {
+        "threadId": "thr_30190f9a11da4a05954e2e2c5707c677",
+        "byItemId": "mcp:run_8281805ebaac48ebace64c22693e7e2d:thread.start:part1-demo-worker"
+      },
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6-luna"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "<work>/c4/workspace"
+      },
+      "engineRef": {
+        "driver": "codex",
+        "id": "d0a00014-f0c0-7481-a417-5e8871805cbc"
+      },
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "part1 demo worker result 7f3a: fixture simple ok",
+      "children": {
+        "running": 0,
+        "total": 0
+      },
+      "followUpMode": "steer",
+      "archivedAt": null,
+      "lastActivityAt": "2026-11-29T07:45:25.686958Z",
+      "latestRunCompletedAt": "2026-11-29T07:45:25.686958Z",
+      "updatedAt": "2026-11-29T07:45:25.686958Z",
+      "appliedSeq": 8
+    },
+    "thr_30190f9a11da4a05954e2e2c5707c677": {
+      "id": "thr_30190f9a11da4a05954e2e2c5707c677",
+      "kind": "bot",
+      "title": "part1 demo c4-parent",
+      "projectId": null,
+      "botId": "goat",
+      "parent": null,
+      "engine": {
+        "providerInstanceId": "codex",
+        "modelSelection": {
+          "instanceId": "codex",
+          "model": "gpt-6-luna"
+        },
+        "runtimeMode": "full-access",
+        "cwd": "<work>/c4/workspace"
+      },
+      "engineRef": {
+        "driver": "codex",
+        "id": "d0a0000a-f0c0-7481-a417-5e8871805cbc"
+      },
+      "status": "idle",
+      "needsYou": null,
+      "latestAnswerExcerpt": "fixture simple ok",
+      "children": {
+        "running": 0,
+        "total": 1
+      },
+      "followUpMode": "followup",
+      "archivedAt": null,
+      "lastActivityAt": "2026-11-29T07:45:26.21691Z",
+      "latestRunCompletedAt": "2026-11-29T07:45:26.21691Z",
+      "updatedAt": "2026-11-29T07:45:26.21691Z",
+      "appliedSeq": 17
+    }
+  },
+  "differing": []
+}

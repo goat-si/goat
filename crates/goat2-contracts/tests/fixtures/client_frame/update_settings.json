@@ -1,0 +1,6 @@
+{
+  "type": "update_settings",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "goatBotAlerts": "needs_you_and_results"
+}

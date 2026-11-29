@@ -1,0 +1,353 @@
+//! A small stand-in for herdr-core speaking its plain hello and framed mode, for the terminal tests.
+//! It returns every terminal from `terminal.list` whatever the label filter, so the tests prove the host
+//! filters by its own labels.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+use tokio::sync::mpsc;
+
+use super::frame;
+
+#[derive(Default)]
+struct FakeState {
+    terminals: Vec<Value>,
+    next: u32,
+    /// address -> (connection writer, channel)
+    streams: Vec<(String, mpsc::UnboundedSender<Vec<u8>>, u32)>,
+    /// event subscriptions: (connection writer, channel)
+    event_streams: Vec<(mpsc::UnboundedSender<Vec<u8>>, u32)>,
+    /// Refuse `terminal.attach` as the real core does while a kept terminal waits for its new shell.
+    refuse_attach: bool,
+    log: Vec<String>,
+    tui_runs: Vec<TuiRun>,
+    /// How many `terminal.list` calls were answered.
+    lists: Option<Arc<tokio::sync::watch::Sender<usize>>>,
+}
+
+#[derive(Clone)]
+pub struct TuiRun {
+    pub params: Value,
+    /// The CLI's arguments after its program, as the launcher receives them.
+    pub args: Vec<OsString>,
+    pub env: std::collections::BTreeMap<OsString, OsString>,
+}
+
+pub struct FakeCore {
+    pub socket: PathBuf,
+    state: Arc<Mutex<FakeState>>,
+    /// Notified when a client connection ends.
+    pub ended: Arc<tokio::sync::Notify>,
+    _dir: tempfile::TempDir,
+}
+
+pub fn record(address: &str, labels: Value, state: &str) -> Value {
+    json!({"address": address, "labels": labels, "argv": ["/bin/zsh", "-l"], "cwd": "/tmp", "state": state,
+        "created_ms": 1, "screen": "exact", "cols": 80, "rows": 24, "title": ""})
+}
+
+impl FakeCore {
+    pub async fn start(preload: Vec<Value>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("c.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let state = Arc::new(Mutex::new(FakeState {
+            next: preload.len() as u32 + 1,
+            terminals: preload,
+            lists: Some(Arc::new(tokio::sync::watch::channel(0).0)),
+            ..Default::default()
+        }));
+        let shared = state.clone();
+        let ended = Arc::new(tokio::sync::Notify::new());
+        let ended_tx = ended.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (shared, ended) = (shared.clone(), ended_tx.clone());
+                tokio::spawn(async move {
+                    serve(stream, shared.clone()).await;
+                    shared.lock().unwrap().log.push("eof".into());
+                    ended.notify_one();
+                });
+            }
+        });
+        Self {
+            socket,
+            state,
+            ended,
+            _dir: dir,
+        }
+    }
+
+    pub fn log(&self) -> Vec<String> {
+        self.state.lock().unwrap().log.clone()
+    }
+
+    pub fn tui_runs(&self) -> Vec<TuiRun> {
+        self.state.lock().unwrap().tui_runs.clone()
+    }
+
+    /// The count of answered `terminal.list` calls; each answer is fixed when it is counted.
+    pub fn lists(&self) -> tokio::sync::watch::Receiver<usize> {
+        self.state
+            .lock()
+            .unwrap()
+            .lists
+            .as_ref()
+            .unwrap()
+            .subscribe()
+    }
+
+    /// Program output on every attach of `address`.
+    pub fn emit(&self, address: &str, bytes: &[u8]) {
+        for (a, out, channel) in &self.state.lock().unwrap().streams {
+            if a == address {
+                let _ = out.send(frame::encode(*channel, frame::DATA, bytes));
+            }
+        }
+    }
+
+    /// Someone (a person with `hc label`) changes a terminal's labels: the core tells subscribers.
+    pub fn relabel(&self, address: &str, labels: Value) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(t) = st.terminals.iter_mut().find(|t| t["address"] == address) {
+            t["labels"] = labels.clone();
+        }
+        let event = json!({"jsonrpc": "2.0", "method": "event",
+            "params": {"seq": 2, "type": "labels", "terminal": address, "data": {"labels": labels}}});
+        let mut line = serde_json::to_vec(&event).unwrap();
+        line.push(b'\n');
+        for (out, channel) in &st.event_streams {
+            // Split the line in two frames: the client must reassemble lines.
+            let _ = out.send(frame::encode(*channel, frame::DATA, &line[..10]));
+            let _ = out.send(frame::encode(*channel, frame::DATA, &line[10..]));
+        }
+    }
+
+    pub fn refuse_attach(&self, refuse: bool) {
+        self.state.lock().unwrap().refuse_attach = refuse;
+    }
+
+    /// The core gives up on a terminal (keep turned off while it waited for a new shell).
+    pub fn finish(&self, address: &str, reason: &str, exit_code: Option<i32>) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(t) = st.terminals.iter_mut().find(|t| t["address"] == address) {
+            t["state"] = json!("finished");
+            t["reason"] = json!(reason);
+            t["exit_code"] = json!(exit_code);
+        }
+    }
+
+    /// A terminal event for subscribers (`restarted`, ...).
+    pub fn event(&self, kind: &str, address: &str) {
+        self.event_with(kind, address, json!({}));
+    }
+
+    pub fn event_with(&self, kind: &str, address: &str, data: Value) {
+        let st = self.state.lock().unwrap();
+        let event = json!({"jsonrpc": "2.0", "method": "event",
+            "params": {"seq": 3, "type": kind, "terminal": address, "data": data}});
+        let mut line = serde_json::to_vec(&event).unwrap();
+        line.push(b'\n');
+        for (out, channel) in &st.event_streams {
+            let _ = out.send(frame::encode(*channel, frame::DATA, &line));
+        }
+    }
+
+    /// The core closes every attach of a terminal that stays live (a kept terminal lost its program
+    /// and gets a new shell, herdr-core runtime.rs "Loss closes existing attach streams").
+    pub fn close_streams(&self, address: &str, reason: Value) {
+        let mut st = self.state.lock().unwrap();
+        let payload = serde_json::to_vec(&reason).unwrap();
+        st.streams.retain(|(a, out, channel)| {
+            if a == address {
+                let _ = out.send(frame::encode(*channel, frame::CLOSE, &payload));
+                false
+            } else {
+                true
+            }
+        });
+    }
+}
+
+fn error(id: &Value, kind: &str, message: String) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": message, "data": {"kind": kind, "hint": "fake"}}})
+}
+
+async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
+    let (read, mut write) = stream.into_split();
+    let mut reader = BufReader::new(read);
+    let mut line = String::new();
+    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+        return;
+    }
+    let hello: Value = serde_json::from_str(&line).unwrap();
+    let reply = json!({"jsonrpc": "2.0", "id": hello["id"], "result": {"framed": true, "generation": 1,
+        "version": "fake", "core": {"id": "x", "name": "fake"}, "methods": [], "features": ["framed"]}});
+    write
+        .write_all(format!("{reply}\n").as_bytes())
+        .await
+        .unwrap();
+    let (out, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        while let Some(bytes) = out_rx.recv().await {
+            if write.write_all(&bytes).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut channels: HashMap<u32, String> = HashMap::new();
+    let mut next_channel = 1u32;
+    while let Ok(Some(f)) = frame::read_frame(&mut reader).await {
+        if f.channel != 0 {
+            let address = channels.get(&f.channel).cloned().unwrap_or_default();
+            let mut st = state.lock().unwrap();
+            match f.kind {
+                frame::DATA => {
+                    st.log.push(format!(
+                        "input {address} {}",
+                        String::from_utf8_lossy(&f.payload)
+                    ));
+                    let mut echo = b"echo:".to_vec();
+                    echo.extend(&f.payload);
+                    let _ = out.send(frame::encode(f.channel, frame::DATA, &echo));
+                }
+                frame::RESIZE => {
+                    let (c, r) = frame::parse_resize(&f.payload).unwrap();
+                    st.log.push(format!("resize {address} {c}x{r}"));
+                }
+                frame::CREDIT if address.is_empty() => st.log.push("credit events".into()),
+                frame::CREDIT => st.log.push(format!("credit {address}")),
+                _ => {}
+            }
+            continue;
+        }
+        let msg: Value = serde_json::from_slice(&f.payload).unwrap();
+        let id = msg["id"].clone();
+        let params = &msg["params"];
+        let method = msg["method"].as_str().unwrap_or_default();
+        let tui_run = if method == "terminal.run"
+            && let Some(path) = params["env"][super::tui::LAUNCH_SOCKET].as_str()
+        {
+            let mut stream = tokio::net::UnixStream::connect(path).await.unwrap();
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).await.unwrap();
+            let payload: super::tui::Payload = serde_json::from_slice(&bytes).unwrap();
+            Some(TuiRun {
+                params: params.clone(),
+                args: payload.args,
+                env: payload.env.into_iter().collect(),
+            })
+        } else {
+            None
+        };
+        let mut after: Option<Vec<u8>> = None;
+        let reply = {
+            let mut st = state.lock().unwrap();
+            let find =
+                |st: &FakeState, a: &str| st.terminals.iter().position(|t| t["address"] == a);
+            match method {
+                "terminal.run" => {
+                    st.tui_runs.extend(tui_run);
+                    let address = format!("t{}", st.next);
+                    st.next += 1;
+                    st.log.push(format!("run {address}"));
+                    let mut r = record(&address, params["labels"].clone(), "live");
+                    if params["argv"]
+                        .as_array()
+                        .is_some_and(|argv| !argv.is_empty())
+                    {
+                        r["argv"] = params["argv"].clone();
+                    }
+                    r["cwd"] = params["cwd"].clone();
+                    r["cols"] = params["size"]["cols"].clone();
+                    r["rows"] = params["size"]["rows"].clone();
+                    st.terminals.push(r.clone());
+                    json!({"jsonrpc": "2.0", "id": id, "result": r})
+                }
+                "terminal.list" => {
+                    st.log.push("list".into());
+                    if let Some(lists) = &st.lists {
+                        lists.send_modify(|n| *n += 1);
+                    }
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"terminals": st.terminals, "hidden_finished": 0, "machines": []}})
+                }
+                "events.subscribe" => {
+                    let channel = next_channel;
+                    next_channel += 1;
+                    st.event_streams.push((out.clone(), channel));
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"channel": channel, "seq": 1, "terminals": []}})
+                }
+                "terminal.get" | "terminal.attach" | "terminal.kill" => {
+                    let a = params["terminal"].as_str().unwrap_or_default().to_string();
+                    match find(&st, &a) {
+                        None => error(&id, "not_found", format!("no terminal {a}")),
+                        Some(i) => {
+                            match method {
+                                "terminal.get" => {
+                                    json!({"jsonrpc": "2.0", "id": id, "result": st.terminals[i]})
+                                }
+                                "terminal.attach" if st.refuse_attach => {
+                                    st.log.push(format!("attach refused {a}"));
+                                    error(
+                                        &id,
+                                        "unavailable",
+                                        format!("{a} is lost, waiting for its new shell"),
+                                    )
+                                }
+                                "terminal.attach" => {
+                                    let channel = next_channel;
+                                    next_channel += 1;
+                                    channels.insert(channel, a.clone());
+                                    st.log.push(format!(
+                                        "attach {a} {}x{}{}",
+                                        params["cols"],
+                                        params["rows"],
+                                        if params["resize_notifications"] == true {
+                                            ""
+                                        } else {
+                                            " (no resize notifications)"
+                                        }
+                                    ));
+                                    st.streams.push((a.clone(), out.clone(), channel));
+                                    after = Some(frame::encode(
+                                        channel,
+                                        frame::DATA,
+                                        format!("PAINT {a}\r\n").as_bytes(),
+                                    ));
+                                    json!({"jsonrpc": "2.0", "id": id, "result": {"channel": channel, "terminal": st.terminals[i],
+                                    "resize_notifications": false, "automatic_input": true}})
+                                }
+                                _ => {
+                                    st.log.push(format!("kill {a}"));
+                                    st.terminals[i]["state"] = json!("finished");
+                                    let close = serde_json::to_vec(&json!({"reason": "killed", "exit_code": null, "signal": null})).unwrap();
+                                    for (sa, so, ch) in &st.streams {
+                                        if *sa == a {
+                                            let _ =
+                                                so.send(frame::encode(*ch, frame::CLOSE, &close));
+                                        }
+                                    }
+                                    json!({"jsonrpc": "2.0", "id": id, "result": st.terminals[i]})
+                                }
+                            }
+                        }
+                    }
+                }
+                other => error(&id, "usage", format!("fake core has no {other}")),
+            }
+        };
+        let _ = out.send(frame::encode(
+            0,
+            frame::DATA,
+            &serde_json::to_vec(&reply).unwrap(),
+        ));
+        if let Some(bytes) = after {
+            let _ = out.send(bytes);
+        }
+    }
+}

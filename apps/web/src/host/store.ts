@@ -149,13 +149,25 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, usage: { usage: frame.usage, updatedAt: frame.updatedAt } })));
     }
+    case "terminal_output":
+    case "terminal_exited":
     case "providers":
-      // Provider instances belong to the providers UI (goat2_providers_ui); the thread store ignores them.
+      // Terminal and provider subscriptions are handled directly by HostClient.
+      return none(state);
+    case "inbox":
+    case "attention":
+    case "settings":
+    case "projects":
+    case "host_status":
+      // These feeds belong to their own views; the thread store ignores them.
       return none(state);
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":
     case "command_result":
+      return none(state);
+    default:
+      // Future host frames and feeds not yet consumed by this UI are ignored.
       return none(state);
   }
 }
@@ -216,7 +228,9 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     acceptedClientRequestIds: new Set(), lastRun: null, requestItems: {},
   };
   if (!view) return out;
-  const requests = new Map<string, RequestOpened>();
+  // Each open request with the time it was opened (a request.opened line's at). A checkpoint's fold carries no time, so a
+  // request first seen there keeps the earlier time if known, else the checkpoint's (inbox and dock order, structure/71 §4).
+  const requests = new Map<string, RequestOpened & { readonly at?: string }>();
   const asks = new Map<string, TranscriptAsk>();
   const ask = (r: RequestOpened, at: string) => {
     if (asks.has(r.requestId)) return;
@@ -247,7 +261,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, clientRequestId: "", source: q.source.kind });
       }
       for (const q of line.fold.steeredInputs ?? []) delivered.add(q.inputId);
-      for (const r of line.fold.openRequests) { requests.set(r.requestId, r); ask(r, line.at); ownItem(r); }
+      for (const r of line.fold.openRequests) { requests.set(r.requestId, { ...r, at: requests.get(r.requestId)?.at ?? line.at }); ask(r, line.at); ownItem(r); }
       out.activeRunId = line.fold.activeRunId;
       continue;
     }
@@ -346,13 +360,20 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     queue = [...fold.queuedInputs];
   }
   // Streaming text for unfinished items goes last, as a live bot entry.
-  for (const [itemId, text] of Object.entries(view.streaming)) {
-    // Only answer text is the bot speaking; reasoning, plans and command output are work.
-    if ((view.streamKinds[itemId] ?? "assistant_text") !== "assistant_text") continue;
-    out.entries.push({ kind: "bot", key: `stream-${itemId}`, text, at: "", streaming: true });
-  }
+  out.entries.push(...streamingEntries(view));
   out.openRequests = [...requests.values()];
   out.queued = queue.filter((q) => !delivered.has(q.inputId));
+  return out;
+}
+
+/** Live bot entries for unfinished answer text (deriveThread puts them last). Only answer text is the bot speaking;
+ * reasoning, plans and command output are work. */
+export function streamingEntries(view: Pick<ThreadView, "streaming" | "streamKinds">): TranscriptEntry[] {
+  const out: TranscriptEntry[] = [];
+  for (const [itemId, text] of Object.entries(view.streaming)) {
+    if ((view.streamKinds[itemId] ?? "assistant_text") !== "assistant_text") continue;
+    out.push({ kind: "bot", key: "stream-" + itemId, text, at: "", streaming: true });
+  }
   return out;
 }
 

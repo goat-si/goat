@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall, useProviderEntries } from "./context.tsx";
 import { CLOUD, CLOUD_LATER, DRIVERS } from "./catalogMeta.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, titleParts, iconOf } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, routedVia, headerLine, maskEmail, nextInstanceId, providerState, readyNote, titleParts, iconOf } from "./view.ts";
 import { Button, Chevron, DotMark, ErrorLine, FAINT, INK, LinkButton, Logo, MUTED, Plus, Row, Section, Toggle, text } from "./ui.tsx";
 
 const INSTALLING = new Set(["downloading", "extracting", "verifying"]);
@@ -85,6 +85,7 @@ export function ProviderDetail({ entry: e, now, onKeptOff, onRemoved, onSelect }
       </div>
       <ErrorLine error={act.error} />
       <Banner e={e} />
+      {readyNote(e) ? <div data-provider-note="" style={{ marginTop: 10, ...text(13, MUTED) }}>{readyNote(e)}</div> : null}
       {state.need === "repair" && !state.busy ? <RepairCard e={e} onReinstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {state.need === "install" && !state.busy && e.enabled ? <InstallCard e={e} onInstall={e.setup?.canInstall ? install : null} busy={act.busy === "install"} /> : null}
       {e.install && (INSTALLING.has(e.install.phase) || e.install.phase === "failed") ? <InstallProgress e={e} onCancel={cancelInstall} onRetry={install} /> : null}
@@ -115,7 +116,10 @@ function MenuItem({ children, onClick }: { children: string; onClick: () => void
 function Banner({ e }: { e: ServerProviderEntry }) {
   const s = providerState(e);
   if (s.need !== "sign-in" || !e.enabled) return null;
-  const why = e.probe.auth.action?.message ?? (e.probe.message && e.probe.message !== "Not signed in" ? e.probe.message : null)
+  // A host message that sends the user to provider settings (v1 ACP probes: 'Sign in in provider settings using "…"')
+  // is shown here, on that page, above the Sign in button: it adds nothing, so the board's sentence stands instead.
+  const hostWhy = e.probe.message && e.probe.message !== "Not signed in" && !/provider settings/i.test(e.probe.message) ? e.probe.message : null;
+  const why = e.probe.auth.action?.message ?? hostWhy
     ?? `Sign in so GOAT can run ${titleParts(e).name}.`;
   return (
     <div style={{ alignItems: "center", backgroundColor: "#F4F7FE", borderRadius: 10, display: "flex", gap: 10, marginTop: 10, paddingBlock: 12, paddingInline: 14 }}>
@@ -431,7 +435,8 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBlock: 16 }}>
       <LinkButton onClick={onToggle} expanded={open}>
-        <Chevron open={open} /><span style={text(13, INK, 500)}>Details</span><span style={text(12, FAINT)}>{summary}</span>
+        {/* A long program path wraps the summary, never the label. */}
+        <Chevron open={open} /><span style={{ ...text(13, INK, 500), flexShrink: 0, whiteSpace: "nowrap" }}>Details</span><span style={{ ...text(12, FAINT), minWidth: 0, overflowWrap: "anywhere" }}>{summary}</span>
       </LinkButton>
       {open ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingLeft: 22 }}>

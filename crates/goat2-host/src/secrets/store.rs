@@ -158,7 +158,12 @@ impl SecretStore for FileSecretStore {
         let temp = Self::temp_path(&path);
         // The temp file is created 0600, so the rename is the last step: `set` either fails with
         // the old value in place or succeeds (no failure after the new value is published).
-        let result = write_exclusive(&temp, value, false).and_then(|()| fs::rename(&temp, &path));
+        // Before publishing, every other temporary name of this value goes, and must go: a link
+        // `create` failed to unlink still holds the old envelope, which may carry a value this
+        // write is replacing because it was used (final review 5).
+        let result = write_exclusive(&temp, value, false)
+            .and_then(|()| self.remove_temporaries_except(&path, Some(&temp)))
+            .and_then(|()| fs::rename(&temp, &path));
         result.map_err(|e| {
             let _ = fs::remove_file(&temp);
             StoreError::Persist(e)
@@ -174,7 +179,9 @@ impl SecretStore for FileSecretStore {
     }
 
     fn remove(&self, name: &str) -> Result<(), StoreError> {
-        match fs::remove_file(self.path(name)?) {
+        let path = self.path(name)?;
+        self.remove_temporaries_of(&path);
+        match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(StoreError::Remove(e)),
@@ -182,7 +189,11 @@ impl SecretStore for FileSecretStore {
     }
 
     fn remove_present(&self, name: &str) -> Result<bool, StoreError> {
-        match fs::remove_file(self.path(name)?) {
+        let path = self.path(name)?;
+        // A temporary name a crash or a failed unlink left behind (a hard link to the same
+        // value, from `create`) goes with it (final review 4).
+        self.remove_temporaries_of(&path);
+        match fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(StoreError::Remove(e)),
@@ -256,6 +267,45 @@ pub(crate) fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
 #[cfg(not(unix))]
 pub(crate) fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
+}
+
+impl FileSecretStore {
+    /// Removes `<name>.bin.<uuid>.tmp` copies of `path` (see [Self::temp_path]). Called with a
+    /// value's removal, which runs under the consume lock that every in-place write of this store
+    /// also holds; `create` of a name that already exists only ever loses its own temp copy.
+    fn remove_temporaries_of(&self, path: &Path) {
+        let _ = self.remove_temporaries_except(path, None);
+    }
+
+    /// [Self::remove_temporaries_of], except `keep`, failing when one cannot be listed or removed.
+    fn remove_temporaries_except(&self, path: &Path, keep: Option<&Path>) -> io::Result<()> {
+        let Some(prefix) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| format!("{n}."))
+        else {
+            return Ok(());
+        };
+        let mut failed = None;
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !(name.starts_with(&prefix) && name.ends_with(".tmp")) {
+                continue;
+            }
+            let entry_path = entry.path();
+            if keep.is_some_and(|keep| keep == entry_path) {
+                continue;
+            }
+            match fs::remove_file(&entry_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => failed = Some(e),
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
 }
 
 /// A temporary copy older than this is from a write that ended (no write takes a minute): the

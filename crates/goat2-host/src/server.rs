@@ -1,5 +1,13 @@
 //! One 127.0.0.1 axum server (`/ws`, `/mcp`, `/health`), `host.json`, the ready line.
+//!
+//! One server per machine and data dir (PRD /lifecycle, docs/DECISIONS.md 2026-11-29): the store
+//! lock refuses a second host before it touches anything ([StartError::AlreadyRunning]), the port
+//! is held on every local address ([bind_exclusive]), and `/health` names the server that answers
+//! (pid, generation, instance) so a client checks it reached the server `host.json` describes.
 
+#[cfg(unix)]
+use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -8,7 +16,7 @@ use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::config::{EngineChoice, HostConfig};
+use crate::config::{EngineChoice, HostConfig, HostOwner};
 use crate::core::{Host, HostOptions};
 use crate::engine::EngineFactory;
 use crate::engine::claude::claude_factory;
@@ -26,8 +34,20 @@ pub struct HostJson {
     pub pgid: i32,
     pub port: u16,
     pub generation: u64,
+    /// The UI token of this server start (always written; the file is mode 0600). An app that
+    /// attaches reads it here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// Random per start. `/health` answers it, so a client can tell this server from anything
+    /// else listening on the port.
+    #[serde(default)]
+    pub instance: String,
+    /// `app` (the desktop app started it and stops it on quit) or `service`.
+    #[serde(default)]
+    pub owner: HostOwner,
+    /// [version] of the running binary; the app compares it with the host it ships.
+    #[serde(default)]
+    pub version: String,
     /// The host's own group identity (leader start time + executable), checked before a later
     /// start signals that group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,6 +56,94 @@ pub struct HostJson {
     /// a group only if its leader still has exactly this identity.
     #[serde(default)]
     pub engine_groups: Vec<GroupRecord>,
+    /// The desktop app install that started this host (`GOAT2_APP_OWNER_ID`); app-owned only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<String>,
+    /// When this server start took the store lock (Unix ms).
+    #[serde(default)]
+    pub started_at_ms: u64,
+    /// The data dir this host serves (absolute).
+    #[serde(default)]
+    pub data_dir: String,
+}
+
+/// `<dataDir>/server-owner.log`: one JSON line per host start, appended once that host holds the
+/// store lock, so the last line names the current lock holder. Lifted from GOAT v1's owner
+/// generation log (`server-owner.lock`, apps/server/src/serverOwnerLockFile.ts: every lock
+/// acquisition records its owner) and owner tags (serverOwnerLock.ts `serverOwnerTag`). The app
+/// reads it to prove that the running host is one it started (see structure/10_processes.md).
+pub const OWNER_LOG: &str = "server-owner.log";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OwnerGeneration {
+    pub generation: u64,
+    /// `app:<ownerId>`, `app` (no owner id) or `service`.
+    pub owner: String,
+    pub instance: String,
+    pub pid: u32,
+    pub started_at_ms: u64,
+}
+
+/// The owner tag recorded in the owner log (v1 `serverOwnerTag`).
+pub fn owner_tag(owner: HostOwner, owner_id: Option<&str>) -> String {
+    match (owner, owner_id) {
+        (HostOwner::App, Some(id)) => format!("app:{id}"),
+        (HostOwner::App, None) => "app".to_owned(),
+        (HostOwner::Service, _) => "service".to_owned(),
+    }
+}
+
+/// Appends this start's line; only called while holding the store lock. Keeps the newest 200
+/// lines once the file passes 64 KiB.
+fn append_owner_generation(data_dir: &Path, entry: &OwnerGeneration) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = data_dir.join(OWNER_LOG);
+    let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+    if std::fs::metadata(&path)
+        .map(|m| m.len() > 64 * 1024)
+        .unwrap_or(false)
+    {
+        let old = std::fs::read_to_string(&path).unwrap_or_default();
+        let lines: Vec<&str> = old.lines().collect();
+        let kept = lines[lines.len().saturating_sub(200)..].join("\n");
+        let tmp = data_dir.join(format!("{OWNER_LOG}.tmp"));
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).write(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        // A leftover temp file keeps its old mode: set it again before writing.
+        let mut file = options.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(format!("{kept}\n").as_bytes())?;
+        file.sync_data()?;
+        drop(file);
+        std::fs::rename(&tmp, &path)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&path)?;
+    file.write_all(format!("{line}\n").as_bytes())?;
+    file.sync_data()
+}
+
+/// The newest readable line of the owner log.
+pub fn last_owner_generation(data_dir: &Path) -> Option<OwnerGeneration> {
+    let text = std::fs::read_to_string(data_dir.join(OWNER_LOG)).ok()?;
+    text.lines()
+        .rev()
+        .find_map(|line| serde_json::from_str(line).ok())
 }
 
 /// A process group and the identity of its leader when it was recorded.
@@ -54,24 +162,25 @@ pub struct GroupRecord {
 /// a live engine group from `host.json`.
 pub struct HostJsonSnapshots {
     path: PathBuf,
-    state: Mutex<(HostJson, u64)>,
+    /// (current record, newest snapshot written, closed by shutdown)
+    state: Mutex<(HostJson, u64, bool)>,
 }
 
 impl HostJsonSnapshots {
     pub fn new(path: PathBuf, base: HostJson) -> Self {
         Self {
             path,
-            state: Mutex::new((base, 0)),
+            state: Mutex::new((base, 0, false)),
         }
     }
 
     /// Write snapshot `seq` unless a newer one is already written. Returns whether it wrote. A
     /// failed write changes nothing, so a later snapshot (or this one's older sibling, which is
-    /// still newer than the file) is written in its place.
+    /// still newer than the file) is written in its place. Nothing is written after [Self::close].
     pub fn write(&self, seq: u64, groups: Vec<GroupRecord>) -> bool {
         let mut guard = self.state.lock().expect("host.json");
-        let (json, written) = &mut *guard;
-        if seq <= *written {
+        let (json, written, closed) = &mut *guard;
+        if *closed || seq <= *written {
             return false;
         }
         let next = HostJson {
@@ -90,6 +199,34 @@ impl HostJsonSnapshots {
             }
         }
     }
+
+    /// Shutdown: stop publishing and remove our record, under the same lock as [Self::write], so a
+    /// snapshot thread that finishes late cannot bring `host.json` back. A record another host
+    /// wrote (other instance) is left alone.
+    pub fn close(&self) {
+        let mut guard = self.state.lock().expect("host.json");
+        let (json, _, closed) = &mut *guard;
+        *closed = true;
+        if read_host_json(&self.path).is_some_and(|h| h.instance == json.instance) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    /// Rewrite `owner` (detach: the app no longer stops this host). Refused after [Self::close].
+    pub fn set_owner(&self, owner: HostOwner) -> Result<(), String> {
+        let mut guard = self.state.lock().expect("host.json");
+        let (json, _, closed) = &mut *guard;
+        if *closed {
+            return Err("the host is shutting down".into());
+        }
+        let next = HostJson {
+            owner,
+            ..json.clone()
+        };
+        write_host_json(&self.path, &next).map_err(|e| format!("host.json: {e}"))?;
+        *json = next;
+        Ok(())
+    }
 }
 
 /// The ready line printed to stdout once.
@@ -102,13 +239,170 @@ pub struct Ready {
     pub generation: u64,
 }
 
+/// Why a host did not start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// Another host holds this data dir's store lock. Nothing was signalled or written; the app
+    /// attaches to that host instead (`goat2-host` exits with [ALREADY_RUNNING_EXIT]).
+    #[error("another goat2-host serves {}{}", .data_dir.display(), holder_text(.holder))]
+    AlreadyRunning {
+        data_dir: PathBuf,
+        holder: Option<HostJson>,
+    },
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<String> for StartError {
+    fn from(value: String) -> Self {
+        Self::Failed(value)
+    }
+}
+
+fn holder_text(holder: &Option<HostJson>) -> String {
+    match holder {
+        Some(h) => format!(
+            " (pid {}, port {}, owner {})",
+            h.pid,
+            h.port,
+            serde_json::to_value(h.owner)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default()
+        ),
+        None => String::new(),
+    }
+}
+
+/// Exit code of `goat2-host` when another host already serves the data dir (EX_TEMPFAIL). The app
+/// supervisor reads it as "attach to that one", never as a crash.
+pub const ALREADY_RUNNING_EXIT: i32 = 75;
+
+/// This binary's version: the crate version, plus the build commit when the build set
+/// `GOAT2_BUILD_COMMIT` (scripts/build-dev-app.sh).
+pub fn version() -> String {
+    let base = env!("CARGO_PKG_VERSION");
+    match option_env!("GOAT2_BUILD_COMMIT") {
+        Some(commit) if !commit.is_empty() => {
+            format!("{base}+{}", &commit[..commit.len().min(12)])
+        }
+        _ => base.to_owned(),
+    }
+}
+
+/// Sockets that keep the host's loopback port to itself; dropped with the server.
+pub struct PortGuard {
+    _sockets: Vec<tokio::net::TcpSocket>,
+}
+
+fn guard_socket(addr: SocketAddr) -> std::io::Result<tokio::net::TcpSocket> {
+    let socket = match addr {
+        SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+    };
+    // Unix only: on Windows SO_REUSEADDR would let another socket take the port over.
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(addr)?;
+    Ok(socket)
+}
+
+#[cfg(unix)]
+fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, PortGuard)> {
+    let any4 = guard_socket(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
+    let port = any4.local_addr()?.port();
+    let mut sockets = vec![any4];
+    for ip in [Ipv6Addr::UNSPECIFIED, Ipv6Addr::LOCALHOST] {
+        match guard_socket(SocketAddr::from((ip, port))) {
+            Ok(socket) => sockets.push(socket),
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => return Err(err),
+            // No IPv6 on this machine: nothing can listen there either.
+            Err(_) => {}
+        }
+    }
+    let listener = guard_socket(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?.listen(1024)?;
+    Ok((listener, PortGuard { _sockets: sockets }))
+}
+
+/// Windows: Winsock lets a later SO_REUSEADDR socket take an address over and lets wildcard and
+/// specific binds coexist by default. A wildcard probe (no options) fails when another server
+/// holds 0.0.0.0 at the port; the listener then binds 127.0.0.1 with SO_EXCLUSIVEADDRUSE, so no
+/// other socket can bind it or a wildcard covering it while it is open.
+#[cfg(windows)]
+fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, PortGuard)> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{SO_EXCLUSIVEADDRUSE, SOL_SOCKET, setsockopt};
+    let probe = guard_socket(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
+    let port = probe.local_addr()?.port();
+    drop(probe);
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    let on: i32 = 1;
+    // SAFETY: a valid socket handle, an i32 option value and its size.
+    let rc = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as usize,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&on as *const i32).cast(),
+            std::mem::size_of::<i32>() as i32,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    Ok((
+        socket.listen(1024)?,
+        PortGuard {
+            _sockets: Vec::new(),
+        },
+    ))
+}
+
+/// Listen on 127.0.0.1:`port` (0 = a free port) so that loopback clients of this port reach only
+/// this host.
+///
+/// GOAT v1's "two servers on one port" (PRD /lifecycle, seen 2026-11-18): the app listened on
+/// *:3773, and a stray headless server binding 127.0.0.1:3773 with SO_REUSEADDR (Node and tokio
+/// set it) was let in beside it on macOS; loopback clients then talked to the stray server and got
+/// 401. On unix the host first binds (never listens on) 0.0.0.0, [::] and [::1] at the port, then
+/// listens on 127.0.0.1: binding the guards fails when a server already listens on the port's
+/// wildcard or loopback addresses, and the 127.0.0.1 listener (no SO_REUSEPORT) cannot be shared.
+/// On macOS the guards also keep later wildcard binds off the port. Not covered, and not needed by
+/// GOAT: a server on another address of this machine (a LAN address, or [::1] on Linux) at the
+/// same port cannot receive connections to 127.0.0.1, which is the only address GOAT clients use
+/// (`host.json` port, `ws://127.0.0.1`, `http://127.0.0.1/mcp`), and clients check `/health`'s
+/// instance besides.
+pub fn bind_exclusive(port: u16) -> Result<(tokio::net::TcpListener, PortGuard), String> {
+    // A free port picked for 0.0.0.0 may be taken on [::]; pick again a few times.
+    let attempts = if port == 0 { 8 } else { 1 };
+    let mut last = None;
+    for _ in 0..attempts {
+        match try_bind_exclusive(port) {
+            Ok(bound) => return Ok(bound),
+            Err(err) => last = Some(err),
+        }
+    }
+    let err = last.expect("at least one attempt");
+    Err(if err.kind() == std::io::ErrorKind::AddrInUse {
+        format!("port {port} is already used by another server on this machine ({err})")
+    } else {
+        format!("bind 127.0.0.1:{port}: {err}")
+    })
+}
+
 pub struct Running {
     pub host: Host,
     pub ready: Ready,
     pub ui_token: String,
     pub data_dir: PathBuf,
+    pub instance: String,
     server: tokio::task::JoinHandle<()>,
     ticker: tokio::task::JoinHandle<()>,
+    port_guard: PortGuard,
+    snapshots: Arc<HostJsonSnapshots>,
+    /// Detach / stop requests from the app (`/lifecycle`).
+    pub lifecycle: Arc<crate::lifecycle::Lifecycle>,
 }
 
 impl Running {
@@ -117,32 +411,191 @@ impl Running {
         self.host.shutdown().await;
         self.server.abort();
         self.ticker.abort();
-        let _ = std::fs::remove_file(self.data_dir.join("host.json"));
+        // The listener lives in the server task: wait until it is dropped, so the port is free
+        // when shutdown returns.
+        let _ = self.server.await;
+        drop(self.port_guard);
+        // Still holding the store lock (self.host lives until the end of this function).
+        self.snapshots.close();
     }
 }
 
-fn read_host_json(path: &Path) -> Option<HostJson> {
+/// `<dataDir>/host.json`, when present and readable.
+pub fn read_host_json(path: &Path) -> Option<HostJson> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
-    let tmp = path.with_extension("json.tmp");
-    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+/// A new folder only this user can enter, beside `path` (a fresh, uniquely named one for every
+/// write: never one another account could have prepared). Files created in it cannot be opened by
+/// anyone else from the moment they exist, whatever the data dir's mode or inheritable ACLs allow.
+fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
+    // Resolved once: the checks below and the staging folder all use the real directory, never a
+    // symlink to it (metadata would follow the link while the ACL listing would not).
+    let parent = &std::fs::canonicalize(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("host.json has no parent folder"))?,
+    )?;
+    // The data dir must be this user's alone to change: otherwise another account could swap the
+    // staging folder between its creation and the token write.
     #[cfg(unix)]
     {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(&body)?;
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(parent)?;
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        if meta.uid() != me || meta.mode() & 0o022 != 0 {
+            return Err(std::io::Error::other(format!(
+                "{} must be owned by this user and not writable by others to hold host.json",
+                parent.display()
+            )));
+        }
+    }
+    // macOS ACLs sit beside the mode bits: an entry letting anyone else add, delete or replace
+    // entries in the data dir is refused too.
+    #[cfg(target_os = "macos")]
+    if let Some(entry) = foreign_write_acl(parent)? {
+        return Err(std::io::Error::other(format!(
+            "{} has an ACL entry letting others change it ({entry}); remove it (chmod -N) to hold host.json",
+            parent.display()
+        )));
+    }
+    let dir = parent.join(format!(".host-json-{}", uuid::Uuid::new_v4().simple()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        // create, never reuse: fails if anything already has this name.
+        std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     }
     #[cfg(not(unix))]
-    std::fs::write(&tmp, &body)?;
-    std::fs::rename(tmp, path)
+    std::fs::create_dir(&dir)?;
+    let private = make_staging_private(&dir);
+    if let Err(e) = private {
+        let _ = std::fs::remove_dir(&dir);
+        return Err(e);
+    }
+    Ok(dir)
+}
+
+/// Make the new staging folder private to this user (macOS: drop inherited ACL entries;
+/// Windows: an allow-list of exactly this user). Elsewhere the 0700 mode already does it.
+fn make_staging_private(dir: &Path) -> std::io::Result<()> {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = dir;
+    // macOS ACLs sit beside the mode: drop entries the new folder inherited.
+    #[cfg(target_os = "macos")]
+    {
+        let stripped = std::process::Command::new("/bin/chmod")
+            .arg("-N")
+            .arg(dir)
+            .status()?;
+        if !stripped.success() {
+            return Err(std::io::Error::other(
+                "chmod -N on the staging folder failed",
+            ));
+        }
+    }
+    // Windows: a new folder has only inherited entries; removing inheritance leaves an
+    // allow-list of exactly this user, inherited by what is created inside.
+    #[cfg(windows)]
+    {
+        let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+            (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"),
+            (_, Ok(u)) => u,
+            _ => {
+                return Err(std::io::Error::other(
+                    "no USERNAME for the staging folder ACL",
+                ));
+            }
+        };
+        let acl = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(["/inheritance:r", "/grant:r", &format!("{user}:(OI)(CI)F")])
+            .output()?;
+        if !acl.status.success() {
+            return Err(std::io::Error::other(format!(
+                "icacls on the staging folder failed: {}",
+                String::from_utf8_lossy(&acl.stdout).trim()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The first ACL entry on `dir` that lets someone other than this user change its entries.
+#[cfg(target_os = "macos")]
+fn foreign_write_acl(dir: &Path) -> std::io::Result<Option<String>> {
+    const CHANGE: [&str; 10] = [
+        "add_file",
+        "add_subdirectory",
+        "delete_child",
+        "delete",
+        "write",
+        "append",
+        "writeattr",
+        "writeextattr",
+        "writesecurity",
+        "chown",
+    ];
+    let me = std::process::Command::new("/usr/bin/id")
+        .arg("-un")
+        .output()?;
+    let me = format!("user:{}", String::from_utf8_lossy(&me.stdout).trim());
+    let out = std::process::Command::new("/bin/ls")
+        .arg("-led")
+        .arg(dir)
+        .output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other("ls -led on the data dir failed"));
+    }
+    // Entry lines: " 0: group:everyone allow add_file,delete_child", inherited ones
+    // " 0: group:everyone inherited allow add_file,...".
+    for line in String::from_utf8_lossy(&out.stdout).lines().skip(1) {
+        let Some((_, rest)) = line.trim().split_once(": ") else {
+            continue;
+        };
+        let mut words = rest.split_whitespace().filter(|w| *w != "inherited");
+        let (Some(who), Some(kind), Some(perms)) = (words.next(), words.next(), words.next())
+        else {
+            continue;
+        };
+        if kind == "allow" && who != me && perms.split(',').any(|p| CHANGE.contains(&p)) {
+            return Ok(Some(rest.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
+    use std::io::Write;
+    let body = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
+    // Staged inside a new folder only this user can enter, then renamed into place (same folder
+    // tree, so the rename is atomic): the token is never in a file another user could have opened.
+    let dir = private_staging_dir(path)?;
+    let tmp = dir.join("host.json");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let result = options.open(&tmp).and_then(|mut f| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(&body)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    let _ = std::fs::remove_dir(&dir);
+    result
 }
 
 #[cfg(unix)]
@@ -160,8 +613,12 @@ fn own_pgid() -> i32 {
 /// it is not alive.
 #[cfg(unix)]
 pub(crate) fn process_identity(pid: i32) -> Option<String> {
+    // One fixed locale and time zone: `lstart` follows LANG and TZ, and the app compares this text
+    // from an environment that may differ (an app opened from Finder has no locale).
     let out = std::process::Command::new("ps")
         .args(["-o", "lstart=", "-o", "comm=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
         .output()
         .ok()?;
     let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -214,7 +671,7 @@ fn kill_leftovers(_previous: &HostJson) -> serde_json::Value {
 }
 
 /// Start the host: settle, serve, write `host.json`. The caller prints [Running::ready].
-pub async fn start(cfg: HostConfig) -> Result<Running, String> {
+pub async fn start(cfg: HostConfig) -> Result<Running, StartError> {
     start_with_engine(cfg, None).await
 }
 
@@ -222,19 +679,27 @@ pub async fn start(cfg: HostConfig) -> Result<Running, String> {
 pub async fn start_with_engine(
     cfg: HostConfig,
     engine: Option<Arc<dyn EngineFactory>>,
-) -> Result<Running, String> {
+) -> Result<Running, StartError> {
     let data_dir = cfg.data_dir.clone();
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
     let host_json = data_dir.join("host.json");
     let previous = read_host_json(&host_json);
-    let generated_token = cfg.ui_token.is_none();
     let ui_token = cfg.ui_token.clone().unwrap_or_else(crate::util::new_token);
 
+    // The store lock comes first: a second host is refused here and signals or writes nothing.
+    let (store, report) = match LaneAStore::open(&data_dir) {
+        Ok(opened) => opened,
+        Err(crate::store::StoreError::Locked) => {
+            return Err(StartError::AlreadyRunning {
+                data_dir,
+                holder: previous,
+            });
+        }
+        Err(e) => return Err(format!("thread store: {e}").into()),
+    };
     let stall = StallRecorder::open(&data_dir).map_err(|e| format!("stall log: {e}"))?;
     let ticker = stall.spawn_ticker();
-    // The store lock comes first: a second host is refused here and signals nothing.
-    let (store, report) = LaneAStore::open(&data_dir).map_err(|e| format!("thread store: {e}"))?;
     if let Some(previous) = &previous {
         stall.note("leftover_groups", kill_leftovers(previous));
     }
@@ -264,7 +729,11 @@ pub async fn start_with_engine(
         None => built_in_factories(&cfg, &data_dir),
     };
     let default_cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_owned());
-    let opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
+    let mut opts = HostOptions::new(data_dir.clone(), generation, ui_token.clone(), default_cwd);
+    // GOAT2_MAX_RUNS: the global run cap (PRD runtime.md "줄과 상한": 4, demo 2). Unset = 4.
+    if let Some(cap) = max_runs_from_env()? {
+        opts.max_runs = cap;
+    }
     let host = Host::open_with_factories(opts, store, factories, stall)
         .map_err(|e| format!("host: {e}"))?;
     // ACP registry agents (v1 `acpRegistry`) beside the built-in drivers: catalog and installs
@@ -277,21 +746,44 @@ pub async fn start_with_engine(
         }
     }
 
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port))
-        .await
-        .map_err(|e| format!("bind 127.0.0.1:{}: {e}", cfg.port))?;
+    let (listener, port_guard) = bind_exclusive(cfg.port)?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let mcp_url = format!("http://127.0.0.1:{port}/mcp");
     host.set_mcp_url(mcp_url.clone());
 
+    let instance = uuid::Uuid::new_v4().simple().to_string();
+    let started_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    let owner_id = match cfg.owner {
+        HostOwner::App => cfg.owner_id.clone(),
+        HostOwner::Service => None,
+    };
+    append_owner_generation(
+        &data_dir,
+        &OwnerGeneration {
+            generation,
+            owner: owner_tag(cfg.owner, owner_id.as_deref()),
+            instance: instance.clone(),
+            pid: std::process::id(),
+            started_at_ms,
+        },
+    )
+    .map_err(|e| format!("{OWNER_LOG}: {e}"))?;
     let base = HostJson {
         pid: std::process::id(),
         pgid: own_pgid(),
         port,
         generation,
-        token: generated_token.then(|| ui_token.clone()),
+        token: Some(ui_token.clone()),
+        instance: instance.clone(),
+        owner: cfg.owner,
+        version: version(),
         identity: process_identity(own_pgid()),
         engine_groups: Vec::new(),
+        owner_id: owner_id.clone(),
+        started_at_ms,
+        data_dir: data_dir.display().to_string(),
     };
     write_host_json(&host_json, &base).map_err(|e| format!("host.json: {e}"))?;
     let snapshots = Arc::new(HostJsonSnapshots::new(host_json.clone(), base));
@@ -319,16 +811,35 @@ pub async fn start_with_engine(
         .await
         .map_err(|e| format!("startup: {e}"))?;
 
-    let health_generation = generation;
+    let lifecycle = crate::lifecycle::Lifecycle::new(snapshots.clone(), cfg.owner);
+    let health = json!({
+        "ok": true,
+        "generation": generation,
+        "pid": std::process::id(),
+        "pgid": own_pgid(),
+        "instance": instance,
+        "version": version(),
+        "ownerId": owner_id,
+        "startedAtMs": started_at_ms,
+        "dataDir": data_dir.display().to_string(),
+    });
+    let health_lifecycle = lifecycle.clone();
     let app = Router::new()
         .route(
             "/health",
-            get(move || async move {
-                axum::Json(json!({ "ok": true, "generation": health_generation }))
+            get(move || {
+                let mut health = health.clone();
+                health["owner"] = json!(if health_lifecycle.detached() {
+                    HostOwner::Service
+                } else {
+                    HostOwner::App
+                });
+                async move { axum::Json(health) }
             }),
         )
         .merge(crate::ws::router(Arc::new(host.clone())))
-        .merge(crate::mcp::router(Arc::new(host.clone())));
+        .merge(crate::mcp::router(Arc::new(host.clone())))
+        .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()));
     let server = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(%err, "server stopped");
@@ -344,8 +855,349 @@ pub async fn start_with_engine(
         },
         ui_token,
         data_dir,
+        instance,
         server,
         ticker,
+        port_guard,
+        snapshots,
+        lifecycle,
+    })
+}
+
+/// One HTTP/1.0 request to 127.0.0.1 (std only, 2 s timeouts): status code and JSON body.
+fn local_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+) -> Option<(u16, serde_json::Value)> {
+    use std::io::{Read, Write};
+    // One deadline for the whole exchange (a per-read timeout lets a slow server stretch it).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let left = || deadline.checked_duration_since(std::time::Instant::now());
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = std::net::TcpStream::connect_timeout(&addr, left()?).ok()?;
+    stream.set_write_timeout(Some(left()?)).ok()?;
+    let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+    let request =
+        format!("{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n{auth}Content-Length: 0\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        stream.set_read_timeout(Some(left()?)).ok()?;
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                response.extend_from_slice(&buf[..n]);
+                if response.len() > 64 * 1024 {
+                    return None;
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+    let text = String::from_utf8_lossy(&response);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let status = head
+        .lines()
+        .next()?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some((
+        status,
+        serde_json::from_str(body).unwrap_or(serde_json::Value::Null),
+    ))
+}
+
+/// `GET /health` body when it answers 200.
+fn get_health(port: u16) -> Option<serde_json::Value> {
+    match local_request(port, "GET", "/health", None)? {
+        (200, body) => Some(body),
+        _ => None,
+    }
+}
+
+/// One keep-alive HTTP/1.1 connection to 127.0.0.1 with one overall deadline: requests sent on
+/// it reach the same peer, so a check and the request it authorizes cannot be split across two
+/// servers. Responses must carry Content-Length (axum's do).
+struct LocalConn {
+    stream: std::net::TcpStream,
+    deadline: std::time::Instant,
+    buf: Vec<u8>,
+}
+
+impl LocalConn {
+    fn open(port: u16, budget: std::time::Duration) -> Option<Self> {
+        let deadline = std::time::Instant::now() + budget;
+        let left = deadline.checked_duration_since(std::time::Instant::now())?;
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let stream = std::net::TcpStream::connect_timeout(&addr, left).ok()?;
+        Some(Self {
+            stream,
+            deadline,
+            buf: Vec::new(),
+        })
+    }
+
+    fn left(&self) -> Option<std::time::Duration> {
+        self.deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+    }
+
+    /// Sends one request and reads its whole response; None when the peer closes or the deadline
+    /// passes (the caller fails closed).
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+    ) -> Option<(u16, serde_json::Value)> {
+        use std::io::{Read, Write};
+        let auth = token.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{auth}Content-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+        );
+        self.stream.set_write_timeout(Some(self.left()?)).ok()?;
+        self.stream.write_all(request.as_bytes()).ok()?;
+        let mut chunk = [0u8; 4096];
+        let head_end = loop {
+            if let Some(i) = self.buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break i;
+            }
+            if self.buf.len() > 64 * 1024 {
+                return None;
+            }
+            self.stream.set_read_timeout(Some(self.left()?)).ok()?;
+            match self.stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+            }
+        };
+        let head = String::from_utf8_lossy(&self.buf[..head_end]).into_owned();
+        let status: u16 = head
+            .lines()
+            .next()?
+            .split_whitespace()
+            .nth(1)?
+            .parse()
+            .ok()?;
+        let length: usize = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse().ok())?
+            })
+            .unwrap_or(0);
+        let total = head_end + 4 + length;
+        if total > 64 * 1024 {
+            return None;
+        }
+        while self.buf.len() < total {
+            self.stream.set_read_timeout(Some(self.left()?)).ok()?;
+            match self.stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        let body: Vec<u8> = self.buf.drain(..total).skip(head_end + 4).collect();
+        Some((
+            status,
+            serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
+        ))
+    }
+}
+
+/// Whether `pid` is gone (unix: kill(pid, 0) says ESRCH). None where this cannot be told.
+fn process_gone(pid: u32) -> Option<bool> {
+    #[cfg(unix)]
+    {
+        // SAFETY: kill with signal 0 only checks that the pid exists.
+        let rc = unsafe { libc::kill(pid as i32, 0) };
+        if rc != 0 {
+            return Some(std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH));
+        }
+        // Exited but not yet reaped by its parent (a zombie, state Z): it has exited.
+        let stat = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        Some(
+            String::from_utf8_lossy(&stat.stdout)
+                .trim()
+                .starts_with('Z'),
+        )
+    }
+    // Windows: open the pid; an invalid pid is gone, an opened handle tells whether it exited, and
+    // access denied (another account's process) cannot be told.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        // SAFETY: OpenProcess with a pid; a null handle means it could not be opened.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if handle.is_null() {
+            // SAFETY: reads this thread's last error.
+            let gone = unsafe { GetLastError() } == ERROR_INVALID_PARAMETER;
+            return gone.then_some(true);
+        }
+        // SAFETY: a valid handle, closed once below.
+        let exited = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
+        unsafe { CloseHandle(handle) };
+        Some(exited)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// A handle to a process, held before the stop is sent, so its exit can be waited on (Windows has
+/// no pid probe that survives reuse).
+#[cfg(windows)]
+struct ProcessHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl ProcessHandle {
+    fn open(pid: u32) -> Option<Self> {
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+        // SAFETY: OpenProcess with a pid; a null handle means it could not be opened.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        (!handle.is_null()).then_some(Self(handle))
+    }
+
+    /// True once the process has exited within `timeout`.
+    fn wait(&self, timeout: std::time::Duration) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        // SAFETY: a valid process handle owned by self.
+        unsafe { WaitForSingleObject(self.0, ms) == WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from OpenProcess and is closed once.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+/// `goat2-host stop`: ask the data dir's server to stop and wait until its process has exited
+/// (15 s). One `host.json` read; on one connection, that record's server must answer /health as
+/// itself (pid + instance) before its token is sent, on the same connection, to stop it. A record
+/// whose server does not answer as itself is an error (exit 1) unless its process is gone.
+pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
+    let path = data_dir.join("host.json");
+    let Some(record) = read_host_json(&path) else {
+        // Only a missing file is "nothing to stop"; one that exists but cannot be read or parsed
+        // may still name a running server.
+        return match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(json!({ "stopped": false, "reason": "no host.json for this data dir" }))
+            }
+            _ => Err(format!(
+                "{} exists but cannot be read as a host record; not stopping anything",
+                path.display()
+            )),
+        };
+    };
+    let not_answering = || {
+        if process_gone(record.pid) == Some(true) {
+            Ok(
+                json!({ "stopped": false, "reason": "the recorded server is not running", "pid": record.pid }),
+            )
+        } else {
+            Err(format!(
+                "pid {} named in host.json does not answer as that server; not stopping it",
+                record.pid
+            ))
+        }
+    };
+    let Some(mut conn) = LocalConn::open(record.port, std::time::Duration::from_secs(4)) else {
+        return not_answering();
+    };
+    let verified = matches!(
+        conn.request("GET", "/health", None),
+        Some((200, ref h)) if h["instance"].as_str() == Some(record.instance.as_str())
+            && h["pid"].as_u64() == Some(u64::from(record.pid))
+    );
+    if !verified {
+        return not_answering();
+    }
+    let token = record.token.as_deref().ok_or("host.json has no token")?;
+    #[cfg(windows)]
+    let handle = ProcessHandle::open(record.pid).ok_or_else(|| {
+        format!(
+            "cannot open pid {} to confirm it stops; not stopping it",
+            record.pid
+        )
+    })?;
+    match conn.request("POST", "/lifecycle/stop", Some(token)) {
+        Some((200, _)) => {}
+        Some((code, _)) => return Err(format!("the server refused to stop (HTTP {code})")),
+        None => return Err("the connection closed before the server accepted the stop".into()),
+    }
+    drop(conn);
+    let budget = std::time::Duration::from_secs(15);
+    #[cfg(windows)]
+    let exited = handle.wait(budget);
+    #[cfg(not(windows))]
+    let exited = {
+        let deadline = std::time::Instant::now() + budget;
+        loop {
+            if process_gone(record.pid) == Some(true) {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    if exited {
+        Ok(json!({ "stopped": true, "pid": record.pid, "instance": record.instance }))
+    } else {
+        Err(format!(
+            "pid {} accepted the stop but has not exited after 15 s",
+            record.pid
+        ))
+    }
+}
+
+/// What `goat2-host status` prints: the server `host.json` names and whether it answers as
+/// itself on its port (same pid and instance). `running` is true only then.
+pub fn status(data_dir: &Path) -> serde_json::Value {
+    let Some(record) = read_host_json(&data_dir.join("host.json")) else {
+        return json!({ "running": false, "dataDir": data_dir, "reason": "no host.json" });
+    };
+    let health = get_health(record.port);
+    let answering = health.as_ref().is_some_and(|h| {
+        h["instance"].as_str() == Some(record.instance.as_str())
+            && h["pid"].as_u64() == Some(u64::from(record.pid))
+    });
+    json!({
+        "running": answering,
+        "dataDir": data_dir,
+        "pid": record.pid,
+        "port": record.port,
+        "generation": record.generation,
+        "owner": record.owner,
+        "version": record.version,
+        "reason": if answering { "answering" } else if health.is_some() { "another server answers on the port" } else { "not answering" },
     })
 }
 
@@ -395,8 +1247,34 @@ fn built_in_factories(
     factories
 }
 
+/// `GOAT2_MAX_RUNS` parsed: unset or empty = None; otherwise 1..=64.
+fn max_runs_from_env() -> Result<Option<usize>, String> {
+    parse_max_runs(std::env::var("GOAT2_MAX_RUNS").ok().as_deref())
+}
+
+fn parse_max_runs(value: Option<&str>) -> Result<Option<usize>, String> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(v) => match v.parse::<usize>() {
+            Ok(n) if (1..=64).contains(&n) => Ok(Some(n)),
+            _ => Err(format!("GOAT2_MAX_RUNS: expected 1..=64, got {v:?}")),
+        },
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
+    use super::test_support::fake_cfg;
+    #[test]
+    fn max_runs_env_is_validated() {
+        assert_eq!(super::parse_max_runs(None), Ok(None));
+        assert_eq!(super::parse_max_runs(Some("")), Ok(None));
+        assert_eq!(super::parse_max_runs(Some("2")), Ok(Some(2)));
+        assert!(super::parse_max_runs(Some("0")).is_err());
+        assert!(super::parse_max_runs(Some("65")).is_err());
+        assert!(super::parse_max_runs(Some("two")).is_err());
+    }
+
     use super::*;
     use std::os::unix::process::CommandExt;
 
@@ -497,6 +1375,8 @@ mod tests {
             fx_bin: None,
             antigravity_bin: None,
             exit_on_stdin_close: false,
+            owner: Default::default(),
+            owner_id: None,
         };
         let real = super::built_in_factories(&cfg(EngineChoice::Codex), dir.path());
         // Codex, Claude, the ACP engines and the SDK engines that need no helper (Pi, OmO) always register;
@@ -545,7 +1425,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_host_is_refused_before_it_signals_anything() {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = || HostConfig {
+        let cfg = |owner| HostConfig {
             data_dir: dir.path().to_path_buf(),
             port: 0,
             ui_token: Some("t".into()),
@@ -556,8 +1436,10 @@ mod tests {
             fx_bin: None,
             antigravity_bin: None,
             exit_on_stdin_close: false,
+            owner,
+            owner_id: None,
         };
-        let first = start(cfg()).await.unwrap();
+        let first = start(cfg(HostOwner::App)).await.unwrap();
         // The running host's engine group, as host.json would record it.
         let mut engine = group_named(dir.path(), "codex");
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -567,20 +1449,713 @@ mod tests {
             identity: process_identity(engine.id() as i32).unwrap(),
         }];
         write_host_json(&dir.path().join("host.json"), &recorded).unwrap();
-        let second = start(cfg()).await;
+        // GOAT v1's thread store split (ADR-0024 "Before"): a headless `serve` beside the app's
+        // server started a second store. Here it is refused and changes nothing.
+        let second = start(cfg(HostOwner::Service)).await;
         // A SIGKILL lands asynchronously; give it time before looking.
         std::thread::sleep(std::time::Duration::from_millis(150));
-        assert!(
-            matches!(&second, Err(e) if e.contains("locked")),
-            "{:?}",
-            second.as_ref().err()
-        );
+        match &second {
+            Err(StartError::AlreadyRunning {
+                holder: Some(holder),
+                ..
+            }) => assert_eq!(holder.pid, std::process::id()),
+            other => panic!("expected AlreadyRunning, got {:?}", other.as_ref().err()),
+        }
         assert!(alive(&mut engine), "the running host's engine is untouched");
+        let on_disk = read_host_json(&dir.path().join("host.json")).unwrap();
+        assert_eq!(
+            on_disk.instance, first.instance,
+            "host.json still names the first host"
+        );
+        assert_eq!(on_disk.owner, HostOwner::App);
         let health = reqwest::get(format!("http://127.0.0.1:{}/health", first.ready.port))
             .await
             .unwrap();
         assert_eq!(health.status(), 200);
+        let health: serde_json::Value = health.json().await.unwrap();
+        assert_eq!(health["instance"], first.instance.as_str());
         let _ = engine.kill();
         first.shutdown().await;
+    }
+
+    // Final review 72d03cd886 finding 5: the owner log stays 0600 and bounded when it is trimmed,
+    // also over a leftover temp file with a wider mode.
+    #[test]
+    fn a_trimmed_owner_log_stays_private_and_bounded() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |generation| OwnerGeneration {
+            generation,
+            owner: "app:install-a".into(),
+            instance: "i".repeat(32),
+            pid: 1,
+            started_at_ms: 0,
+        };
+        let mut big = String::new();
+        for generation in 0..1_000 {
+            big.push_str(&serde_json::to_string(&entry(generation)).unwrap());
+            big.push('\n');
+        }
+        std::fs::write(dir.path().join(OWNER_LOG), big).unwrap();
+        let tmp = dir.path().join(format!("{OWNER_LOG}.tmp"));
+        std::fs::write(&tmp, "").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        append_owner_generation(dir.path(), &entry(1_000)).unwrap();
+        let path = dir.path().join(OWNER_LOG);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let lines = std::fs::read_to_string(&path).unwrap().lines().count();
+        assert_eq!(lines, 201, "the newest 200 lines plus this start");
+        assert_eq!(last_owner_generation(dir.path()).unwrap().generation, 1_000);
+    }
+
+    // Lane R-L slice 1b: the ownership proof the app checks before replacing a host (v1 owner
+    // log + runtime record): the owner log's last line, host.json and /health name the same start
+    // and the app install that started it; a second start appends its own line.
+    #[tokio::test]
+    async fn owner_log_host_json_and_health_name_the_app_that_started_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = fake_cfg(dir.path(), 0);
+        cfg.owner_id = Some("install-1".into());
+        let first = start(cfg).await.unwrap();
+        let entry = last_owner_generation(dir.path()).unwrap();
+        assert_eq!(entry.owner, "app:install-1");
+        assert_eq!(entry.instance, first.instance);
+        assert_eq!(entry.pid, std::process::id());
+        let record = read_host_json(&dir.path().join("host.json")).unwrap();
+        assert_eq!(record.owner_id.as_deref(), Some("install-1"));
+        assert_eq!(record.generation, entry.generation);
+        assert_eq!(record.started_at_ms, entry.started_at_ms);
+        assert_eq!(record.data_dir, dir.path().display().to_string());
+        let health: serde_json::Value =
+            reqwest::get(format!("http://127.0.0.1:{}/health", first.ready.port))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+        assert_eq!(health["ownerId"], "install-1");
+        assert_eq!(health["instance"], first.instance.as_str());
+        assert_eq!(health["dataDir"], dir.path().display().to_string());
+        assert_eq!(health["startedAtMs"], entry.started_at_ms);
+        assert_eq!(health["pgid"], record.pgid);
+        first.shutdown().await;
+        let second = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let entry = last_owner_generation(dir.path()).unwrap();
+        assert_eq!(entry.owner, "app", "a host started without an owner id");
+        assert_eq!(entry.instance, second.instance);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(OWNER_LOG))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        second.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn status_is_running_only_when_the_host_json_server_answers_as_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(status(dir.path())["running"], false);
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let st = tokio::task::spawn_blocking({
+            let dir = dir.path().to_path_buf();
+            move || status(&dir)
+        })
+        .await
+        .unwrap();
+        assert_eq!(st["running"], true, "{st}");
+        assert_eq!(st["owner"], "app");
+        let record = read_host_json(&dir.path().join("host.json")).unwrap();
+        assert_eq!(record.token.as_deref(), Some(running.ui_token.as_str()));
+        assert_eq!(record.version, version());
+        // A record whose port is answered by a different server (another data dir's host).
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = start(fake_cfg(other_dir.path(), 0)).await.unwrap();
+        let stale = HostJson {
+            port: other.ready.port,
+            ..record
+        };
+        write_host_json(&dir.path().join("host.json"), &stale).unwrap();
+        let st = tokio::task::spawn_blocking({
+            let dir = dir.path().to_path_buf();
+            move || status(&dir)
+        })
+        .await
+        .unwrap();
+        assert_eq!(st["running"], false, "{st}");
+        assert_eq!(st["reason"], "another server answers on the port");
+        other.shutdown().await;
+        running.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn lifecycle_needs_the_token_detach_becomes_service_and_stop_is_signalled() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let base = format!("http://127.0.0.1:{}", running.ready.port);
+        let client = reqwest::Client::new();
+        let anon = client
+            .get(format!("{base}/lifecycle"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(anon.status(), 401);
+        let wrong = client
+            .post(format!("{base}/lifecycle/stop"))
+            .bearer_auth("nope")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), 401);
+        let st: serde_json::Value = client
+            .get(format!("{base}/lifecycle"))
+            .bearer_auth(&running.ui_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st, json!({ "busyThreads": 0, "detached": false }));
+        let detach = client
+            .post(format!("{base}/lifecycle/detach"))
+            .bearer_auth(&running.ui_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(detach.status(), 200);
+        assert!(running.lifecycle.detached());
+        let record = read_host_json(&dir.path().join("host.json")).unwrap();
+        assert_eq!(record.owner, HostOwner::Service);
+        assert_eq!(record.instance, running.instance, "same server, new owner");
+        let health: serde_json::Value = client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(health["owner"], "service");
+        let stop = client
+            .post(format!("{base}/lifecycle/stop"))
+            .bearer_auth(&running.ui_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stop.status(), 200);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            running.lifecycle.stopped(),
+        )
+        .await
+        .expect("stop is signalled");
+        running.shutdown().await;
+    }
+
+    // Review r1 finding 2: a planted host.json.tmp with mode 0644 must not carry the token out.
+    #[cfg(unix)]
+    #[test]
+    fn host_json_is_private_even_over_a_planted_temp_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.json");
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, b"planted").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        write_host_json(&path, &record).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(
+            read_host_json(&path).unwrap().token.as_deref(),
+            Some("secret")
+        );
+    }
+
+    // Final review 570fbc8bc4 finding 5: stop sends the token only to the server host.json names,
+    // after it answered as that record, and waits for that same instance.
+    #[tokio::test]
+    async fn stop_sends_its_token_only_to_the_recorded_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        // (The success path runs the real binary: tests/stop_cli.rs.)
+        // A record whose port is answered by another server: nothing is sent, it keeps running.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = start(fake_cfg(other_dir.path(), 0)).await.unwrap();
+        let stale = HostJson {
+            pid: std::process::id(),
+            port: other.ready.port,
+            instance: "not-the-one-answering".into(),
+            token: Some(other.ui_token.clone()),
+            ..HostJson::default()
+        };
+        write_host_json(&dir.path().join("host.json"), &stale).unwrap();
+        let data = dir.path().to_path_buf();
+        let refused = tokio::task::spawn_blocking(move || request_stop(&data))
+            .await
+            .unwrap();
+        // Its pid (this test process) lives: an error (exit 1), not a quiet "not running".
+        assert!(refused.is_err(), "{refused:?}");
+        let stop_seen = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            other.lifecycle.stopped(),
+        )
+        .await;
+        assert!(stop_seen.is_err(), "the other server got no stop request");
+        other.shutdown().await;
+    }
+
+    // Final review 30e7866181 finding 7 / a20d497715 finding 5: the token is staged in a new folder
+    // only this user can enter (never a reused one), then renamed; nothing is left behind.
+    #[cfg(unix)]
+    #[test]
+    fn host_json_is_staged_in_a_fresh_private_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.path().join("host.json");
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        for _ in 0..3 {
+            write_host_json(&path, &record).unwrap();
+        }
+        assert_eq!(
+            read_host_json(&path).unwrap().token.as_deref(),
+            Some("secret")
+        );
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "host.json")
+            .collect();
+        assert!(left.is_empty(), "staging folders left: {left:?}");
+        // The folder is private from its creation: mode 0700 before anything is written in it.
+        let staged = private_staging_dir(&path).unwrap();
+        let mode = std::fs::metadata(&staged).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        std::fs::remove_dir(&staged).unwrap();
+    }
+
+    // Final review a20d497715 finding 1: the host decides between detach and the app's stop.
+    #[tokio::test]
+    async fn the_host_arbitrates_detach_against_the_apps_stop() {
+        let client = reqwest::Client::new();
+        let post = |base: String, path: &'static str, token: String| {
+            let client = client.clone();
+            async move {
+                client
+                    .post(format!("{base}{path}"))
+                    .bearer_auth(token)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            }
+        };
+        // Detached first: the app's stop is refused and nothing stops.
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let base = format!("http://127.0.0.1:{}", running.ready.port);
+        let token = running.ui_token.clone();
+        assert_eq!(
+            post(base.clone(), "/lifecycle/detach", token.clone()).await,
+            200
+        );
+        assert_eq!(
+            post(base.clone(), "/lifecycle/stop-if-owned", token.clone()).await,
+            409
+        );
+        let stop_seen = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            running.lifecycle.stopped(),
+        )
+        .await;
+        assert!(
+            stop_seen.is_err(),
+            "a detached host is not stopped by the app"
+        );
+        // An explicit stop (the CLI) still ends it.
+        assert_eq!(post(base, "/lifecycle/stop", token).await, 200);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            running.lifecycle.stopped(),
+        )
+        .await
+        .unwrap();
+        running.shutdown().await;
+        // The app's stop first: a late detach is refused.
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let base = format!("http://127.0.0.1:{}", running.ready.port);
+        let token = running.ui_token.clone();
+        assert_eq!(
+            post(base.clone(), "/lifecycle/stop-if-owned", token.clone()).await,
+            200
+        );
+        assert_eq!(post(base, "/lifecycle/detach", token).await, 409);
+        assert!(!running.lifecycle.detached());
+        running.shutdown().await;
+    }
+
+    // Final review a65106bb77 finding 7: the token is staged only in a data dir this user alone can
+    // change.
+    #[test]
+    fn host_json_is_refused_in_a_data_dir_others_can_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.json");
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(write_host_json(&path, &record).is_err());
+        assert!(!path.exists());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_host_json(&path, &record).unwrap();
+    }
+
+    // Final review 317a85e9ec finding 2: a data dir whose ACL lets others add or delete entries is
+    // refused like a group-writable one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_json_is_refused_where_an_acl_lets_others_change_the_data_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow add_file,delete_child"])
+            .arg(dir.path())
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let path = dir.path().join("host.json");
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        assert!(write_host_json(&path, &record).is_err());
+        assert!(!path.exists());
+        // A read-only entry for others is not a change right.
+        let _ = std::process::Command::new("/bin/chmod")
+            .arg("-N")
+            .arg(dir.path())
+            .status();
+        let _ = std::process::Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow list,search"])
+            .arg(dir.path())
+            .status();
+        write_host_json(&path, &record).unwrap();
+    }
+
+    // Final review f8e1ffddc3 finding 1: an inherited write ACL counts, and a symlinked data dir is
+    // checked at its target.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn inherited_acls_and_symlinked_data_dirs_are_checked_at_the_real_folder() {
+        let top = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("/bin/chmod")
+            .args([
+                "+a",
+                "group:everyone allow add_file,delete_child,directory_inherit",
+            ])
+            .arg(top.path())
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let data = top.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        let listing = std::process::Command::new("/bin/ls")
+            .arg("-led")
+            .arg(&data)
+            .output()
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&listing.stdout).contains("inherited allow"),
+            "setup: the data dir inherits the entry"
+        );
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        assert!(write_host_json(&data.join("host.json"), &record).is_err());
+        // A symlink to a folder with a direct write ACL: refused like the folder itself.
+        let real = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow add_file,delete_child"])
+            .arg(real.path())
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().join("data");
+        std::os::unix::fs::symlink(real.path(), &link).unwrap();
+        assert!(write_host_json(&link.join("host.json"), &record).is_err());
+        assert!(!real.path().join("host.json").exists());
+    }
+
+    // Final review cdfd3e8de3 finding 3: a host.json that cannot be read is an error, not "nothing to
+    // stop".
+    #[test]
+    fn stop_reports_an_unreadable_host_json() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(request_stop(dir.path()).unwrap()["stopped"], false);
+        std::fs::write(dir.path().join("host.json"), b"{").unwrap();
+        assert!(request_stop(dir.path()).is_err());
+    }
+
+    // Final review finding 4: macOS ACLs are not the mode. A data dir whose ACL makes new files
+    // readable by everyone must still give host.json no ACL entry at all.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn host_json_drops_inherited_acl_entries_on_macos() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("/bin/chmod")
+            .args(["+a", "group:everyone allow read,file_inherit"])
+            .arg(dir.path())
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let acl = |p: &Path| {
+            let out = std::process::Command::new("/bin/ls")
+                .arg("-le")
+                .arg(p)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        // The setup works: a plain new file inherits the entry.
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, b"x").unwrap();
+        assert!(acl(&plain).contains("everyone"), "{}", acl(&plain));
+        let path = dir.path().join("host.json");
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        write_host_json(&path, &record).unwrap();
+        assert!(!acl(&path).contains("everyone"), "{}", acl(&path));
+    }
+
+    // Final review finding 9: a server that trickles its answer cannot stretch the 2 s budget.
+    #[test]
+    fn a_local_request_has_one_deadline() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf);
+            // One byte every 500 ms: every read is fast, the whole answer is slow.
+            for b in b"HTTP/1.0 200 OK\r\n\r\n{}" {
+                if s.write_all(&[*b]).is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+        });
+        let started = std::time::Instant::now();
+        assert!(local_request(port, "GET", "/health", None).is_none());
+        assert!(started.elapsed() < std::time::Duration::from_millis(2_600));
+    }
+
+    // Review r1 finding 5: an engine-group snapshot finishing after shutdown must not recreate
+    // host.json.
+    #[test]
+    fn no_snapshot_is_written_after_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("host.json");
+        let base = HostJson {
+            instance: "me".into(),
+            ..HostJson::default()
+        };
+        let snapshots = HostJsonSnapshots::new(path.clone(), base);
+        assert!(snapshots.write(1, Vec::new()));
+        snapshots.close();
+        assert!(!path.exists());
+        assert!(!snapshots.write(2, Vec::new()), "late snapshot dropped");
+        assert!(!path.exists());
+    }
+}
+
+#[cfg(test)]
+mod test_support {
+    use super::*;
+
+    pub(super) fn fake_cfg(dir: &Path, port: u16) -> HostConfig {
+        HostConfig {
+            data_dir: dir.to_path_buf(),
+            port,
+            ui_token: None,
+            engine: EngineChoice::Fake,
+            codex_bin: None,
+            claude_bin: None,
+            grok_bin: None,
+            fx_bin: None,
+            antigravity_bin: None,
+            exit_on_stdin_close: false,
+            owner: HostOwner::App,
+            owner_id: None,
+        }
+    }
+
+    /// A listener as Node or tokio opens it: SO_REUSEADDR on.
+    pub(super) fn reuse_listen(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+        let socket = match addr {
+            SocketAddr::V4(_) => tokio::net::TcpSocket::new_v4()?,
+            SocketAddr::V6(_) => tokio::net::TcpSocket::new_v6()?,
+        };
+        #[cfg(unix)]
+        socket.set_reuseaddr(true)?;
+        socket.bind(addr)?;
+        socket.listen(16)
+    }
+}
+
+/// Port contract tests, on every OS (Windows: loopback exclusive, wildcard coexistence allowed).
+#[cfg(test)]
+mod port_tests {
+    use super::test_support::{fake_cfg, reuse_listen};
+    use super::*;
+    use std::net::Ipv6Addr;
+
+    // GOAT v1 "two servers on one port" (2026-11-18): a server already on *:PORT must keep the
+    // host off PORT instead of the host listening on 127.0.0.1:PORT beside it.
+    #[tokio::test]
+    async fn a_server_already_on_the_port_keeps_the_host_off_it() {
+        for wildcard in [
+            SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+            #[cfg(unix)]
+            SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
+        ] {
+            let Ok(other) = reuse_listen(wildcard) else {
+                continue; // no IPv6 here
+            };
+            let port = other.local_addr().unwrap().port();
+            let dir = tempfile::tempdir().unwrap();
+            match start(fake_cfg(dir.path(), port)).await {
+                Err(StartError::Failed(e)) => assert!(e.contains("already used"), "{e}"),
+                Err(e) => panic!("{wildcard}: {e}"),
+                Ok(running) => {
+                    running.shutdown().await;
+                    panic!("{wildcard}: the host listened beside another server on port {port}");
+                }
+            }
+            assert!(
+                read_host_json(&dir.path().join("host.json")).is_none(),
+                "a host that did not serve writes no host.json"
+            );
+        }
+    }
+
+    // The other direction: while the host runs, a stray server cannot take its loopback port, nor
+    // the wildcard address that captured v1's clients; and whatever else binds (Linux lets [::1]
+    // and [::] in beside bound-only guards), 127.0.0.1 clients keep reaching this host.
+    #[tokio::test]
+    async fn while_the_host_runs_no_other_server_listens_on_its_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let port = running.ready.port;
+        // Loopback everywhere; the wildcard on unix only (Windows lets a wildcard bind in beside
+        // the exclusive loopback listener, which cannot capture loopback clients).
+        let mut refused: Vec<std::net::IpAddr> = vec![Ipv4Addr::LOCALHOST.into()];
+        if cfg!(unix) {
+            refused.push(Ipv4Addr::UNSPECIFIED.into());
+        }
+        for ip in refused {
+            let addr = SocketAddr::new(ip, port);
+            match reuse_listen(addr) {
+                Ok(_) => panic!("a second server listened on {addr} beside the host"),
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+                // Winsock refuses a bind on an exclusive address with WSAEACCES.
+                Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {}
+                Err(e) => panic!("{addr}: {e}"),
+            }
+        }
+        let mut others = Vec::new();
+        for ip in [Ipv6Addr::UNSPECIFIED, Ipv6Addr::LOCALHOST] {
+            // Refused on macOS; allowed on Linux. Either way it must not capture 127.0.0.1.
+            if let Ok(other) = reuse_listen(SocketAddr::new(ip.into(), port)) {
+                others.push(other);
+            }
+        }
+        for _ in 0..5 {
+            let health: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{port}/health"))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(health["instance"], running.instance.as_str());
+        }
+        drop(others);
+        running.shutdown().await;
+        // The port is free again once the host is gone.
+        drop(reuse_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap());
+    }
+
+    /// A local non-loopback address (no packet is sent), if this machine has one.
+    fn lan_ip() -> Option<std::net::IpAddr> {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect("192.0.2.1:9").ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+    }
+
+    // Review r1 finding 1: on macOS a server can still bind a LAN address at the host's port. It
+    // never receives loopback connections: 127.0.0.1:PORT keeps reaching this host.
+    #[tokio::test]
+    async fn a_server_on_a_lan_address_at_the_port_never_gets_loopback_clients() {
+        let Some(ip) = lan_ip() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let port = running.ready.port;
+        let other = reuse_listen(SocketAddr::new(ip, port));
+        for _ in 0..5 {
+            let health: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{port}/health"))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(health["instance"], running.instance.as_str());
+        }
+        drop(other);
+        running.shutdown().await;
+    }
+}
+/// `goat2-host stop` decides "gone" from the process itself on every OS (Windows included: a
+/// stale host.json left by an exited process is not an error).
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    #[test]
+    fn process_gone_tells_a_live_process_from_an_exited_one() {
+        assert_eq!(process_gone(std::process::id()), Some(false));
+        #[cfg(unix)]
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        // Exited but not reaped yet (a zombie): already gone for stop (review 317a85e9ec, 3).
+        #[cfg(unix)]
+        {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(process_gone(pid), Some(true), "an unreaped exited child");
+        }
+        child.wait().unwrap();
+        assert_eq!(process_gone(pid), Some(true));
     }
 }

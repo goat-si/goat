@@ -89,6 +89,7 @@ async fn start_with(
     Session {
         handle,
         settings: TurnSettings {
+            run_id: None,
             model_selection: selection,
             runtime_mode: mode,
         },
@@ -847,6 +848,7 @@ async fn effort_change_on_the_same_model_is_written() {
     )
     .await;
     session.settings = TurnSettings {
+        run_id: None,
         model_selection: selection(Some("low")),
         runtime_mode: RuntimeMode::ApprovalRequired,
     };

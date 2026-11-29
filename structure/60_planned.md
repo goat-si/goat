@@ -45,3 +45,19 @@ behaviour still open (shell only, no behaviour guessed).
 When a surface goes live: flip its row here (owner), remove its registry entry, delete the shell.
 
 Board mapping (lane F): Library tab → `library-memory`; split/grid icon → `multiplexer`; chat/terminal lens → `terminal-lens`; Machines rows + asleep card → `machines`; search field and rail search → `search`; settings gear → `settings-accounts`.
+
+## Right panel tab bodies (P3-W frame, 2026-11-29)
+
+| Piece | State | Note |
+|---|---|---|
+| panel-browser | planned | right panel tab body until P3-B lands |
+| panel-terminal | planned | right panel tab body until P3-T moves the drawer into the tab |
+| panel-files | planned | right panel tab body until P3-F lands |
+| panel-diff | planned | right panel tab body until P3-D lands |
+| panel-pull-requests | planned | right panel tab body until P3-G lands |
+| panel-device | planned | right panel tab body until P3-U lands |
+| panel-side-chat | planned | right panel tab body until P3-T's side chat (ChatGPT-style, several side chats) lands |
+
+Shells live in `apps/web/src/planned/registry.ts` (P3-W `goat2_sidebar` 34b31a17).
+
+| search | in progress | host index live after P5-S slice 1; UI frame and MCP entry next |

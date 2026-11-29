@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "projects": [
+    {
+      "id": "prj_x",
+      "title": "   ",
+      "workspaceRoot": "/x",
+      "defaultModelSelection": null,
+      "scripts": [],
+      "createdAt": "2026-11-05T09:00:00.000Z",
+      "updatedAt": "2026-11-05T09:00:00.000Z",
+      "deletedAt": null
+    }
+  ]
+}

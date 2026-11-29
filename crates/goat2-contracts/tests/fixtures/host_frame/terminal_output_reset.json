@@ -1,0 +1,12 @@
+{
+  "cursor": {
+    "epoch": 1795914998315001,
+    "position": 9
+  },
+  "data": "PAINT t7\n",
+  "gap": true,
+  "reset": true,
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_output"
+}

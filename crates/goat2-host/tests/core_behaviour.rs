@@ -1,6 +1,9 @@
 //! Host core behaviour on the fake engine: caps, follow-up modes, Stop, child wake, restart
 //! settlement, MCP caller rules, memory limit, command dedupe.
 
+#[path = "core_behaviour/side_chat.rs"]
+mod side_chat;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -192,7 +195,8 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
             title: Some(key.into()),
             bot_id: None,
             parent: None,
-            model_selection: selection(),
+            side_chat_of: None,
+            model_selection: Some(selection()),
             runtime_mode: None,
             cwd: Some("/tmp".into()),
             text: text.map(str::to_owned),
@@ -1390,6 +1394,7 @@ async fn a_keyed_retry_finishes_a_half_made_child() {
                 title: "half".into(),
                 project_id: None,
                 bot_id: parent_card.bot_id.clone(),
+                side_chat_of: None,
                 parent: Some(goat2_contracts::ParentRef {
                     thread_id: bot.clone(),
                     by_item_id: "mcp:old:thread.start:half-key".into(),
@@ -1523,12 +1528,7 @@ async fn keyed_send_is_found_past_the_recent_lines() {
     for _ in 0..600 {
         t.host
             .store()
-            .append(
-                &child,
-                vec![LogEvent::ThreadChanged(
-                    goat2_contracts::ThreadChanged::default(),
-                )],
-            )
+            .append(&child, vec![LogEvent::ThreadChanged(Box::default())])
             .unwrap();
     }
     let again = t
@@ -2108,6 +2108,13 @@ async fn a_running_background_subagent_keeps_the_engine_from_idle_stopping() {
         !shut_down(&t, &id),
         "not idle-stopped while the subagent runs"
     );
+    // Quit asks while it runs (lane R-L, final review a20d497715 finding 2): its turn is over, but
+    // stopping the host would end it.
+    assert_eq!(
+        t.host.busy_threads(),
+        1,
+        "a live background subagent is work"
+    );
     // The subagent finishes late: its item lands on the run, then the idle stop follows.
     t.fake.emit(
         &id,
@@ -2119,6 +2126,7 @@ async fn a_running_background_subagent_keeps_the_engine_from_idle_stopping() {
     );
     eventually("idle stop after the subagent", || shut_down(&t, &id)).await;
     assert!(item_run(&t, &id, "bg-1-item").is_some());
+    assert_eq!(t.host.busy_threads(), 0);
 }
 
 async fn setup_with(script: FakeScript, tweak: impl FnOnce(&mut HostOptions)) -> T {
@@ -3069,11 +3077,12 @@ async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
             title: Some(key.into()),
             bot_id: None,
             parent: None,
-            model_selection: ModelSelection {
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
                 instance_id: instance.into(),
                 model: "test-model".into(),
                 options: None,
-            },
+            }),
             runtime_mode: None,
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
@@ -3387,11 +3396,12 @@ async fn each_provider_instance_runs_with_its_own_home() {
             title: Some("second account".into()),
             bot_id: None,
             parent: None,
-            model_selection: ModelSelection {
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
                 instance_id: "codex-2".into(),
                 model: "test-model".into(),
                 options: None,
-            },
+            }),
             runtime_mode: None,
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
@@ -3475,11 +3485,12 @@ async fn a_linked_provider_home_is_never_used() {
             title: Some("linked".into()),
             bot_id: None,
             parent: None,
-            model_selection: ModelSelection {
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
                 instance_id: "codex-2".into(),
                 model: "test-model".into(),
                 options: None,
-            },
+            }),
             runtime_mode: None,
             cwd: Some("/tmp".into()),
             text: Some("hi".into()),
@@ -4251,6 +4262,13 @@ impl goat2_host::store::ThreadStore for FlakyStore {
         limit: usize,
     ) -> goat2_host::store::StoreResult<(Vec<goat2_contracts::LogLine>, bool)> {
         self.inner.read_page(id, before, limit)
+    }
+    fn read_blob(
+        &self,
+        id: &ThreadId,
+        blob: &goat2_contracts::BlobRef,
+    ) -> goat2_host::store::StoreResult<Vec<u8>> {
+        self.inner.read_blob(id, blob)
     }
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> goat2_host::store::StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
@@ -6014,7 +6032,8 @@ fn start_frame(
         title: Some(key.into()),
         bot_id: bot_id.map(goat2_contracts::BotId::new),
         parent: parent.cloned(),
-        model_selection: selection(),
+        side_chat_of: None,
+        model_selection: Some(selection()),
         runtime_mode: None,
         cwd: Some("/tmp".into()),
         text: None,
@@ -6159,4 +6178,639 @@ async fn a_lowered_mode_stays_and_children_never_start_above_it() {
         "the lowered mode survives a restart"
     );
     drop(keep);
+}
+/// A process in its own group standing in for an engine's process tree (reaped by the caller).
+#[cfg(unix)]
+fn engine_group() -> i32 {
+    use std::os::unix::process::CommandExt;
+    let child = std::process::Command::new("sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    // Reaped through waitpid on the pid.
+    std::mem::forget(child);
+    pid
+}
+
+/// Waits (up to 2 s) for our own child to end; true when a signal ended it.
+#[cfg(unix)]
+async fn reaped_by_signal(pid: i32) -> bool {
+    let mut status = 0;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        // SAFETY: waits for our own child without blocking.
+        let rc = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if rc == pid {
+            return libc::WIFSIGNALED(status);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "engine group {pid} still running"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// True while our own child has not ended (it is not reaped by this check).
+#[cfg(unix)]
+fn still_running(pid: i32) -> bool {
+    let mut status = 0;
+    // SAFETY: a non-blocking wait on our own child.
+    unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) == 0 }
+}
+
+// Lane R-L, final review cdfd3e8de3 finding 2: host shutdown ends every engine within one budget;
+// an engine that does not stop has its process group killed, so none outlives the host. Final
+// review a3d3d2f7ab: only those groups; an engine that stopped cleanly is never signalled.
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_kills_only_the_engines_that_do_not_stop_within_the_budget() {
+    let t = setup_with(manual(), |_| {}).await;
+    let mut stuck = Vec::new();
+    for n in 0..3 {
+        let id = start_user_thread(&t, &format!("stuck {n}"), Some("go")).await;
+        eventually("running", || running(&t, &id)).await;
+        let group = engine_group();
+        t.fake.set_pgid(&id, group);
+        t.fake.hang_shutdown(&id);
+        stuck.push(group);
+    }
+    let id = start_user_thread(&t, "responsive", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let responsive = engine_group();
+    t.fake.set_pgid(&id, responsive);
+    let started = std::time::Instant::now();
+    t.host.shutdown().await;
+    let took = started.elapsed();
+    assert!(
+        took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET + Duration::from_secs(2),
+        "shutdown took {took:?}"
+    );
+    for group in stuck {
+        assert!(reaped_by_signal(group).await, "{group} ended by a signal");
+    }
+    assert!(
+        shut_down(&t, &id),
+        "the responsive engine was asked to stop"
+    );
+    assert!(
+        still_running(responsive),
+        "the group of an engine that stopped cleanly is not signalled"
+    );
+    // SAFETY: ends our own stand-in process.
+    unsafe {
+        libc::kill(responsive, libc::SIGKILL);
+    }
+    reaped_by_signal(responsive).await;
+}
+
+// Lane R-L, final review a3d3d2f7ab finding 2: once shutdown began nothing launches an engine: a
+// start requested meanwhile is acknowledged but its engine never starts.
+#[tokio::test]
+async fn a_start_requested_after_shutdown_began_never_launches_an_engine() {
+    let t = setup_with(manual(), |_| {}).await;
+    let held = start_user_thread(&t, "held", Some("go")).await;
+    eventually("running", || running(&t, &held)).await;
+    // Holds shutdown open (its budget) once it is under way.
+    t.fake.hang_shutdown(&held);
+    let host = t.host.clone();
+    let shutdown = tokio::spawn(async move { host.shutdown().await });
+    eventually("shutdown under way", || shut_down(&t, &held)).await;
+    let late = start_user_thread(&t, "late", Some("go")).await;
+    shutdown.await.unwrap();
+    let starts: Vec<_> = t
+        .fake
+        .calls()
+        .into_iter()
+        .filter(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &late))
+        .collect();
+    assert!(
+        starts.is_empty(),
+        "no engine started after shutdown began: {starts:?}"
+    );
+}
+
+// Lane R-L, final review a3d3d2f7ab finding 2: starts admitted before shutdown are inside it: one
+// launching when shutdown begins is shut down when it finishes, one waiting for a start slot never
+// launches, and shutdown returns within its budget.
+#[tokio::test]
+async fn shutdown_ends_starts_in_flight_and_those_waiting_for_a_slot() {
+    let t = setup_with(
+        FakeScript {
+            auto_finish: false,
+            start_ms: 400,
+            ..FakeScript::default()
+        },
+        |o| o.max_starts = 1,
+    )
+    .await;
+    let launching = start_user_thread(&t, "launching", Some("go")).await;
+    eventually("a start in flight", || t.fake.max_concurrent_starts() == 1).await;
+    let waiting = start_user_thread(&t, "waiting", Some("go")).await;
+    let started = std::time::Instant::now();
+    t.host.shutdown().await;
+    assert!(
+        started.elapsed() < goat2_host::core::ENGINE_SHUTDOWN_BUDGET,
+        "shutdown waited for the in-flight start only, took {:?}",
+        started.elapsed()
+    );
+    let calls = t.fake.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &launching)),
+        "the start in flight finished launching"
+    );
+    assert!(
+        shut_down(&t, &launching),
+        "and its engine was shut down before shutdown returned"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &waiting)),
+        "the start waiting for a slot never launched"
+    );
+    assert_eq!(
+        t.fake.max_concurrent_starts(),
+        1,
+        "one launch at a time throughout"
+    );
+}
+
+// Lane R-L, final review a3d3d2f7ab finding 2: an engine that finishes launching during shutdown
+// and then does not stop is under the same budget: its process group is killed.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_engine_launched_during_shutdown_that_does_not_stop_is_killed() {
+    let t = setup_with(
+        FakeScript {
+            auto_finish: false,
+            start_ms: 300,
+            ..FakeScript::default()
+        },
+        |_| {},
+    )
+    .await;
+    let id = start_user_thread(&t, "launching", Some("go")).await;
+    let group = engine_group();
+    t.fake.set_pgid(&id, group);
+    t.fake.hang_shutdown(&id);
+    eventually("a start in flight", || t.fake.max_concurrent_starts() == 1).await;
+    let started = std::time::Instant::now();
+    t.host.shutdown().await;
+    let took = started.elapsed();
+    assert!(
+        took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET + Duration::from_secs(2),
+        "shutdown took {took:?}"
+    );
+    assert!(shut_down(&t, &id), "the late engine was asked to stop");
+    assert!(reaped_by_signal(group).await, "and its group was killed");
+}
+
+#[tokio::test]
+async fn a_failed_engine_start_records_its_reason_once() {
+    let t = setup(FakeScript {
+        fail_start: Some("transport down".into()),
+        ..manual()
+    })
+    .await;
+    let id = start_user_thread(&t, "reason-once", Some("hi")).await;
+    eventually("the run finished", || count(&t, &id, "run.finished") == 1).await;
+    let reason = events(&t, &id)
+        .into_iter()
+        .find_map(|e| match e {
+            LogEvent::RunFinished(f) => f.reason,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(reason, "engine start failed: transport down");
+}
+
+#[tokio::test]
+async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
+    // The engine starts its turn and the agent calls GOAT at once, while start_turn has not
+    // answered the host yet (lane D: Part 1 criterion 5, fake codex calls ~1 ms after
+    // turn/started). One call, no retry.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "early-mcp", "work", InputMode::Followup).await;
+    eventually("the engine started its turn", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let token = t
+        .fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if thread_id == bot => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap();
+    let grant = t.host.grant(&token).expect("token valid");
+    let me = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("the run is published before start_turn answers");
+    assert_eq!(
+        Some(me.run_id.clone()),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+    let child = child_id(
+        &t.host
+            .thread_start(
+                &me,
+                ThreadStartArgs {
+                    task: "early".into(),
+                    ..Default::default()
+                },
+            )
+            .await,
+    );
+    assert_eq!(
+        t.host
+            .store()
+            .card(&child)
+            .unwrap()
+            .parent
+            .unwrap()
+            .thread_id,
+        bot
+    );
+}
+
+#[tokio::test]
+async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
+    // The run is published for MCP before start_turn answers; if the engine then declines, a
+    // child the agent started in wait mode during that window must stop with the run.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &bot, "declined-window", "work", InputMode::Followup).await;
+    eventually("the engine process started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let me = caller(&t, &bot).await;
+    let host = t.host.clone();
+    tokio::spawn(async move {
+        host.thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "waited".into(),
+                mode: Some(StartMode::Wait),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    let child = || {
+        t.host
+            .store()
+            .cards()
+            .into_iter()
+            .find(|c| c.parent.as_ref().is_some_and(|p| p.thread_id == bot))
+            .map(|c| c.id)
+    };
+    eventually("the child started", || child().is_some()).await;
+    let child = child().unwrap();
+    eventually("the child is running", || running(&t, &child)).await;
+    eventually("the bot's start was declined", || {
+        resend_open(&t, &bot).is_some()
+    })
+    .await;
+    eventually("the child stopped with the declined run", || {
+        !running(&t, &child)
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
+    // An agent's request in the start window counts as reaching the engine for the store; the
+    // declined start must still hold the person's input for resend or drop, never drop it.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &bot, "asked-window", "work", InputMode::Followup).await;
+    eventually("the engine process started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let me = caller(&t, &bot).await;
+    let asked = t
+        .host
+        .request_ask(
+            &me,
+            goat2_host::api::RequestAskArgs {
+                kind: goat2_host::api::AskKind::Question,
+                summary: "Which branch?".into(),
+                detail: None,
+                options: Vec::new(),
+                client_request_id: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    eventually("the start was declined", || resend_open(&t, &bot).is_some()).await;
+    assert_eq!(
+        held_texts(&t, &bot),
+        vec!["work".to_owned()],
+        "held for resend or drop"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Unknown {
+            reason: "no answer".into(),
+        },
+    );
+    send(&t, &bot, "unknown-window", "work", InputMode::Followup).await;
+    eventually("the engine process started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let me = caller(&t, &bot).await;
+    let asked = t
+        .host
+        .request_ask(
+            &me,
+            goat2_host::api::RequestAskArgs {
+                kind: goat2_host::api::AskKind::Question,
+                summary: "Which branch?".into(),
+                detail: None,
+                options: Vec::new(),
+                client_request_id: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(asked, SurfaceResult::NeedsHuman { .. }),
+        "{asked:?}"
+    );
+    eventually("the start answer was lost", || {
+        resend_open(&t, &bot).is_some()
+    })
+    .await;
+    assert_eq!(
+        held_texts(&t, &bot),
+        vec!["work".to_owned()],
+        "held for resend or drop"
+    );
+}
+
+#[tokio::test]
+async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
+    // Lane A: the ask opens runless, so restart settlement sees no evidence that the run reached
+    // the engine and holds its input for resend or drop.
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let bot = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            t.fake.set_script(FakeScript {
+                turn_start_ms: 5000,
+                ..manual()
+            });
+            let bot = main_bot(&t);
+            send(&t, &bot, "crash-window", "work", InputMode::Followup).await;
+            eventually("the engine process started", || {
+                t.fake
+                    .calls()
+                    .iter()
+                    .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+            })
+            .await;
+            let me = caller(&t, &bot).await;
+            let asked = t
+                .host
+                .request_ask(
+                    &me,
+                    goat2_host::api::RequestAskArgs {
+                        kind: goat2_host::api::AskKind::Question,
+                        summary: "Which branch?".into(),
+                        detail: None,
+                        options: Vec::new(),
+                        client_request_id: None,
+                    },
+                )
+                .await;
+            assert!(
+                matches!(asked, SurfaceResult::NeedsHuman { .. }),
+                "{asked:?}"
+            );
+            bot
+        })
+    });
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        held_texts(&t, &bot),
+        vec!["work".to_owned()],
+        "held for resend or drop"
+    );
+    assert!(resend_open(&t, &bot).is_some());
+    let fold = t.host.store().fold(&bot).unwrap();
+    assert!(
+        fold.open_requests
+            .iter()
+            .any(|r| r.kind == RequestKind::Question && r.run_id.is_none()),
+        "the agent's question is still open"
+    );
+}
+
+/// Lane P3-V stage 0: handoff_take_over is checked against the open request, then refused as
+/// not available until a screen owner (P3-B tab, P3-U desktop) is in the host.
+#[tokio::test]
+async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff", None).await;
+    let open =
+        |request_id: &str, kind: RequestKind, handoff: Option<goat2_contracts::RequestHandoff>| {
+            LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                opened_at: None,
+                request_id: request_id.into(),
+                run_id: None,
+                item_id: None,
+                kind,
+                summary: "Finish a step in Sign in".into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: Some(goat2_contracts::RequestOrigin::Agent),
+                expires_at: None,
+                secret: None,
+                handoff,
+            })
+        };
+    let card: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
+        "target": {"kind": "browser", "tabId": "tab-1"},
+        "title": "Finish a step in Sign in",
+        "location": "The agent's browser tab on this environment.",
+    }))
+    .unwrap();
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![
+                open("handoff:1", RequestKind::Handoff, Some(card)),
+                open("question:1", RequestKind::Question, None),
+            ],
+        )
+        .unwrap();
+    let take = |thread_id: ThreadId, request_id: &str, key: &str| ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id,
+        request_id: request_id.into(),
+    };
+    let reason = |frame| async { t.host.command(frame).await.unwrap_err().reason };
+    assert_eq!(
+        reason(take("missing".into(), "handoff:1", "k1")).await,
+        "thread_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:9", "k2")).await,
+        "request_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "question:1", "k3")).await,
+        "invalid_request"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    // Nothing was written for any of them.
+    assert_eq!(count(&t, &id, "request.resolved"), 0);
+    // Not deduped: the same clientRequestId is checked again, before and after the request closes.
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![LogEvent::RequestResolved(
+                goat2_contracts::RequestResolved {
+                    request_id: "handoff:1".into(),
+                    outcome: RequestOutcome::Accept,
+                    option_id: None,
+                    text: None,
+                    answers: None,
+                },
+            )],
+        )
+        .unwrap();
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "request_not_found"
+    );
+    // The key is still reserved with the take over's arguments: another command reusing it is a
+    // conflict, in either order.
+    let other = |key: &str| ClientFrame::UnsettleThread {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id: id.clone(),
+    };
+    assert_eq!(reason(other("k4")).await, "idempotency_conflict");
+    assert_eq!(reason(other("k5")).await, "not_available");
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k5")).await,
+        "idempotency_conflict"
+    );
+}
+
+/// Lane C round 3: repeating a take over at the dedupe cache's capacity (4,096) never evicts it,
+/// so an unrelated command's retry still gets its cached reply.
+#[tokio::test]
+async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff-cap", None).await;
+    let pin: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "pin_thread", "reqId": "r", "clientRequestId": "keep", "threadId": id, "orderKey": "a0"
+    }))
+    .unwrap();
+    assert!(t.host.command(pin.clone()).await.unwrap().deduped.is_none());
+    let take = ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: "take".into(),
+        thread_id: id.clone(),
+        request_id: "handoff:none".into(),
+    };
+    let _ = t.host.command(take.clone()).await;
+    // The start, the pin and the take over hold three entries; fill to exactly 4,096.
+    for n in 0..4093 {
+        let _ = t
+            .host
+            .command(ClientFrame::UnsettleThread {
+                req_id: "r".into(),
+                client_request_id: format!("fill-{n}"),
+                thread_id: id.clone(),
+            })
+            .await;
+    }
+    let _ = t.host.command(take).await;
+    assert_eq!(
+        t.host.command(pin).await.unwrap().deduped,
+        Some(true),
+        "the pin's cached reply survived the repeat"
+    );
 }

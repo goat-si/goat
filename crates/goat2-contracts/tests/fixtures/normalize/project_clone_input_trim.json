@@ -1,0 +1,15 @@
+{
+  "root": "project_clone_input",
+  "input": {
+    "provider": "github",
+    "repository": "goat-si/goat",
+    "destinationPath": "  /Users/me/Developer/goat  ",
+    "protocol": "ssh"
+  },
+  "output": {
+    "provider": "github",
+    "repository": "goat-si/goat",
+    "destinationPath": "/Users/me/Developer/goat",
+    "protocol": "ssh"
+  }
+}

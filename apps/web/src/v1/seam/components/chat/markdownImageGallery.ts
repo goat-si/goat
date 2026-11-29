@@ -21,3 +21,12 @@ export function workGroupImageGallery(
   }
   return index < 0 ? preview : { images, index };
 }
+
+/** Message markdown (lane F wp7): no gallery stepping in GOAT 2 (no image dialog yet): the clicked item alone. */
+export function markdownImageGallery(
+  _root: Element,
+  selected: import("./ExpandedImagePreview.tsx").ExpandedImageItem,
+  _route: (url: string) => unknown,
+): import("./ExpandedImagePreview.tsx").ExpandedImagePreview {
+  return { images: [selected], index: 0 };
+}

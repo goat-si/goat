@@ -53,6 +53,7 @@ async fn muse_fake_turn_crosses_helper_and_validates_items() {
                 attachments: Vec::new(),
             }],
             &TurnSettings {
+                run_id: None,
                 model_selection: model,
                 runtime_mode: RuntimeMode::FullAccess,
             },

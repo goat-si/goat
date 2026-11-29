@@ -36,6 +36,7 @@ fn created() -> ThreadCreated {
         title: "append bench".into(),
         project_id: None,
         bot_id: None,
+        side_chat_of: None,
         parent: None,
         engine: EngineConfig {
             provider_instance_id: ProviderInstanceId::new("codex"),

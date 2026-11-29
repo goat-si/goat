@@ -1,0 +1,9 @@
+{
+  "root": "project_list_input",
+  "input": {
+    "host": "  machine  "
+  },
+  "output": {
+    "host": "machine"
+  }
+}

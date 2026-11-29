@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{
-    CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, ThreadCard, ThreadCreated,
+    BlobRef, CardCursor, Epoch, Fold, LogEvent, LogLine, ResetReason, ThreadCard, ThreadCreated,
     ThreadCursor, ThreadId,
 };
 use goat2_thread_store::{CardFilter, Store, StoreOptions};
@@ -47,6 +47,40 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// Append events in order; the store assigns seq and `at`, validates and folds. Batches with
     /// `run.started` (the send boundary) are on disk when this returns.
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended>;
+    /// [ThreadStore::append] only if the thread is still at `expected` (its epoch and last seq);
+    /// `Ok(None)` (nothing written) when another write came first or the thread is gone or was
+    /// made again under the same id. Lets a decision made on a card commit only on that same
+    /// card (thread actions, timers): pass [card_cursor] of the card decided on.
+    fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        // Not atomic: stores used in tests only. [LaneAStore] overrides it atomically.
+        if self.card(id).map(|c| card_cursor(&c)).as_ref() != Some(expected) {
+            return Ok(None);
+        }
+        self.append(id, events).map(Some)
+    }
+    /// Read the thread's card, build the events from it and append them as one step, so the
+    /// events are decided on the card they commit on; `Ok(None)` when `build` returns nothing.
+    /// [LaneAStore] holds its per-thread write lock across the read and the append.
+    fn append_decided(
+        &self,
+        id: &ThreadId,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        // Not atomic: stores used in tests only. [LaneAStore] overrides it atomically.
+        let card = self
+            .card(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let events = build(&card);
+        if events.is_empty() {
+            return Ok(None);
+        }
+        self.append(id, events).map(Some)
+    }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard>;
     fn fold(&self, id: &ThreadId) -> Option<Fold>;
     /// Every card, ordered by `cardSeq`.
@@ -67,6 +101,7 @@ pub trait ThreadStore: Send + Sync + 'static {
         before: u64,
         limit: usize,
     ) -> StoreResult<(Vec<LogLine>, bool)>;
+    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
     /// Write batched in-run card updates (called on a timer).
@@ -76,10 +111,13 @@ pub trait ThreadStore: Send + Sync + 'static {
 /// [ThreadStore] over lane A's `goat2_thread_store::Store`.
 pub struct LaneAStore {
     store: Store,
-    /// Current fold per thread. Each entry's lock is held across `Store::append` and the fold
-    /// update, so concurrent appends to one thread advance the cache in seq order. Lane A's
-    /// `Store::fold` (branch goat2_thread_store 9c8fcfe) replaces this cache once on goat2.
-    folds: Mutex<HashMap<ThreadId, Arc<Mutex<Option<Fold>>>>>,
+    /// One write lock per thread, held across every append so [ThreadStore::append_if] checks
+    /// the card and appends as one step, and by delete. Entries are never removed, so every
+    /// writer of an id always meets the same lock (one small entry per thread ever seen in this
+    /// process). The fold comes from lane A's `Store::fold` and
+    /// `Appended.fold` (kept in its card.json and slot), so no write re-reads a thread's log;
+    /// the host's own fold cache, which replayed the log on a cold thread, is gone (P5-T).
+    writes: Mutex<HashMap<ThreadId, Arc<Mutex<()>>>>,
 }
 
 const PAGE: u32 = 512;
@@ -91,53 +129,28 @@ impl LaneAStore {
         Ok((
             Self {
                 store,
-                folds: Mutex::new(HashMap::new()),
+                writes: Mutex::new(HashMap::new()),
             },
             report,
         ))
     }
 
-    fn load_fold(&self, id: &ThreadId) -> StoreResult<Option<Fold>> {
-        let read = self.store.read(id, None)?;
-        if read.cursor.is_none() {
-            return Ok(None);
-        }
-        let (mut card, mut fold, lines) = match read.snapshot {
-            Some(snapshot) => (snapshot.card, snapshot.fold, read.lines),
-            None => {
-                let mut lines = read.lines.into_iter();
-                let Some(first) = lines.next() else {
-                    return Ok(None);
-                };
-                let LogEvent::ThreadCreated(created) = &first.event else {
-                    return Err(StoreError::CorruptLog {
-                        thread: id.to_string(),
-                        detail: "first line is not thread.created".to_owned(),
-                    });
-                };
-                let epoch = self
-                    .store
-                    .card(id)?
-                    .map(|c| c.epoch)
-                    .unwrap_or_else(|| Epoch::new(""));
-                let (card, fold) =
-                    goat2_thread_store::fold::initial(id, created, &epoch, first.seq, &first.at);
-                (card, fold, lines.collect())
-            }
-        };
-        for line in &lines {
-            goat2_thread_store::fold::apply(&mut card, &mut fold, line);
-        }
-        Ok(Some(fold))
-    }
-
-    fn entry(&self, id: &ThreadId) -> Arc<Mutex<Option<Fold>>> {
-        self.folds
+    fn write_lock(&self, id: &ThreadId) -> Arc<Mutex<()>> {
+        self.writes
             .lock()
-            .expect("folds")
+            .expect("writes")
             .entry(id.clone())
             .or_default()
             .clone()
+    }
+
+    fn append_locked(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        let appended = self.store.append(id, events)?;
+        Ok(Appended {
+            lines: appended.lines,
+            card: appended.card,
+            fold: appended.fold,
+        })
     }
 }
 
@@ -147,41 +160,51 @@ impl ThreadStore for LaneAStore {
     }
 
     fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
-        let entry = self.entry(id);
-        let mut cached = entry.lock().expect("fold");
+        let lock = self.write_lock(id);
+        let _write = lock.lock().expect("write");
         let card = self.store.create_thread(Some(id.clone()), created)?;
         let lines = self.store.read(id, None)?.lines;
-        let fold = self.load_fold(id)?.unwrap_or_default();
-        *cached = Some(fold.clone());
+        let fold = self.store.fold(id)?.unwrap_or_default();
         Ok(Appended { lines, card, fold })
     }
 
     fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
-        let entry = self.entry(id);
-        let mut cached = entry.lock().expect("fold");
-        if cached.is_none() {
-            *cached = self.load_fold(id)?;
+        let lock = self.write_lock(id);
+        let _write = lock.lock().expect("write");
+        self.append_locked(id, events)
+    }
+
+    fn append_if(
+        &self,
+        id: &ThreadId,
+        expected: &ThreadCursor,
+        events: Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().expect("write");
+        // A store error (a failed first-touch read) is returned, not taken for a change.
+        if self.store.card(id)?.map(|c| card_cursor(&c)).as_ref() != Some(expected) {
+            return Ok(None);
         }
-        let appended = self.store.append(id, events)?;
-        let fold = match cached.as_mut() {
-            Some(fold) => {
-                let mut scratch = appended.card.clone();
-                for line in &appended.lines {
-                    goat2_thread_store::fold::apply(&mut scratch, fold, line);
-                }
-                fold.clone()
-            }
-            None => {
-                let fold = self.load_fold(id)?.unwrap_or_default();
-                *cached = Some(fold.clone());
-                fold
-            }
-        };
-        Ok(Appended {
-            lines: appended.lines,
-            card: appended.card,
-            fold,
-        })
+        self.append_locked(id, events).map(Some)
+    }
+
+    fn append_decided(
+        &self,
+        id: &ThreadId,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().expect("write");
+        let card = self
+            .store
+            .card(id)?
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let events = build(&card);
+        if events.is_empty() {
+            return Ok(None);
+        }
+        self.append_locked(id, events).map(Some)
     }
 
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
@@ -189,13 +212,7 @@ impl ThreadStore for LaneAStore {
     }
 
     fn fold(&self, id: &ThreadId) -> Option<Fold> {
-        self.card(id)?;
-        let entry = self.entry(id);
-        let mut cached = entry.lock().expect("fold");
-        if cached.is_none() {
-            *cached = self.load_fold(id).ok().flatten();
-        }
-        cached.clone()
+        self.store.fold(id).ok().flatten()
     }
 
     fn cards(&self) -> Vec<ThreadCard> {
@@ -214,7 +231,8 @@ impl ThreadStore for LaneAStore {
     }
 
     fn delete(&self, id: &ThreadId) -> StoreResult<()> {
-        self.folds.lock().expect("folds").remove(id);
+        let lock = self.write_lock(id);
+        let _write = lock.lock().expect("write");
         self.store.delete_thread(id)
     }
 
@@ -263,6 +281,10 @@ impl ThreadStore for LaneAStore {
         Ok((page.lines, page.has_more))
     }
 
+    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+        self.store.read_blob(id, blob)
+    }
+
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         let Some(head) = self.last_seq(id) else {
             return Ok(None);
@@ -298,6 +320,15 @@ pub fn thread_cursor(store: &dyn ThreadStore, id: &ThreadId) -> Option<ThreadCur
     })
 }
 
+/// The thread position a card was folded at (its epoch and `appliedSeq`), for
+/// [ThreadStore::append_if].
+pub fn card_cursor(card: &ThreadCard) -> ThreadCursor {
+    ThreadCursor {
+        epoch: card.epoch.clone(),
+        seq: card.applied_seq,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +351,7 @@ mod tests {
                     title: "t".into(),
                     project_id: None,
                     bot_id: None,
+                    side_chat_of: None,
                     parent: None,
                     engine: EngineConfig {
                         provider_instance_id: "codex".into(),

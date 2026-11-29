@@ -643,6 +643,120 @@
         }
       ]
     },
+    "ForkedFrom": {
+      "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
+      "properties": {
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq",
+        "runId"
+      ],
+      "type": "object"
+    },
+    "HandoffTarget": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HandoffTargetKnown"
+        },
+        {
+          "$ref": "#/$defs/HandoffTargetUnknown"
+        }
+      ],
+      "description": "What the request holds (v1 `Target`, `PreviewHandoffs.ts:54-56`). Persisted, so open: a\ntarget kind from a newer build round-trips as [HandoffTarget::Unknown] and is shown generically."
+    },
+    "HandoffTargetKnown": {
+      "description": "The target kinds this build knows.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The agent's browser tab.",
+          "properties": {
+            "kind": {
+              "const": "browser",
+              "type": "string"
+            },
+            "tabId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "tabId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The asking thread's computer use control on this machine.",
+          "properties": {
+            "controlId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            },
+            "kind": {
+              "const": "desktop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "controlId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HandoffTargetUnknown": {
+      "additionalProperties": true,
+      "description": "A target kind from a newer build. Never originated by this build (the store refuses an append\ncarrying one); preserved verbatim through checkpoints and caches like every `Unknown(raw)`\n(3h-1 rule: the newer build that wrote it validated it). Its TypeScript `kind` is branded (as\nthe C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.",
+      "properties": {
+        "kind": {
+          "minLength": 1,
+          "not": {
+            "enum": [
+              "browser",
+              "desktop"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "HeldInputs": {
       "description": "Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the\nfront of `queuedInputs`; `dropped` discards them.",
       "properties": {
@@ -1096,6 +1210,38 @@
       ],
       "type": "object"
     },
+    "RequestHandoff": {
+      "description": "The value-free card of a `handoff` request: what to do, where, and what is held.\n\nThe host builds `title` and `location` from v1's fixed copy (`PreviewHandoffs.ts:485-523`:\n\"Finish a step in ...\", \"Finish a step on this computer\", \"The agent's browser tab ...\", \"The\ncomputer this environment runs on ...\") and never from page content; a tab title, if used, is\nthe agent's own label. The contract refuses any text containing \"://\", so no URL is ever\nstored; page text in general cannot be detected reliably and is the host's rule.\n\nBounds: `title` 200, `location` 300 and target ids 256, counted by serde in UTF-16 units after\nECMAScript trimming (authoritative); the JSON Schema's `maxLength` counts code points before\ntrimming, the closest bound it can state, so padded or astral text at a bound may differ (the\nresidual accepted in C5-1, C5-2b and host_status).",
+      "properties": {
+        "location": {
+          "maxLength": 300,
+          "minLength": 1,
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/HandoffTarget"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "title",
+        "location"
+      ],
+      "type": "object"
+    },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
@@ -1108,7 +1254,10 @@
             "question",
             "signin",
             "resend",
-            "decision"
+            "decision",
+            "secret",
+            "handoff",
+            "usage_limit"
           ],
           "type": "string"
         },
@@ -1127,6 +1276,25 @@
             "string",
             "null"
           ]
+        },
+        "expiresAt": {
+          "description": "When the request expires unanswered, RFC 3339 UTC (v1 `DecisionItem.expiresAt`); the host\nthen resolves it `expired`.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestHandoff"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Kind `handoff` only, and required there (the store refuses a mismatch): the tab or desktop\nheld and what the person does there. Resolution outcomes: see [crate::handoff_request]."
         },
         "item": {
           "anyOf": [
@@ -1153,6 +1321,13 @@
         "kind": {
           "$ref": "#/$defs/RequestKind"
         },
+        "openedAt": {
+          "description": "Fold-only opening time, copied from the log line; absent in old caches means unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "options": {
           "description": "Kind `decision`: the choices offered (v1 `goat_decision_request`).",
           "items": {
@@ -1162,6 +1337,17 @@
             "array",
             "null"
           ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who asked; absent = `engine`."
         },
         "recommended": {
           "description": "Kind `decision`: the recommended option id. Silence never approves it.",
@@ -1183,6 +1369,17 @@
             }
           ]
         },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestSecret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Kind `secret` only, and required there (the store refuses a mismatch): what to ask for.\nNever the value: the answer travels in `answer_secret_request` and is never written here."
+        },
         "summary": {
           "description": "At most [crate::limits::NEEDS_YOU_SUMMARY_MAX_CHARS] characters.",
           "type": "string"
@@ -1192,6 +1389,63 @@
         "requestId",
         "kind",
         "summary"
+      ],
+      "type": "object"
+    },
+    "RequestOrigin": {
+      "anyOf": [
+        {
+          "enum": [
+            "engine",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "RequestSecret": {
+      "description": "What a `request.opened` of kind `secret` asks for: [SecretRequest] without its request id,\nstatus and machine (the request and its resolution carry those). No value is ever stored.",
+      "properties": {
+        "delivery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretDelivery"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SecretRequestKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "placeholder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "siteOrigin": {
+          "description": "As [SecretRequest::site_origin].",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "label",
+        "reason"
       ],
       "type": "object"
     },
@@ -1231,6 +1485,49 @@
         }
       ]
     },
+    "SecretDelivery": {
+      "anyOf": [
+        {
+          "enum": [
+            "file"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SecretRequestKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "login",
+            "code",
+            "secret",
+            "card"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "SettledOverride": {
+      "anyOf": [
+        {
+          "enum": [
+            "settled",
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "SubagentOrigin": {
       "anyOf": [
         {
@@ -1257,6 +1554,12 @@
         },
         "archivedAt": {
           "description": "v1 `archivedAt`: when the thread was archived (`thread.changed {archivedAt}`), else `null`.\nArchived cards stay in the index.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "autoSettleDisabledAt": {
           "type": [
             "string",
             "null"
@@ -1313,15 +1616,46 @@
         "followUpMode": {
           "$ref": "#/$defs/FollowUpMode"
         },
+        "forkedFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForkedFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "id": {
           "$ref": "#/$defs/ThreadId"
         },
         "kind": {
           "$ref": "#/$defs/ThreadKind"
         },
+        "lastActivityAt": {
+          "description": "Maximum time of a user input or run start/finish. Absent is unknown, not no activity;\nP5-T falls back to updatedAt on older cached cards.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastSnoozeWakeAt": {
+          "description": "Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,\npinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer\nfires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "latestAnswerExcerpt": {
           "description": "Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1\n`latestAnswerExcerpt`).",
           "type": "string"
+        },
+        "latestRunCompletedAt": {
+          "description": "Time of the last run.finished. Restart settlement uses restart time, not crash time.\nAbsent is unknown, not no failed run; P5-T does not failure-wake on an absent value.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "needsYou": {
           "anyOf": [
@@ -1333,12 +1667,29 @@
             }
           ]
         },
+        "needsYouAt": {
+          "description": "Oldest counted open ask or resend, absent when any counted request has an unknown opening\ntime. An absent derived value is unknown when a card predates these fields. Consumers must\nchoose a conservative fallback, not infer no open request. P5-T keeps the request visible.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "openAsks": {
           "description": "Open requests that need a person (`fold.openRequests` except kind `resend`), folded by the\nstore. Omitted when 0.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "openResends": {
+          "description": "Open `resend` requests (a run waiting for the person's resend or drop), the complement of\n`openAsks` for the inbox and rail count (owner O-2: listed and counted, still outside\n`openAsks`). Omitted when 0; folded by the store with `openAsks`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "parent": {
           "anyOf": [
@@ -1375,6 +1726,45 @@
           ],
           "description": "Card index column for lookups by project."
         },
+        "settledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settledOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettledOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sideChatOf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The main thread for a side chat (v1 `sideChatOf`)."
+        },
+        "snoozedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snoozedUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "status": {
           "$ref": "#/$defs/ThreadStatus"
         },
@@ -1382,13 +1772,39 @@
           "description": "At most [CARD_TITLE_MAX_CHARS] characters.",
           "type": "string"
         },
+        "titleSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "unread": {
           "description": "Derived by the host when it serves a card: the thread's last item not from the person is\nnewer than the `lastReadSeq` that `mark_read` keeps in `~/.goat2/ui-state.json`. Read state\nis UI state, not thread history (PRD model.md, storage.md): the store never sets it, so it\nis never written to `card.json` or `goat.jsonl` and is not part of the frozen format.\nOmitted when false.",
           "type": "boolean"
         },
+        "unsettledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "updatedAt": {
           "description": "RFC 3339 UTC timestamp.",
           "type": "string"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1406,6 +1822,20 @@
         "cardSeq"
       ],
       "type": "object"
+    },
+    "ThreadEnvMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "worktree"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
@@ -1598,6 +2028,73 @@
         "usedTokens"
       ],
       "type": "object"
+    },
+    "ThreadWorkspace": {
+      "description": "Workspace from PRD part5/worktree.md section 2. Engine cwd is worktreePath ?? root.",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/ThreadEnvMode"
+        },
+        "preparation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreePreparation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "root": {
+          "type": "string"
+        },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "root",
+        "worktreePath",
+        "branch",
+        "baseRef",
+        "managed",
+        "preparation"
+      ],
+      "type": "object"
+    },
+    "TitleSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto",
+            "person",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "TokenUsageCost": {
       "properties": {
@@ -2518,6 +3015,21 @@
         }
       },
       "type": "object"
+    },
+    "WorktreePreparation": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "preparing",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

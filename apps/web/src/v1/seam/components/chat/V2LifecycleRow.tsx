@@ -20,3 +20,25 @@ export function SubagentNotificationLink(props: {
 }) {
   return props.fallback;
 }
+
+// wp7 (MessagesTimeline): v1's lifecycle rows (subagent avatars, elapsed timers, model switch) need v1 thread and
+// subagent atoms; GOAT 2 shows none of them yet, so no item is a lifecycle item and the rows draw nothing.
+export function isV2LifecycleItem(_item: unknown): _item is never {
+  return false;
+}
+
+export function V2LifecycleRow(_props: Record<string, unknown>): null {
+  return null;
+}
+
+export function EnvironmentSubagentAvatar(_props: Record<string, unknown>): null {
+  return null;
+}
+
+export function SubagentElapsed(_props: Record<string, unknown>): null {
+  return null;
+}
+
+export function ModelSwitchRow(_props: Record<string, unknown>): null {
+  return null;
+}

@@ -1,0 +1,213 @@
+{
+  "parentThread": "thr_30190f9a11da4a05954e2e2c5707c677",
+  "workerThread": "thr_15630acbd22f442daa5282092a8e814c",
+  "parentNative": "d0a0000a-f0c0-7481-a417-5e8871805cbc",
+  "note": "worker task: the v1 simple_turn prompt, so the worker replays that recording; its recorded answer is replaced with WORKER_RESULT so the result that reaches the bot cannot be confused with the task title",
+  "workerResult": "part1 demo worker result 7f3a: fixture simple ok",
+  "mcpCalls": [
+    "goat_call thread.start: {\"status\":\"ok\",\"value\":{\"started\":{\"childThreadId\":\"thr_15630acbd22f442daa5282092a8e814c\",\"title\":\"Respond with the following text: fixture simple ok\",\"mode\":\"async\",\"link\":\"[Respond with the following text: fixture simple ok](goat-thread://v1/thr_15630acbd22f442daa5282092a8e814c)\"},\"next\":\"The child's result wakes this thread when it finishes; do not poll.\"}}"
+  ],
+  "childReported": {
+    "v": 1,
+    "seq": 10,
+    "at": "2026-11-29T07:45:25.691839Z",
+    "type": "child.reported",
+    "childThreadId": "thr_15630acbd22f442daa5282092a8e814c",
+    "childRunId": "run_7d997d37e1c94a4fb9c84a2ce09b1b0d",
+    "status": "completed",
+    "summary": "part1 demo worker result 7f3a: fixture simple ok",
+    "childCursor": {
+      "epoch": "2b31e240-e8f1-43c4-9896-a21614a43a2c",
+      "seq": 8
+    }
+  },
+  "wakeInputText": "[child thread thr_15630acbd22f442daa5282092a8e814c \"Respond with the following text: fixture simple ok\" finished: completed]\npart1 demo worker result 7f3a: fixture simple ok",
+  "engineReceivedWake": [
+    "[child thread thr_15630acbd22f442daa5282092a8e814c \"Respond with the following text: fixture simple ok\" finished: completed]\npart1 demo worker result 7f3a: fixture simple ok"
+  ],
+  "resultDelivered": true,
+  "wakeInput": {
+    "seq": 11,
+    "type": "input.accepted",
+    "inputId": "in_3076e50abcef49c2af9d341951cd4aed",
+    "mode": "followup",
+    "from": {
+      "kind": "child",
+      "threadId": "thr_15630acbd22f442daa5282092a8e814c"
+    },
+    "text": "[child thread thr_15630acbd22f442daa5282092a8e814c \"Respond with the following text: fixture simple ok\" finished: completed]\npart1 demo worker result 7f3a: fixt"
+  },
+  "logs": {
+    "parent": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_627c5ff39b5e4d40a5e82b5679a92fef",
+        "mode": "followup",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_8281805ebaac48ebace64c22693e7e2d",
+        "inputIds": [
+          "in_627c5ff39b5e4d40a5e82b5679a92fef"
+        ]
+      },
+      {
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_8281805ebaac48ebace64c22693e7e2d"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_627c5ff39b5e4d40a5e82b5679a92fef",
+        "runId": "run_8281805ebaac48ebace64c22693e7e2d",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "child.started",
+        "childThreadId": "thr_15630acbd22f442daa5282092a8e814c"
+      },
+      {
+        "seq": 7,
+        "type": "item.completed",
+        "runId": "run_8281805ebaac48ebace64c22693e7e2d",
+        "item": {
+          "type": "assistant_message",
+          "text": "fixture simple ok"
+        }
+      },
+      {
+        "seq": 8,
+        "type": "run.finished",
+        "runId": "run_8281805ebaac48ebace64c22693e7e2d",
+        "outcome": "completed"
+      },
+      {
+        "seq": 9,
+        "type": "checkpoint"
+      },
+      {
+        "seq": 10,
+        "type": "child.reported",
+        "status": "completed",
+        "childThreadId": "thr_15630acbd22f442daa5282092a8e814c"
+      },
+      {
+        "seq": 11,
+        "type": "input.accepted",
+        "inputId": "in_3076e50abcef49c2af9d341951cd4aed",
+        "mode": "followup",
+        "from": {
+          "kind": "child",
+          "threadId": "thr_15630acbd22f442daa5282092a8e814c"
+        },
+        "text": "[child thread thr_15630acbd22f442daa5282092a8e814c \"Respond with the following text: fixture simple ok\" finished: completed]\npart1 demo worker result 7f3a: fixt"
+      },
+      {
+        "seq": 12,
+        "type": "run.started",
+        "runId": "run_12acbdbfc93c4aa085b6b4bdd2df629e",
+        "inputIds": [
+          "in_3076e50abcef49c2af9d341951cd4aed"
+        ]
+      },
+      {
+        "seq": 13,
+        "type": "run.accepted",
+        "runId": "run_12acbdbfc93c4aa085b6b4bdd2df629e"
+      },
+      {
+        "seq": 14,
+        "type": "input.delivered",
+        "inputId": "in_3076e50abcef49c2af9d341951cd4aed",
+        "runId": "run_12acbdbfc93c4aa085b6b4bdd2df629e",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 15,
+        "type": "item.completed",
+        "runId": "run_12acbdbfc93c4aa085b6b4bdd2df629e",
+        "item": {
+          "type": "assistant_message",
+          "text": "fixture simple ok"
+        }
+      },
+      {
+        "seq": 16,
+        "type": "run.finished",
+        "runId": "run_12acbdbfc93c4aa085b6b4bdd2df629e",
+        "outcome": "completed"
+      }
+    ],
+    "worker": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_05a9171f255a473b9d99c20396196f0d",
+        "mode": "steer",
+        "from": {
+          "kind": "system"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_7d997d37e1c94a4fb9c84a2ce09b1b0d",
+        "inputIds": [
+          "in_05a9171f255a473b9d99c20396196f0d"
+        ]
+      },
+      {
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_7d997d37e1c94a4fb9c84a2ce09b1b0d"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_05a9171f255a473b9d99c20396196f0d",
+        "runId": "run_7d997d37e1c94a4fb9c84a2ce09b1b0d",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "item.completed",
+        "runId": "run_7d997d37e1c94a4fb9c84a2ce09b1b0d",
+        "item": {
+          "type": "assistant_message",
+          "text": "part1 demo worker result 7f3a: fixture simple ok"
+        }
+      },
+      {
+        "seq": 7,
+        "type": "run.finished",
+        "runId": "run_7d997d37e1c94a4fb9c84a2ce09b1b0d",
+        "outcome": "completed"
+      },
+      {
+        "seq": 8,
+        "type": "checkpoint"
+      }
+    ]
+  },
+  "fakeMismatches": []
+}

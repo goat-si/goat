@@ -13,6 +13,7 @@
 //! [SecretValue], [LoginItem], [CardDetails] and [AuthenticatorSetup], whose `Debug` is redacted, and
 //! no log line or error text carries one.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -288,13 +289,13 @@ pub fn system_clock() -> Clock {
 
 /// v1 `withSecretReadAdmission` (`secretResolver.ts:16-48`): eight provider reads at a time, up
 /// to 128 waiting, more are refused.
-struct ReadAdmission {
+pub(crate) struct ReadAdmission {
     active: tokio::sync::Semaphore,
     waiting: AtomicUsize,
 }
 
 impl ReadAdmission {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             active: tokio::sync::Semaphore::new(MAX_ACTIVE_READS),
             waiting: AtomicUsize::new(0),
@@ -332,6 +333,44 @@ struct Waiting<'a>(&'a AtomicUsize);
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The per-request answer lock (see [SecretRequests::answer]). Process-wide and keyed by the
+/// value's store name, which includes the store's salt, so services sharing a store share it.
+/// An entry lives only while an answer holds or waits for it.
+struct AnswerSlot {
+    name: String,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+fn answer_slots() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
+    static SLOTS: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    SLOTS.get_or_init(Default::default)
+}
+
+impl AnswerSlot {
+    fn take(name: String) -> Self {
+        let lock = answer_slots()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(name.clone())
+            .or_default()
+            .clone();
+        Self { name, lock }
+    }
+}
+
+impl Drop for AnswerSlot {
+    fn drop(&mut self) {
+        let mut slots = answer_slots()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // The map's and this slot's handles only: nobody else holds or waits for it.
+        if Arc::strong_count(&self.lock) == 2 {
+            slots.remove(&self.name);
+        }
     }
 }
 
@@ -387,7 +426,8 @@ pub struct SecretRequests {
     store: Arc<dyn SecretStore>,
     ledger: Arc<dyn SecretRequestLedger>,
     reader: Option<Arc<dyn ReferenceReader>>,
-    admission: ReadAdmission,
+    /// Process-wide, as v1's module-level limits (`secretResolver.ts:11-14`).
+    admission: Arc<ReadAdmission>,
     salt: String,
     files_dir: Option<PathBuf>,
     /// v1 `consumeLock` (:345-346). Held only around store calls, never across an await or a
@@ -438,6 +478,17 @@ impl SecretRequests {
         reader: Option<Arc<dyn ReferenceReader>>,
         now: Clock,
     ) -> Result<Self, StoreError> {
+        Self::with_admission(store, ledger, reader, now, shared_admission())
+    }
+
+    /// [Self::new] with its own provider read gate (tests that hold the gate).
+    pub(crate) fn with_admission(
+        store: Arc<dyn SecretStore>,
+        ledger: Arc<dyn SecretRequestLedger>,
+        reader: Option<Arc<dyn ReferenceReader>>,
+        now: Clock,
+        admission: Arc<ReadAdmission>,
+    ) -> Result<Self, StoreError> {
         let salt = store.get_or_create_random(SALT_NAME, 32)?;
         let salt = salt.iter().map(|b| format!("{b:02x}")).collect::<String>();
         // Beside the store's own files so the same owner-only directory rules apply (v1 :150-151).
@@ -448,7 +499,7 @@ impl SecretRequests {
             store,
             ledger,
             reader,
-            admission: ReadAdmission::new(),
+            admission,
             salt,
             files_dir,
             consume_lock,
@@ -456,6 +507,11 @@ impl SecretRequests {
         };
         service.sweep();
         Ok(service)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn admission_gate(&self) -> &Arc<ReadAdmission> {
+        &self.admission
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
@@ -627,6 +683,24 @@ impl SecretRequests {
             _ => None,
         };
         let name = self.name_of(&thread_id, &item.request_id);
+        // One answer per request at a time from here to the recording and its cleanup (final
+        // review 5), with the status checked again under the lock: a second answer then sees the
+        // first one's status, so it can neither recreate a value already handed out nor delete a
+        // value another answer recorded. Provider reads above stay concurrent (v1 admission).
+        let slot = AnswerSlot::take(name.clone());
+        let _answering = slot.lock.lock().await;
+        let current = self
+            .ledger
+            .load(&thread_id, &item.request_id)
+            .await
+            .map_err(|_| Reason::LoadFailed)?
+            .ok_or(Reason::NotFound)?;
+        if current.request.status != SecretRequestStatus::Pending {
+            return Err(Reason::AlreadyAnswered.into());
+        }
+        if !current.asker_active {
+            return Err(Reason::AgentStopped.into());
+        }
         let declined = matches!(answer, SecretRequestAnswer::Decline);
         // Created before recording, so racing answers cannot overwrite values or show saved before
         // storage; a value already there finishes an earlier save whose recording failed (:244-245).
@@ -958,6 +1032,39 @@ impl SecretRequests {
             }
         };
         let _guard = self.lock();
+        // The reservation must still be there: a sweep may have expired it while the fill ran, and
+        // writing the envelope read before the fill back would restore a used value (final
+        // review 3). Gone or no longer in flight: nothing is written.
+        // Confirmed gone or no longer in flight: nothing to write. A read or decode failure is not
+        // proof it is gone, so the item is removed (it held a value the fill used) and the caller
+        // hears of it (final review 4).
+        match self.store.get(&name) {
+            Ok(None) => {
+                reservation.armed = false;
+                return Ok(delivery);
+            }
+            Ok(Some(bytes)) => match serde_json::from_slice::<StoredSecret>(&bytes) {
+                Ok(current) if current.login_in_flight == Some(true) => {}
+                Ok(_) => {
+                    reservation.armed = false;
+                    return Ok(delivery);
+                }
+                Err(_) => {
+                    self.remove_logged(&name);
+                    reservation.armed = false;
+                    return Err(SecretRequestError::new(Reason::ReadFailed).into());
+                }
+            },
+            Err(error) => {
+                tracing::warn!(
+                    error_tag = error.kind(),
+                    "Could not read a secret ref after its fill"
+                );
+                self.remove_logged(&name);
+                reservation.armed = false;
+                return Err(SecretRequestError::new(Reason::ReadFailed).into());
+            }
+        }
         let settled = self.settle_fill(&name, kind, &stored, delivery);
         // The fill used the value; a failed update must not leave it on disk in flight, so the
         // ref is removed then (still under the lock, so the guard below has nothing to do).
@@ -1114,6 +1221,15 @@ impl SecretRequests {
             .map_or(0, |dir| sweep_files(dir, now));
         (removed, files_removed)
     }
+}
+
+/// The provider read gate every service in this process shares (v1 `secretResolver.ts:11-14`:
+/// module-level `activeReads` / `waitingReads`).
+fn shared_admission() -> Arc<ReadAdmission> {
+    static SHARED: std::sync::OnceLock<Arc<ReadAdmission>> = std::sync::OnceLock::new();
+    SHARED
+        .get_or_init(|| Arc::new(ReadAdmission::new()))
+        .clone()
 }
 
 /// Removes the reservation of a fill that did not finish (failed or dropped).

@@ -1,0 +1,23 @@
+{
+  "root": "worktree_mcp_setup_script_status",
+  "input": {
+    "status": "future",
+    "extra": {
+      "nested": [
+        1,
+        true
+      ]
+    },
+    "scriptName": null
+  },
+  "output": {
+    "status": "future",
+    "extra": {
+      "nested": [
+        1,
+        true
+      ]
+    },
+    "scriptName": null
+  }
+}

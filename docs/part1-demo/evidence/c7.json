@@ -1,0 +1,65 @@
+{
+  "recording": "apps/server/src/orchestration-v2/testkit/fixtures/multi_turn/codex_transcript.ndjson (v1 916b5ccc), two user turns",
+  "goat2": {
+    "thread": "thr_6700f6287de443c1afc623505017c779",
+    "perTurnBytes": [
+      4745.0,
+      3125.0
+    ],
+    "afterTurn1": {
+      "card.json": 1074,
+      "goat.jsonl": 3671
+    },
+    "afterTurn2": {
+      "card.json": 1071,
+      "goat.jsonl": 6799
+    },
+    "logLines": 15,
+    "cardFlushed": [
+      true,
+      true
+    ],
+    "counted": "goat.jsonl + card.json; turn 1 includes creating the thread folder"
+  },
+  "goat1": {
+    "measurements": [
+      {
+        "sends": 0,
+        "dbBytes": 2994176,
+        "walBytes": 0,
+        "checkpoint": {
+          "busy": 0,
+          "log": 0,
+          "checkpointed": 0
+        }
+      },
+      {
+        "sends": 1,
+        "dbBytes": 3174400,
+        "walBytes": 0,
+        "checkpoint": {
+          "busy": 0,
+          "log": 0,
+          "checkpointed": 0
+        }
+      },
+      {
+        "sends": 2,
+        "dbBytes": 3375104,
+        "walBytes": 0,
+        "checkpoint": {
+          "busy": 0,
+          "log": 0,
+          "checkpointed": 0
+        }
+      }
+    ],
+    "perTurnBytes": [
+      180224.0,
+      200704.0
+    ],
+    "what": "GOAT 1 = v1 OrchestratorV2 with its SQLite persistence (statev2.sqlite on a file), driven by v1's provider replay harness (crates/goat2-parity/v1-runner, GOAT2_PARITY_MEASURE_BYTES); not a full v1 server",
+    "note": "page-granular (4096-byte pages); turn 1 includes creating the thread; each measurement counts only after its replay trace is complete (one accepted input and one finished run per replayed turn) and its WAL checkpoint was not busy"
+  },
+  "fakeMismatches": []
+}

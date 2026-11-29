@@ -51,3 +51,12 @@ Cards stream after a deletion: a reconnecting `subscribe_cards` whose cursor pre
 ## UI outbox (send-first)
 Renderer keeps an outbox keyed by `clientRequestId` (persisted): shows at once, sent once when the socket is up.
 No `command_result` before a drop → "Not confirmed" with Resend / Delete; never auto-resend.
+
+
+## Terminal commands (P3-T, owner 2026-11-29)
+
+`terminal_open` is deduped by `clientRequestId` in its own namespace (a repeat returns the first result with `deduped: true`; other args -> `idempotency_conflict`; reusing a host command's id is not a conflict). `terminal_list` / `terminal_close` are idempotent and not deduped. `terminal_input` / `terminal_resize` are plain frames without `command_result` (high rate; failures arrive as error frames). Terminal commands run outside the host's single command lock so a slow `hc server start` never blocks thread commands.
+
+## agent_cursor server frame (P3-K, owner 2026-11-29)
+
+`agent_cursor {threadId, snapshot: AgentCursorSnapshot}`: ephemeral (never in goat.jsonl or the card), latest-only per target, sent on `subscribe_thread` connections; the current snapshots are replayed after `thread_caught_up`. Coalesced per target to at most one frame per animation tick (~30/s cap). A final hidden/ended snapshot is sent when the run or the target ends, so a stale cursor never lingers after reconnect. v1 equivalent: desktop preview cursor-state events. Contract type: lane C; host side: P3-K.

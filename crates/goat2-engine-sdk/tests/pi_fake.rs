@@ -26,6 +26,7 @@ fn factory(profile: PiProfile) -> PiFactory {
 }
 fn settings() -> TurnSettings {
     TurnSettings {
+        run_id: None,
         model_selection: model(),
         runtime_mode: RuntimeMode::FullAccess,
     }

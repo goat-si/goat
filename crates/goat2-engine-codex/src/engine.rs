@@ -16,8 +16,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings,
-    TurnStartResult,
+    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TerminalLaunch, TurnOutcome,
+    TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -26,8 +26,8 @@ use tokio::time::Instant;
 use crate::approvals::{self, SessionAllowance, WaitingCtx};
 use crate::attachments::{self, AttachmentResolver};
 use crate::contract::{
-    EngineDriver, EngineItemLocator, EngineRef, ItemId, ProviderRequestKind, RequestId,
-    RequestKind, RequestOutcome, RuntimeMode, ThreadId,
+    EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, ItemId, ProviderRequestKind,
+    RequestId, RequestKind, RequestOutcome, RuntimeMode, ThreadId,
 };
 use crate::home_layout::{self, HomeLayout, Redactor};
 use crate::items::{self, ItemContext};
@@ -148,6 +148,51 @@ impl EngineFactory for CodexEngineFactory {
         start_session(self.options.clone(), spec, Arc::clone(&self.auth.rejected)).await
     }
 
+    fn terminal_resume(
+        &self,
+        target: &ProviderTarget,
+        session: &EngineRef,
+        engine: &goat2_contracts::EngineConfig,
+    ) -> Result<TerminalLaunch, EngineError> {
+        if session.driver != EngineDriver::Codex {
+            return Err(EngineError::Unsupported("terminal_resume".into()));
+        }
+        let layout = instance_layout(&self.options, Some(target));
+        if let Some(layout) = &layout {
+            materialize(layout).map_err(EngineError::StartFailed)?;
+        }
+        let options = instance_options(&self.options, target.launch.as_ref());
+        let launch = base_launch(&options, &options.program, PathBuf::new(), layout.as_ref());
+        let env = std::env::vars_os()
+            .chain(launch.env_set)
+            .filter(|(key, _)| {
+                !launch.env_remove.contains(key)
+                    && !launch
+                        .env_remove_prefixes
+                        .iter()
+                        .any(|prefix| key.as_encoded_bytes().starts_with(prefix.as_bytes()))
+            })
+            .collect();
+        // The same configuration as GOAT's app-server: the overlay's marketplace override, then
+        // the factory's and instance's config overrides, then the thread's runtime mode (sent
+        // with every turn to the app-server), before the subcommand.
+        let mut args: Vec<OsString> = layout
+            .as_ref()
+            .map(HomeLayout::launch_args)
+            .unwrap_or_default();
+        args.extend(config_overrides(&options.extra_args));
+        args.extend(crate::runtime::terminal_overrides(
+            engine.runtime_mode.clone(),
+        ));
+        args.extend(["resume".into(), session.id.clone().into()]);
+        Ok(TerminalLaunch {
+            program: launch.program,
+            args,
+            env,
+            display_args: vec!["resume".into(), session.id.clone()],
+        })
+    }
+
     /// v1 `CodexProviderCapabilitiesV2` (src/capabilities.rs, compared whole by a test).
     fn capabilities(&self) -> crate::contract::ProviderCapabilities {
         crate::capabilities::codex_capabilities()
@@ -233,6 +278,31 @@ impl EngineFactory for CodexEngineFactory {
             .respond(target, flow_id, interaction_id, response)
             .await
     }
+}
+
+/// The configuration flags among launch arguments, which the interactive `codex` takes before a
+/// subcommand as the app-server takes them after its own: `-c`/`--config` overrides (also
+/// `--config=…` and `-ckey=…`) and `--enable`/`--disable` feature toggles. Everything else is
+/// app-server or protocol specific and stays with GOAT's engine.
+pub fn config_overrides(args: &[OsString]) -> Vec<OsString> {
+    const WITH_VALUE: [&str; 4] = ["-c", "--config", "--enable", "--disable"];
+    let mut out = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = word.to_string_lossy();
+        if WITH_VALUE.contains(&text.as_ref()) {
+            if let Some(value) = words.next() {
+                out.extend([word.clone(), value.clone()]);
+            }
+        } else if WITH_VALUE[1..]
+            .iter()
+            .any(|flag| text.starts_with(&format!("{flag}=")))
+            || (text.starts_with("-c") && !text.starts_with("--") && text.len() > 2)
+        {
+            out.push(word.clone());
+        }
+    }
+    out
 }
 
 /// v1 `codexAppServerArgs(launchArgs, routeArgs, unloadImmediately = true)` with v1's client
@@ -356,6 +426,30 @@ fn launch_for(
     Ok((launch, redact))
 }
 
+/// The turn an item, request or delta belongs to: such an event of the turn GOAT started is
+/// preceded by its TurnStarted. Exhaustive, so a new event kind needs a decision here.
+fn turn_scoped(event: &EngineEvent) -> Option<&str> {
+    match event {
+        EngineEvent::TextDelta { turn_id, .. }
+        | EngineEvent::ContentDelta { turn_id, .. }
+        | EngineEvent::ItemCompleted { turn_id, .. }
+        | EngineEvent::RequestOpened { turn_id, .. } => Some(turn_id),
+        EngineEvent::SubagentUpdate { turn_id, .. } => turn_id.as_deref(),
+        // Not proof the turn ran (a turn that failed before it started also finishes), or not
+        // turn content.
+        EngineEvent::TurnStarted { .. }
+        | EngineEvent::TurnFinished { .. }
+        | EngineEvent::TokenUsage { .. }
+        | EngineEvent::AuthRequired { .. }
+        | EngineEvent::SessionRequestOpened { .. }
+        | EngineEvent::RequestClosed { .. }
+        | EngineEvent::ContinuationWithdrawn { .. }
+        | EngineEvent::ContinuationRequested { .. }
+        | EngineEvent::SteerUpdated { .. }
+        | EngineEvent::Exited { .. } => None,
+    }
+}
+
 /// [EngineEvent] with an instance's private home replaced in every text and item. Exhaustive,
 /// so a new event kind needs a decision here.
 fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
@@ -456,6 +550,8 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
             input_ids,
             status,
         },
+        // Ids only: the run and the native turn id, nothing to redact.
+        EngineEvent::TurnStarted { run_id, turn } => EngineEvent::TurnStarted { run_id, turn },
         EngineEvent::TurnFinished { turn_id, outcome } => EngineEvent::TurnFinished {
             turn_id,
             outcome: match outcome {
@@ -889,6 +985,12 @@ impl EngineSession for CodexSession {
         Ok(())
     }
 
+    /// Codex reports its turn's start (turn/start answer or turn/started) before the agent's
+    /// first tool call in it: the driver sends TurnStarted then (Actor::announce).
+    fn reports_turn_started(&self) -> bool {
+        true
+    }
+
     fn group_rss_bytes(&self) -> Option<u64> {
         group_rss_bytes_of(self.pgid).ok()
     }
@@ -939,6 +1041,10 @@ struct Owned {
     ordinal: u32,
     /// Credentials ticket taken just before turn/start was written (auth::Rejections).
     ticket: u64,
+    /// The run the host started this turn for (TurnSettings.run_id).
+    run_id: Option<goat2_contracts::RunId>,
+    /// TurnStarted was sent (once per turn).
+    announced: std::cell::Cell<bool>,
 }
 
 enum DispatchPhase {
@@ -1144,7 +1250,36 @@ impl Actor {
     /// logged): reasons and Codex's text, request summaries and the waiting and completed
     /// items with their commands, file paths and prompts.
     fn emit(&self, event: EngineEvent) {
+        // TurnStarted comes before anything of the turn GOAT started (engine API promise).
+        if let Some(turn) = turn_scoped(&event)
+            && self.owned.as_ref().is_some_and(|o| o.turn_id == turn)
+        {
+            self.announce();
+        }
         let _ = self.events.send(redact_event(&self.redact, event));
+    }
+
+    /// TurnStarted for the turn GOAT started, once: when Codex reports it running (its
+    /// turn/start answer says inProgress, or turn/started arrives for it), or before its first
+    /// item, request or delta. Never for a turn GOAT did not start (v1 CodexAdapterV2.ts:4012-4030
+    /// resolves only its own turn context's start on turn/started).
+    fn announce(&self) {
+        if let Some(owned) = &self.owned
+            && !owned.announced.get()
+            // A turn GOAT is stopping (also one stopped before Codex answered its start) is
+            // never announced: the host must not bind calls to a stopped run.
+            && !owned.interrupting
+            && let Some(run_id) = &owned.run_id
+        {
+            owned.announced.set(true);
+            let _ = self.events.send(EngineEvent::TurnStarted {
+                run_id: run_id.clone(),
+                turn: EngineTurnRef {
+                    driver: EngineDriver::Codex,
+                    id: owned.turn_id.clone(),
+                },
+            });
+        }
     }
 
     fn arm_idle(&mut self) {
@@ -1686,6 +1821,7 @@ impl Actor {
                 match self.owned.as_mut() {
                     Some(owned) if owned.turn_id == turn => {
                         owned.started = true;
+                        self.announce();
                         let ready: Vec<u64> = self
                             .steers
                             .iter()
@@ -1903,6 +2039,9 @@ impl Actor {
             }
             return;
         };
+        // A request for the turn GOAT started proves it runs: its TurnStarted comes first, also
+        // when the request is answered here without reaching the host (full-access approval).
+        self.announce();
         let mode = self.runtime_mode.clone();
         let key = format!("codex:{}:{id}", self.process_generation);
         let request_id = RequestId::new(key.clone());
@@ -2229,14 +2368,25 @@ impl Actor {
                     if self.native_running.as_deref() == Some(turn) {
                         self.native_running = None;
                     }
+                    let run_id = self
+                        .dispatch
+                        .as_ref()
+                        .and_then(|d| d.settings.run_id.clone());
+                    // GOAT stopped this start before Codex answered: the turn is stopping from
+                    // the moment it is known, so it is never announced (review r1 P1).
+                    let interrupt = std::mem::take(&mut self.interrupt_pending);
                     self.owned = Some(Owned {
                         turn_id: turn.to_string(),
                         started,
-                        interrupting: false,
+                        interrupting: interrupt,
                         ordinal: 0,
                         ticket,
+                        run_id,
+                        announced: std::cell::Cell::new(false),
                     });
-                    let interrupt = std::mem::take(&mut self.interrupt_pending);
+                    if started {
+                        self.announce();
+                    }
                     self.finish_dispatch(TurnStartResult::Accepted {
                         turn_id: turn.to_string(),
                     });
