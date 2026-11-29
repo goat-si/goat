@@ -52,6 +52,10 @@ it.live("skips oversized profiles and contains write failures", () =>
     const file = NodePath.join(directory, "not-a-directory");
     yield* Effect.promise(() => NodeFSP.writeFile(file, ""));
     yield* StallProfile.writeProfile(file, Date.UTC(2023, 0, 1), "{}");
+    const target = NodePath.join(directory, "2023-01-01T00-00-00.000Z.cpuprofile");
+    yield* Effect.promise(() => NodeFSP.mkdir(target));
+    yield* StallProfile.writeProfile(directory, Date.UTC(2023, 0, 1), "{}");
+    assert.isTrue((yield* Effect.promise(() => NodeFSP.stat(target))).isDirectory());
   }).pipe(Effect.scoped),
 );
 
