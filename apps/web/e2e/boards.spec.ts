@@ -216,11 +216,61 @@ test("icons are real icons: no Paper stand-in shapes on bot home or thread mode"
   // Thread rows lead with the thread's provider mark (v1 SidebarThreadRow ProviderInstanceIcon), the sidebar top with
   // the GOAT mark.
   await expect(page.locator("[data-thread-row=t-auth] [data-provider-icon=codex] svg")).toBeVisible();
-  const mark = page.locator("svg[data-goat-mark]");
+  const mark = page.locator("[data-goat-brand] svg").first();
   await expect(mark).toBeVisible();
   expect((await mark.boundingBox())!.width).toBe(16);
   // Working rows lead with the project's v1 monogram (ProjectFavicon fallback), letters from the project name.
   await expect(page.getByRole("button", { name: "Fix empty list fallback" }).locator("svg text")).toHaveText("OX");
+});
+
+test("thread title bar from v1: toggle, back, forward, GOAT logo; bell and count on the right; horns only when collapsed", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const bar = page.locator("[data-thread-titlebar]");
+  const labels = await bar.locator("button, a").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+  expect(labels.slice(0, 4)).toEqual(["Toggle main sidebar", "Go back", "Go forward", "Open GOAT Bot"]);
+  await expect(bar.getByRole("link", { name: "Open GOAT Bot" })).toContainText("GOAT");
+  // Bell count (structure/71): t-auth approval + t-csv question + Reviewer's decision + Browser Hand's sign-in.
+  await expect(bar.locator("[data-thread-sidebar-bell]")).toContainText("4");
+  // The bell sits after the logo in the same row, never under it.
+  const logoBox = (await bar.getByRole("link", { name: "Open GOAT Bot" }).boundingBox())!;
+  const bellBox = (await bar.locator("[data-thread-sidebar-bell]").boundingBox())!;
+  expect(bellBox.x).toBeGreaterThanOrEqual(logoBox.x + logoBox.width);
+  // v1's width rule (threadSidebarWidth.ts): 256 by default, never narrower than the open row (inset 47 + the probe).
+  const probeWidth = await page.locator("[data-thread-sidebar-width-probe]").evaluate((e) => e.getBoundingClientRect().width);
+  const colWidth = await page.locator("[data-sidebar-col]").evaluate((e) => e.getBoundingClientRect().width);
+  expect(colWidth).toBe(Math.max(256, Math.ceil(47 + probeWidth)));
+  expect(colWidth).toBeGreaterThan(256);
+  // The header leads with the project's v1 monogram (ProjectFavicon fallback).
+  await expect(page.locator("[data-topbar] svg text").first()).toHaveText(/^[A-Z]{1,2}$/);
+  // Back / forward walk the places the person went (v1 navigationHistory over window.history).
+  await expect(bar.getByLabel("Go back")).toBeDisabled();
+  await page.locator("[data-thread-row=t-auth]").click();
+  await expect(bar.getByLabel("Go back")).toBeEnabled();
+  await bar.getByLabel("Go back").click();
+  await expect(page.locator("[data-timeline=t-billing]")).toBeVisible();
+  await expect(bar.getByLabel("Go forward")).toBeEnabled();
+  await bar.getByLabel("Go forward").click();
+  await expect(page.locator("[data-timeline=t-auth]")).toBeVisible();
+  // Collapsed: the GOAT horns only.
+  await bar.getByLabel("Toggle main sidebar").click();
+  await expect(page.locator("[data-sidebar-col] [data-thread-row]")).toHaveCount(0);
+  await expect(bar.getByRole("link", { name: "Open GOAT Bot" })).not.toContainText("GOAT");
+  await expect(bar.locator("[data-thread-sidebar-bell]")).toHaveCount(0);
+  await bar.getByLabel("Toggle main sidebar").click();
+  // The logo opens the GOAT bot home.
+  await bar.getByRole("link", { name: "Open GOAT Bot" }).click();
+  await expect(page.getByLabel("Message GOAT")).toBeVisible();
+});
+
+test("back after starting a thread from New thread returns to where the person was, not to the empty draft", async ({ page }) => {
+  await open(page, "1NEM-1");
+  const bar = page.locator("[data-thread-titlebar]");
+  await page.getByLabel("New thread").click();
+  await page.getByLabel("Message", { exact: true }).fill("A new one");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect(page.locator("[data-timeline]")).toContainText("A new one");
+  await bar.getByLabel("Go back").click();
+  await expect(page.locator("[data-timeline=t-billing]")).toBeVisible();
 });
 
 test("thread mode: open a thread from the rail and back to bots", async ({ page }) => {

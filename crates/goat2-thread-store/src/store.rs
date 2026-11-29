@@ -1621,6 +1621,61 @@ impl Store {
             }
             LogEvent::RequestOpened(e) => {
                 e.summary = clamp_chars(&e.summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
+                // A resend request holds a run's inputs: under its run's id, and opened while that run
+                // is active (the store's own unknown-run request may also be repeated afterwards, as
+                // the host does right after run.finished {unknown}: a no-op).
+                if e.kind == RequestKind::Resend {
+                    let Some(run) = e.run_id.as_ref() else {
+                        return invalid(format!(
+                            "resend request {} must name its run",
+                            e.request_id
+                        ));
+                    };
+                    if e.request_id != fold::resend_request_id(run) {
+                        return invalid(format!(
+                            "resend request for run {run} must use id resend:{run}"
+                        ));
+                    }
+                    let already_open = fold
+                        .open_requests
+                        .iter()
+                        .any(|r| r.request_id == e.request_id);
+                    if fold.active_run_id.as_ref() != Some(run) && !already_open {
+                        return invalid(format!(
+                            "resend request for run {run}, which is not the active run"
+                        ));
+                    }
+                    // A start failure's request must have the run's inputs to hold: a declined start
+                    // writes the request and run.finished {failed}, not per-input declined lines
+                    // (those take the inputs off the run, so the hold would be empty and "drop" would
+                    // leave them queued).
+                    if fold.active_run_id.as_ref() == Some(run)
+                        && !already_open
+                        && !fold.active_run_reached_engine
+                        && fold.active_run_input_ids.is_empty()
+                    {
+                        return invalid(format!(
+                            "resend request for run {run}, which has no inputs left to hold"
+                        ));
+                    }
+                }
+            }
+            // Once the host has opened the start-failure request, the run's inputs are held at
+            // run.finished; a turn delivery outcome can no longer take them off the run.
+            LogEvent::InputDelivered(e)
+                if e.delivered_as == DeliveredAs::Turn
+                    && e.outcome == DeliveryOutcome::Declined
+                    && fold.active_run_id.as_ref() == Some(&e.run_id)
+                    && !fold.active_run_reached_engine
+                    && fold
+                        .open_requests
+                        .iter()
+                        .any(|r| r.request_id == fold::resend_request_id(&e.run_id)) =>
+            {
+                return invalid(format!(
+                    "run {} already has its start-failure request; a declined start writes no declined deliveries",
+                    e.run_id
+                ));
             }
             LogEvent::ChildStarted(e) => {
                 if fold.running_child_ids.contains(&e.child_thread_id) {

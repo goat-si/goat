@@ -1,0 +1,4 @@
+# lane F thread sidebar (structure/72, owner 2026-11-29: thread view from v1)
+apps/web/src/components/sidebar/HistoryNavigationButtons.tsx
+apps/web/src/navigationHistory.ts
+apps/web/src/components/threadSidebarWidth.ts
