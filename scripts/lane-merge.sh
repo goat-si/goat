@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Fast lane merge into goat2 (owner rule 2026-11-29 ~21:00 KST): squash, gates OUTSIDE the lock, lock only to push.
+#
+# usage (from your lane worktree, clean, branch pushed):
+#   scripts/lane-merge.sh goat2_<lane> "<what, one line; name the review PASS sha>"
+#
+# What it does:
+#  1. Squash candidate: detached origin/goat2 + `git merge --squash origin/goat2_<lane>` -> one commit
+#     "goat2_<lane>: <what>". Conflict with goat2 -> stop (rebase/merge goat2 into your branch first).
+#  2. All gates on that candidate, in YOUR worktree, with NO lock held (fmt, clippy, cargo test --workspace,
+#     pnpm -r typecheck, conflict markers). Lanes on every machine gate in parallel.
+#  3. Takes the machine lock + the cross-machine ref lock only to push (seconds, not minutes).
+#     - origin/goat2 unchanged since the gates -> push the gated commit.
+#     - origin moved, and the new commits and yours touch no common path, no shared manifest
+#       (Cargo.toml/Cargo.lock/package.json/pnpm-lock.yaml/rust-toolchain.toml) and not both crates/goat2-contracts
+#       -> cherry-pick onto the new origin cleanly and push WITHOUT re-gating, then a post-push compile check.
+#     - otherwise -> release, re-gate on the new origin outside the lock, try again (max 4 rounds).
+#  4. Resets/replants your lane branch on the new goat2 (squash leaves your old commits behind) and pushes it.
+#
+# Post-push check red (only after a fast path) = goat2 is broken by YOUR merge: fix forward at once, first thing.
+# Env: GOAT2_MERGE_DRY=1 -> everything except the goat2 push and lock (uses refs/locks/goat2-merge-dry, push --dry-run).
+#      GOAT2_MERGE_SKIP_GATES=1, GOAT2_MERGE_TEST_BASE=<rev> -> testing this script only; never for a real merge.
+set -uo pipefail
+G() { git -c user.name=JUN -c user.email=jun@lidgeai.com "$@"; }   # author/committer JUN on every machine
+BR=${1:?lane branch}; WHAT=${2:?one-line description}
+DRY=${GOAT2_MERGE_DRY:-}; SKIP=${GOAT2_MERGE_SKIP_GATES:-}
+ROOT=$(git rev-parse --show-toplevel) || exit 1
+cd "$ROOT"
+[ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "worktree not clean: commit or stash first"; exit 1; }
+ORIG_REF=$(git symbolic-ref -q --short HEAD || git rev-parse HEAD)
+[ -x scripts/disk-preflight.sh ] && { scripts/disk-preflight.sh || exit 1; }
+
+ME="$BR $$ $(hostname -s)"
+L=/tmp/goat2-merge.lock; [ -n "${GOAT2_MERGE_DRY:-}" ] && L=/tmp/goat2-merge-dry.lock
+RL=refs/locks/goat2-merge; [ -n "$DRY" ] && RL=refs/locks/goat2-merge-dry
+RLV=""
+SHARED='^(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|rust-toolchain\.toml|[^/]+/[^/]+/Cargo\.toml|[^/]+/[^/]+/package\.json)$'
+
+back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
+markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
+gates() {
+  [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
+  pnpm install --frozen-lockfile >/dev/null &&
+  cargo fmt --check &&
+  cargo clippy --workspace -- -D warnings &&
+  cargo test --workspace &&
+  pnpm -r typecheck &&
+  markers
+}
+lock() {
+  until mkdir "$L" 2>/dev/null; do sleep 3; done; echo "$ME" > "$L/owner"
+  git fetch -q origin goat2
+  RLV=$(git commit-tree "$(git rev-parse 'origin/goat2^{tree}')" -m "goat2-merge-lock owner=$ME at=$(date +%s)")
+  until git push -q --force-with-lease="$RL:" origin "$RLV:$RL" 2>/dev/null; do
+    OLD=$(git ls-remote origin "$RL" | cut -f1)
+    if [ -n "$OLD" ] && git fetch -q origin "$RL" 2>/dev/null \
+       && [ $(( $(date +%s) - $(git log -1 --format=%ct FETCH_HEAD) )) -gt 3600 ]; then
+      git push -q --force-with-lease="$RL:$OLD" origin "$RLV:$RL" 2>/dev/null && break
+    fi
+    sleep 5
+  done
+}
+release() {
+  [ -n "$RLV" ] && git push -q --force-with-lease="$RL:$RLV" origin ":$RL" 2>/dev/null
+  RLV=""
+  if [ "$(cat "$L/owner" 2>/dev/null)" = "$ME" ]; then rm -rf "$L"; fi
+}
+trap 'release; back' EXIT
+push_goat2() { if [ -n "$DRY" ]; then git push --dry-run origin HEAD:goat2; else git push -q origin HEAD:goat2; fi; }
+
+git fetch -q origin goat2 "$BR" || { echo "fetch failed (is $BR pushed?)"; exit 1; }
+HEAD_SHA=$(git rev-parse "origin/$BR")
+MSG="$BR: $WHAT (squash of $BR@${HEAD_SHA:0:11})"
+
+for round in 1 2 3 4; do
+  git checkout -q --detach "${GOAT2_MERGE_TEST_BASE:-origin/goat2}" || exit 1
+  BASE=$(git rev-parse HEAD)
+  if ! git merge --squash -q "origin/$BR" >/dev/null 2>&1; then
+    git reset -q --hard; echo "CONFLICT: $BR does not merge cleanly into goat2 $BASE. Merge origin/goat2 into your branch, fix, push, rerun."; exit 1
+  fi
+  if git diff --cached --quiet; then echo "nothing to merge: $BR is already in goat2"; exit 0; fi
+  G commit -q -m "$MSG" || exit 1
+  CAND=$(git rev-parse HEAD)
+  echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
+  gates || { echo "GATE FAILED on $CAND"; git reset -q --hard "$BASE"; exit 1; }
+
+  lock
+  NEW=$(git rev-parse origin/goat2)
+  if [ "$NEW" = "$BASE" ]; then
+    push_goat2 || { release; echo "push rejected (someone pushed without the lock?), retrying"; continue; }
+    PUSHED=$CAND; FAST=""; release; break
+  fi
+  THEIRS=$(git diff --name-only "$BASE" "$NEW" | sort -u)
+  MINE=$(git diff --name-only "$BASE" "$CAND" | sort -u)
+  OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE"))
+  RISK=""
+  printf '%s\n' "$THEIRS" | grep -Eq "$SHARED" && printf '%s\n' "$MINE" | grep -Eq "$SHARED" && RISK="both touch a manifest/lockfile"
+  printf '%s\n' "$THEIRS" | grep -Eq '^crates/goat2-contracts/' && printf '%s\n' "$MINE" | grep -Eq '^crates/goat2-contracts/' && RISK="both touch goat2-contracts"
+  if [ -z "$OVER" ] && [ -z "$RISK" ] && git checkout -q --detach "$NEW" && G cherry-pick "$CAND" >/dev/null && markers; then
+    if push_goat2; then PUSHED=$(git rev-parse HEAD); FAST=1; release; break; fi
+  fi
+  git cherry-pick --abort 2>/dev/null; git reset -q --hard
+  release
+  echo "origin moved to ${NEW:0:11} with overlap (${OVER:+paths: $(echo $OVER | head -c 200)} ${RISK}): re-gating on the new goat2"
+done
+[ -n "${PUSHED:-}" ] || { echo "gave up after 4 rounds; rerun"; exit 1; }
+echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved without overlap, not re-gated)}${DRY:+ [DRY RUN]}"
+
+if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
+  echo "post-push compile check on ${PUSHED:0:11}"
+  if ! { cargo check --workspace --all-targets && pnpm -r typecheck; }; then
+    echo "POST-PUSH CHECK RED: goat2 ${PUSHED:0:11} is broken by this merge. Fix forward NOW (top priority) and tell the owner."
+    exit 2
+  fi
+fi
+
+# Replant the lane branch: the squash left its commits behind.
+[ -n "$DRY" ] && exit 0
+git fetch -q origin goat2
+if [ "$ORIG_REF" = "$BR" ]; then
+  LOCAL=$(git rev-parse "$BR")
+  if [ "$LOCAL" = "$HEAD_SHA" ]; then git checkout -q -B "$BR" origin/goat2
+  else git checkout -q "$BR" && G rebase -q --onto origin/goat2 "$HEAD_SHA" "$BR" || { echo "replant of newer commits conflicted: resolve, then push $BR"; exit 1; }
+  fi
+  git push -q --force-with-lease="$BR:$HEAD_SHA" origin "$BR" && echo "lane branch $BR now on goat2 ${PUSHED:0:11}"
+fi

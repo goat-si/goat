@@ -89,7 +89,26 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   other parts while waiting.
 
 ## Delivery (owner rule 2026-11-28: merge locally now, remote CI later)
-- Commit on `goat2_<lane>` and push it. When green locally, merge into `goat2` **locally**, one merger at a time:
+- **Fast merge = `scripts/lane-merge.sh` (owner rule 2026-11-29 ~21:00 KST, use it from now on).** From your clean lane
+  worktree, after the fresh review PASS and with `goat2_<lane>` pushed:
+  `scripts/lane-merge.sh goat2_<lane> "<what; review PASS sha>"`. It
+  1. **squash-merges**: one commit `goat2_<lane>: <what> (squash of goat2_<lane>@<sha>)` on top of origin/goat2
+     (no merge commits; a branch that does not merge cleanly stops: merge origin/goat2 into it, fix, push, rerun);
+  2. runs **all gates with no lock held** in your own worktree (fmt, clippy, `cargo test --workspace`,
+     `pnpm -r typecheck`, conflict markers), so every machine gates in parallel;
+  3. takes this machine's lock + the cross-machine ref lock **only to push** (seconds). If goat2 moved meanwhile and
+     the new commits share **no path** with yours, no shared manifest/lockfile on both sides
+     (`Cargo.toml`, `Cargo.lock`, `package.json`, `pnpm-lock.yaml`, `rust-toolchain.toml`) and not
+     `crates/goat2-contracts/` on both sides, it cherry-picks onto the new goat2 and pushes **without re-gating**,
+     then runs a post-push compile check (`cargo check --workspace --all-targets`, `pnpm -r typecheck`). Otherwise it
+     re-gates on the new goat2 (outside the lock) and retries, up to 4 rounds;
+  4. replants your lane branch on the new goat2 (squash leaves your old commits behind; newer local commits are
+     rebased) and pushes it with a lease.
+  **POST-PUSH CHECK RED (exit 2) = your merge broke goat2: fixing it forward is your top priority, tell the owner.**
+  Exit 1 = nothing pushed (gate failed, conflict, or 4 rounds lost): fix or rerun. The lane branch is yours to
+  rewrite (`--force-with-lease`); `goat2` itself is never forced. The block below is the manual fallback only.
+- Manual fallback (only if the script cannot run): commit on `goat2_<lane>` and push it. When green locally, merge
+  into `goat2` **locally**, one merger at a time:
   ```sh
   scripts/disk-preflight.sh || exit 1    # AGENTS.md: refuse below 40 GB free (before the lock, never under it)
   L=/tmp/goat2-merge.lock; ME="goat2_<lane> $$ $(hostname -s)"
