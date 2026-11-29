@@ -373,7 +373,8 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
     if (e.kind === "user" && e.source === "system") items.push(<P.RoutineLine key={e.key} text={`${e.text} · ${clock(e.at)}`} />);
     else if (e.kind === "user") items.push(<UserBubble key={e.key} text={e.text} />);
     // Gap G8: the bot's answer is markdown, drawn by v1's ChatMarkdown inside the board's gray bubble.
-    else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key} />} />);
+    // streamingId is the bare item id in both states, so the finished answer does not fade in again (v1 streamingId).
+    else if (e.kind === "bot") items.push(<P.BotMessage key={e.key} text={<V1BotMarkdown text={e.text} streaming={e.streaming} streamingId={e.key.replace(/^stream-/, "")} />} />);
     else if (e.kind === "child") {
       const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
       items.push(<P.ChildRow key={e.key} text={`${e.task}${worked}`} root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })} />);

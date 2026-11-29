@@ -316,12 +316,13 @@ test("a started thread keeps its provider: other providers are disabled with v1'
   const reason = "Cursor is unavailable in this thread. Start a new thread to switch providers.";
   const cursor = picker.getByRole("button", { name: reason, exact: true });
   await expect(cursor).toHaveAttribute("aria-disabled", "true");
-  // Clicking it does not open Cursor's list, and no search reaches another provider's models.
+  // Clicking it does not open Cursor's tab, and no search reaches another provider's models.
   await cursor.click({ force: true });
-  await expect(picker.getByRole("button", { name: "Composer 2", exact: true })).toHaveCount(0);
+  await expect(cursor).toHaveAttribute("aria-pressed", "false");
+  await expect(picker.getByRole("button", { name: "Codex · Personal", exact: true })).toHaveAttribute("aria-pressed", "true");
   await picker.getByRole("textbox", { name: "Search models" }).fill("Composer");
   await expect(picker).toContainText("No model matches.");
-  // Both Codex accounts share the driver, so both stay open (v1 locks the driver, not the instance).
+  // Both Codex accounts share one Codex home, so both stay open (v1's codex:home continuation group; GOAT 2 locks by driver).
   await picker.getByRole("textbox", { name: "Search models" }).fill("Terra");
   await expect(picker.getByRole("button", { name: "GPT-6.1 Terra · Codex · Personal", exact: true })).toBeVisible();
   await expect(picker.getByRole("button", { name: "GPT-6.1 Terra · Codex · Work", exact: true })).toBeVisible();

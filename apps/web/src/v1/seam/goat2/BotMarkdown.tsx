@@ -12,6 +12,7 @@ export function V1BotMarkdown(props: { readonly text: string; readonly streaming
     <V1Boundary data-bot-markdown="" style={{ background: "transparent" }}>
       <ChatMarkdown
         text={props.text}
+        renderInsights
         cwd={undefined}
         isStreaming={props.streaming === true}
         streamingId={props.streamingId}

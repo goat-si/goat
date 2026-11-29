@@ -314,7 +314,8 @@ export function ModelPicker({ entries, selection, width, onPick, onClose, locked
         {providers.map((p) => (
           // v1 ModelPickerSidebar.tsx:149-155: an unavailable provider says why first, then a locked-out one gives the lock's reason.
           <RailButton key={p.instanceId} label={needsYou(p) ? `${title(p)} (needs you)` : matchesProviderLock(p, locked) ? title(p) : lockedProviderReason(p)}
-            active={tab === p.instanceId} onClick={() => setTab(p.instanceId)} needs={needsYou(p) !== null} lockedOut={!matchesProviderLock(p, locked)}>
+            active={tab === p.instanceId} onClick={() => setTab(p.instanceId)} needs={needsYou(p) !== null} lockedOut={!matchesProviderLock(p, locked)}
+            description={needsYou(p) && !matchesProviderLock(p, locked) ? lockedProviderReason(p) : undefined}>
             <Logo icon={iconOf(p)} />
           </RailButton>
         ))}
@@ -430,11 +431,11 @@ function Star({ filled }: { filled: boolean }) {
  * A rail button. A provider that needs you: icon dimmed (0.45), red status dot at full opacity (board 2O3S-0). A provider
  * a started thread's lock rules out: disabled at half opacity (v1 ModelPickerSidebar.tsx:139-160).
  */
-function RailButton({ children, label, active, needs, lockedOut = false, onClick }: { children: ReactNode; label: string; active: boolean; needs?: boolean; lockedOut?: boolean; onClick: () => void }) {
+function RailButton({ children, label, active, needs, lockedOut = false, description, onClick }: { children: ReactNode; label: string; active: boolean; needs?: boolean; lockedOut?: boolean; description?: string | undefined; onClick: () => void }) {
   const bg = active ? "#EDEDED" : "#FFFFFF";
   const off = lockedOut;
   return (
-    <button type="button" aria-pressed={active} aria-label={label} title={label} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined}
+    <button type="button" aria-pressed={active} aria-label={label} title={description ? `${label}. ${description}` : label} aria-description={description} aria-disabled={off || undefined} data-locked-out={off ? "" : undefined}
       onClick={off ? undefined : onClick}
       style={{ all: "unset", alignItems: "center", borderRadius: 8, display: "flex", flexShrink: 0, height: 32, justifyContent: "center", width: 32, cursor: off ? "not-allowed" : "pointer", ...(off ? { opacity: 0.5 } : {}), ...(active ? { backgroundColor: bg } : {}) }}>
       <span style={{ display: "flex", height: 16, position: "relative", width: 16 }}>

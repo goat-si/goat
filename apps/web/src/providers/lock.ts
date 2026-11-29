@@ -5,8 +5,13 @@
 // :804-805). Switching provider means starting a new thread (owner decision on gap G9).
 //
 // GOAT 2 reads it from the thread card: the session is card.engineRef (its driver is v1's runtime.providerName); a run,
-// an answer or a finished run stands for v1's latestRun / itemCount. A registry agent locks to its own agent id (v1
-// lockedContinuationGroupKey).
+// an answer or a finished run stands for v1's latestRun / itemCount.
+//
+// GOAT 2 difference: v1 also locks to the session instance's continuation group (ComposerControlsBar.tsx:250,
+// ChatComposer.tsx:901: one shared Codex home, one Claude config dir, one registry instance). The wire carries no
+// continuation key, so GOAT 2 locks to the driver, and a registry agent to its agent id. Two Codex accounts on one home
+// stay open as in v1; two Claude config dirs or two instances of one registry agent stay open here where v1 disables them.
+import type { EngineDriver } from "@goat2/contracts-rs";
 import type { ThreadCard } from "../host/wire.ts";
 import { useProviderEntries } from "./context.tsx";
 import { title } from "./view.ts";
@@ -18,8 +23,9 @@ export interface ProviderLock {
   readonly acpAgentId: string | null;
 }
 
-/** v1 ProviderDriverKind values a card can name (crates/goat2-contracts card.rs EngineDriver). */
-const DRIVER_KINDS = new Set(["codex", "claudeAgent", "grok", "fx", "antigravity", "opencode", "cursor", "muse", "pi", "omo", "acpRegistry"]);
+/** v1 ProviderDriverKind values a card can name (crates/goat2-contracts card.rs EngineDriver); typed against the union. */
+const NAMED_DRIVERS: Record<Exclude<EngineDriver, object>, true> = { codex: true, claudeAgent: true, grok: true, fx: true, antigravity: true, opencode: true, cursor: true, muse: true, pi: true, omo: true };
+const DRIVER_KINDS = new Set<string>([...Object.keys(NAMED_DRIVERS), "acpRegistry"]);
 
 type LockCard = Pick<ThreadCard, "engineRef" | "engine" | "status" | "latestAnswerExcerpt" | "latestRunCompletedAt">;
 
