@@ -90,12 +90,35 @@ struct RawInput {
     delivery: Option<RequestSecretDelivery>,
     #[serde(default)]
     origin: Option<String>,
-    #[serde(default, with = "crate::serde_util::safe_u64_opt")]
+    #[serde(default, deserialize_with = "integral_ms")]
     timeout_ms: Option<u64>,
     #[serde(default)]
     client_request_id: Option<String>,
     #[serde(default)]
     wait: Option<bool>,
+}
+
+/// JSON Schema's `integer` (and v1's `Schema.Int`) accepts any number with no fractional part, so
+/// `1000.0` and `1e3` are read as 1000; a fractional, negative or unsafe number is refused.
+fn integral_ms<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    use serde::de::Error;
+    let Some(number) = Option::<serde_json::Number>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let max = crate::limits::MAX_SAFE_WIRE_INTEGER;
+    let value = match number.as_u64() {
+        Some(v) => Some(v),
+        None => number
+            .as_f64()
+            .filter(|f| f.is_finite() && f.fract() == 0.0 && *f >= 0.0 && *f <= max as f64)
+            .map(|f| f as u64),
+    };
+    match value {
+        Some(v) if v <= max => Ok(Some(v)),
+        _ => Err(D::Error::custom(
+            "timeoutMs must be a whole number of milliseconds",
+        )),
+    }
 }
 
 /// Trimmed and not blank. A length bound counts characters (Unicode scalar values), as the JSON

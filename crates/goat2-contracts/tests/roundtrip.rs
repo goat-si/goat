@@ -149,6 +149,27 @@ fn request_secret_input_schema_and_serde_reject_the_same_inputs() {
         json!({"label": "l", "reason": "r", "clientRequestId": format!(" {} ", "a".repeat(256))});
     assert!(!schema.is_valid(&padded));
     assert!(serde_json::from_value::<RequestSecretInput>(padded).is_ok());
+    // Numbers as an agent may spell them: raw JSON text, so 1e3 and 1000.0 stay floats.
+    let raw = |ms: &str| -> serde_json::Value {
+        serde_json::from_str(&format!(
+            r#"{{"label": "l", "reason": "r", "timeoutMs": {ms}}}"#
+        ))
+        .unwrap()
+    };
+    for ms in ["1000.0", "1e3", "3.6e6", "600000.0"] {
+        let value = raw(ms);
+        assert!(schema.is_valid(&value), "schema rejects {ms}");
+        let input: RequestSecretInput = serde_json::from_value(value).unwrap();
+        assert!(input.timeout_ms.is_some(), "{ms}");
+    }
+    for ms in ["1000.5", "999.0", "3600001.0", "-1000", "1e300"] {
+        let value = raw(ms);
+        assert!(!schema.is_valid(&value), "schema accepts {ms}");
+        assert!(
+            serde_json::from_value::<RequestSecretInput>(value).is_err(),
+            "serde accepts {ms}"
+        );
+    }
 }
 
 #[test]
