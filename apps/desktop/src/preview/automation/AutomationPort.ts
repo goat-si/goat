@@ -325,7 +325,11 @@ export function guardCdpPayload(
  * The secret values a tab has shown or been given, kept in memory for the life of the tab so an earlier value echoed
  * later is still masked (P1-5): sensitive field values the port observed (current and previous), values filled with
  * fillSecret, cookie values before and after rotation. Bounded; the oldest goes first. Never persisted, logged,
- * emitted or returned; cleared when the tab closes.
+ * emitted or returned; cleared when the tab closes and on dispose.
+ * P3-B-internal (agreed with P3-S on 947c3b2): values() feeds only maskDynamic/protectedNumbers inside the port; it
+ * never crosses AutomationPort, logs, events, debug serialization or receipts.
+ * Residual: JavaScript strings cannot be zeroized; clear() drops the references, and the engine frees the memory
+ * when it collects them. No claim is made that the bytes are wiped.
  */
 export function createTabSecretMemory(limit = 512) {
   const values = new Set<string>();
