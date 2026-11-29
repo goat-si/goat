@@ -2,7 +2,7 @@
 import { apply, botRows, emptyState, emptyThread, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
-import { TERMINAL_INPUT_OVERFLOW, TERMINAL_INPUT_STOPPED } from "./wire.ts";
+import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, HostFrame, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 
@@ -57,7 +57,7 @@ export class HostClient {
   private subCounter = 0;
   private terminalWatches = new Set<TerminalWatch>();
   private terminalSubs = new Map<string, TerminalWatch>();
-  private terminalInput = new Map<string, { tail: Promise<void>; pendingUnits: number }>();
+  private terminalInput = new Map<string, { tail: Promise<void>; pendingUnits: number; overflowed?: boolean }>();
   private providerWatchers = new Set<(providers: ServerProviderEntry[]) => void>();
   private providersSubId: string | null = null;
   private providerRefusalWatchers = new Set<(message: string) => void>();
@@ -156,17 +156,17 @@ export class HostClient {
       if (separator <= 0) return;
       const terminalId = frame.message.slice(0, separator);
       const detail = frame.message.slice(separator);
-      // Refusals for writes already in flight may follow the overflow notice.
-      if (detail === TERMINAL_INPUT_STOPPED) return;
       const affected = [...this.terminalSubs.values()].filter((watch) => watch.terminalId === terminalId);
+      for (const watch of affected) watch.receive(frame);
       if (detail === TERMINAL_INPUT_OVERFLOW) {
+        // The notice above is the one message: a paste it cut short ends without a second one.
+        const queued = this.terminalInput.get(terminalId);
+        if (queued) queued.overflowed = true;
         this.terminalInput.delete(terminalId);
         // Recover from the last output cursor and latest size without asking the user to reopen the drawer.
         for (const watch of affected) {
           if (this.terminalWatches.has(watch)) this.subscribeTerminal(watch);
         }
-      } else {
-        for (const watch of affected) watch.receive(frame);
       }
       return;
     }
@@ -400,7 +400,10 @@ export class HostClient {
     const sent = queue.tail.then(async () => {
       let chunks = 0;
       for (let start = 0; start < data.length;) {
-        if (this.terminalInput.get(terminalId) !== queue) throw new Error("Terminal input was interrupted.");
+        if (this.terminalInput.get(terminalId) !== queue) {
+          if (queue.overflowed) return;
+          throw new Error("Terminal input was interrupted.");
+        }
         let end = Math.min(start + chunkUnits, data.length);
         // Carry a high surrogate into the next frame so UTF-8 encoding preserves the character.
         if (end < data.length && data.charCodeAt(end - 1) >= 0xd800 && data.charCodeAt(end - 1) <= 0xdbff) end--;

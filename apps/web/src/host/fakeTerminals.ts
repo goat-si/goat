@@ -1,6 +1,6 @@
 // Demo terminal transport. Each view reads its own attach and cursor through one connection-wide
 // frame queue. When that queue fills, unread output stays in the bounded attach history.
-import { TERMINAL_INPUT_OVERFLOW, TERMINAL_INPUT_STOPPED } from "./wire.ts";
+import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, FrameOf, TerminalFrame, TerminalSummary } from "./wire.ts";
 
 const FRAME_LIMIT = 64;
@@ -173,10 +173,8 @@ export class FakeTerminals {
 
   input(frame: Input) {
     const { terminalId } = frame;
-    if (this.stopped.has(terminalId)) {
-      this.emit({ type: "error", code: "terminal_error", message: terminalId + TERMINAL_INPUT_STOPPED });
-      return;
-    }
+    // Like goat2-host terminal/ws.rs: one notice per overflow episode, later input dropped quietly.
+    if (this.stopped.has(terminalId)) return;
     if (this.inputs.length === INPUT_LIMIT) {
       this.stopped.add(terminalId);
       this.emit({ type: "error", code: "terminal_error", message: terminalId + TERMINAL_INPUT_OVERFLOW });
@@ -191,8 +189,10 @@ export class FakeTerminals {
 
   private apply(input: Input) {
     const terminal = this.terminals.get(input.terminalId);
-    if (!terminal || terminal.attach.end) {
+    if (!terminal) {
       this.emit(this.error(input.terminalId, "Terminal is not attached."));
+    } else if (terminal.attach.end) {
+      // An ended terminal takes no input and says nothing (goat2-host, v1 Manager.ts:2701-2702).
     } else if (input.type === "terminal_input") {
       append(terminal.attach, input.data.replaceAll("\r", "\r\n$ "));
       this.pump();

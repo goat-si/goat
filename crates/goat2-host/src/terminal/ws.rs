@@ -27,6 +27,9 @@ pub(crate) type Tx = mpsc::UnboundedSender<Value>;
 const REPLAY_CHUNK: usize = 64 << 10;
 /// Keystroke and resize frames waiting for the core, per connection.
 const INPUT_QUEUE: usize = 1024;
+/// The one notice of an overflow episode, after the terminal id (web `TERMINAL_INPUT_OVERFLOW`).
+const INPUT_OVERFLOW: &str =
+    ": input dropped: the terminal core is not keeping up; type or paste it again";
 /// How long a stream waits for a kept terminal's new shell before it looks again.
 const RESTART_WAIT: Duration = if cfg!(test) {
     Duration::from_millis(300)
@@ -46,7 +49,8 @@ pub(crate) const TERMINAL_FRAMES: usize = 64;
 pub(crate) struct Conn {
     input: Option<mpsc::Sender<Input>>,
     /// Terminals whose input was stopped after the queue overflowed: nothing more is typed into them
-    /// (a key lost in the middle of a command line could change what it does) until a new view subscribes.
+    /// (a key lost in the middle of a command line could change what it does) until a new view
+    /// subscribes. The overflow sent one error frame; what follows in the episode is dropped quietly.
     stopped: HashSet<String>,
     /// The connection's bounded queue of terminal output frames ([TERMINAL_FRAMES]).
     frames: mpsc::Sender<Value>,
@@ -59,6 +63,11 @@ impl Conn {
             stopped: HashSet::new(),
             frames,
         }
+    }
+
+    /// A new view of the terminal: input to it is taken again.
+    fn resume_input(&mut self, terminal_id: &str) {
+        self.stopped.remove(terminal_id);
     }
 }
 
@@ -125,6 +134,7 @@ fn command_err(e: TerminalError) -> CommandError {
         TerminalError::BadAddress(_) | TerminalError::NotAttached(_) | TerminalError::Ended(_) => {
             Reason::InvalidRequest
         }
+        TerminalError::Cwd(_) => Reason::InvalidRequest,
         TerminalError::Core(super::HcError::Unavailable(_) | super::HcError::Closed) => {
             Reason::NotAvailable
         }
@@ -265,7 +275,7 @@ pub(crate) fn handle(
                 return None;
             }
             // A new view may type again into a terminal whose input was stopped.
-            conn.stopped.remove(&terminal_id);
+            conn.resume_input(&terminal_id);
             let after = after.map(|c| TerminalCursor {
                 epoch: c.epoch,
                 position: c.position,
@@ -367,12 +377,6 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
         Input::Write(id, _) | Input::Resize(id, ..) => id.clone(),
     };
     if conn.stopped.contains(&id) {
-        error(
-            tx,
-            None,
-            &id,
-            "input stopped after an overflow; open the terminal view again",
-        );
         return;
     }
     let sender = conn.input.get_or_insert_with(|| {
@@ -390,8 +394,11 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
                         (id, r)
                     }
                 };
-                if let Err(e) = result {
-                    error(&tx, None, &terminal_id, e);
+                match result {
+                    // v1 Manager.ts:2701-2702 (write) and :2748-2755 (resize): an exited terminal
+                    // takes no input and says nothing; the drawer already shows it ended.
+                    Ok(()) | Err(TerminalError::Ended(_)) => {}
+                    Err(e) => error(&tx, None, &terminal_id, e),
                 }
             }
         });
@@ -399,11 +406,14 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
     });
     if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(input) {
         conn.stopped.insert(id.clone());
-        error(
+        send(
             tx,
-            None,
-            &id,
-            "input stopped: the terminal core is not keeping up; open the terminal view again",
+            HostFrame::Error {
+                sub_id: None,
+                req_id: None,
+                code: "terminal_error".into(),
+                message: format!("{id}{INPUT_OVERFLOW}"),
+            },
         );
     }
 }
@@ -690,6 +700,64 @@ mod tests {
     use super::*;
     use crate::terminal::TerminalConfig;
     use crate::terminal::fake_core::FakeCore;
+
+    fn unconnected() -> Arc<TerminalService> {
+        Arc::new(TerminalService::new(TerminalConfig {
+            data_dir: "/Users/test/.goat2-dev".into(),
+            socket: "/nonexistent/hc.sock".into(),
+            hc_program: None,
+            history_lines: 1_000,
+            history_bytes: 1 << 20,
+        }))
+    }
+
+    /// One error frame per overflow episode, naming the terminal; nothing more until a new view.
+    #[tokio::test]
+    async fn an_input_overflow_sends_one_error_per_episode() {
+        let service = unconnected();
+        let (frames, _) = mpsc::channel(1);
+        let mut conn = Conn::new(frames);
+        // A core that takes nothing: the connection's queue stays full.
+        let (sender, mut held) = mpsc::channel(INPUT_QUEUE);
+        conn.input = Some(sender);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let write = |id: &str| Input::Write(id.into(), b"a".to_vec());
+        for _ in 0..INPUT_QUEUE {
+            queue(&mut conn, &service, &tx, write("t1"));
+        }
+        assert!(rx.try_recv().is_err(), "the queue holds 1,024 frames");
+        for _ in 0..3 {
+            queue(&mut conn, &service, &tx, write("t1"));
+        }
+        queue(&mut conn, &service, &tx, Input::Resize("t1".into(), 80, 24));
+        let notice = rx.try_recv().unwrap();
+        assert_eq!(notice["type"], "error");
+        assert_eq!(notice["code"], "terminal_error");
+        assert_eq!(notice["message"], format!("t1{INPUT_OVERFLOW}"));
+        assert!(notice.get("subId").is_none());
+        assert!(rx.try_recv().is_err(), "one notice per episode");
+
+        // Another terminal on the full queue has its own episode.
+        queue(&mut conn, &service, &tx, write("t2"));
+        queue(&mut conn, &service, &tx, write("t2"));
+        assert_eq!(
+            rx.try_recv().unwrap()["message"],
+            format!("t2{INPUT_OVERFLOW}")
+        );
+        assert!(rx.try_recv().is_err());
+
+        // A new view ends the episode; the next overflow is reported again.
+        conn.resume_input("t1");
+        held.recv().await.unwrap();
+        queue(&mut conn, &service, &tx, write("t1"));
+        assert!(rx.try_recv().is_err(), "a free slot takes the input");
+        queue(&mut conn, &service, &tx, write("t1"));
+        assert_eq!(
+            rx.try_recv().unwrap()["message"],
+            format!("t1{INPUT_OVERFLOW}")
+        );
+        assert!(rx.try_recv().is_err());
+    }
 
     #[tokio::test]
     async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_gap() {
