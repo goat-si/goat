@@ -16,11 +16,17 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
 import type { HostClient } from "../../../host/client.ts";
-import type { TerminalSummary } from "../../../host/wire.ts";
+import type { CommandResult, TerminalSummary } from "../../../host/wire.ts";
 import { initialTerminalGrid, retainTerminalWatch, setTerminalMetadata, terminalCommandValue } from "./terminal";
 
 /** Where an open or close was asked from: each place shows only its own failures. */
 export type TerminalPlace = "drawer" | "panel";
+
+/** queue: wait for an in-flight list or open, then send (a run or hand-off that must not be dropped); otherwise an open
+ * asked while one is in flight is dropped (a repeated click on new / split). */
+export interface LaunchOptions {
+  readonly queue?: boolean;
+}
 
 export interface ThreadTerminalsState {
   /** The host's terminals for the thread, null until the first list answers. */
@@ -220,13 +226,41 @@ export class ThreadTerminals {
     place: TerminalPlace,
     placeTerminal: (terminal: TerminalSummary) => void,
     grid: { cols: number; rows: number } = initialTerminalGrid,
+    options: LaunchOptions = {},
   ): Promise<TerminalSummary | null> {
+    return this.openWith(place, placeTerminal, () => this.client.terminalOpen({ threadId: this.threadId, cwd, ...grid }), options);
+  }
+
+  /** P3-T TUI hand-off: terminal_open_tui for the thread's native session, placed and reported like launch (one open at a
+   * time, queued behind an in-flight list or open; the host's refusal becomes place's error). The TUI terminal is an
+   * ordinary terminal of the thread. A grid function is read when the frame is sent (after any wait), so it measures the
+   * drawer as it is then. */
+  async launchTui(
+    place: TerminalPlace,
+    placeTerminal: (terminal: TerminalSummary) => void,
+    grid: { cols: number; rows: number } | (() => { cols: number; rows: number }) = initialTerminalGrid,
+  ): Promise<TerminalSummary | null> {
+    const sized = () => (typeof grid === "function" ? grid() : grid);
+    return this.openWith(place, placeTerminal, () => this.client.terminalOpenTui({ threadId: this.threadId, ...sized() }), { queue: true });
+  }
+
+  private async openWith(
+    place: TerminalPlace,
+    placeTerminal: (terminal: TerminalSummary) => void,
+    request: () => Promise<CommandResult>,
+    options: LaunchOptions,
+  ): Promise<TerminalSummary | null> {
+    // ready() resolves on a later microtask: another open may have started by then, so check again and send in the same
+    // turn as the check (several queued opens then go one at a time, none dropped).
+    while (options.queue && (this.listing || this.opening || !this.state.summaries)) {
+      if (!(await this.ready())) return null;
+    }
     if (!this.state.summaries || this.listing || this.opening || this.client.getSnapshot().connection !== "open") return null;
     this.opening = true;
     this.update({ opening: true });
     this.setError(place, null);
     try {
-      const terminal = terminalCommandValue(await this.client.terminalOpen({ threadId: this.threadId, cwd, ...grid }))?.terminal;
+      const terminal = terminalCommandValue(await request())?.terminal;
       if (!terminal) throw new Error("The host returned no terminal.");
       if (this.users > 0) this.added(terminal);
       placeTerminal(terminal);

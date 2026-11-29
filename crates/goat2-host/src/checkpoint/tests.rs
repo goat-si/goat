@@ -439,7 +439,7 @@ async fn folders_outside_git_and_threads_without_turns() {
         DiffListState::NoCheckpoint
     );
     assert_eq!(
-        fx.list(DiffScope::Branch).await.state,
+        fx.list(DiffScope::Pr).await.state,
         DiffListState::Unavailable
     );
 }
@@ -674,14 +674,16 @@ async fn an_unborn_branch_keeps_a_force_staged_ignored_file() {
 #[tokio::test]
 async fn a_seal_still_running_at_the_next_start_is_cancelled_not_fed_the_next_runs_edits() {
     let fx = Fixture::new();
-    let svc =
-        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(300));
+    // run-1's baseline (turn 0) must succeed: v1's budget, also on a loaded machine.
+    let svc = CheckpointService::new(&fx.data);
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
         .await;
     write(&fx.repo, "a.txt", "run one\n");
-    // The folder is busy, so run-1's seal cannot start before run-2 does.
+    // The folder is busy, so run-1's seal cannot start before run-2 does; run-2's start gives up on
+    // it after a short budget (the held lock makes that wait a timeout every time).
     let held = svc.lock_for(&fx.repo).lock_owned().await;
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
+    svc.set_baseline_budget(std::time::Duration::from_millis(300));
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-2"))
         .await;
     // run-2 edits after its start; then the folder frees up.
@@ -798,13 +800,13 @@ async fn a_seal_is_settled_before_the_next_start_even_when_baselines_are_skipped
 #[tokio::test]
 async fn a_cancellation_being_recorded_reads_as_waiting_never_as_the_previous_turn() {
     let fx = Fixture::new();
-    let svc =
-        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(200));
+    let svc = CheckpointService::new(&fx.data);
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
         .await;
     write(&fx.repo, "a.txt", "one\n");
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
     svc.settled(&fx.thread).await;
+    svc.set_baseline_budget(std::time::Duration::from_millis(200));
     // run-2's seal and then its cancellation record wait for the thread lock the test holds.
     let thread_lock = svc.thread_lock(&fx.thread).lock_owned().await;
     write(&fx.repo, "b.txt", "two\n");
@@ -873,13 +875,13 @@ async fn a_cancellation_being_recorded_reads_as_waiting_never_as_the_previous_tu
 #[tokio::test]
 async fn a_run_being_cancelled_while_the_next_one_runs_never_reads_as_an_earlier_turn() {
     let fx = Fixture::new();
-    let svc =
-        CheckpointService::with_baseline_budget(&fx.data, std::time::Duration::from_millis(300));
+    let svc = CheckpointService::new(&fx.data);
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("run-1"))
         .await;
     write(&fx.repo, "a.txt", "one\n");
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-1"));
     svc.settled(&fx.thread).await;
+    svc.set_baseline_budget(std::time::Duration::from_millis(300));
     let thread_lock = svc.thread_lock(&fx.thread).lock_owned().await;
     write(&fx.repo, "b.txt", "two\n");
     svc.after_run(&fx.thread, fx.cwd(), &RunId::new("run-2"));
@@ -1180,6 +1182,7 @@ async fn the_latest_run_in_the_log_without_a_turn_reads_unavailable_as_itself() 
                 false,
                 None,
                 Some(&run2),
+                None,
             )
             .await;
         assert_eq!(list.state, DiffListState::Unavailable, "{asked:?} {list:?}");
@@ -1196,6 +1199,7 @@ async fn the_latest_run_in_the_log_without_a_turn_reads_unavailable_as_itself() 
             false,
             None,
             Some(&run2),
+            None,
         )
         .await;
     assert_eq!(
@@ -1445,6 +1449,8 @@ async fn after_repeated_baseline_timeouts_a_run_still_starts_from_the_previous_r
     svc.before_run(&fx.thread, fx.cwd(), &RunId::new("t2"))
         .await;
     drop(held);
+    // The runs that follow must find their start: v1's budget, also on a loaded machine.
+    svc.set_baseline_budget(super::BASELINE_CAPTURE_BUDGET);
     let fx = Fixture { svc, ..fx };
     for (run, file) in [
         ("run-3", "three.txt"),
@@ -1479,4 +1485,129 @@ async fn after_repeated_baseline_timeouts_a_run_still_starts_from_the_previous_r
             .get(&fx.repo)
             .is_none()
     );
+}
+
+async fn branch_list(fx: &Fixture, base: Option<&str>) -> DiffList {
+    fx.svc
+        .diff_list_with(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Branch,
+            None,
+            false,
+            None,
+            None,
+            base,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn branch_scope_lists_the_branch_since_its_base_with_working_tree_changes() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["switch", "-q", "-c", "feature"]);
+    write(&fx.repo, "a.txt", "one\ntwo\nthree\nfour\n");
+    git(&fx.repo, &["commit", "-q", "-am", "feature work"]);
+    write(&fx.repo, "b.txt", "bee\nmore\n");
+    write(&fx.repo, "new.txt", "untracked\n");
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.base_ref.as_deref(), Some("main"));
+    assert_eq!(list.head_ref.as_deref(), Some("feature"));
+    assert_eq!(
+        paths(&list),
+        vec![
+            ("a.txt".into(), "change".into()),
+            ("b.txt".into(), "change".into()),
+            ("new.txt".into(), "new".into()),
+        ]
+    );
+    // The listed range serves its patches.
+    let patch = fx
+        .svc
+        .patch(
+            &fx.thread,
+            fx.cwd(),
+            list.from.as_deref().unwrap(),
+            list.to.as_deref().unwrap(),
+            &["a.txt".to_owned()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(patch.patch.contains("+four"), "{}", patch.patch);
+    // An explicit base reads the same.
+    let explicit = branch_list(&fx, Some("main")).await;
+    assert_eq!(explicit.base_ref.as_deref(), Some("main"));
+    assert_eq!(paths(&explicit), paths(&list));
+}
+
+#[tokio::test]
+async fn branch_scope_prefers_the_remote_default_branch() {
+    let fx = Fixture::new();
+    let main = git(&fx.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(
+        &fx.repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo.git",
+        ],
+    );
+    git(&fx.repo, &["update-ref", "refs/remotes/origin/main", &main]);
+    git(
+        &fx.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    git(&fx.repo, &["switch", "-q", "-c", "topic"]);
+    write(&fx.repo, "c.txt", "topic\n");
+    git(&fx.repo, &["add", "c.txt"]);
+    git(&fx.repo, &["commit", "-q", "-m", "topic"]);
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.base_ref.as_deref(), Some("origin/main"));
+    assert_eq!(paths(&list), vec![("c.txt".into(), "new".into())]);
+}
+
+#[tokio::test]
+async fn branch_scope_without_a_base_compares_with_head_and_refuses_a_bad_base() {
+    let fx = Fixture::new();
+    // On main with no remote and no other branch: no base, so HEAD (v1).
+    write(&fx.repo, "b.txt", "bee\nedited\n");
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.base_ref, None);
+    assert_eq!(list.head_ref.as_deref(), Some("main"));
+    assert_eq!(paths(&list), vec![("b.txt".into(), "change".into())]);
+    // A base with no common commit, and one that would read as an option.
+    let none = branch_list(&fx, Some("no-such-branch")).await;
+    assert_eq!(none.state, DiffListState::Unavailable, "{none:?}");
+    assert_eq!(
+        none.message.as_deref(),
+        Some("Could not find a common commit between 'no-such-branch' and HEAD.")
+    );
+    let option = branch_list(&fx, Some("--output=/tmp/x")).await;
+    assert_eq!(option.state, DiffListState::Unavailable, "{option:?}");
+    assert!(option.files.is_empty());
+}
+
+#[tokio::test]
+async fn branch_scope_finds_the_base_when_a_tag_shares_the_branch_name() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["switch", "-q", "-c", "v1.2"]);
+    write(&fx.repo, "c.txt", "release\n");
+    git(&fx.repo, &["add", "c.txt"]);
+    git(&fx.repo, &["commit", "-q", "-m", "release"]);
+    // A tag with the branch's name: "symbolic-ref --short" would print heads/v1.2.
+    git(&fx.repo, &["tag", "v1.2"]);
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.head_ref.as_deref(), Some("v1.2"));
+    assert_eq!(list.base_ref.as_deref(), Some("main"));
+    assert_eq!(paths(&list), vec![("c.txt".into(), "new".into())]);
 }

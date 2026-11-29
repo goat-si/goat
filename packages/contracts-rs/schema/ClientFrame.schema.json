@@ -179,6 +179,43 @@
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
     },
+    "MachineInterest": {
+      "anyOf": [
+        {
+          "enum": [
+            "focus",
+            "visible",
+            "summary"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
     "McpAppRequestBody": {
       "description": "One app request, v1 `McpAppCallToolInput` / `McpAppToolInfoInput` / `McpAppReadResourceInput` /\n`McpAppUpdateModelContextInput` without the shared `threadId` / `itemId` target, which the\nframe carries. The host checks the v1 rules (non-blank `name` and `uri`; the producing tool\ncall restricts each app to its source server).",
       "oneOf": [
@@ -789,6 +826,62 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by\n`command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays\nits result).",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "Open a remote machine. R-D handles remote connections; until then it is unavailable.\nLike other commands, request ids and unknown interest strings have no per-field limit;\nthe host's `WS_MAX_CLIENT_MESSAGE_BYTES` bounds the whole incoming frame.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "open_machine",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "machine"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Set the remote machine stream interest; R-D applies the level and connection policy.\nRequest ids and unknown levels have no per-field limit; the host bounds the whole frame\nwith `WS_MAX_CLIENT_MESSAGE_BYTES`.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/MachineInterest"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "set_machine_interest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "machine",
+        "level"
+      ],
+      "type": "object"
+    },
     {
       "additionalProperties": false,
       "description": "Subscribe to the entire live fleet snapshot, on subscribe and on change.",
@@ -1716,6 +1809,10 @@
     {
       "description": "A thread's changed files for one Changes tab scope, without patches (lane P3-D). Answer:\n`vcs_diff` with the same `reqId`, or `error` naming it. `runId` picks a turn for the `turn`\nscope (the latest when absent). `ignoreWhitespace` defaults to true (v1 `getTurnDiff`).",
       "properties": {
+        "baseRef": {
+          "$ref": "#/$defs/GitRefName",
+          "description": "`branch` scope: the base to compare with (a branch name such as `main` or\n`origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:\nthe host picks it as v1 does (configured base, upstream, remote default, main/master)."
+        },
         "ignoreWhitespace": {
           "type": [
             "boolean",
@@ -2238,6 +2335,10 @@
         },
         "kind": {
           "$ref": "#/$defs/ThreadKindKnown"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Destination machine; omitted for the local host. If offline, the UI keeps the send\nqueued. It never automatically resends; `clientRequestId` makes execution at most once."
         },
         "mode": {
           "anyOf": [

@@ -1583,6 +1583,10 @@
           ],
           "description": "Request kind for a projected pending request."
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin of a forwarded request; absent means this host."
+        },
         "options": {
           "items": {
             "$ref": "#/$defs/DecisionOption"
@@ -1811,6 +1815,13 @@
     "DiffList": {
       "description": "Answer to `vcs_diff`: the file list of one scope, without patches. Patches come one request per\nopened file (`vcs_patch`) between `from` and `to`.",
       "properties": {
+        "baseRef": {
+          "description": "\\`branch\\` scope: the base the branch is compared with (v1 review source \\`baseRef\\`, e.g.\n\\`origin/main\\`); absent when no base was found (then the comparison is with HEAD, as v1).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "files": {
           "items": {
             "$ref": "#/$defs/DiffFileStat"
@@ -1819,6 +1830,13 @@
         },
         "from": {
           "description": "Commit ids to pass to `vcs_patch`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headRef": {
+          "description": "\\`branch\\` scope: the folder's branch (v1 \\`headRef\\`); absent on a detached HEAD.",
           "type": [
             "string",
             "null"
@@ -2257,6 +2275,13 @@
           "description": "Children started and not yet reported; `card.children.running` is its length.",
           "items": {
             "$ref": "#/$defs/ThreadId"
+          },
+          "type": "array"
+        },
+        "startingInputIds": {
+          "description": "Queued inputs the host admitted to start the next run right away (`input.accepted`\n`startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id\nleaves this list with `input.changed` `startsRun: false` or `cancelled`, the `run.started`\nthat carries it, and every transition that takes it out of `queuedInputs` (steering, a\nresend hold, its `input.delivered`). The store's restart settlement withdraws the ones\nwhose run never started with `input.changed` `startsRun: false` lines. Omitted when empty;\ncheckpoints written before this field read as empty.",
+          "items": {
+            "$ref": "#/$defs/InputId"
           },
           "type": "array"
         },
@@ -2805,6 +2830,10 @@
           "$ref": "#/$defs/InputMode",
           "description": "The mode the sender asked for. What reached the engine is in `input.delivered`."
         },
+        "startsRun": {
+          "description": "The host admitted this input to start the thread's next run right away: no active run\n(or the active run already has a Stop sent and only waits for the engine's answer), no\nStop hold, no resend hold, no collect window, and run admission open. A UI shows it as\nthe start of the next run, never as a queued message. Withdrawn by `input.changed`\n`startsRun: false` when that start does not happen now; confirmed by the `run.started`\nthat carries it. Omitted when false (lines written before it read as false = queued).",
+          "type": "boolean"
+        },
         "text": {
           "type": "string"
         }
@@ -2819,7 +2848,7 @@
       "type": "object"
     },
     "InputChanged": {
-      "description": "`input.changed`: a person edited an input that is still queued (`edit_queued`,\n`cancel_queued`, `reorder_queued`, `promote_to_steer`). Only the changed fields are present.",
+      "description": "`input.changed`: a person edited an input that is still queued (`edit_queued`,\n`cancel_queued`, `reorder_queued`, `promote_to_steer`), or the host withdrew its admission to\nstart (`startsRun: false`). Only the changed fields are present.",
       "properties": {
         "cancelled": {
           "description": "`cancel_queued`: the input leaves the queue and is never delivered.",
@@ -2849,6 +2878,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "startsRun": {
+          "description": "`false`: the host withdrew `input.accepted.startsRun`; the start it was admitted for does\nnot happen now (a Stop inside the start window, the run waiting for a slot, the session's\nterminal UI holding it) and the input waits in the queue. Only `false` is written.",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -6216,6 +6252,10 @@
           ],
           "description": "Absent on old cached cards or before a run finishes; absent means unknown."
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin set by a forwarding host; absent means this host. Never stored."
+        },
         "needsYou": {
           "anyOf": [
             {
@@ -8764,6 +8804,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8809,6 +8853,10 @@
         "epoch": {
           "$ref": "#/$defs/Epoch"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "reason": {
           "$ref": "#/$defs/ResetReason"
         },
@@ -8838,6 +8886,10 @@
         "line": {
           "$ref": "#/$defs/LogLine"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8860,6 +8912,10 @@
     {
       "description": "Live, non-stored usage; updated_at is host receipt time (v1 contextWindow.ts:46-90).",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8892,6 +8948,10 @@
         "cursor": {
           "$ref": "#/$defs/ThreadCursor"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8914,6 +8974,10 @@
     {
       "description": "Ephemeral cursor state, never written to goat.jsonl or the card: latest only per\n(threadId, snapshot.identity.targetId). Delivered to connections subscribed with\n`subscribe_thread`; after `thread_caught_up` the host sends each live target's current\nsnapshot so reconnects redraw, without a new subscription command. The host coalesces\neach target to at most one frame per animation tick (about 30/s). When a run or target\nends it sends a final `hidden` snapshot so stale cursors do not linger on reconnect.\nSurfaces own ordering by identity generation and sequence.",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "snapshot": {
           "$ref": "#/$defs/AgentCursorSnapshot"
         },
@@ -8942,6 +9006,10 @@
         "item": {
           "$ref": "#/$defs/TurnItem"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "subId": {
           "type": "string"
         },
@@ -8966,6 +9034,10 @@
       "properties": {
         "itemId": {
           "$ref": "#/$defs/ItemId"
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
         },
         "offset": {
           "format": "uint64",
@@ -9020,6 +9092,10 @@
           },
           "type": "array"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "reqId": {
           "type": "string"
         },
@@ -9046,6 +9122,10 @@
         "diff": {
           "$ref": "#/$defs/DiffList"
         },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "reqId": {
           "type": "string"
         },
@@ -9068,6 +9148,10 @@
     {
       "description": "Answer to [ClientFrame::VcsPatch] (lane P3-D).",
       "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
         "patch": {
           "$ref": "#/$defs/DiffPatch"
         },

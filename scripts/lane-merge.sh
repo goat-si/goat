@@ -44,13 +44,20 @@ SHARED='^(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.
 
 back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
+# pen/ (Pen 2, Go, own go.mod): gofmt + vet + test, only when the candidate changes pen/ (R-D, ~40 s).
+pen_gate() {
+  git diff --name-only "${BASE:-HEAD~1}" HEAD | grep -q '^pen/' || return 0
+  command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
+  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
+}
 gates() {
   [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
   pnpm install --frozen-lockfile >/dev/null &&
   cargo fmt --check &&
-  cargo clippy --workspace -- -D warnings &&
+  cargo clippy --workspace --all-targets -- -D warnings &&
   cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} &&
   pnpm -r typecheck &&
+  pen_gate &&
   markers
 }
 lock() {
@@ -103,7 +110,9 @@ for round in 1 2 3 4; do
   fi
   THEIRS=$(git diff --name-only "$BASE" "$NEW" | sort -u)
   MINE=$(git diff --name-only "$BASE" "$CAND" | sort -u)
-  OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE"))
+  # Docs-only overlap (PART1 docs-only rule: docs/, structure/, *.md, AGENTS.md) does not force a re-gate; the
+  # cherry-pick below must still apply cleanly (PROVENANCE/structure appends merge as union via .gitattributes).
+  OVER=$(comm -12 <(echo "$THEIRS") <(echo "$MINE") | grep -Ev '^(docs/|structure/)|\.md$|(^|/)AGENTS\.md$' || true)
   RISK=""
   printf '%s\n' "$THEIRS" | grep -Eq "$SHARED" && printf '%s\n' "$MINE" | grep -Eq "$SHARED" && RISK="both touch a manifest/lockfile"
   printf '%s\n' "$THEIRS" | grep -Eq '^crates/goat2-contracts/' && printf '%s\n' "$MINE" | grep -Eq '^crates/goat2-contracts/' && RISK="both touch goat2-contracts"

@@ -580,6 +580,13 @@
           },
           "type": "array"
         },
+        "startingInputIds": {
+          "description": "Queued inputs the host admitted to start the next run right away (`input.accepted`\n`startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id\nleaves this list with `input.changed` `startsRun: false` or `cancelled`, the `run.started`\nthat carries it, and every transition that takes it out of `queuedInputs` (steering, a\nresend hold, its `input.delivered`). The store's restart settlement withdraws the ones\nwhose run never started with `input.changed` `startsRun: false` lines. Omitted when empty;\ncheckpoints written before this field read as empty.",
+          "items": {
+            "$ref": "#/$defs/InputId"
+          },
+          "type": "array"
+        },
         "steeredInputs": {
           "description": "Steers the engine accepted that are not settled yet (see the steer rules above). Omitted\nwhen empty; checkpoints written before this field read as empty.",
           "items": {
@@ -867,6 +874,28 @@
           "type": "string"
         }
       ]
+    },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
     },
     "MessageId": {
       "description": "A chat message id carried by user and assistant TurnItems.",
@@ -1702,6 +1731,10 @@
             }
           ],
           "description": "Absent on old cached cards or before a run finishes; absent means unknown."
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Wire-only origin set by a forwarding host; absent means this host. Never stored."
         },
         "needsYou": {
           "anyOf": [

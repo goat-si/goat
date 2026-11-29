@@ -92,14 +92,23 @@ export class FakeTerminals {
     return attach;
   }
 
-  open(frame: FrameOf<ClientFrame, "terminal_open">, cwd: string): TerminalSummary {
+  open(
+    frame: Pick<FrameOf<ClientFrame, "terminal_open">, "threadId" | "cols" | "rows" | "shell"> & Partial<FrameOf<ClientFrame, "terminal_open">>,
+    cwd: string,
+    shown: { title: string; banner: string } = { title: "Demo Terminal", banner: "GOAT demo terminal\r\n$ " },
+  ): TerminalSummary {
     const terminalId = `t${++this.nextId}`;
     const summary: TerminalSummary = {
       terminalId, threadId: frame.threadId, cwd, argv: frame.shell?.length ? frame.shell : ["demo-shell"],
-      title: "Demo Terminal", cols: frame.cols, rows: frame.rows, live: true,
+      title: shown.title, cols: frame.cols, rows: frame.rows, live: true,
     };
-    this.terminals.set(terminalId, { summary, attach: this.attach("GOAT demo terminal\r\n$ ") });
+    this.terminals.set(terminalId, { summary, attach: this.attach(shown.banner) });
     return summary;
+  }
+
+  /** Whether the terminal still runs and no person closed it (the fake host's TUI hold reads it). */
+  live(terminalId: string): boolean {
+    return !this.removed.has(terminalId) && this.terminals.get(terminalId)?.summary.live === true;
   }
 
   list(threadId: string) {

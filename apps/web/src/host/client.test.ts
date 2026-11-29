@@ -465,3 +465,49 @@ describe("projects feed (subscribe_projects)", () => {
     stop();
   });
 });
+
+describe("fleet feed (subscribe_fleet, lane R-E)", () => {
+  const machine = (name: string) => ({ status: { machine: { nodeId: "dev-1", name }, state: "online" as const } });
+  it("holds one subscription for many watchers, keeps the last snapshot while disconnected and renews only on reconnect", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const subscribes = () => fake.received.filter((f) => (f as { type: string }).type === "subscribe_fleet").length;
+    const seen: unknown[] = [];
+    const stop = client.watchFleet((f) => seen.push(f));
+    const other: unknown[] = [];
+    const stopOther = client.watchFleet((f) => other.push(f));
+    await tick(5);
+    expect(subscribes()).toBe(1);
+    const hidden = fake as unknown as { fleetSubs: Set<string>; emit: (f: unknown) => void };
+    const [subId] = [...hidden.fleetSubs];
+    hidden.emit({ type: "fleet", subId, snapshot: { machines: [machine("Box")] } });
+    await tick(5);
+    expect(seen.at(-1)).toEqual({ snapshot: { machines: [machine("Box")] }, unavailable: null });
+    expect(other.at(-1)).toEqual(seen.at(-1));
+    // A frame for an older subscription is ignored.
+    hidden.emit({ type: "fleet", subId: "fleet-stale", snapshot: { machines: [] } });
+    await tick(5);
+    expect((seen.at(-1) as { snapshot: { machines: unknown[] } }).snapshot.machines).toHaveLength(1);
+    // Disconnected: nothing clears the shown snapshot; reconnect renews the one subscription.
+    const before = seen.length;
+    fake.drop();
+    await tick(5);
+    expect(seen.length).toBe(before);
+    fake.reconnect();
+    await tick(5);
+    expect(subscribes()).toBe(2);
+    // A later watcher gets the last snapshot at once, without a new subscription.
+    const late: unknown[] = [];
+    const stopLate = client.watchFleet((f) => late.push(f));
+    expect((late[0] as { snapshot: { machines: unknown[] } }).snapshot.machines.length).toBeGreaterThan(0);
+    expect(subscribes()).toBe(2);
+    // A refusal keeps the last snapshot and says why.
+    const [renewed] = [...hidden.fleetSubs];
+    hidden.emit({ type: "error", subId: renewed, code: "not_available", message: "no fleet here" });
+    await tick(5);
+    expect(seen.at(-1)).toMatchObject({ unavailable: "no fleet here" });
+    expect((seen.at(-1) as { snapshot: unknown }).snapshot).not.toBeNull();
+    stopLate(); stopOther(); stop();
+    expect(fake.received.at(-1)).toEqual({ type: "unsubscribe", subId: renewed });
+  });
+});

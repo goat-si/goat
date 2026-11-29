@@ -35,6 +35,13 @@ pub struct FakeScript {
     /// Time `start_turn` takes to answer, whatever the answer (an agent can call GOAT's MCP in
     /// that window; an accepted turn has already started).
     pub turn_start_ms: u64,
+    /// Delay before an accepted turn's TurnStarted (0 = at once, before the answer).
+    pub turn_started_ms: u64,
+    /// Send no TurnStarted (a turn that ends before it ever ran).
+    pub skip_turn_started: bool,
+    /// What EngineSession::reports_turn_started answers (false: an engine without TurnStarted,
+    /// whose runs the host publishes when it starts the turn).
+    pub reports_turn_started: bool,
 }
 
 impl Default for FakeScript {
@@ -45,6 +52,9 @@ impl Default for FakeScript {
             start_ms: 0,
             fail_start: None,
             turn_start_ms: 0,
+            turn_started_ms: 0,
+            skip_turn_started: false,
+            reports_turn_started: true,
         }
     }
 }
@@ -105,6 +115,10 @@ struct Shared {
     unknown_continuations: bool,
     /// How long start_continuation takes before it answers.
     continuation_delay: Duration,
+    /// When set, interrupt is recorded but the engine does not answer until
+    /// [FakeEngine::release_interrupts] (a Stop the engine has not acknowledged yet).
+    hold_interrupts: bool,
+    held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
     rss: HashMap<ThreadId, u64>,
@@ -121,6 +135,9 @@ struct Shared {
     probes: usize,
     /// The provider instances probes and session starts were handed, in order.
     probe_targets: Vec<crate::engine::ProviderTarget>,
+    /// The options each probe through [EngineFactory::probe_instance_with] received, with its
+    /// instance id, in order.
+    probe_options: Vec<(String, crate::engine::ProbeOptions)>,
     /// Per-instance probe results ([FakeEngine::set_probe_for]); others use `probe`.
     probe_for: std::collections::HashMap<
         String,
@@ -260,6 +277,32 @@ impl FakeEngine {
         self.shared.lock().expect("fake").unknown_continuations = unknown;
     }
 
+    /// Hold every later interrupt: the turn keeps running until [FakeEngine::release_interrupts].
+    pub fn hold_interrupts(&self, hold: bool) {
+        self.shared.lock().expect("fake").hold_interrupts = hold;
+    }
+
+    /// Answer the held interrupts of a thread: each turn finishes as interrupted.
+    pub fn release_interrupts(&self, thread_id: &ThreadId) -> usize {
+        let mut shared = self.shared.lock().expect("fake");
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut shared.held_interrupts)
+            .into_iter()
+            .partition(|(t, _)| t == thread_id);
+        shared.held_interrupts = rest;
+        for (thread, turn) in &mine {
+            if shared.active_turn.get(thread).map(String::as_str) == Some(turn.as_str()) {
+                shared.active_turn.remove(thread);
+                if let Some(tx) = shared.senders.get(thread) {
+                    let _ = tx.send(EngineEvent::TurnFinished {
+                        turn_id: turn.clone(),
+                        outcome: TurnOutcome::Interrupted,
+                    });
+                }
+            }
+        }
+        mine.len()
+    }
+
     /// Make start_continuation take `delay` before it answers.
     pub fn set_continuation_delay(&self, delay: Duration) {
         self.shared.lock().expect("fake").continuation_delay = delay;
@@ -273,6 +316,12 @@ impl FakeEngine {
     /// The instances probes were run for, in order.
     pub fn probe_targets(&self) -> Vec<crate::engine::ProviderTarget> {
         self.shared.lock().expect("fake").probe_targets.clone()
+    }
+
+    /// The options each host probe (through [EngineFactory::probe_instance_with]) received, with
+    /// its instance id, in order.
+    pub fn probe_options(&self) -> Vec<(String, crate::engine::ProbeOptions)> {
+        self.shared.lock().expect("fake").probe_options.clone()
     }
 
     /// The instance each session start was handed, in order.
@@ -509,6 +558,19 @@ impl EngineFactory for FakeEngine {
         }
     }
 
+    async fn probe_instance_with(
+        &self,
+        target: &crate::engine::ProviderTarget,
+        options: &crate::engine::ProbeOptions,
+    ) -> Result<goat2_contracts::ProviderProbeResult, EngineError> {
+        self.shared
+            .lock()
+            .expect("fake")
+            .probe_options
+            .push((target.instance_id.to_string(), options.clone()));
+        self.probe_instance(target).await
+    }
+
     fn setup(&self) -> goat2_contracts::ProviderSetup {
         self.shared
             .lock()
@@ -674,7 +736,7 @@ impl EngineSession for FakeSession {
         inputs: Vec<EngineInput>,
         settings: &TurnSettings,
     ) -> TurnStartResult {
-        let (result, script) = {
+        let (result, script, started) = {
             let mut shared = self.engine.shared.lock().expect("fake");
             let result = shared
                 .turn_results
@@ -683,6 +745,7 @@ impl EngineSession for FakeSession {
                 .unwrap_or_else(|| TurnStartResult::Accepted {
                     turn_id: new_id("turn"),
                 });
+            let mut started = None;
             if let TurnStartResult::Accepted { turn_id } = &result {
                 shared.calls.push(FakeCall::Turn {
                     thread_id: self.thread_id.clone(),
@@ -697,7 +760,7 @@ impl EngineSession for FakeSession {
                 // Like Codex: the recorded turn is running, so its TurnStarted comes before any
                 // of its items (and possibly before this answer reaches the host).
                 if let Some(run_id) = &settings.run_id {
-                    let _ = self.tx.send(EngineEvent::TurnStarted {
+                    started = Some(EngineEvent::TurnStarted {
                         run_id: run_id.clone(),
                         turn: EngineTurnRef {
                             driver: shared.driver.clone().unwrap_or(EngineDriver::Codex),
@@ -706,8 +769,22 @@ impl EngineSession for FakeSession {
                     });
                 }
             }
-            (result, shared.script.clone())
+            (result, shared.script.clone(), started)
         };
+        if let Some(event) =
+            started.filter(|_| script.reports_turn_started && !script.skip_turn_started)
+        {
+            if script.turn_started_ms == 0 {
+                let _ = self.tx.send(event);
+            } else {
+                let tx = self.tx.clone();
+                let delay = Duration::from_millis(script.turn_started_ms);
+                tokio::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let _ = tx.send(event);
+                });
+            }
+        }
         if script.turn_start_ms > 0 {
             tokio::time::sleep(Duration::from_millis(script.turn_start_ms)).await;
         }
@@ -814,6 +891,12 @@ impl EngineSession for FakeSession {
             });
             let active =
                 shared.active_turn.get(&self.thread_id).map(String::as_str) == Some(turn_id);
+            if active && shared.hold_interrupts {
+                shared
+                    .held_interrupts
+                    .push((self.thread_id.clone(), turn_id.to_owned()));
+                return Ok(());
+            }
             if active {
                 shared.active_turn.remove(&self.thread_id);
             }
@@ -845,6 +928,17 @@ impl EngineSession for FakeSession {
             key: key.to_owned(),
         });
         Ok(())
+    }
+
+    fn reports_turn_started(&self) -> bool {
+        // Like Codex by default: an accepted turn with a run id sends TurnStarted (FakeScript
+        // can delay or skip it, or play an engine without it).
+        self.engine
+            .shared
+            .lock()
+            .expect("fake")
+            .script
+            .reports_turn_started
     }
 
     fn process_group_id(&self) -> Option<i32> {

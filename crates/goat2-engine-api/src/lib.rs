@@ -406,6 +406,18 @@ pub trait EngineFactory: Send + Sync + 'static {
         let _ = target;
         self.probe().await
     }
+    /// [Self::probe_instance] with what the person asked of this check ([ProbeOptions]). The
+    /// host probes through this, so a driver that honours an option overrides it; one without
+    /// such a need keeps the default, which ignores the options and calls
+    /// [Self::probe_instance].
+    async fn probe_instance_with(
+        &self,
+        target: &ProviderTarget,
+        options: &ProbeOptions,
+    ) -> Result<ProviderProbeResult, EngineError> {
+        let _ = options;
+        self.probe_instance(target).await
+    }
 
     // Provider sign-in and install (v1 providerAuth.* / providerInstall.*, provider wire). The
     // driver owns the provider-specific steps; the host routes commands, shows the latest state
@@ -529,6 +541,29 @@ impl std::fmt::Debug for ProviderTarget {
     }
 }
 
+/// What the person asked of one provider probe ([EngineFactory::probe_instance_with]).
+/// Background probes (the initial one, after a settings change, a sign-in or an install) use
+/// the default. `#[non_exhaustive]`: build it from [ProbeOptions::default] and the `with_*`
+/// methods, so a later option does not break drivers.
+#[non_exhaustive]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProbeOptions {
+    /// The person asked to reload the model catalog (`refresh_providers` with
+    /// `refreshModels: true`, Settings > Providers Refresh and the provider status banner): a
+    /// driver bypasses a cached catalog and starts a new background catalog check even if one
+    /// already finished. Drivers without a catalog ignore it. The host's refresh answer bound
+    /// still applies: a catalog check slower than it reports later, as any probe result does.
+    pub refresh_models: bool,
+}
+
+impl ProbeOptions {
+    /// These options with [ProbeOptions::refresh_models] set to `refresh_models`.
+    pub fn with_refresh_models(mut self, refresh_models: bool) -> Self {
+        self.refresh_models = refresh_models;
+        self
+    }
+}
+
 /// Controls one engine process.
 ///
 /// The host's thread actor awaits `start_turn`, `start_continuation`, `steer`, `interrupt` and
@@ -580,11 +615,14 @@ pub trait EngineSession: Send + Sync {
         Err(EngineError::Unsupported("read_item".into()))
     }
     /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn whose `start_turn`
-    /// carried a `run_id` (the host always fills it), before any other event of that turn, so
-    /// the host can bind the agent's GOAT calls to that run; the calls themselves can reach the
-    /// host just before the event (see [EngineEvent::TurnStarted]). false (default): no such
-    /// event; the host binds them when it starts the turn. This is an engine-api promise,
-    /// separate from the v1 `emitsTurnStarted` capability flag.
+    /// carried a `run_id` (the host always fills it) and that ran, before that turn's first
+    /// item, request, delta or subagent update, so the host can bind the agent's GOAT calls to
+    /// that run; a turn that ends without having run can finish with no TurnStarted, and the
+    /// calls themselves can reach the host just before the event (see
+    /// [EngineEvent::TurnStarted]). The host then holds a call that arrives while a start is in
+    /// flight (bounded) until the event binds the run or the start or turn ends. false
+    /// (default): no such event; the host binds calls when it starts the turn. This is an
+    /// engine-api promise, separate from the v1 `emitsTurnStarted` capability flag.
     fn reports_turn_started(&self) -> bool {
         false
     }

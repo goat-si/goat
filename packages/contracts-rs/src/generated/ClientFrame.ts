@@ -11,6 +11,8 @@ import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
+import type { MachineInterest } from "./MachineInterest.ts";
+import type { MachineRef } from "./MachineRef.ts";
 import type { McpAppRequestBody } from "./McpAppRequestBody.ts";
 import type { ModelSelection } from "./ModelSelection.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
@@ -36,7 +38,7 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
  * its result).
  */
-export type ClientFrame = { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */
@@ -49,7 +51,13 @@ config?: ProviderConfigPatch,
  * v1 `EnvironmentPatch`: variables set or removed by name. Values are secrets: never
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
-environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, from: string, to: string, paths: Array<string>, ignoreWhitespace?: boolean, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
+environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "vcs_diff", reqId: string, threadId: ThreadId, scope: DiffScope, runId?: RunId, ignoreWhitespace?: boolean,
+/**
+ * `branch` scope: the base to compare with (a branch name such as `main` or
+ * `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:
+ * the host picks it as v1 does (configured base, upstream, remote default, main/master).
+ */
+baseRef?: GitRefName, } | { "type": "vcs_patch", reqId: string, threadId: ThreadId, from: string, to: string, paths: Array<string>, ignoreWhitespace?: boolean, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
 /**
  * Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).
  */
@@ -66,6 +74,11 @@ includeMatchingRemoteRefs?: boolean, refKind?: VcsRefKind, refresh?: boolean,
  * 1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.
  */
 limit?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, } | { "type": "terminal_input", terminalId: string, data: string, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown, attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+/**
+ * Destination machine; omitted for the local host. If offline, the UI keeps the send
+ * queued. It never automatically resends; `clientRequestId` makes execution at most once.
+ */
+machine?: MachineRef,
 /**
  * Required for ordinary threads. A side chat can inherit its parent's selection.
  */

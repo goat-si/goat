@@ -424,8 +424,12 @@ impl Index {
 /// Inside a `[...]` class braces are already plain characters and stay as written. `None` for a line
 /// with an unclosed `[`: git's wildmatch never matches such a pattern, so the line is skipped.
 fn literal_braces(line: &str) -> Option<String> {
+    let line = unescape_slashes(trim_trailing_spaces(line))?;
+    let line = line.as_str();
     let mut out = String::with_capacity(line.len() + 4);
     let mut chars = line.chars().peekable();
+    // A leading '!' negates the pattern; the pattern itself (and its first segment) starts after it.
+    let pattern_start = usize::from(line.starts_with('!'));
     let mut in_class = false;
     let mut class_start = false;
     while let Some(c) = chars.next() {
@@ -472,10 +476,97 @@ fn literal_braces(line: &str) -> Option<String> {
                 out.push('\\');
                 out.push(c);
             }
+            // git's wildmatch: a run of asterisks that is a whole path segment is "**" (any folders),
+            // however long (x/***/a matches x/a); any other run is a plain "*".
+            '*' => {
+                let mut run = 1;
+                while chars.peek() == Some(&'*') {
+                    chars.next();
+                    run += 1;
+                }
+                let segment = (out.len() == pattern_start || out.ends_with('/'))
+                    && matches!(chars.peek(), None | Some('/'));
+                out.push_str(if run >= 2 && segment { "**" } else { "*" });
+            }
             _ => out.push(c),
         }
     }
     (!in_class).then_some(out)
+}
+
+/// `\/` is a plain `/` to git's wildmatch (and to its anchoring, which looks for any '/'), so it is
+/// written as one before "**" segments are read. After a whole "**" segment git's wildmatch still
+/// recurses but skips its zero-folder case (that one tests for a bare '/'), so `x/**\/a.tmp` matches
+/// `x/y/a.tmp` and deeper but not `x/a.tmp`: written `x/*/**/a.tmp`. Other escapes stay.
+/// `None` for a line ending in `\/`: git strips that '/' as a folder-only mark and keeps a pattern
+/// ending in a lone backslash, which matches nothing (`foo\/` ignores no `foo`), so it is skipped.
+/// `None` too for a pattern starting with `\/`: git anchors only on a bare leading '/', so it then
+/// wants a path starting with '/', which a relative path never is (`\/foo` ignores no `foo`).
+fn unescape_slashes(line: &str) -> Option<String> {
+    let pattern_start = usize::from(line.starts_with('!'));
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('/') if chars.peek().is_none() => return None,
+            Some('/') if out.len() == pattern_start => return None,
+            Some('/') => {
+                let segment_start = out.rfind('/').map_or(pattern_start, |slash| slash + 1);
+                let segment = &out[segment_start.max(pattern_start)..];
+                if segment.len() >= 2 && segment.chars().all(|c| c == '*') {
+                    out.truncate(segment_start.max(pattern_start));
+                    out.push_str("*/**");
+                }
+                out.push('/');
+            }
+            // An escaped backslash right before the final folder mark (`foo\\/`, a folder "foo\"): the
+            // `ignore` crate strips the mark together with one backslash and drops the line, so the
+            // backslash is written as a one-character class instead.
+            Some('\\')
+                if {
+                    let mut ahead = chars.clone();
+                    ahead.next() == Some('/') && ahead.next().is_none()
+                } =>
+            {
+                out.push_str("[\\\\]");
+            }
+            Some(next) => {
+                out.push(c);
+                out.push(next);
+            }
+            None => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// git's `trim_trailing_spaces` (dir.c): trailing spaces go unless escaped with a backslash, before
+/// the pattern is read (so `x/** ` ends in a whole "**" segment).
+fn trim_trailing_spaces(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut last_space = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' => {
+                last_space.get_or_insert(i);
+            }
+            b'\\' => {
+                i += 1;
+                if i >= bytes.len() {
+                    return line;
+                }
+                last_space = None;
+            }
+            _ => last_space = None,
+        }
+        i += 1;
+    }
+    last_space.map_or(line, |end| &line[..end])
 }
 
 /// What the index can tell about tracked paths.

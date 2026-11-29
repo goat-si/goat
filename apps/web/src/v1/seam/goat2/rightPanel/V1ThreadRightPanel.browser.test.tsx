@@ -113,3 +113,59 @@ it("offers v1's launcher surfaces except the pull request pair until GOAT 2 thre
   const labels = [...launcher()!.querySelectorAll("span.truncate")].map((label) => label.textContent);
   expect(labels).toEqual(["Browser", "Terminal", "Files", "Diff", "Device"]);
 });
+
+it("leaves mod+t to a focused terminal and opens the + menu otherwise (v1 rightPanel.new when !terminalFocus)", async () => {
+  openTerminals(1);
+  useRightPanelStore.getState().setMaximized(ref, false);
+  const row = await mount(1100);
+  const drawer = document.createElement("div");
+  drawer.dataset.terminalOwner = "drawer";
+  const terminal = document.createElement("textarea");
+  terminal.setAttribute("aria-label", "Terminal input");
+  drawer.append(terminal);
+  document.body.append(drawer);
+  cleanups.push(() => drawer.remove());
+  const menuOpen = () => document.querySelector('[role="menuitem"]') !== null;
+  terminal.focus();
+  await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(menuOpen()).toBe(false);
+  row.querySelector<HTMLElement>('[role="tab"]')!.focus();
+  await userEvent.keyboard("{ControlOrMeta>}t{/ControlOrMeta}");
+  await expect.poll(menuOpen).toBe(true);
+});
+
+it("drags the panel down to 320px (v1: 360) and keeps that width for every thread (PRD part3/side-chat.md section 3)", async () => {
+  localStorage.removeItem("goat:preview-panel-width");
+  cleanups.push(() => localStorage.removeItem("goat:preview-panel-width"));
+  const width = (row: HTMLElement) => Math.round(row.querySelector<HTMLElement>('[data-preview-panel-mode="inline"]')!.getBoundingClientRect().width);
+  openTerminals(1);
+  useRightPanelStore.getState().setMaximized(ref, false);
+  const first = await mount(1200);
+  await expect.poll(() => width(first)).toBe(540);
+  // A real pointer drag on v1's resize handle (left edge) far to the right: the width stops at the minimum.
+  const handle = first.querySelector<HTMLElement>('[role="separator"][aria-orientation="vertical"]')!;
+  const box = handle.getBoundingClientRect();
+  const target = document.createElement("div");
+  target.style.cssText = "position:fixed;left:" + Math.round(box.left + 500) + "px;top:" + Math.round(box.top + 200) + "px;width:4px;height:4px";
+  document.body.append(target);
+  cleanups.push(() => target.remove());
+  await userEvent.dragAndDrop(handle, target);
+  await expect.poll(() => width(first)).toBe(320);
+  await expect.poll(() => localStorage.getItem("goat:preview-panel-width")).toBe("320");
+  // Another thread opens at the same remembered width.
+  const other = rightPanelThreadRef("p3w-other-thread");
+  cleanups.push(() => useRightPanelStore.getState().removeThread(other));
+  useRightPanelStore.getState().openTerminal(other, "term-1");
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;width:1200px;height:600px";
+  document.body.append(row);
+  const root = createRoot(row);
+  cleanups.push(() => { root.unmount(); row.remove(); });
+  root.render(
+    <V1Boundary style={{ display: "flex", flex: "none", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      <V1ThreadRightPanel threadId="p3w-other-thread" cwd="/tmp/p3w" container={row} />
+    </V1Boundary>,
+  );
+  await expect.poll(() => row.querySelector('[data-preview-panel-mode="inline"]') && width(row)).toBe(320);
+});

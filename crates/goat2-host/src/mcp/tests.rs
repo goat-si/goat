@@ -6,9 +6,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Default)]
 struct Fake {
     calls: AtomicUsize,
+    /// Some: keyed outcomes are kept under this dir (as the host's data dir).
+    dir: Option<std::path::PathBuf>,
 }
 #[async_trait]
 impl McpHost for Fake {
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        self.dir.clone()
+    }
     fn grant(&self, token: &str) -> Option<McpGrant> {
         match token {
             "good" | "inactive" => Some(McpGrant {
@@ -39,10 +44,22 @@ impl McpHost for Fake {
         if a.task == "parallel" {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
+        if a.task == "uncertain" {
+            return SurfaceResult::err(ErrorCode::Internal, "append_failed", "Partly done", false);
+        }
+        if a.task == "refused" {
+            return SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "not_empty",
+                "Not empty",
+                false,
+            );
+        }
         if a.task == "retry" && count == 0 {
+            // A v1 reason that proves nothing ran (FAILURE_CLASSES provider_unavailable).
             return SurfaceResult::err(
                 ErrorCode::Unavailable,
-                "not_started",
+                "provider_unavailable",
                 "No effect ran",
                 true,
             );
@@ -82,7 +99,13 @@ impl McpHost for Fake {
     }
 }
 async fn serve() -> (String, Arc<Fake>) {
-    let host = Arc::new(Fake::default());
+    serve_with(None).await
+}
+async fn serve_with(dir: Option<std::path::PathBuf>) -> (String, Arc<Fake>) {
+    let host = Arc::new(Fake {
+        dir,
+        ..Fake::default()
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, router(host.clone())).into_future());
@@ -333,4 +356,145 @@ async fn discovery_pages_and_method_authentication() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// Lane E item from P5-P's review (v1 ToolAdmission.ts): a keyed call's outcome, a refusal too,
+/// is replayed after a host restart instead of running again; other arguments under the key are
+/// a conflict; a retryable error releases the key durably as well.
+#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
+#[tokio::test]
+async fn keyed_outcomes_survive_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, first) = serve_with(Some(dir.path().to_path_buf())).await;
+    // This fake's "retry" fails (retryable, nothing ran) only on its first call.
+    let released = json!({"path":"thread.start","args":{"task":"retry","clientRequestId":"k2"}});
+    let r = call(&url, "good", "goat_call", released.clone()).await;
+    assert_eq!(r["error"]["reason"], "provider_unavailable");
+    let refused = json!({"path":"thread.start","args":{"task":"refused","clientRequestId":"k1"}});
+    let r = call(&url, "good", "goat_call", refused.clone()).await;
+    assert_eq!(r["error"]["reason"], "not_empty");
+    assert_eq!(first.calls.load(Ordering::SeqCst), 2);
+
+    // A restarted host: a new router (new start) on the same data dir.
+    let (url, second) = serve_with(Some(dir.path().to_path_buf())).await;
+    let r = call(&url, "good", "goat_call", refused).await;
+    assert_eq!(r["error"]["reason"], "not_empty", "{r}");
+    assert_eq!(
+        second.calls.load(Ordering::SeqCst),
+        0,
+        "replayed, not run again"
+    );
+    let other = json!({"path":"thread.start","args":{"task":"else","clientRequestId":"k1"}});
+    let r = call(&url, "good", "goat_call", other).await;
+    assert_eq!(r["error"]["reason"], "idempotency_mismatch", "{r}");
+    // The released key runs again (this fake succeeds from its second call on).
+    second.calls.store(1, Ordering::SeqCst);
+    let r = call(&url, "good", "goat_call", released).await;
+    assert_eq!(r["status"], "ok", "{r}");
+}
+
+/// Review P1: a host with a data dir whose store cannot be opened refuses keyed calls (nothing
+/// runs) instead of running them unrecorded.
+#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
+#[tokio::test]
+async fn an_unavailable_keyed_store_refuses_keyed_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    // A file where the data dir should be: the store cannot be created under it.
+    let not_a_dir = dir.path().join("file");
+    std::fs::write(&not_a_dir, b"x").unwrap();
+    let (url, host) = serve_with(Some(not_a_dir)).await;
+    let keyed = json!({"path":"thread.start","args":{"task":"one","clientRequestId":"k"}});
+    let r = call(&url, "good", "goat_call", keyed).await;
+    assert_eq!(r["error"]["reason"], "storage_failed", "{r}");
+    assert_eq!(r["error"]["retryable"], true);
+    assert_eq!(host.calls.load(Ordering::SeqCst), 0, "nothing ran");
+}
+
+/// Review r2 P1 (v1 settlementOf): an internal failure that may have had effects keeps its key
+/// as unknown, never as a replayable or expiring outcome.
+#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
+#[tokio::test]
+async fn an_uncertain_failure_keeps_its_key_as_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _first) = serve_with(Some(dir.path().to_path_buf())).await;
+    let uncertain =
+        json!({"path":"thread.start","args":{"task":"uncertain","clientRequestId":"u"}});
+    let r = call(&url, "good", "goat_call", uncertain.clone()).await;
+    assert_eq!(
+        r["error"]["reason"], "append_failed",
+        "the caller hears the outcome"
+    );
+    let (url, second) = serve_with(Some(dir.path().to_path_buf())).await;
+    let r = call(&url, "good", "goat_call", uncertain).await;
+    assert_eq!(r["error"]["reason"], "outcome_unknown", "{r}");
+    assert_eq!(second.calls.load(Ordering::SeqCst), 0);
+}
+
+/// Owner (gaps row E2-MCPKEYS): settlement follows v1 nothingRan, not `retryable`.
+#[test]
+fn settlement_follows_v1_failure_classes() {
+    let err = |code, reason: &str, retryable| SurfaceResult::err(code, reason, "x", retryable);
+    let cases = [
+        // v1 rows
+        (
+            err(ErrorCode::Unavailable, "provider_unavailable", true),
+            Settle::Release,
+        ),
+        (
+            err(ErrorCode::Unavailable, "host_unavailable", true),
+            Settle::Unknown,
+        ),
+        (
+            err(ErrorCode::FailedPrecondition, "provider_cli_missing", false),
+            Settle::Release,
+        ),
+        (
+            err(ErrorCode::NotFound, "thread_not_found", false),
+            Settle::Complete,
+        ),
+        (
+            err(ErrorCode::UnknownOutcome, "outcome_unknown", false),
+            Settle::Unknown,
+        ),
+        // GOAT 2 rows
+        (
+            err(ErrorCode::ResourceExhausted, "child_budget", true),
+            Settle::Release,
+        ),
+        (
+            err(ErrorCode::Unavailable, "log_unreadable", true),
+            Settle::Release,
+        ),
+        // Unknown reasons: the code alone proves nothing ran for no failure, whatever retryable says.
+        (
+            err(ErrorCode::Internal, "append_failed", false),
+            Settle::Unknown,
+        ),
+        (
+            err(ErrorCode::Unavailable, "something_new", true),
+            Settle::Unknown,
+        ),
+        (
+            err(ErrorCode::FailedPrecondition, "not_empty", false),
+            Settle::Complete,
+        ),
+        (SurfaceResult::ok(json!({})), Settle::Complete),
+    ];
+    for (result, want) in cases {
+        assert!(settlement(&result) == want, "{result:?}");
+    }
+}
+
+/// Final review P2: without a durable store (Windows, or a failed write), an uncertain outcome
+/// still answers outcome_unknown to later retries in this start; the first caller hears it.
+#[tokio::test]
+async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
+    let (url, host) = serve().await;
+    let uncertain =
+        json!({"path":"thread.start","args":{"task":"uncertain","clientRequestId":"m"}});
+    let r = call(&url, "good", "goat_call", uncertain.clone()).await;
+    assert_eq!(r["error"]["reason"], "append_failed");
+    let r = call(&url, "good", "goat_call", uncertain).await;
+    assert_eq!(r["error"]["reason"], "outcome_unknown", "{r}");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
 }

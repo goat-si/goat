@@ -1007,6 +1007,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-fleet"
+version = "0.0.0"
+dependencies = [
+ "goat2-contracts",
+ "libc",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "goat2-host"
 version = "0.0.0"
 dependencies = [
@@ -1020,6 +1030,7 @@ dependencies = [
  "goat2-engine-claude",
  "goat2-engine-codex",
  "goat2-engine-sdk",
+ "goat2-fleet",
  "goat2-thread-store",
  "ignore",
  "jsonschema",

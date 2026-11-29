@@ -8,6 +8,8 @@
 // project, seam goat2/newThreadDraft.ts) and an empty v1 draft for it: GOAT 2's composer holds the typed text, so v1
 // always retargets through useNewThreadHandler (DraftHeroHeadline.tsx:189-201). setLogicalProjectDraftThreadId,
 // applyStickyState and setModelSelection answer that path too (target, nothing sticky, the project's model).
+// P3-D: diff line comments are kept per thread (or draft) as the draft's review comments (v1 composerDraftStore.ts:577-590,
+// 3602-3650: kept per thread, replaced by id); a zustand store so the composer sees them change.
 import type { ChatFileAttachment, ChatImageAttachment } from "~/types";
 import {
   SnapShotSource,
@@ -25,7 +27,9 @@ import {
 import type { TerminalContextDraft } from "../lib/terminalContext";
 import type { ReviewCommentContext } from "../reviewCommentContext";
 import * as Schema from "effect/Schema";
-import type { ScopedProjectRef } from "@goat/contracts";
+import type { ScopedProjectRef, ScopedThreadRef } from "@goat/contracts";
+import { scopedThreadKey } from "@goat/client-runtime/environment";
+import { create } from "zustand";
 import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadDraftSession, targetNewThread } from "./goat2/newThreadDraft";
 
 export const DraftId = Schema.String.pipe(Schema.brand("DraftId"));
@@ -46,12 +50,25 @@ interface Goat2DraftStoreState {
   readonly draftThreadsByThreadKey: Readonly<Record<string, { environmentId: EnvironmentId; threadId: ThreadId }>>;
   readonly setProviderModelOptions: (...args: ReadonlyArray<unknown>) => void;
   readonly getDraftSession: (draftId: DraftId) => Goat2DraftSession | null;
-  /** Lane F, gap G6 (questionAttachmentDrafts): GOAT 2 keeps no v1 drafts, so a question has no attachments. */
-  readonly getComposerDraft: (draftId: DraftId) => ComposerThreadDraftState | null;
+  /** Lane F, gap G6 (questionAttachmentDrafts): GOAT 2 keeps no v1 drafts, so a question has no attachments.
+   * P3-D: a thread's diff line comments are its draft's only content (reviewComments). */
+  readonly getComposerDraft: (target: ComposerThreadTarget) => ComposerThreadDraftState | null;
   readonly setLogicalProjectDraftThreadId: (logicalProjectKey: string, projectRef: ScopedProjectRef, draftId: DraftId) => void;
   readonly applyStickyState: (draftId: DraftId) => void;
   readonly setModelSelection: (draftId: DraftId, modelSelection: ModelSelection | null, options?: { readonly replaceOptions?: boolean }) => void;
+  /** P3-D: review comments a diff line comment adds for the thread's composer (v1's inline prompt reference waits for
+   * the composer side). */
+  readonly reviewCommentsByThreadKey: Readonly<Record<string, ReadonlyArray<ReviewCommentContext>>>;
+  /** The draft getComposerDraft returns per key: kept until its comments change, so a selector reading it sees the
+   * same object between changes (v1 returned its stored draft; a fresh object each read loops useSyncExternalStore). */
+  readonly draftsByThreadKey: Readonly<Record<string, ComposerThreadDraftState>>;
+  readonly addReviewComment: (target: ComposerThreadTarget, comment: ReviewCommentContext) => void;
+  readonly removeReviewComment: (target: ComposerThreadTarget, commentId: string) => void;
 }
+
+/** v1 ComposerThreadTarget (composerDraftStore.ts): a thread or a draft. */
+export type ComposerThreadTarget = ScopedThreadRef | DraftId;
+const draftKey = (target: ComposerThreadTarget) => (typeof target === "string" ? target : scopedThreadKey(target));
 
 const emptyDraft = (): ComposerThreadDraftState => ({
   prompt: "", images: [], files: [], nonPersistedImageIds: [], persistedAttachments: [], terminalContexts: [], previewAnnotations: [],
@@ -59,25 +76,59 @@ const emptyDraft = (): ComposerThreadDraftState => ({
   runtimeMode: null, interactionMode: null,
 });
 
-const state: Goat2DraftStoreState = {
+const EMPTY_NEW_THREAD_DRAFT: ComposerThreadDraftState = emptyDraft();
+
+/** A key's comments and its draft change together; a key without comments has no draft (the new thread's draft
+ * falls back to the empty one). */
+function withComments(
+  state: Goat2DraftStoreState,
+  key: string,
+  comments: ReviewCommentContext[],
+): Pick<Goat2DraftStoreState, "reviewCommentsByThreadKey" | "draftsByThreadKey"> {
+  const { [key]: _comments, ...otherComments } = state.reviewCommentsByThreadKey;
+  const { [key]: _draft, ...otherDrafts } = state.draftsByThreadKey;
+  if (comments.length === 0) return { reviewCommentsByThreadKey: otherComments, draftsByThreadKey: otherDrafts };
+  return {
+    reviewCommentsByThreadKey: { ...otherComments, [key]: comments },
+    draftsByThreadKey: { ...otherDrafts, [key]: { ...emptyDraft(), reviewComments: comments } },
+  };
+}
+
+const store = create<Goat2DraftStoreState>()((set, get) => ({
   draftThreadsByThreadKey: {},
   setProviderModelOptions: () => {
     throw new Error("GOAT 2 has no v1 composer drafts; pass onModelOptionsChange to TraitsPicker.");
   },
   getDraftSession: (draftId) => (draftId === GOAT2_NEW_THREAD_DRAFT_ID ? newThreadDraftSession() : null),
-  getComposerDraft: (draftId) => (draftId === GOAT2_NEW_THREAD_DRAFT_ID ? emptyDraft() : null),
+  getComposerDraft: (target) =>
+    get().draftsByThreadKey[draftKey(target)] ?? (target === GOAT2_NEW_THREAD_DRAFT_ID ? EMPTY_NEW_THREAD_DRAFT : null),
   setLogicalProjectDraftThreadId: (logicalProjectKey, projectRef, draftId) => {
     if (draftId === GOAT2_NEW_THREAD_DRAFT_ID) targetNewThread(projectRef, logicalProjectKey);
   },
   applyStickyState: () => {},
   setModelSelection: () => {},
-};
+  reviewCommentsByThreadKey: {},
+  draftsByThreadKey: {},
+  addReviewComment: (target, comment) =>
+    set((state) => {
+      const key = draftKey(target);
+      const current = state.reviewCommentsByThreadKey[key] ?? [];
+      return withComments(state, key, [...current.filter((entry) => entry.id !== comment.id), { ...comment }]);
+    }),
+  removeReviewComment: (target, commentId) =>
+    set((state) => {
+      const key = draftKey(target);
+      const current = state.reviewCommentsByThreadKey[key];
+      if (!current?.some((entry) => entry.id === commentId)) return state;
+      return withComments(state, key, current.filter((entry) => entry.id !== commentId));
+    }),
+}));
 
 export function useComposerDraftStore<T>(selector: (store: Goat2DraftStoreState) => T): T {
-  return selector(state);
+  return store(selector);
 }
 /** v1's zustand store read outside React (questionAttachmentDrafts.ts countQuestionAttachments). */
-useComposerDraftStore.getState = (): Goat2DraftStoreState => state;
+useComposerDraftStore.getState = (): Goat2DraftStoreState => store.getState();
 
 export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "previewUrl"> {
   previewUrl: string;

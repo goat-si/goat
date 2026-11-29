@@ -1,6 +1,10 @@
 // Local SDK double: each message selects a deterministic interaction, no network or login.
 let counter = 0;
 let checkpoint: unknown;
+// Every message sent to an agent, for in-process tests.
+export const sent: string[] = [];
+// In-process race hooks: a gate makes listRuns or a send wait until the test releases it.
+export const hooks: { listRunsGate?: Promise<void>; listRunsReached?: () => void; sendGate?: Promise<void>; sendReached?: () => void; cancelHangs?: boolean; cancelledRuns: string[] } = { cancelledRuns: [] };
 export async function createAgentPlatform() {
   return { store: {}, checkpointStore: { loadLatest: async () => { if (checkpoint === "throw") throw new Error("unavailable"); if (checkpoint === "hang") return new Promise(() => {}); return checkpoint; } }, eventStore: undefined, eventNotifier: undefined,
     prewarmLocalWorkspace: async () => async () => {} };
@@ -8,6 +12,7 @@ export async function createAgentPlatform() {
 export class CursorAgentPlatform {
   cancelled = false;
   async listRuns(_id: string, options: { cursor?: string }) {
+    if (hooks.listRunsGate) { hooks.listRunsReached?.(); await hooks.listRunsGate; }
     return options.cursor ? { items: [{ id: "abandoned", status: "running" }] } : { items: [], nextCursor: "page2" };
   }
   async cancelRun(id: string) { if (id !== "abandoned") throw new Error("wrong run"); this.cancelled = true; }
@@ -24,8 +29,17 @@ export class CursorAgentPlatform {
     return { agentId, close() {}, async send(input: string | { text: string; images?: unknown[] }, options: any) {
       if (process.env.GOAT_TEST_NO_MCP === "1" && JSON.stringify(options.mcpServers) !== "{}") throw new Error("MCP was not cleared");
       const message = typeof input === "string" ? input : input.text;
+      sent.push(message);
+      if (message === "send-held" && hooks.sendGate) { hooks.sendReached?.(); await hooks.sendGate; }
+      // Child-process variant: hold the send for a fixed time (the helper is shut down meanwhile).
+      if (message === "send-slow" && process.env.GOAT_TEST_CANCEL_LOG) (await import("node:fs")).appendFileSync(process.env.GOAT_TEST_CANCEL_LOG, "sending\n");
+      if (message === "send-slow") await new Promise((resolve) => setTimeout(resolve, Number(process.env.GOAT_TEST_SEND_DELAY_MS ?? 300)));
       checkpoint = message === "usage" ? { tokenDetails: { usedTokens: 123, maxTokens: 1000 } } : message === "bad-usage" ? { tokenDetails: { usedTokens: -1, maxTokens: 1000 } } : message === "usage-error" ? "throw" : message === "usage-stuck" ? "hang" : undefined;
       if (message === "switch-model" && options.model?.id !== "new-model") throw new Error("model was not switched");
+      if (message === "check-fast") {
+        const params = JSON.stringify(options.model?.params ?? []);
+        if (process.env.GOAT_TEST_EXPECT_PARAMS && params !== process.env.GOAT_TEST_EXPECT_PARAMS) throw new Error("model params mismatch: " + params);
+      }
       if (message === "crash") setImmediate(() => process.exit(42));
       if (message === "recover" && !platform.cancelled) throw new Error("already has active run");
       if (message === "reject") throw new Error("scripted failure");
@@ -35,6 +49,9 @@ export class CursorAgentPlatform {
       let reject: (reason: Error) => void = () => {};
       const finished = new Promise((r, j) => { resolve = r; reject = j; });
       const run = { id, agentId, async wait() { return finished; }, async cancel() {
+        hooks.cancelledRuns.push(id);
+        if (process.env.GOAT_TEST_CANCEL_LOG) (await import("node:fs")).appendFileSync(process.env.GOAT_TEST_CANCEL_LOG, id + "\n");
+        if (hooks.cancelHangs) return new Promise<void>(() => {});
         if (message === "cancel-retry-hang" && ++cancelCount === 1) throw new Error("temporary cancel failure");
         if (message === "wait-done-cancel-hang") { resolve({ id, status: "finished" }); return new Promise<void>(() => {}); }
         if (message === "wait-error-cancel-hang") { reject(new Error("cancelled")); await new Promise<void>(r => setImmediate(r)); return; }

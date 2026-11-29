@@ -1,5 +1,6 @@
-// Seam (lane F): replaces v1 apps/web/src/diffPanelStore.ts @916b5cc. v1 diffPanelStore.ts is the persisted diff panel store; GOAT 2 has no diff panel (Part 2). Lifted code imports
-// only these types, copied verbatim; the timeline gets onOpenTurnDiff undefined, so no row opens a diff.
+// Seam (lane F): replaces v1 apps/web/src/diffPanelStore.ts @916b5cc for the seam chat components only (FileChangeInlineDiff,
+// V2ItemInspector): these types, copied verbatim; the timeline gets onOpenTurnDiff undefined, so no row opens a diff yet.
+// The Changes tab's lifted code reads the lifted v1 store (apps/web/src/v1/diffPanelStore.ts, lane P3-D).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { RunId, ThreadId, TurnItemId } from "@goat/contracts";
 

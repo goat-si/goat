@@ -1,0 +1,191 @@
+//! Host settings (lane C step 3h-2, structure/71 I-2): <dataDir>/settings.json as contracts
+//! HostSettingsFile version 1, served by subscribe_settings and changed by update_settings.
+//!
+//! A missing file reads as the defaults. A file without version 1 (a newer version, no version
+//! at all, or one that cannot be read) reads as the defaults and is never rewritten: a build
+//! must not overwrite settings it cannot fully read (update_settings is then refused). The
+//! contract had `version` from its first commit, so no build ever wrote a bare object.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use goat2_contracts::{HostSettings, HostSettingsFile};
+use tokio::sync::watch;
+
+const FILE: &str = "settings.json";
+
+pub struct SettingsStore {
+    path: PathBuf,
+    current: watch::Sender<HostSettings>,
+    /// Why the file must not be rewritten (another version, unreadable), if so.
+    frozen: Option<String>,
+    write: Mutex<()>,
+}
+
+impl SettingsStore {
+    pub fn open(data_dir: &Path) -> Self {
+        let path = data_dir.join(FILE);
+        let (settings, frozen) = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (HostSettings::default(), None),
+            Err(e) => {
+                tracing::warn!(error = %e, "host settings file unreadable; using defaults");
+                (
+                    HostSettings::default(),
+                    Some("the settings file cannot be read".to_owned()),
+                )
+            }
+            Ok(bytes) => read(&bytes),
+        };
+        Self {
+            path,
+            current: watch::channel(settings).0,
+            frozen,
+            write: Mutex::new(()),
+        }
+    }
+
+    pub fn get(&self) -> HostSettings {
+        self.current.borrow().clone()
+    }
+
+    pub fn watch(&self) -> watch::Receiver<HostSettings> {
+        self.current.subscribe()
+    }
+
+    /// Apply a change: written to disk first (temp file synced, then renamed over the file),
+    /// then published. A write that fails before the rename changes nothing; once the rename
+    /// has run the new value is the file's, so it is published even if the folder sync after
+    /// it fails (logged). A change that changes nothing writes and publishes nothing.
+    pub fn update(&self, change: impl FnOnce(&mut HostSettings)) -> Result<HostSettings, String> {
+        if let Some(why) = &self.frozen {
+            return Err(format!("{why}; settings are not changed"));
+        }
+        let _guard = self.write.lock().expect("settings write");
+        let current = self.get();
+        let mut next = current.clone();
+        change(&mut next);
+        if next == current {
+            return Ok(next);
+        }
+        let file = HostSettingsFile {
+            version: goat2_contracts::HOST_SETTINGS_FILE_VERSION,
+            settings: next.clone(),
+        };
+        let bytes = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+        let tmp = self.path.with_extension("json.tmp");
+        write_synced(&tmp, &bytes).map_err(|e| format!("settings not saved: {e}"))?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| format!("settings not saved: {e}"))?;
+        // Unix: sync the folder, or a power loss could bring back the old file after an update
+        // was answered ok. Windows cannot open a folder this way (and NTFS journals the rename).
+        // The rename already replaced the file, so a failure here is logged, not refused.
+        #[cfg(unix)]
+        if let Some(dir) = self.path.parent()
+            && let Err(error) = std::fs::File::open(dir).and_then(|d| d.sync_all())
+        {
+            tracing::warn!(%error, "host settings saved, but the folder sync failed");
+        }
+        self.current.send_replace(next.clone());
+        Ok(next)
+    }
+}
+
+fn read(bytes: &[u8]) -> (HostSettings, Option<String>) {
+    if let Ok(file) = serde_json::from_slice::<HostSettingsFile>(bytes) {
+        return (file.settings, None);
+    }
+    // Only a version above 1 is "newer"; anything else that is not a readable version 1 file
+    // (no version, a version that is not a number, a bad field) cannot be read.
+    let newer = serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .and_then(|v| v.get("version").and_then(serde_json::Value::as_u64))
+        .is_some_and(|version| version > u64::from(goat2_contracts::HOST_SETTINGS_FILE_VERSION));
+    let why = if newer {
+        "the settings file was written by a newer GOAT"
+    } else {
+        "the settings file cannot be read"
+    };
+    tracing::warn!("{why}; using the default host settings");
+    (HostSettings::default(), Some(why.to_owned()))
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use goat2_contracts::GoatBotAlerts;
+
+    #[test]
+    fn defaults_without_a_file_and_an_update_survives_reopening() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        assert_eq!(store.get().goat_bot_alerts, GoatBotAlerts::NeedsYou);
+        store
+            .update(|s| s.goat_bot_alerts = GoatBotAlerts::Off)
+            .unwrap();
+        let reopened = SettingsStore::open(dir.path());
+        assert_eq!(reopened.get().goat_bot_alerts, GoatBotAlerts::Off);
+        let text = std::fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(text.contains("\"version\": 1"), "{text}");
+    }
+
+    #[test]
+    fn a_file_without_version_1_is_never_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        for (body, why) in [
+            (
+                r#"{"version":2,"settings":{"goatBotAlerts":"off","later":true}}"#,
+                "newer GOAT",
+            ),
+            // A bare object (or a hand edit that lost version) is not taken as settings.
+            (
+                r#"{"goatBotAlerts":"needs_you_and_results"}"#,
+                "cannot be read",
+            ),
+            (r#"{}"#, "cannot be read"),
+            (r#"{"settings":{"goatBotAlerts":"off"}}"#, "cannot be read"),
+            (r#"{"version":"1","settings":{}}"#, "cannot be read"),
+            (
+                r#"{"version":1,"settings":{"goatBotAlerts":5}}"#,
+                "cannot be read",
+            ),
+            ("not json", "cannot be read"),
+        ] {
+            std::fs::write(dir.path().join(FILE), body).unwrap();
+            let store = SettingsStore::open(dir.path());
+            assert_eq!(
+                store.get().goat_bot_alerts,
+                GoatBotAlerts::NeedsYou,
+                "{body}"
+            );
+            let err = store
+                .update(|s| s.goat_bot_alerts = GoatBotAlerts::Off)
+                .unwrap_err();
+            assert!(err.contains(why), "{body}: {err}");
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(FILE)).unwrap(),
+                body
+            );
+        }
+    }
+
+    #[test]
+    fn an_update_that_changes_nothing_writes_and_publishes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(dir.path());
+        let mut rx = store.watch();
+        rx.borrow_and_update();
+        store.update(|_| {}).unwrap();
+        assert!(!dir.path().join(FILE).exists());
+        assert!(!rx.has_changed().unwrap());
+        store
+            .update(|s| s.goat_bot_alerts = GoatBotAlerts::Off)
+            .unwrap();
+        assert!(rx.has_changed().unwrap());
+    }
+}

@@ -56,10 +56,9 @@ export function App({ ui: store, scene }: { ui: UiStore; scene: string | null })
     <Workspace ui={store} scene={scene} /></WithProviders>;
 }
 
-/** Thread notifications with the badge at the inbox count (the rail's Inbox number, PRD part6/health.md 알림). */
+/** Thread notifications and the dock badge (the count of what waits on the person, PRD part6/health.md 알림). */
 function NotificationsMount({ ui }: { ui: UiStore }) {
-  const inbox = useV1InboxSummary();
-  return <ThreadNotifications ui={ui} inboxCount={inbox.count} />;
+  return <ThreadNotifications ui={ui} />;
 }
 
 /** One provider port per host client: the GOAT 2 provider screens read it from context, the lifted v1 seam from

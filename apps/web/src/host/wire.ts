@@ -6,6 +6,7 @@ export type {
   RequestOpened, RequestOutcome, RequestOutcomeKnown, RunOutcome, ThreadCard, ThreadCursor, ThreadId, ThreadStatus, TurnItem,
   ContentStreamKind, ThreadTokenUsageSnapshot, HostSettings, HostPressureLevel, HostPressureSignal, HostPressureReasonLevel, HostPressure, HostPressureReason, HostDiskPressure, HostAdmission, TerminalCursor, TerminalSummary,
   WorkspaceEntry, WorkspaceEntryKind, WorkspaceListing,
+  DiffFileStat, DiffList, DiffListState, DiffPatch, DiffScope, TurnCheckpoint,
 } from "@goat2/contracts-rs";
 import type { ClientFrame, HostFrame, LogLine } from "@goat2/contracts-rs";
 

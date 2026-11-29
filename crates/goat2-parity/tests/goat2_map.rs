@@ -15,6 +15,7 @@ fn input_changed_and_unknown() {
         position: Some(2),
         mode: Some(InputMode::Steer),
         cancelled: Some(true),
+        starts_run: None,
     };
     let events = aliases
         .map("t", &LogEvent::InputChanged(e.clone()))

@@ -145,6 +145,8 @@ export function cardSnoozedForNotification(card: ThreadCard, completedAt: number
   return cardSnoozed(card, completedAt);
 }
 
+const THREAD_ROUTE: NotificationRoute = { kind: "thread" };
+
 export type NotificationRoute =
   | { readonly kind: "thread" }
   /** own: the bot's own thread (its chat); otherwise work under it (a worker or a deeper child). */
@@ -155,16 +157,20 @@ export function notificationRoute(
   card: ThreadCard,
   cards: Readonly<Record<string, ThreadCard>>,
   bots: Readonly<Record<string, BotProfile>>,
+  /** Bot profiles by their own thread (the coordinator builds it once per bots map); scanned from bots when absent. */
+  botsByThread?: ReadonlyMap<string, BotProfile>,
 ): NotificationRoute | null {
   if (card.sideChatOf) return null;
+  // Walks up to the root (depth 1 today, Part 1 caps; a bound instead of a visited set keeps this allocation-free, since
+  // the reconnect re-check runs it for every card, PRD perf.md #14). A cycle stops at the bound.
   let root = card;
-  const seen = new Set<string>([card.id]);
-  while (root.kind !== "bot" && root.parent && cards[root.parent.threadId] && !seen.has(root.parent.threadId)) {
-    seen.add(root.parent.threadId);
-    root = cards[root.parent.threadId]!;
+  for (let hops = 0; hops < 64 && root.kind !== "bot" && root.parent; hops++) {
+    const parent = cards[root.parent.threadId];
+    if (!parent || parent === card) break;
+    root = parent;
   }
-  if (root.kind !== "bot") return { kind: "thread" };
-  const botId = root.botId ?? Object.values(bots).find((b) => b.sessionThreadId === root.id)?.botId ?? root.id;
+  if (root.kind !== "bot") return THREAD_ROUTE;
+  const botId = root.botId ?? (botsByThread ? botsByThread.get(root.id) : Object.values(bots).find((b) => b.sessionThreadId === root.id))?.botId ?? root.id;
   return { kind: "bot", botId, botName: bots[botId]?.name ?? root.title, own: root.id === card.id };
 }
 

@@ -47,6 +47,7 @@ fn input(id: &str, text: &str) -> LogEvent {
         text: text.into(),
         attachments: Vec::new(),
         client_request_id: format!("c-{id}"),
+        starts_run: false,
     })
 }
 
@@ -266,6 +267,7 @@ fn a_person_message_is_found_once_it_ran_with_its_edit_and_never_when_cancelled(
             mode: None,
             cancelled: None,
             position: None,
+            starts_run: None,
         })],
     )
     .unwrap();
@@ -295,6 +297,7 @@ fn a_person_message_is_found_once_it_ran_with_its_edit_and_never_when_cancelled(
             mode: None,
             cancelled: Some(true),
             position: None,
+            starts_run: None,
         })],
     )
     .unwrap();
@@ -1664,6 +1667,7 @@ fn review3_4_an_attachment_only_prompt_edited_into_text_is_searchable() {
                 mode: None,
                 cancelled: None,
                 position: None,
+                starts_run: None,
             })],
         )
         .unwrap();

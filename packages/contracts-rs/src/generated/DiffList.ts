@@ -20,6 +20,15 @@ runId?: RunId, turn?: number,
  */
 from?: string, to?: string, files: Array<DiffFileStat>, totals: CheckpointFileTotals,
 /**
+ * \`branch\` scope: the base the branch is compared with (v1 review source \`baseRef\`, e.g.
+ * \`origin/main\`); absent when no base was found (then the comparison is with HEAD, as v1).
+ */
+baseRef?: string,
+/**
+ * \`branch\` scope: the folder's branch (v1 \`headRef\`); absent on a detached HEAD.
+ */
+headRef?: string,
+/**
  * The thread's turn checkpoints, oldest first.
  */
 turns: Array<TurnCheckpoint>, message?: string, };

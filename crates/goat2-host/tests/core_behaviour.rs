@@ -1,6 +1,8 @@
 //! Host core behaviour on the fake engine: caps, follow-up modes, Stop, child wake, restart
 //! settlement, MCP caller rules, memory limit, command dedupe.
 
+#[path = "core_behaviour/send_idle.rs"]
+mod send_idle;
 #[path = "core_behaviour/side_chat.rs"]
 mod side_chat;
 
@@ -192,6 +194,7 @@ async fn start_user_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
     let value = t
         .host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             kind: ThreadKind::User,
@@ -871,6 +874,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                         text: "maybe sent".into(),
                         attachments: vec![],
                         client_request_id: "held-1".into(),
+                        starts_run: false,
                     })],
                 )
                 .unwrap();
@@ -1614,6 +1618,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                             text: "second result".into(),
                             attachments: vec![],
                             client_request_id: format!("child:{child}:run_b"),
+                            starts_run: false,
                         }),
                     ],
                 )
@@ -1685,6 +1690,8 @@ async fn a_keyed_wait_mode_retry_still_waits() {
     assert_eq!(value["wait"]["result"]["summary"], "done now");
 }
 
+// Unix: the log is made unreadable with a file mode.
+#[cfg(unix)]
 #[tokio::test]
 async fn an_unreadable_log_refuses_a_keyed_write() {
     let t = setup(manual()).await;
@@ -1703,8 +1710,12 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
             )
             .await,
     );
+    eventually("child running", || running(&t, &child)).await;
     let before = count(&t, &child, "input.accepted");
-    // The child's log cannot be read: the host cannot tell whether the key was used.
+    // The child's log cannot be read: the host cannot tell whether the key was used. Made
+    // unreadable in place (mode 0): removing and rewriting it raced the store's open append fd
+    // (the child's run start could append to the removed file, leaving the restored log
+    // shorter than the store wrote, so a later read failed with UnexpectedEof under load).
     let log = t
         ._dir
         .as_ref()
@@ -1713,8 +1724,9 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
         .join("threads")
         .join(child.as_str())
         .join("goat.jsonl");
-    let saved = std::fs::read(&log).unwrap();
-    std::fs::remove_file(&log).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&log).unwrap().permissions().mode();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o000)).unwrap();
     let sent = t
         .host
         .thread_send(
@@ -1734,7 +1746,7 @@ async fn an_unreadable_log_refuses_a_keyed_write() {
         }
         other => panic!("expected log_unreadable, got {other:?}"),
     }
-    std::fs::write(&log, saved).unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(mode)).unwrap();
     assert_eq!(
         count(&t, &child, "input.accepted"),
         before,
@@ -3078,6 +3090,7 @@ async fn a_thread_starts_on_its_provider_instance_driver() {
 async fn start_thread_on(t: &T, key: &str, instance: &str) -> ThreadId {
     t.host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: format!("r-{key}"),
             client_request_id: key.into(),
             kind: ThreadKind::User,
@@ -3496,6 +3509,110 @@ async fn providers_are_probed_on_demand_and_once() {
     );
 }
 
+/// refresh_providers as the web sends it (`refreshModels` only when set).
+fn refresh_models(key: &str, instance: Option<&str>, refresh_models: Option<bool>) -> ClientFrame {
+    let mut v = serde_json::json!({"type":"refresh_providers","reqId":"r","clientRequestId":key});
+    if let Some(instance) = instance {
+        v["instanceId"] = instance.into();
+    }
+    if let Some(refresh_models) = refresh_models {
+        v["refreshModels"] = refresh_models.into();
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+/// The (instance id, refresh_models) of each probe the host ran, in order.
+fn probe_options(t: &T) -> Vec<(String, bool)> {
+    t.fake
+        .probe_options()
+        .into_iter()
+        .map(|(id, options)| (id, options.refresh_models))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_named_refresh_with_refresh_models_asks_only_that_instance_to_reload_its_catalog() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host
+        .command(set_instance("models-1", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    t.host.command(refresh("models-full", None)).await.unwrap();
+    eventually("both instances probed", || {
+        let seen = probe_options(&t);
+        seen.iter().any(|(id, _)| id == "codex") && seen.iter().any(|(id, _)| id == "codex-2")
+    })
+    .await;
+    t.host
+        .command(refresh_models("models-named", Some("codex-2"), Some(true)))
+        .await
+        .unwrap();
+    eventually("codex-2 asked to reload", || {
+        probe_options(&t)
+            .iter()
+            .any(|(id, reload)| id == "codex-2" && *reload)
+    })
+    .await;
+    let seen = probe_options(&t);
+    assert_eq!(
+        seen.iter().filter(|(_, reload)| *reload).count(),
+        1,
+        "only the named refresh reloads: {seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .filter(|(id, _)| id == "codex")
+            .all(|(_, reload)| !reload),
+        "the other instance is never asked to reload: {seen:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_full_refresh_with_refresh_models_reaches_every_instance_and_no_other_probe_reloads() {
+    let t = setup(manual()).await;
+    t.fake.set_probe(Ok(ready_probe("0.167.0")));
+    t.host
+        .command(set_instance("reload-1", "codex-2", "codex", true))
+        .await
+        .unwrap();
+    // The initial probe (first subscription) and the probe after the setting are background.
+    let _rx = t.host.watch_providers();
+    eventually("initial and setting probes", || {
+        let seen = probe_options(&t);
+        seen.iter().filter(|(id, _)| id == "codex").count() >= 1
+            && seen.iter().filter(|(id, _)| id == "codex-2").count() >= 2
+    })
+    .await;
+    let seen = probe_options(&t);
+    assert!(seen.iter().all(|(_, reload)| !reload), "{seen:?}");
+    // A refresh without refreshModels, or with it false, never asks for a reload.
+    for (key, flag) in [("reload-none", None), ("reload-false", Some(false))] {
+        let before = probe_options(&t).len();
+        t.host
+            .command(refresh_models(key, None, flag))
+            .await
+            .unwrap();
+        eventually("both probed", || probe_options(&t).len() >= before + 2).await;
+        let new = probe_options(&t).split_off(before);
+        assert_eq!(new.len(), 2, "{key}: {new:?}");
+        assert!(new.iter().all(|(_, reload)| !reload), "{key}: {new:?}");
+    }
+    // With refreshModels and no instance, every listed instance is asked to reload.
+    let before = probe_options(&t).len();
+    t.host
+        .command(refresh_models("reload-all", None, Some(true)))
+        .await
+        .unwrap();
+    eventually("both probed", || probe_options(&t).len() >= before + 2).await;
+    let mut new = probe_options(&t).split_off(before);
+    new.sort();
+    assert_eq!(
+        new,
+        vec![("codex".to_string(), true), ("codex-2".to_string(), true)]
+    );
+}
+
 #[tokio::test]
 async fn an_unsafe_instance_id_is_refused_before_any_folder_exists() {
     let t = setup(manual()).await;
@@ -3572,6 +3689,7 @@ async fn each_provider_instance_runs_with_its_own_home() {
     // A thread on the second instance starts with that instance and its home.
     t.host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: "r-home-thread".into(),
             client_request_id: "home-thread".into(),
             kind: ThreadKind::User,
@@ -3662,6 +3780,7 @@ async fn a_linked_provider_home_is_never_used() {
     // A thread on it never starts (no fallback to the shared home).
     t.host
         .command(ClientFrame::StartThread {
+            machine: None,
             req_id: "r-link-thread".into(),
             client_request_id: "link-thread".into(),
             kind: ThreadKind::User,
@@ -6219,6 +6338,7 @@ fn start_frame(
     parent: Option<&ThreadId>,
 ) -> ClientFrame {
     ClientFrame::StartThread {
+        machine: None,
         req_id: format!("r-{key}"),
         client_request_id: key.into(),
         kind,
@@ -6590,6 +6710,8 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
     // turn/started). One call, no retry.
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6655,6 +6777,8 @@ async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
     // child the agent started in wait mode during that window must stop with the run.
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6713,6 +6837,8 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     // declined start must still hold the person's input for resend or drop, never drop it.
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6761,6 +6887,8 @@ async fn a_declined_start_after_an_agent_asked_in_the_window_keeps_the_input() {
 async fn an_unknown_start_after_an_agent_asked_in_the_window_keeps_the_input() {
     let t = setup(FakeScript {
         turn_start_ms: 500,
+        // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+        reports_turn_started: false,
         ..manual()
     })
     .await;
@@ -6818,6 +6946,8 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
         Box::pin(async move {
             t.fake.set_script(FakeScript {
                 turn_start_ms: 5000,
+                // The early-publish path (an engine without TurnStarted); the gate tests are below (a_call_ahead_of_turn_started...).
+                reports_turn_started: false,
                 ..manual()
             });
             let bot = main_bot(&t);
@@ -7009,6 +7139,248 @@ async fn a_take_over_repeat_at_capacity_keeps_other_cached_replies() {
         Some(true),
         "the pin's cached reply survived the repeat"
     );
+}
+/// The engine-process MCP token of the thread's latest start (fake engine).
+fn latest_token(t: &T, id: &ThreadId) -> String {
+    t.fake
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|c| match c {
+            FakeCall::Start {
+                thread_id,
+                mcp_token,
+                ..
+            } if &thread_id == id => Some(mcp_token),
+            _ => None,
+        })
+        .unwrap()
+}
+
+async fn turn_recorded(t: &T, id: &ThreadId) {
+    eventually("the engine recorded the turn", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Turn { thread_id, .. } if thread_id == id))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_call_ahead_of_turn_started_waits_and_is_bound_to_the_run() {
+    // E-RACE: on an engine that reports TurnStarted, a GOAT call that races ahead of the event
+    // waits for it and then counts for the run the event names.
+    let t = setup(FakeScript {
+        turn_started_ms: 300,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "bind", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!call.is_finished(), "held until TurnStarted");
+    let me = call.await.unwrap().expect("bound once TurnStarted arrives");
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_call_waiting_for_a_start_the_engine_declines_is_refused() {
+    let t = setup(FakeScript {
+        turn_start_ms: 300,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &bot, "declined", "work", InputMode::Followup).await;
+    eventually("the engine started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    // Give begin_run a moment to open the gate (start_turn then takes 300 ms to decline).
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let started = Instant::now();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!call.is_finished(), "held while the start is in flight");
+    let refused = call.await.unwrap().unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+    assert!(
+        started.elapsed() < Duration::from_millis(1500),
+        "refused at the decline, not at the hold bound"
+    );
+}
+
+#[tokio::test]
+async fn a_call_early_in_a_long_start_guard_is_refused_and_a_later_one_is_bound() {
+    // A call from an older turn the driver is still waiting out (here: TurnStarted 3 s late,
+    // past the 2 s hold) does not count for the new run.
+    let t = setup(FakeScript {
+        turn_started_ms: 3000,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "guard", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let refused = t.host.caller(&grant).await.unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+    // The refusal took the 2 s hold; TurnStarted comes at 3 s.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let me = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("bound after TurnStarted");
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_turn_that_finishes_without_turn_started_refuses_the_waiting_call() {
+    let t = setup(FakeScript {
+        skip_turn_started: true,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "never-ran", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!call.is_finished());
+    assert!(t.fake.finish_turn(&bot, "stopped before it ran"));
+    let refused = call.await.unwrap().unwrap_err();
+    assert_eq!(refused.reason, "no_active_run");
+}
+
+#[tokio::test]
+async fn turn_started_before_the_answer_binds_a_call_while_start_turn_is_in_flight() {
+    // Codex's usual order: TurnStarted arrives while start_turn has not answered yet.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "in-flight", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let started = Instant::now();
+    let me = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("bound by the early TurnStarted");
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "bound before the answer"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let again = t
+        .host
+        .caller(&grant)
+        .await
+        .expect("still bound after Accepted");
+    assert_eq!(me.run_id, again.run_id);
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_turn_started_for_another_run_binds_nothing() {
+    let t = setup(FakeScript {
+        turn_started_ms: 1000,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "stray", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    assert!(t.fake.emit(
+        &bot,
+        goat2_host::engine::EngineEvent::TurnStarted {
+            run_id: goat2_contracts::RunId::new("run_not_this_one"),
+            turn: goat2_contracts::EngineTurnRef {
+                driver: goat2_contracts::EngineDriver::Codex,
+                id: "native".into(),
+            },
+        }
+    ));
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let host = t.host.clone();
+    let call = tokio::spawn(async move { host.caller(&grant).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !call.is_finished(),
+        "a stray TurnStarted does not bind the run"
+    );
+    let me = call.await.unwrap().expect("the real TurnStarted binds it");
+    assert_eq!(
+        Some(me.run_id),
+        t.host.store().fold(&bot).unwrap().active_run_id
+    );
+}
+
+#[tokio::test]
+async fn a_continuation_start_on_an_engine_that_reports_turn_started_binds_at_once() {
+    // The TurnStarted promise covers start_turn only: a continuation run publishes early.
+    let t = setup(FakeScript {
+        turn_start_ms: 300,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    send(&t, &bot, "first", "work", InputMode::Followup).await;
+    turn_recorded(&t, &bot).await;
+    assert!(t.fake.finish_turn(&bot, "done"));
+    eventually("idle", || !running(&t, &bot)).await;
+    assert!(t.fake.emit(
+        &bot,
+        goat2_host::engine::EngineEvent::ContinuationRequested {
+            key: "wake-1".into(),
+            text: "background work finished".into(),
+        }
+    ));
+    eventually("the continuation started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Continuation { .. }))
+    })
+    .await;
+    let grant = t.host.grant(&latest_token(&t, &bot)).unwrap();
+    let started = Instant::now();
+    t.host
+        .caller(&grant)
+        .await
+        .expect("published when the continuation starts");
+    assert!(started.elapsed() < Duration::from_millis(1000));
 }
 
 /// Lane D parity P1: an engine approval carries its card with status Waiting; the host logs the

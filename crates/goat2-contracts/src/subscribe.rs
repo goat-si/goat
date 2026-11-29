@@ -72,6 +72,12 @@ pub enum ResetReason {
     TooFarBehind,
 }
 
+crate::open_enum! {
+    /// Remote interest: focus streams everything live, visible sends cards and status at most
+    /// once per second, and summary receives only room summaries. R-D manages the connection.
+    pub enum MachineInterest { Focus => "focus", Visible => "visible", Summary => "summary", }
+}
+
 /// Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by
 /// `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
 /// its result).
@@ -82,6 +88,27 @@ pub enum ResetReason {
     rename_all_fields = "camelCase"
 )]
 pub enum ClientFrame {
+    /// Open a remote machine. R-D handles remote connections; until then it is unavailable.
+    /// Like other commands, request ids and unknown interest strings have no per-field limit;
+    /// the host's `WS_MAX_CLIENT_MESSAGE_BYTES` bounds the whole incoming frame.
+    #[serde(deserialize_with = "closed_open_machine")]
+    #[schemars(extend("additionalProperties" = false))]
+    OpenMachine {
+        req_id: String,
+        client_request_id: String,
+        machine: crate::MachineRef,
+    },
+    /// Set the remote machine stream interest; R-D applies the level and connection policy.
+    /// Request ids and unknown levels have no per-field limit; the host bounds the whole frame
+    /// with `WS_MAX_CLIENT_MESSAGE_BYTES`.
+    #[serde(deserialize_with = "closed_set_machine_interest")]
+    #[schemars(extend("additionalProperties" = false))]
+    SetMachineInterest {
+        req_id: String,
+        client_request_id: String,
+        machine: crate::MachineRef,
+        level: MachineInterest,
+    },
     /// Subscribe to the entire live fleet snapshot, on subscribe and on change.
     #[serde(deserialize_with = "closed_subscribe_fleet")]
     #[schemars(extend("additionalProperties" = false))]
@@ -374,6 +401,13 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         ignore_whitespace: Option<bool>,
+        /// `branch` scope: the base to compare with (a branch name such as `main` or
+        /// `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:
+        /// the host picks it as v1 does (configured base, upstream, remote default, main/master).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitRefName")]
+        base_ref: Option<crate::GitRefName>,
     },
     /// The patch of some files between two commits a `vcs_diff` answer named (`from`, `to`);
     /// `paths` are repository-relative, a renamed file lists its old and new path. Answer:
@@ -561,6 +595,16 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         side_chat_of: Option<ThreadId>,
+        /// Destination machine; omitted for the local host. If offline, the UI keeps the send
+        /// queued. It never automatically resends; `clientRequestId` makes execution at most once.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         /// Required for ordinary threads. A side chat can inherit its parent's selection.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
@@ -887,7 +931,13 @@ impl ClientFrame {
     /// The command's `clientRequestId`, the idempotency key. `None` for subscription frames.
     pub fn client_request_id(&self) -> Option<&str> {
         match self {
-            Self::SendInput {
+            Self::OpenMachine {
+                client_request_id, ..
+            }
+            | Self::SetMachineInterest {
+                client_request_id, ..
+            }
+            | Self::SendInput {
                 client_request_id, ..
             }
             | Self::UpdateSettings {
@@ -1241,6 +1291,15 @@ pub enum HostFrame {
     },
     /// A deleted thread.
     CardRemoved {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         sub_id: String,
         thread_id: ThreadId,
         #[serde(with = "crate::serde_util::safe_u64")]
@@ -1254,6 +1313,15 @@ pub enum HostFrame {
     },
     /// Drop everything held for this thread; replay from the latest checkpoint follows.
     ThreadReset {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         sub_id: String,
         thread_id: ThreadId,
         reason: ResetReason,
@@ -1261,12 +1329,30 @@ pub enum HostFrame {
     },
     /// One finished log line.
     ThreadEvent {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         sub_id: String,
         thread_id: ThreadId,
         line: Box<LogLine>,
     },
     /// Live, non-stored usage; updated_at is host receipt time (v1 contextWindow.ts:46-90).
     ThreadUsage {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         sub_id: String,
         thread_id: ThreadId,
         usage: crate::ThreadTokenUsageSnapshot,
@@ -1274,6 +1360,15 @@ pub enum HostFrame {
     },
     /// Replay done; live events follow.
     ThreadCaughtUp {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         sub_id: String,
         thread_id: ThreadId,
         cursor: ThreadCursor,
@@ -1286,6 +1381,15 @@ pub enum HostFrame {
     /// ends it sends a final `hidden` snapshot so stale cursors do not linger on reconnect.
     /// Surfaces own ordering by identity generation and sequence.
     AgentCursor {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         sub_id: String,
         thread_id: ThreadId,
         snapshot: crate::AgentCursorSnapshot,
@@ -1297,6 +1401,15 @@ pub enum HostFrame {
     /// resync, like streaming text; `item.completed` with the same item id supersedes it (the UI
     /// drops the live item).
     ItemStarted {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         sub_id: String,
         thread_id: ThreadId,
         item: crate::TurnItem,
@@ -1306,6 +1419,15 @@ pub enum HostFrame {
     /// reconnect the host first sends the whole text so far with offset 0. One append never
     /// splits a UTF-16 surrogate pair.
     TextAppend {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         sub_id: String,
         thread_id: ThreadId,
         item_id: ItemId,
@@ -1321,6 +1443,15 @@ pub enum HostFrame {
     },
     /// Answer to [ClientFrame::ReadPage], oldest line first.
     Page {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         req_id: String,
         thread_id: ThreadId,
         lines: Vec<LogLine>,
@@ -1328,12 +1459,30 @@ pub enum HostFrame {
     },
     /// Answer to [ClientFrame::VcsDiff] (lane P3-D).
     VcsDiff {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         req_id: String,
         thread_id: ThreadId,
         diff: crate::vcs::DiffList,
     },
     /// Answer to [ClientFrame::VcsPatch] (lane P3-D).
     VcsPatch {
+        /// Forwarded origin; absent for this host.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "crate::serde_util::present_nonnull"
+        )]
+        #[ts(optional)]
+        #[schemars(with = "crate::MachineRef")]
+        machine: Option<crate::MachineRef>,
         req_id: String,
         thread_id: ThreadId,
         patch: crate::vcs::DiffPatch,
@@ -1440,6 +1589,12 @@ macro_rules! closed_frame {
     };
 }
 
+closed_frame!(closed_open_machine, (String, String, crate::MachineRef), {
+    req_id: String, client_request_id: String, machine: crate::MachineRef
+}, |r: Raw| (r.req_id, r.client_request_id, r.machine));
+closed_frame!(closed_set_machine_interest, (String, String, crate::MachineRef, MachineInterest), {
+    req_id: String, client_request_id: String, machine: crate::MachineRef, level: MachineInterest
+}, |r: Raw| (r.req_id, r.client_request_id, r.machine, r.level));
 closed_frame!(closed_subscribe_fleet, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.sub_id);

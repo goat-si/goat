@@ -81,6 +81,10 @@ pub struct HostOptions {
     /// How often the auto-settle sweep reads the card index (PRD part5/thread-actions.md: hourly
     /// and at start).
     pub auto_settle_sweep: Duration,
+    /// How long an agent's GOAT call waits for a starting run's TurnStarted before it is
+    /// refused (engines that report TurnStarted). Calls racing just ahead of the event fit in
+    /// it; a call from an older turn early in a long start guard does not.
+    pub turn_started_hold: Duration,
     /// Reads this machine for host pressure; None = [crate::pressure::SystemSampler] on the
     /// data folder's volume and the host's stall recorder.
     pub pressure_sampler: Option<Arc<dyn crate::pressure::Sampler>>,
@@ -117,6 +121,7 @@ impl HostOptions {
                     * crate::thread_actions::rules::DAY_MS) as u64,
             )),
             auto_settle_sweep: Duration::from_secs(60 * 60),
+            turn_started_hold: Duration::from_secs(2),
             pressure_sampler: None,
             pressure_settings: crate::pressure::Settings::default(),
             pressure_interval: crate::pressure::SAMPLE_INTERVAL,
@@ -148,6 +153,48 @@ pub struct Runtime {
     pub run_slot: Option<Arc<sched::RunSlot>>,
     /// A write to the thread's log failed: no further write or run until the host restarts.
     pub fenced: bool,
+    /// A start in flight on an engine that reports TurnStarted: its run is published for the
+    /// agent's GOAT calls only once the engine says the turn GOAT started is running.
+    pub start_gate: Option<StartGate>,
+}
+
+/// The binding of a starting run to the agent's GOAT calls, for engines whose
+/// EngineSession::reports_turn_started is true (E-RACE, owner waiver 2026-11-29). Until the
+/// engine's TurnStarted names this run, a call is held (bounded) instead of being counted for
+/// it: during Codex's start guard an older turn GOAT stopped can still call GOAT with the same
+/// engine-process token.
+#[derive(Debug, Clone)]
+pub struct StartGate {
+    pub run_id: RunId,
+    pub process_generation: u64,
+    pub slot: Arc<sched::RunSlot>,
+    pub state: Arc<tokio::sync::watch::Sender<GateState>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateState {
+    /// The start is in flight and the engine has not said the turn runs.
+    Waiting,
+    /// TurnStarted named this run: it is the active run.
+    Bound,
+    /// The start ended without the turn running (declined, refused, unknown, finished first).
+    Refused,
+}
+
+impl StartGate {
+    pub fn current(&self) -> GateState {
+        *self.state.borrow()
+    }
+}
+
+/// Waiting becomes Refused; a bound gate stays bound. True when it changed.
+fn refuse(state: &mut GateState) -> bool {
+    if *state == GateState::Waiting {
+        *state = GateState::Refused;
+        true
+    } else {
+        false
+    }
 }
 
 /// The link an engine asked the person to open to sign in (`EngineEvent::AuthRequired.url`), kept
@@ -217,6 +264,10 @@ pub(crate) struct Inner {
     pub sched: Arc<Scheduler>,
     pub pressure: Arc<crate::pressure::Monitor>,
     pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
+    /// The last machine reading and this machine's name and id, for the fleet feed (lane R-E).
+    fleet_reading: Mutex<Option<goat2_fleet::Reading>>,
+    /// This machine for the fleet feed: its MachineRef, or why the feed is off (device id unreadable).
+    machine: OnceLock<Result<goat2_contracts::MachineRef, String>>,
     pub stall: StallRecorder,
     pub mcp_url: OnceLock<String>,
     pub cards_tx: broadcast::Sender<CardUpdate>,
@@ -264,6 +315,8 @@ pub(crate) struct Inner {
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
     pub providers: crate::providers::Providers,
+    /// <dataDir>/settings.json (subscribe_settings / update_settings).
+    pub settings: crate::settings::SettingsStore,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     /// The thread search index (`search.sqlite`, lane P5-S); set once at start.
@@ -353,6 +406,7 @@ impl Host {
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(1024);
         let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        let settings = crate::settings::SettingsStore::open(&opts.data_dir);
         let terminals = Arc::new(crate::terminal::TerminalService::new(
             crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
         ));
@@ -370,6 +424,8 @@ impl Host {
                     std::time::SystemTime::now(),
                 ))
                 .0,
+                fleet_reading: Mutex::new(None),
+                machine: OnceLock::new(),
                 opts,
                 store,
                 stall,
@@ -399,6 +455,7 @@ impl Host {
                 checkpoints,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
+                settings,
                 acp_registry: OnceLock::new(),
                 search: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
@@ -984,6 +1041,84 @@ impl Host {
         self.inner.runtime.lock().expect("runtime").get(id).cloned()
     }
 
+    /// A starting run on an engine that reports TurnStarted: the session is live for this
+    /// process generation, but the run is not the active run for GOAT calls yet.
+    pub(crate) fn open_start_gate(
+        &self,
+        id: &ThreadId,
+        run_id: &RunId,
+        process_generation: u64,
+        slot: Arc<sched::RunSlot>,
+    ) {
+        self.runtime_update(id, |rt| {
+            if let Some(old) = rt.start_gate.take() {
+                old.state.send_if_modified(refuse);
+            }
+            rt.busy = true;
+            rt.session_alive = true;
+            rt.process_generation = process_generation;
+            rt.active_run = None;
+            rt.run_slot = None;
+            rt.start_gate = Some(StartGate {
+                run_id: run_id.clone(),
+                process_generation,
+                slot,
+                state: Arc::new(tokio::sync::watch::channel(GateState::Waiting).0),
+            });
+        });
+    }
+
+    /// The engine said the turn GOAT started for run_id runs: it becomes the active run. Only
+    /// for the waiting gate of this run and process generation; a duplicate or a stray id
+    /// changes nothing.
+    pub(crate) fn bind_start_gate(&self, id: &ThreadId, process_generation: u64, run_id: &RunId) {
+        self.runtime_update(id, |rt| {
+            let Some(gate) = rt.start_gate.clone() else {
+                return;
+            };
+            if gate.run_id != *run_id
+                || gate.process_generation != process_generation
+                || rt.process_generation != process_generation
+                || gate.current() != GateState::Waiting
+            {
+                return;
+            }
+            if rt.active_run.as_ref() != Some(run_id) {
+                rt.report = None;
+                rt.notified.clear();
+                rt.last_answer.clear();
+            }
+            rt.active_run = Some(run_id.clone());
+            rt.run_slot = Some(gate.slot.clone());
+            gate.state.send_replace(GateState::Bound);
+        });
+    }
+
+    /// The start of run_id ended without the turn running: held calls are refused.
+    pub(crate) fn refuse_start_gate(&self, id: &ThreadId, run_id: &RunId) {
+        self.runtime_update(id, |rt| {
+            if rt.start_gate.as_ref().is_some_and(|g| g.run_id == *run_id) {
+                let gate = rt.start_gate.take().expect("checked");
+                gate.state.send_if_modified(refuse);
+            }
+        });
+    }
+
+    /// For a GOAT call that found no active run: when a start is in flight for this process
+    /// generation, wait (at most turn_started_hold) for its TurnStarted or its end.
+    pub(crate) async fn await_start_gate(&self, id: &ThreadId, process_generation: u64) {
+        let gate = self.runtime_of(id).and_then(|rt| rt.start_gate);
+        let Some(gate) = gate.filter(|g| g.process_generation == process_generation) else {
+            return;
+        };
+        let mut rx = gate.state.subscribe();
+        let _ = tokio::time::timeout(
+            self.inner.opts.turn_started_hold,
+            rx.wait_for(|s| *s != GateState::Waiting),
+        )
+        .await;
+    }
+
     /// Sign-in links of the open `signin` requests, oldest first (the order they were set in).
     pub fn signin_links(&self) -> Vec<SigninLink> {
         let links = self.inner.signin_links.lock().expect("signin links");
@@ -1230,6 +1365,32 @@ impl Host {
     /// level to run admission. The first reading is taken at once; a level only rises after
     /// the sustain time, so a fresh host admits runs as before.
     fn spawn_pressure_monitor(&self) {
+        // This machine's id and name for the fleet feed, read once beside the first pressure
+        // reading: the persisted device id (v1 environment-id, made once into the data dir) and
+        // v1's environment label (the probe runs scutil or hostnamectl, up to 5 s). Fleet
+        // subscribers wake when it lands; without an id the fleet feed stays off.
+        let named = self.clone();
+        let data_dir = self.inner.opts.data_dir.clone();
+        let label = tokio::spawn(async move {
+            let read = tokio::task::spawn_blocking(move || {
+                let id = goat2_fleet::identity::device_id(&data_dir, || {
+                    uuid::Uuid::new_v4().to_string()
+                });
+                id.map(|id| goat2_fleet::machine_ref(&id, &goat2_fleet::label::machine_label()))
+            });
+            let machine = match read.await {
+                Ok(Ok(Some(machine))) => Ok(machine),
+                Ok(Ok(None)) => Err("this machine's device id (environment-id in the data folder) is not a valid machine id".to_owned()),
+                Ok(Err(error)) => Err(format!("this machine's device id cannot be read: {error}")),
+                Err(error) => Err(format!("this machine's device id was not read: {error}")),
+            };
+            if let Err(reason) = &machine {
+                tracing::warn!(%reason, "fleet feed off");
+            }
+            let _ = named.inner.machine.set(machine);
+            named.inner.sched.touch();
+        });
+        self.track(&label);
         let host = self.clone();
         let sampler: Arc<dyn crate::pressure::Sampler> = match &self.inner.opts.pressure_sampler {
             Some(sampler) => sampler.clone(),
@@ -1268,6 +1429,7 @@ impl Host {
 
     /// Feed one reading to the pressure monitor and admission.
     pub fn pressure_reading(&self, sample: &crate::pressure::Sample) {
+        *self.inner.fleet_reading.lock().expect("fleet reading") = Some(sample.reading());
         let snapshot = self.inner.pressure.feed(
             sample,
             self.inner.opts.pressure_interval,

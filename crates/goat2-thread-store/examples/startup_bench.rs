@@ -97,6 +97,7 @@ fn input(id: &str) -> LogEvent {
         text: "Please look at the failing test and fix it; explain what changed.".into(),
         attachments: Vec::new(),
         client_request_id: format!("cr-{id}"),
+        starts_run: false,
     })
 }
 

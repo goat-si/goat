@@ -328,3 +328,35 @@ fn a_page_of_only_skipped_lines_still_moves_the_cursor() {
         vec![1, 2]
     );
 }
+
+#[test]
+fn a_log_replaced_outside_the_store_reads_as_corrupt_not_io() {
+    // Lane E: a test removed goat.jsonl and wrote its old bytes back while the store kept
+    // appending through its open file, so the store's length ran past the new file's end and
+    // reads failed with a bare Io(UnexpectedEof). Name it instead.
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("c");
+    store
+        .create_thread(Some(t.clone()), created("c", "/w"))
+        .unwrap();
+    store.append(&t, vec![input("i1", "x")]).unwrap();
+    let log = log_path(dir.path(), "c");
+    let saved = std::fs::read(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    store.append(&t, vec![input("i2", "y")]).unwrap();
+    std::fs::write(&log, saved).unwrap();
+    let head = store.card(&t).unwrap().unwrap().applied_seq;
+    let shorter = |out: &std::result::Result<_, StoreError>| match out {
+        Err(StoreError::CorruptLog { detail, .. }) => {
+            detail.contains("shorter than the store wrote")
+        }
+        _ => false,
+    };
+    let page = store.read_page(&t, head + 1, 512).map(|_| ());
+    assert!(shorter(&page), "{page:?}");
+    let read = store.read(&t, None).map(|_| ());
+    assert!(shorter(&read), "{read:?}");
+    let raw = store.read_raw(&t, 0, 10).map(|_| ());
+    assert!(shorter(&raw), "{raw:?}");
+}

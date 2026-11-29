@@ -60,16 +60,53 @@ impl FilesService {
         cwd: &str,
         directories: &[String],
     ) -> (HashMap<String, PathBuf>, Vec<String>) {
+        let resolved = self.resolve_watch_noting_links(cwd, directories);
+        (resolved.folders, resolved.failed)
+    }
+
+    /// [Self::resolve_watch], plus whether any folder it resolved was reached through a symbolic link
+    /// (the workspace's own path included), told from that same read with no second filesystem call:
+    /// a link replaced right after it must still count as a link; and the name each requested folder
+    /// is stored under (`link/` is `link`), so callers compare the names the watch keeps.
+    pub fn resolve_watch_noting_links(&self, cwd: &str, directories: &[String]) -> WatchResolve {
         let mut wanted = HashMap::new();
         let mut failed = Vec::new();
+        let mut linked = false;
+        let mut names = HashMap::new();
         for dir in directories {
             match list::folder(cwd, dir) {
                 Ok(folder) => {
+                    let plain = if folder.relative.is_empty() {
+                        Some(folder.root.clone())
+                    } else {
+                        paths::resolve_within_root(&folder.root, &folder.relative)
+                            .map(|(plain, _)| plain)
+                    };
+                    linked |= folder.real_root != folder.root
+                        || plain.is_none_or(|plain| plain != folder.directory);
+                    names.insert(dir.clone(), folder.relative.clone());
                     wanted.insert(folder.relative, folder.directory);
                 }
                 Err(_) => failed.push(dir.clone()),
             }
         }
-        (wanted, failed)
+        WatchResolve {
+            folders: wanted,
+            failed,
+            linked,
+            names,
+        }
     }
+}
+
+/// What [FilesService::resolve_watch_noting_links] found.
+pub struct WatchResolve {
+    /// Stored name -> canonical folder.
+    pub folders: HashMap<String, PathBuf>,
+    /// Requested names that did not resolve.
+    pub failed: Vec<String>,
+    /// A resolved folder (or the workspace) was reached through a symbolic link.
+    pub linked: bool,
+    /// Requested name -> stored name, for those that resolved.
+    pub names: HashMap<String, String>,
 }

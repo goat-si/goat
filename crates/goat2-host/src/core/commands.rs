@@ -510,6 +510,14 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> CommandReply {
     let store = host.inner.store.clone();
     match frame {
+        Command::OpenMachine { .. }
+        | Command::SetMachineInterest { .. }
+        | Command::StartThread {
+            machine: Some(_), ..
+        } => Err(command_error(
+            Reason::NotAvailable,
+            "remote machines are not available yet",
+        )),
         Command::TerminalOpenTui {
             thread_id,
             cols,
@@ -927,18 +935,26 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
                 ..Default::default()
             })
         }
-        Command::RefreshProviders { instance_id, .. } => {
+        Command::RefreshProviders {
+            instance_id,
+            refresh_models,
+            ..
+        } => {
             // Runs off the command lock (refresh_command). The refreshed list is published before the answer,
             // within REFRESH_ANSWER_WITHIN; a slower check shows as timed out and finishes later.
-            // A probe always reads the model list, so `refreshModels` needs no separate path.
+            // `refreshModels` reaches every probe this refresh starts (the named instance, or every
+            // listed one), so a driver with a cached catalog reloads it.
             // A full refresh claims the initial probe once it holds the providers state (inside
             // refresh_for_command), so a refresh that answers without probing never claims it.
             let only = instance_id.map(|i| i.to_string());
+            let options = crate::engine::ProbeOptions::default()
+                .with_refresh_models(refresh_models.unwrap_or(false));
             host.inner
                 .providers
                 .refresh_for_command(
                     host,
                     only.as_deref(),
+                    options,
                     arrived + host.inner.opts.refresh_answer_within,
                     arrived + host.inner.opts.refresh_busy_within,
                 )
@@ -1119,11 +1135,21 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             Reason::NotAvailable,
             "this command is not available in this host build yet",
         )),
-        // Lanes E and P2-E implement host settings (structure/71 I-2).
-        Command::UpdateSettings { .. } => Err(command_error(
-            Reason::NotAvailable,
-            "host settings are not available yet",
-        )),
+        // structure/71 I-2: absent fields stay; the change is saved before it is published to
+        // subscribe_settings, which carries the new value (the answer has none).
+        Command::UpdateSettings {
+            goat_bot_alerts, ..
+        } => {
+            host.inner
+                .settings
+                .update(|s| {
+                    if let Some(mode) = goat_bot_alerts {
+                        s.goat_bot_alerts = mode.into();
+                    }
+                })
+                .map_err(|why| command_error(Reason::NotAllowed, why))?;
+            Ok(CommandValue::default())
+        }
         _ => Err(command_error(Reason::InvalidRequest, "not a command frame")),
     }
 }
@@ -1624,6 +1650,12 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn watch_settings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
+        Some(self.inner.settings.watch())
+    }
+
     fn host_status(&self) -> Option<crate::api::HostStatusValue> {
         let (pressure, disk) = self.pressure().to_contract();
         let admission = self.admission();
@@ -1644,6 +1676,28 @@ impl WsHost for Host {
 
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         Some(self.watch_admission())
+    }
+
+    fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
+        let machine = match self.inner.machine.get()? {
+            Ok(machine) => machine.clone(),
+            Err(reason) => return Some(Err(reason.clone())),
+        };
+        let status = crate::api::WsHost::host_status(self)?;
+        let reading = self
+            .inner
+            .fleet_reading
+            .lock()
+            .expect("fleet reading")
+            .clone();
+        let sample = reading.and_then(|reading| {
+            goat2_fleet::host_sample(&reading, status.pressure, status.disk, status.admission)
+        });
+        Some(Ok(goat2_fleet::this_device(
+            machine,
+            &crate::server::version(),
+            sample,
+        )))
     }
 
     fn current_providers(&self) -> crate::providers::ProviderList {

@@ -482,7 +482,7 @@ fn private_staging_dir(path: &Path) -> std::io::Result<PathBuf> {
 
 /// Make the new staging folder private to this user (macOS: drop inherited ACL entries;
 /// Windows: an allow-list of exactly this user). Elsewhere the 0700 mode already does it.
-fn make_staging_private(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn make_staging_private(dir: &Path) -> std::io::Result<()> {
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = dir;
     // macOS ACLs sit beside the mode: drop entries the new folder inherited.

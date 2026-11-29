@@ -354,6 +354,16 @@ impl Scheduler {
         rx
     }
 
+    /// A process-start slot if one is free now (a snapshot for admission).
+    pub fn start_slot_free(&self) -> bool {
+        self.starts.available_permits() > 0
+    }
+
+    /// A process-start slot now, without waiting.
+    pub fn try_start_slot(&self) -> Option<OwnedSemaphorePermit> {
+        self.starts.clone().try_acquire_owned().ok()
+    }
+
     /// One process-start slot (awaits).
     pub async fn start_slot(&self) -> OwnedSemaphorePermit {
         self.starts

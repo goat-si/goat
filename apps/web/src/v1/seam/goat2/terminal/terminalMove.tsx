@@ -92,17 +92,48 @@ export function movePanelTerminalToDrawer(threadRef: ScopedThreadRef, surfaceId:
 export const MOVE_TO_PANEL_LABEL = "Move terminal to right panel";
 export const MOVE_TO_DRAWER_LABEL = "Move terminal to drawer";
 
-/** v1 ThreadTerminalDrawer.tsx:1077-1120 TerminalActionButton (hover tooltip with the label). */
-function ActionButton({ label, className, onClick, children }: { label: string; className: string; onClick: () => void; children: ReactNode }) {
+/** v1 ThreadTerminalDrawer.tsx:1077-1120 TerminalActionButton (hover tooltip with the label). A disabled button (P3-T TUI
+ * hand-off) stays focusable and hoverable so its tooltip and accessible description can say why. */
+export function ActionButton({ label, className, onClick, children, disabledReason = null, data }: {
+  label: string; className: string; onClick: () => void; children: ReactNode;
+  disabledReason?: string | null; data?: Record<`data-${string}`, string>;
+}) {
+  const disabled = disabledReason !== null;
   return (
     <Popover>
-      <PopoverTrigger openOnHover render={<button type="button" className={className} onClick={onClick} aria-label={label} />}>
+      <PopoverTrigger openOnHover render={<button type="button" className={disabled ? `${className} opacity-50` : className}
+        onClick={disabled ? undefined : onClick} aria-label={label} aria-disabled={disabled || undefined}
+        {...(disabled ? { "aria-description": disabledReason } : {})} {...data} />}>
         {children}
       </PopoverTrigger>
       <PopoverPopup tooltipStyle side="bottom" sideOffset={6} align="center" className="pointer-events-none select-none">
-        {label}
+        {disabled ? disabledReason : label}
       </PopoverPopup>
     </Popover>
+  );
+}
+
+/** The lifted drawer's action group inside root (the parent of its Split button), re-read after every render. */
+export function useDrawerActionGroup(root: HTMLElement | null): HTMLElement | null {
+  const [group, setGroup] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const split = root?.querySelector<HTMLElement>('button[aria-label^="Split Terminal Horizontally"]');
+    const next = split?.parentElement ?? null;
+    if (next !== group) setGroup(next);
+  });
+  return group;
+}
+
+/** The button markup of the drawer's action group: the terminal sidebar header's bordered full-height buttons, or the
+ * floating group's divider and padded button. */
+export function drawerActionButton(sidebar: boolean, props: Omit<Parameters<typeof ActionButton>[0], "className">): ReactNode {
+  return sidebar ? (
+    <ActionButton {...props} className="inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70" />
+  ) : (
+    <>
+      <div className="h-4 w-px bg-border/80" />
+      <ActionButton {...props} className="p-1 text-foreground/90 transition-colors hover:bg-accent" />
+    </>
   );
 }
 
@@ -112,24 +143,9 @@ function ActionButton({ label, className, onClick, children }: { label: string; 
  * (:1745-1790); otherwise the floating group's dividers and padded buttons (:1667-1715).
  */
 export function TerminalMoveAction({ root, sidebar, to, onMove }: { root: HTMLElement | null; sidebar: boolean; to: "panel" | "drawer"; onMove: () => void }) {
-  const [group, setGroup] = useState<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    const split = root?.querySelector<HTMLElement>('button[aria-label^="Split Terminal Horizontally"]');
-    const next = split?.parentElement ?? null;
-    if (next !== group) setGroup(next);
-  });
+  const group = useDrawerActionGroup(root);
   if (!group) return null;
   const label = to === "panel" ? MOVE_TO_PANEL_LABEL : MOVE_TO_DRAWER_LABEL;
   const icon = to === "panel" ? <PanelRightIcon className="size-3.25" /> : <PanelBottomIcon className="size-3.25" />;
-  return createPortal(sidebar ? (
-    <ActionButton label={label} onClick={onMove}
-      className="inline-flex h-full items-center border-l border-border/70 px-1 text-foreground/90 transition-colors hover:bg-accent/70">
-      {icon}
-    </ActionButton>
-  ) : (
-    <>
-      <div className="h-4 w-px bg-border/80" />
-      <ActionButton label={label} onClick={onMove} className="p-1 text-foreground/90 transition-colors hover:bg-accent">{icon}</ActionButton>
-    </>
-  ), group);
+  return createPortal(drawerActionButton(sidebar, { label, onClick: onMove, children: icon }), group);
 }

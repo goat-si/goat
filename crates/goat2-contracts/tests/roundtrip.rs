@@ -12,6 +12,9 @@ fn roundtrip<T: DeserializeOwned + Serialize>(value: Value) -> Result<Value, Str
 
 fn decode(root: &str, value: Value) -> Result<Value, String> {
     match root {
+        "mesh_cache" => roundtrip::<MeshCache>(value),
+        "mesh_cache_entry" => roundtrip::<MeshCacheEntry>(value),
+        "thread_start_mcp_input" => roundtrip::<ThreadStartMcpInput>(value),
         "direct_route" => roundtrip::<DirectRoute>(value),
         "host_engine_group" => roundtrip::<HostEngineGroup>(value),
         "machine_ref" => roundtrip::<MachineRef>(value),
@@ -118,6 +121,9 @@ fn schema(root: &str) -> Value {
         };
     }
     match root {
+        "mesh_cache" => s!(MeshCache),
+        "mesh_cache_entry" => s!(MeshCacheEntry),
+        "thread_start_mcp_input" => s!(ThreadStartMcpInput),
         "direct_route" => s!(DirectRoute),
         "host_engine_group" => s!(HostEngineGroup),
         "machine_ref" => s!(MachineRef),

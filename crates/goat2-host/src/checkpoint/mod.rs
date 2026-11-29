@@ -13,6 +13,7 @@
 //! (`vcs_patch`), cut at v1's 10,000,000 bytes.
 
 pub mod authored;
+mod branch_base;
 pub mod capture;
 pub mod diff;
 pub mod git;
@@ -161,7 +162,8 @@ pub struct CheckpointService {
     issued: Mutex<HashMap<ThreadId, std::collections::VecDeque<IssuedRange>>>,
     /// v1 review.ts:48 (`patchReads`, 4 at once).
     patch_permits: tokio::sync::Semaphore,
-    baseline_budget: Duration,
+    /// v1's 5 s; tests shorten it only around a start they hold up on purpose.
+    baseline_budget: std::sync::Mutex<Duration>,
 }
 
 /// A run's end capture whose seal has not finished.
@@ -227,15 +229,22 @@ impl CheckpointService {
             not_repositories: Mutex::new(std::collections::HashSet::new()),
             issued: Mutex::new(HashMap::new()),
             patch_permits: tokio::sync::Semaphore::new(4),
-            baseline_budget: BASELINE_CAPTURE_BUDGET,
+            baseline_budget: std::sync::Mutex::new(BASELINE_CAPTURE_BUDGET),
         })
     }
 
     #[cfg(test)]
     fn with_baseline_budget(data_dir: impl Into<PathBuf>, budget: Duration) -> Arc<Self> {
-        let mut svc = Arc::into_inner(Self::new(data_dir)).expect("fresh");
-        svc.baseline_budget = budget;
-        Arc::new(svc)
+        let svc = Self::new(data_dir);
+        svc.set_baseline_budget(budget);
+        svc
+    }
+
+    /// Tests: a start the test holds up (a held lock) times out after 'budget'; a start that must
+    /// succeed keeps v1's 5 s, so a loaded machine never turns it into a timeout.
+    #[cfg(test)]
+    fn set_baseline_budget(&self, budget: Duration) {
+        *self.baseline_budget.lock().unwrap() = budget;
     }
 
     /// Waits until this thread's queued end capture is done (tests).
@@ -470,7 +479,11 @@ impl CheckpointService {
         previous: &PreviousRun,
     ) -> Option<u32> {
         let cwd = PathBuf::from(cwd);
-        let deadline = tokio::time::Instant::now() + self.baseline_budget;
+        let budget = *self
+            .baseline_budget
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let deadline = tokio::time::Instant::now() + budget;
         let pending = self
             .pending
             .lock()
@@ -1014,6 +1027,7 @@ impl CheckpointService {
             ignore_whitespace,
             active_run,
             None,
+            None,
         )
         .await
     }
@@ -1030,6 +1044,7 @@ impl CheckpointService {
         ignore_whitespace: bool,
         active_run: Option<&RunId>,
         latest_run: Option<&RunId>,
+        base_ref: Option<&str>,
     ) -> DiffList {
         // A seal that ends while the list is read can leave it with the refs before the seal and
         // the pending run after it; such a read is done again (review r2).
@@ -1044,6 +1059,7 @@ impl CheckpointService {
                     run_id,
                     ignore_whitespace,
                     (active_run, latest_run),
+                    base_ref,
                 )
                 .await;
             attempt += 1;
@@ -1053,6 +1069,7 @@ impl CheckpointService {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn diff_list_once(
         &self,
         thread: &ThreadId,
@@ -1061,6 +1078,7 @@ impl CheckpointService {
         run_id: Option<&RunId>,
         ignore_whitespace: bool,
         runs: (Option<&RunId>, Option<&RunId>),
+        base_ref: Option<&str>,
     ) -> DiffList {
         let cwd = PathBuf::from(cwd);
         let mut list = DiffList {
@@ -1076,6 +1094,8 @@ impl CheckpointService {
                 additions: 0,
                 deletions: 0,
             },
+            base_ref: None,
+            head_ref: None,
             turns: Vec::new(),
             message: None,
         };
@@ -1113,6 +1133,7 @@ impl CheckpointService {
                 thread_list(thread, &cwd, &index, ignore_whitespace, &mut list).await
             }
             DiffScope::Uncommitted => uncommitted_list(&cwd, ignore_whitespace, &mut list).await,
+            DiffScope::Branch => branch_list(&cwd, base_ref, ignore_whitespace, &mut list).await,
             _ => {
                 list.state = DiffListState::Unavailable;
                 list.message = Some(format!(
@@ -1307,6 +1328,7 @@ pub async fn serve_diff(
     scope: &DiffScope,
     run_id: Option<&RunId>,
     ignore_whitespace: bool,
+    base_ref: Option<&str>,
 ) -> Option<DiffList> {
     let card = store.card(thread_id)?;
     // The latest run from the durable log first, then the active one: a run starting in between
@@ -1322,6 +1344,7 @@ pub async fn serve_diff(
             ignore_whitespace,
             active.as_ref(),
             latest.as_ref(),
+            base_ref,
         )
         .await,
     )
@@ -1472,6 +1495,58 @@ async fn uncommitted_list(
     list.files = parse_raw_numstat(&out);
     list.from = Some(from);
     list.to = Some(snapshot.commit);
+    Ok(())
+}
+
+/// `branch` scope ("Branch vs base", PRD part3/diff.md section 3; v1 `branch` review source): the merge
+/// base of the branch and its base to the folder now, untracked files included, as v1's branch review
+/// diff (readBranchChangeTotals: `diff-index <mergeBase>` over the working tree). No base: HEAD, as v1.
+async fn branch_list(
+    cwd: &Path,
+    explicit_base: Option<&str>,
+    ignore_whitespace: bool,
+    list: &mut DiffList,
+) -> Result<(), GitError> {
+    let branch = branch_base::head_branch(cwd).await;
+    let base = match branch_base::review_merge_base(cwd, branch.as_deref(), explicit_base).await {
+        Ok(base) => base,
+        Err(message) => {
+            list.state = DiffListState::Unavailable;
+            list.message = Some(message);
+            list.head_ref = branch;
+            return Ok(());
+        }
+    };
+    let snapshot = capture::capture(CaptureInput {
+        cwd,
+        publish_ref: None,
+        message_ref: "branch",
+        previous_checkpoint_ref: None,
+        run_id: None,
+        start_turn: None,
+    })
+    .await
+    .map_err(capture_to_git)?;
+    let from = match (base.merge_base, &snapshot.head) {
+        (Some(merge_base), _) => merge_base,
+        (None, Some(head)) => head.clone(),
+        (None, None) => empty_commit(cwd).await?,
+    };
+    let (out, _) = diff_checkpoints(
+        cwd,
+        &from,
+        &snapshot.commit,
+        ignore_whitespace,
+        DiffFormat::RawNumstat,
+        CHECKPOINT_DIFF_MAX_OUTPUT_BYTES,
+        None,
+    )
+    .await?;
+    list.files = parse_raw_numstat(&out);
+    list.from = Some(from);
+    list.to = Some(snapshot.commit);
+    list.base_ref = base.base_ref;
+    list.head_ref = branch;
     Ok(())
 }
 

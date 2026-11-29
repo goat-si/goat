@@ -98,6 +98,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
         tokio::sync::watch::channel(None).1
     }
+    /// Host settings, current value and every change; None = this host serves no settings.
+    fn watch_settings(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
+        None
+    }
     /// The live host status (lane C's host_status frame): pressure, disk and admission. None =
     /// this host serves no host status.
     fn host_status(&self) -> Option<HostStatusValue> {
@@ -105,6 +111,12 @@ pub trait WsHost: Send + Sync + 'static {
     }
     /// Wakes whenever [WsHost::host_status] may have changed.
     fn watch_host_status(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        None
+    }
+    /// The live fleet snapshot (lane C's fleet frame; stage A: this device alone, lane R-E).
+    /// None = not known yet (the feed waits); Err = the feed is off on this host, with the reason.
+    /// Wakes with [WsHost::watch_host_status].
+    fn fleet(&self) -> Option<Result<goat2_contracts::FleetSnapshot, String>> {
         None
     }
     /// The providers list as it is now, without subscribing (subscribing starts the initial
@@ -296,6 +308,11 @@ pub use goat2_contracts::DecisionOption;
 pub trait McpHost: Send + Sync + 'static {
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
+    /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
+    /// keeps them in memory for this start only.
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// The caller for a grant: the thread's active run now. Refuses (no effect) when no run is
     /// active, or when the process or host generation is old.
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;

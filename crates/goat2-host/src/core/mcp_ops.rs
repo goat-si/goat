@@ -192,6 +192,10 @@ impl Host {
 
 #[async_trait]
 impl McpHost for Host {
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
+
     fn grant(&self, token: &str) -> Option<McpGrant> {
         let tokens = self.inner.tokens.lock().expect("tokens");
         tokens
@@ -209,14 +213,27 @@ impl McpHost for Host {
                 false,
             ));
         }
-        let rt = self.runtime_of(&grant.thread_id).unwrap_or_default();
-        if rt.process_generation != grant.process_generation || !rt.session_alive {
-            return Err(SurfaceError::new(
+        let stale = || {
+            SurfaceError::new(
                 ErrorCode::Unauthenticated,
                 "stale_process_generation",
                 "token from an older engine process of this thread",
                 false,
-            ));
+            )
+        };
+        let mut rt = self.runtime_of(&grant.thread_id).unwrap_or_default();
+        if rt.process_generation != grant.process_generation || !rt.session_alive {
+            return Err(stale());
+        }
+        // A start in flight on an engine that reports TurnStarted: the call may have raced
+        // ahead of the event, so it waits (bounded) for the turn to be bound or refused.
+        if rt.active_run.is_none() && rt.start_gate.is_some() {
+            self.await_start_gate(&grant.thread_id, grant.process_generation)
+                .await;
+            rt = self.runtime_of(&grant.thread_id).unwrap_or_default();
+            if rt.process_generation != grant.process_generation || !rt.session_alive {
+                return Err(stale());
+            }
         }
         let Some(run_id) = rt.active_run else {
             return Err(SurfaceError::new(

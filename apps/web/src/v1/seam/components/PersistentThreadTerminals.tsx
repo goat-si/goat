@@ -28,6 +28,7 @@ import "../goat2/terminal/terminalPanel.css";
 import {
   TerminalMoveAction, moveDrawerTerminalToPanel, movePanelTerminalToDrawer, usePanelTerminalIds, useReconcilePanelTerminals,
 } from "../goat2/terminal/terminalMove";
+import { TuiHandoffAction } from "../goat2/terminal/tuiHandoff";
 
 export type PersistentTerminalLaunchContext = { cwd: string };
 
@@ -206,6 +207,8 @@ export function PersistentThreadTerminalDrawer({
       {visible && moveId !== null && (
         <TerminalMoveAction root={root} sidebar={drawerIds.length > 1} to="panel" onMove={() => moveDrawerTerminalToPanel(threadRef, moveId)} />
       )}
+      {/* P3-T TUI hand-off: opens the thread's session in its CLI as a new drawer terminal (goat2/terminal/tuiHandoff.tsx). */}
+      {visible && <TuiHandoffAction root={root} sidebar={drawerIds.length > 1} threadId={threadId} />}
     </div>
   );
 }

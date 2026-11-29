@@ -125,6 +125,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             None => {
                 let decl = decl(alias)?;
                 ClientFrame::StartThread {
+                    machine: None,
                     req_id: id.clone(),
                     client_request_id: input.clone(),
                     kind: host_kind(&decl.kind),
@@ -157,6 +158,7 @@ pub fn command_for_step(step: &Step, ctx: &StepContext<'_>) -> Result<Option<Cli
             let side = side_chat_of.as_deref().map(thread).transpose()?;
             // A side chat sends no engine settings: the host copies the main thread's.
             ClientFrame::StartThread {
+                machine: None,
                 req_id: id.clone(),
                 client_request_id: input.clone().unwrap_or_else(|| id.clone()),
                 kind: host_kind(kind),

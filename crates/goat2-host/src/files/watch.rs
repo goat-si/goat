@@ -32,7 +32,8 @@ pub type Sink = Arc<dyn Fn(RawEvent) + Send + Sync>;
 
 /// notify's FSEvents backend restarts its stream from "now" whenever the watched set changes
 /// (notify 8.2 §fsevent.rs§ §run§), so events in that gap are lost: after a change every subscriber
-/// rereads its folders.
+/// is told to reread exactly its open folders (`Change::Dirs`, the same as a real change to each).
+/// `Overflow` stays for real event loss the backend reports (a rescan flag, a dropped buffer).
 pub const RESTART_LOSES_EVENTS: bool = cfg!(target_os = "macos");
 /// How often a wanted folder that is gone is looked for again (only while one is missing).
 pub(crate) const LOST_RETRY: std::time::Duration = if cfg!(test) {
@@ -52,6 +53,11 @@ pub const PERIODIC_RESYNC: Option<std::time::Duration> = if cfg!(windows) {
 pub trait WatchBackend: Send {
     fn watch(&mut self, dir: &Path) -> io::Result<()>;
     fn unwatch(&mut self, dir: &Path) -> io::Result<()>;
+    /// True when changing the watched set can lose events (notify's FSEvents backend restarts its
+    /// stream from "now"); the hub then tells every subscriber to reread exactly its open folders.
+    fn loses_events_on_change(&self) -> bool {
+        false
+    }
 }
 
 /// Makes the backend on the first watch, with the sink its events go to.
@@ -98,6 +104,9 @@ fn classify(event: notify::Event) -> RawEvent {
 }
 
 impl WatchBackend for NotifyBackend {
+    fn loses_events_on_change(&self) -> bool {
+        RESTART_LOSES_EVENTS
+    }
     fn watch(&mut self, dir: &Path) -> io::Result<()> {
         use notify::Watcher;
         // Register only a path that is still canonical: a folder on the way swapped for a link
@@ -452,10 +461,38 @@ impl WatchHub {
             backend.live = None;
             lock(&self.state).rearm = None;
         }
-        if changed && RESTART_LOSES_EVENTS && backend.live.is_some() {
-            dispatch(&Arc::downgrade(&self.state), RawEvent::Overflow);
+        if changed
+            && backend
+                .live
+                .as_ref()
+                .is_some_and(|b| b.loses_events_on_change())
+        {
+            self.reread_open_folders(&backend.actual);
         }
         failed
+    }
+
+    /// Tells each subscriber that every folder it has open may have changed (`Change::Dirs` with
+    /// exactly those folders), after a restart of a backend that loses events in the gap. Only folders
+    /// the backend now watches: a folder whose registration failed is reported as failed instead.
+    fn reread_open_folders(&self, watched: &HashSet<PathBuf>) {
+        let state = lock(&self.state);
+        let mut open: HashMap<u64, HashSet<String>> = HashMap::new();
+        for (dir, subs) in &state.dirs {
+            if !watched.contains(dir) {
+                continue;
+            }
+            for (sub, rels) in subs {
+                open.entry(*sub).or_default().extend(rels.iter().cloned());
+            }
+        }
+        for (sub, rels) in open {
+            if let Some(tx) = state.subs.get(&sub) {
+                let mut dirs: Vec<String> = rels.into_iter().collect();
+                dirs.sort();
+                let _ = tx.send(Change::Dirs(dirs));
+            }
+        }
     }
 }
 

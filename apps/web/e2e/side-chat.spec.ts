@@ -284,7 +284,8 @@ test("reload brings back the live Side tabs with the same numbers; an archived o
   const side3 = restored.find((c) => c.title === "Side 3")!;
   await hostCommand(page, { type: "archive_thread", threadId: side3.id, archived: true });
   await expect(tab(page, "Side 1")).toBeVisible();
-  expect(await tabNames(page)).toEqual(["Side 1", "Side 2"]);
+  // The archive reaches the tabs with its card_changed: wait for it (Side 1 is already visible before), same exact list.
+  await expect.poll(() => tabNames(page)).toEqual(["Side 1", "Side 2"]);
   await newSideChat(page, "Side 3");
 });
 
