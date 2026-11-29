@@ -21,6 +21,20 @@ export declare const ThreadTitlebarControls: ComponentType<{
   readonly width?: number | undefined;
   readonly bell?: { readonly count: number; readonly props: HTMLAttributes<HTMLButtonElement> } | undefined;
 }>;
+/** The thread sidebar's list from v1 (structure/72): Pinned, Priority, the Threads fold, launch groups; v1 two-line rows. */
+export declare const ThreadSidebarList: ComponentType<{
+  readonly cards: Readonly<Record<string, import("@goat2/contracts-rs").ThreadCard>>;
+  readonly activeThreadId: string | null;
+  readonly foldOpen: boolean;
+  readonly onFoldOpenChange: (open: boolean) => void;
+  readonly onOpenThread: (threadId: string) => void;
+  readonly onPin: (threadId: string, orderKey: string | null) => void;
+  readonly onUnpin: (threadId: string) => void;
+  readonly onRename: (threadId: string, title: string) => void;
+  /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
+  readonly onMarkRead: (threadId: string) => Promise<boolean>;
+  readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
+}>;
 /** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar
  * row). Render `probe` (invisible) inside a V1Boundary. */
 export declare function useThreadSidebarWidth(input: {
@@ -167,3 +181,20 @@ export declare function useV1RequestDock(input: {
   readonly missingItems: boolean;
   readonly error: string | null;
 };
+
+/**
+ * The thread composer from v1 (lane F, gap G5): v1 ChatComposer's frame and footer with v1's attach button (Planned)
+ * and runtime mode control; the GOAT 2 model + effort control and the send/dock action are passed in.
+ */
+export declare const V1ThreadComposer: ComponentType<{
+  readonly input: ReactNode;
+  readonly picker: ReactNode;
+  readonly send: ReactNode;
+  readonly banner?: ReactNode;
+  readonly drawer?: ReactNode;
+  /** The thread's runtime mode (card.engine.runtimeMode), or the new thread's. */
+  readonly runtimeMode: string;
+  /** null: the control is shown but disabled. */
+  readonly onRuntimeModeChange: ((mode: import("@goat2/contracts-rs").RuntimeModeKnown) => void) | null;
+  readonly attachments: { readonly title: string };
+}>;

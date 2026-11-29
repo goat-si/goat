@@ -73,6 +73,7 @@ pub(crate) struct NewThread {
     pub title: String,
     pub bot_id: Option<BotId>,
     pub parent: Option<ParentRef>,
+    pub side_chat_of: Option<ThreadId>,
     pub engine: EngineConfig,
 }
 
@@ -95,6 +96,7 @@ pub(crate) fn create_thread(
             project_id: None,
             bot_id: t.bot_id,
             parent: t.parent,
+            side_chat_of: t.side_chat_of,
             engine: t.engine,
             follow_up_mode,
         },
@@ -385,16 +387,59 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             title,
             bot_id,
             parent,
+            side_chat_of,
             model_selection,
             runtime_mode,
             cwd,
             text,
             ..
         } => {
-            let cwd = cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
-            let title = title.unwrap_or_else(|| first_line_title(text.as_deref().unwrap_or("")));
+            let main = match &side_chat_of {
+                Some(id) => {
+                    if kind != ThreadKind::User || parent.is_some() || bot_id.is_some() {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "a side chat must be an independent user thread",
+                        ));
+                    }
+                    let card = store.card(id).ok_or_else(|| {
+                        command_error(Reason::ThreadNotFound, "main thread not found")
+                    })?;
+                    if card.side_chat_of.is_some() {
+                        return Err(command_error(
+                            Reason::NotAllowed,
+                            "a side chat cannot have a side chat (depth 1)",
+                        ));
+                    }
+                    Some(card)
+                }
+                None => None,
+            };
+            let title = title.unwrap_or_else(|| match &main {
+                Some(card) => format!("Side chat: {}", card.title),
+                None => first_line_title(text.as_deref().unwrap_or("")),
+            });
+            let cwd = cwd.unwrap_or_else(|| {
+                main.as_ref().map_or_else(
+                    || host.inner.opts.default_cwd.clone(),
+                    |card| card.engine.cwd.clone(),
+                )
+            });
+            let mut engine = match (model_selection, main.as_ref()) {
+                (Some(selection), _) => engine_config(&selection, DEFAULT_RUNTIME_MODE, cwd),
+                (None, Some(card)) => EngineConfig {
+                    cwd,
+                    ..card.engine.clone()
+                },
+                (None, None) => {
+                    return Err(command_error(
+                        Reason::InvalidRequest,
+                        "modelSelection is required",
+                    ));
+                }
+            };
             let mut reservation = None;
-            let mut parent_mode = None;
+            let mut parent_mode = main.map(|card| card.engine.runtime_mode);
             let parent_ref = match (kind.clone(), parent) {
                 (ThreadKind::Worker, Some(parent)) => {
                     let parent_card = store
@@ -430,6 +475,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 }
                 _ => None,
             };
+            engine.runtime_mode = start_runtime_mode(runtime_mode, parent_mode.as_ref());
             let card = create_thread(
                 host,
                 None,
@@ -438,11 +484,8 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                     title,
                     bot_id,
                     parent: parent_ref.clone(),
-                    engine: engine_config(
-                        &model_selection,
-                        start_runtime_mode(runtime_mode, parent_mode.as_ref()),
-                        cwd,
-                    ),
+                    side_chat_of,
+                    engine,
                 },
             )
             .map_err(store_error)?;
@@ -582,14 +625,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             thread_id,
             archived,
             ..
-        } => change(
-            host,
-            &thread_id,
-            ThreadChanged {
-                archived_at: Some(archived.then(crate::util::now_rfc3339)),
-                ..Default::default()
-            },
-        ),
+        } => archive_thread(host, &thread_id, archived),
         Command::RenameThread {
             thread_id, title, ..
         } => change(
@@ -957,6 +993,51 @@ fn change(host: &Host, thread_id: &ThreadId, changed: ThreadChanged) -> CommandR
     })
 }
 
+#[allow(clippy::result_large_err)]
+fn archive_thread(host: &Host, thread_id: &ThreadId, archived: bool) -> CommandReply {
+    let store = &host.inner.store;
+    let card = store
+        .card(thread_id)
+        .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+    let set_archived = |id: &ThreadId, at: Option<String>| {
+        change(
+            host,
+            id,
+            ThreadChanged {
+                archived_at: Some(at),
+                ..Default::default()
+            },
+        )
+    };
+    if card.side_chat_of.is_some() {
+        return set_archived(thread_id, archived.then(crate::util::now_rfc3339));
+    }
+    let sides = store
+        .cards()
+        .into_iter()
+        .filter(|side| side.side_chat_of.as_ref() == Some(thread_id));
+    if archived {
+        // Use the parent's timestamp on retries and preserve independently archived side chats.
+        let at = card.archived_at.unwrap_or_else(|| {
+            // A direct side-chat archive uses milliseconds, so it cannot share this stamp.
+            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+        });
+        let reply = set_archived(thread_id, Some(at.clone()))?;
+        for side in sides.filter(|side| side.archived_at.is_none()) {
+            set_archived(&side.id, Some(at.clone()))?;
+        }
+        Ok(reply)
+    } else {
+        // Release the cascade's side chats before clearing the timestamp needed to retry it.
+        if let Some(at) = card.archived_at {
+            for side in sides.filter(|side| side.archived_at.as_ref() == Some(&at)) {
+                set_archived(&side.id, None)?;
+            }
+        }
+        set_archived(thread_id, None)
+    }
+}
+
 async fn queue(host: &Host, thread_id: &ThreadId, edit: QueueEdit) -> CommandReply {
     ask(host, thread_id, |tx| Msg::Queue(edit, tx))
         .await
@@ -1006,6 +1087,7 @@ fn create_bot(
             title: name.clone(),
             bot_id: Some(bot_id.clone()),
             parent: None,
+            side_chat_of: None,
             engine: engine_config(
                 &model_selection,
                 DEFAULT_RUNTIME_MODE,

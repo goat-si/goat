@@ -315,11 +315,12 @@ async fn start_thread(host: &Host, instance: &str, text: &str) -> ThreadId {
             title: Some("registry".into()),
             bot_id: None,
             parent: None,
-            model_selection: ModelSelection {
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
                 instance_id: instance.into(),
                 model: "mock-default".into(),
                 options: None,
-            },
+            }),
             runtime_mode: None,
             cwd: None,
             text: Some(text.into()),

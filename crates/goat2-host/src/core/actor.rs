@@ -28,11 +28,12 @@ use goat2_contracts::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::sched::{Priority, RunPermit};
+use super::side_chat::engine_inputs;
 use super::{ChildOutcome, Host};
 use crate::api::{Reason, ReportOutcome};
 use crate::engine::{
-    EngineEvent, EngineHandle, EngineInput, EngineSession, McpEndpoint, RequestAnswer, SessionSpec,
-    SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
+    EngineEvent, EngineHandle, EngineSession, McpEndpoint, RequestAnswer, SessionSpec, SteerResult,
+    TurnOutcome, TurnSettings, TurnStartResult,
 };
 use crate::util::new_id;
 
@@ -284,14 +285,6 @@ fn input_mode_for(mode: FollowUpMode) -> InputMode {
         FollowUpMode::Steer => InputMode::Steer,
         FollowUpMode::Followup | FollowUpMode::Unknown(_) => InputMode::Followup,
         FollowUpMode::Collect => InputMode::Collect,
-    }
-}
-
-fn to_engine(q: &QueuedInput) -> EngineInput {
-    EngineInput {
-        input_id: q.input_id.clone(),
-        text: q.text.clone(),
-        attachments: q.attachments.clone(),
     }
 }
 
@@ -580,7 +573,10 @@ impl Actor {
             input_id: q.input_id.clone(),
             run_id: run_id.clone(),
         })])?;
-        match session.steer(&turn_id, vec![to_engine(q)]).await {
+        let store = &self.host.inner.store;
+        let parent = store.card(&self.id).and_then(|card| card.side_chat_of);
+        let inputs = engine_inputs(store, parent.as_ref(), std::slice::from_ref(q)).await;
+        match session.steer(&turn_id, inputs).await {
             SteerResult::Accepted => {
                 // Persisted before the input is acknowledged as steered.
                 self.write_durable(vec![delivered(DeliveryOutcome::Accepted)])?;
@@ -1172,7 +1168,8 @@ impl Actor {
             model_selection: card.engine.model_selection.clone(),
             runtime_mode: card.engine.runtime_mode,
         };
-        let inputs: Vec<EngineInput> = batch.iter().map(to_engine).collect();
+        let inputs =
+            engine_inputs(&self.host.inner.store, card.side_chat_of.as_ref(), &batch).await;
         let delivered = |outcome: DeliveryOutcome| {
             input_ids
                 .iter()

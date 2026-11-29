@@ -89,11 +89,20 @@
       "@goat/client-runtime/state/context-window": [
         "./src/v1/packages/client-runtime/src/state/contextWindow.ts"
       ],
+      "@goat/client-runtime/state/environment-hue": [
+        "./src/v1/packages/client-runtime/src/state/environmentHue.ts"
+      ],
+      "@goat/client-runtime/state/launch-fold": [
+        "./src/v1/packages/client-runtime/src/state/launchFold.ts"
+      ],
       "@goat/client-runtime/state/models": [
         "./src/v1/packages/client-runtime/src/state/models.ts"
       ],
       "@goat/client-runtime/state/provider-instance-display": [
         "./src/v1/packages/client-runtime/src/state/providerInstanceDisplay.ts"
+      ],
+      "@goat/client-runtime/state/pull-requests": [
+        "./src/v1/seam/packages/client-runtime/src/state/pullRequests.ts"
       ],
       "@goat/client-runtime/state/runtime": [
         "./src/v1/seam/packages/client-runtime/src/state/runtime.ts"
@@ -119,8 +128,23 @@
       "@goat/client-runtime/state/thread-execution": [
         "./src/v1/packages/client-runtime/src/state/threadExecution.ts"
       ],
+      "@goat/client-runtime/state/thread-inbox": [
+        "./src/v1/packages/client-runtime/src/state/threadInbox.ts"
+      ],
+      "@goat/client-runtime/state/thread-list-priority": [
+        "./src/v1/packages/client-runtime/src/state/threadListPriority.ts"
+      ],
       "@goat/client-runtime/state/thread-requests": [
         "./src/v1/seam/packages/client-runtime/src/state/threadRequests.ts"
+      ],
+      "@goat/client-runtime/state/thread-search": [
+        "./src/v1/packages/client-runtime/src/state/threadSearch.ts"
+      ],
+      "@goat/client-runtime/state/thread-settled": [
+        "./src/v1/packages/client-runtime/src/state/threadSettled.ts"
+      ],
+      "@goat/client-runtime/state/thread-sort": [
+        "./src/v1/packages/client-runtime/src/state/threadSort.ts"
       ],
       "@goat/client-runtime/state/thread-workflows": [
         "./src/v1/packages/client-runtime/src/state/threadWorkflows.ts"
@@ -133,6 +157,9 @@
       ],
       "@goat/client-runtime/storage-migration": [
         "./src/v1/packages/client-runtime/src/storageMigration.ts"
+      ],
+      "@goat/client-runtime/thread-pull-requests": [
+        "./src/v1/packages/client-runtime/src/threadPullRequests.ts"
       ],
       "@goat/client-runtime/user-message": [
         "./src/v1/packages/client-runtime/src/userMessage.ts"
@@ -397,6 +424,9 @@
       ],
       "@goat/shared/threadFindText": [
         "./src/v1/packages/shared/src/threadFindText.ts"
+      ],
+      "@goat/shared/threadLaunchState": [
+        "./src/v1/packages/shared/src/threadLaunchState.ts"
       ],
       "@goat/shared/threadLinks": [
         "./src/v1/packages/shared/src/threadLinks.ts"

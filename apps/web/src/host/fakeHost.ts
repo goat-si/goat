@@ -69,6 +69,8 @@ export function item(threadId: string, runId: string, id: string, at: string, bo
 
 export class FakeHost implements Transport {
   state: ConnectionState = "connecting";
+  /** Tests only: when set, mark_read is refused with this error code. */
+  refuseMarkRead: string | null = null;
   private frameCbs = new Set<(f: HostFrame) => void>();
   private stateCbs = new Set<(s: ConnectionState) => void>();
   private cardSubs = new Set<string>();
@@ -245,7 +247,7 @@ export class FakeHost implements Transport {
     const args = JSON.stringify([threadId, cwd, shell ?? [], cols, rows]);
     const seen = this.terminalOpens.get(clientRequestId);
     if (seen) {
-      if (seen.args === args) this.emit({ ...seen.result, reqId });
+      if (seen.args === args) this.emit({ ...this.ok({ ...seen.result.value, deduped: true }), reqId });
       else this.emit({ type: "command_result", reqId, ok: false, error: {
         code: "conflict", reason: "idempotency_conflict",
         message: "This request id was already used for a different terminal open.", retryable: false,
@@ -259,8 +261,8 @@ export class FakeHost implements Transport {
   }
 
   private ok(value: CommandValue = {}): Omit<CommandResult, "reqId"> { return { type: "command_result", ok: true, value }; }
-  private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request", message: string): Omit<CommandResult, "reqId"> {
-    const code = reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : "not_found" as const;
+  private fail(reason: "thread_not_found" | "request_not_found" | "not_queued" | "invalid_request" | "not_allowed", message: string): Omit<CommandResult, "reqId"> {
+    const code = reason === "not_queued" ? "failed_precondition" as const : reason === "invalid_request" ? "invalid_request" as const : reason === "not_allowed" ? "permission_denied" as const : "not_found" as const;
     return { type: "command_result", ok: false, error: { code, reason, message, retryable: false } };
   }
 
@@ -387,10 +389,17 @@ export class FakeHost implements Transport {
       }
       case "start_thread": {
         const id = `t-${frame.clientRequestId}`;
-        const card = blankCard(id, frame.kind, frame.title ?? "New thread", now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: frame.modelSelection.model, cwd: frame.cwd ?? "~" });
+        const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;
+        if (frame.sideChatOf && !main) return this.fail("thread_not_found", "No such main thread.");
+        if (main && (main.sideChatOf || frame.kind !== "user" || frame.parent || frame.botId)) return this.fail("not_allowed", "A side chat must be an independent user thread beside a main thread.");
+        const modelSelection = frame.modelSelection ?? main?.engine.modelSelection;
+        if (!modelSelection) return this.fail("invalid_request", "modelSelection is required");
+        const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? main?.engine.cwd ?? "~" });
+        if (main) card.sideChatOf = main.id;
+        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode };
         const t: FakeThread = { card, lines: [] };
         this.world.threads[id] = t;
-        this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: null, botId: card.botId, parent: card.parent, engine: card.engine, followUpMode: card.followUpMode });
+        this.append(t, { type: "thread.created", kind: frame.kind, title: card.title, projectId: null, botId: card.botId, parent: card.parent, ...(main ? { sideChatOf: main.id } : {}), engine: card.engine, followUpMode: card.followUpMode });
         if (frame.text) {
           const inputId = `in-${frame.clientRequestId}`;
           this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: "followup", text: frame.text, clientRequestId: frame.clientRequestId });
@@ -461,6 +470,9 @@ export class FakeHost implements Transport {
         // Refused in command() before the dedupe cache; never reached.
         return this.unavailable("not_available", "unavailable", "answer_secret_request is not available in the demo host.");
       case "mark_read":
+        // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
+        if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;
+        return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
       case "list_bot_notes":
       case "write_bot_notes":
         // Not simulated: the demo host says so instead of pretending the command worked.
