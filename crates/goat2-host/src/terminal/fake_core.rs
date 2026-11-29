@@ -19,12 +19,16 @@ struct FakeState {
     next: u32,
     /// address -> (connection writer, channel)
     streams: Vec<(String, mpsc::UnboundedSender<Vec<u8>>, u32)>,
+    /// event subscriptions: (connection writer, channel)
+    event_streams: Vec<(mpsc::UnboundedSender<Vec<u8>>, u32)>,
     log: Vec<String>,
 }
 
 pub struct FakeCore {
     pub socket: PathBuf,
     state: Arc<Mutex<FakeState>>,
+    /// Notified when a client connection ends.
+    pub ended: Arc<tokio::sync::Notify>,
     _dir: tempfile::TempDir,
 }
 
@@ -44,14 +48,22 @@ impl FakeCore {
             ..Default::default()
         }));
         let shared = state.clone();
+        let ended = Arc::new(tokio::sync::Notify::new());
+        let ended_tx = ended.clone();
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(stream, shared.clone()));
+                let (shared, ended) = (shared.clone(), ended_tx.clone());
+                tokio::spawn(async move {
+                    serve(stream, shared.clone()).await;
+                    shared.lock().unwrap().log.push("eof".into());
+                    ended.notify_one();
+                });
             }
         });
         Self {
             socket,
             state,
+            ended,
             _dir: dir,
         }
     }
@@ -66,6 +78,23 @@ impl FakeCore {
             if a == address {
                 let _ = out.send(frame::encode(*channel, frame::DATA, bytes));
             }
+        }
+    }
+
+    /// Someone (a person with `hc label`) changes a terminal's labels: the core tells subscribers.
+    pub fn relabel(&self, address: &str, labels: Value) {
+        let mut st = self.state.lock().unwrap();
+        if let Some(t) = st.terminals.iter_mut().find(|t| t["address"] == address) {
+            t["labels"] = labels.clone();
+        }
+        let event = json!({"jsonrpc": "2.0", "method": "event",
+            "params": {"seq": 2, "type": "labels", "terminal": address, "data": {"labels": labels}}});
+        let mut line = serde_json::to_vec(&event).unwrap();
+        line.push(b'\n');
+        for (out, channel) in &st.event_streams {
+            // Split the line in two frames: the client must reassemble lines.
+            let _ = out.send(frame::encode(*channel, frame::DATA, &line[..10]));
+            let _ = out.send(frame::encode(*channel, frame::DATA, &line[10..]));
         }
     }
 }
@@ -145,6 +174,12 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                 "terminal.list" => {
                     st.log.push("list".into());
                     json!({"jsonrpc": "2.0", "id": id, "result": {"terminals": st.terminals, "hidden_finished": 0, "machines": []}})
+                }
+                "events.subscribe" => {
+                    let channel = next_channel;
+                    next_channel += 1;
+                    st.event_streams.push((out.clone(), channel));
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"channel": channel, "seq": 1, "terminals": []}})
                 }
                 "terminal.get" | "terminal.attach" | "terminal.kill" => {
                     let a = params["terminal"].as_str().unwrap_or_default().to_string();
