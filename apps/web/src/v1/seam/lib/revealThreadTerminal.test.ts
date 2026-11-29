@@ -18,7 +18,7 @@ beforeEach(() => {
 });
 
 it("reopens the existing panel and selects a running terminal in its split", () => {
-  const surfaceId = "terminal:terminal-1";
+  const surfaceId = "terminal:terminal-1" as const;
   useRightPanelStore.setState({
     byThreadKey: {
       [scopedThreadKey(threadRef)]: {

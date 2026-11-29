@@ -273,7 +273,7 @@ describe("focusTerminal", () => {
   it("focuses the panel terminal a closed surface falls back to", () => {
     const ref = threadRef("panel-fallback");
     const terminal = terminalSurface("a");
-    setPanel(ref, [terminal, { id: "diff", kind: "diff" }], "diff");
+    setPanel(ref, [terminal, { id: "diff" as const, kind: "diff" as const }], "diff");
     const focus = vi.fn(() => true);
     const unregister = registerTerminalFocusTarget({ threadRef: ref, terminalId: "a", focus });
 
