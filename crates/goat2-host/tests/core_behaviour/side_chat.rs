@@ -267,7 +267,7 @@ async fn side_chat_creation_requires_an_unarchived_parent() {
 }
 
 #[tokio::test]
-async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input() {
+async fn side_conversation_reads_live_messages_but_logs_the_typed_input() {
     let t = setup(manual()).await;
     let main = start_user_thread(&t, "main", None).await;
     let side = start_side(&t, &main, "side")
@@ -288,6 +288,20 @@ async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input
     line(&mut main_log, "input.delivered").await;
 
     let turn_id = t.fake.active_turn(&main).unwrap();
+    // The parent's answer in progress (v1 SideChatParentContext.ts:95 "(still writing)"); sent
+    // before the plan item so the actor has taken it when the plan's line is published.
+    assert!(t.fake.content_delta(
+        &main,
+        ItemId::new("streaming"),
+        ContentStreamKind::AssistantText,
+        "  UNFINISHED ANSWER",
+    ));
+    assert!(t.fake.content_delta(
+        &main,
+        ItemId::new("reasoning"),
+        ContentStreamKind::ReasoningText,
+        "PRIVATE REASONING",
+    ));
     let mut plan = assistant_item(&main, &ItemId::new("plan-item"), &turn_id, "");
     plan.body = TurnItemBody::TodoList {
         plan_id: PlanId::new("plan"),
@@ -316,12 +330,6 @@ async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input
             item: Box::new(plan),
             locator: None
         }
-    ));
-    assert!(t.fake.content_delta(
-        &main,
-        ItemId::new("streaming"),
-        ContentStreamKind::AssistantText,
-        "UNFINISHED ANSWER",
     ));
     line(&mut main_log, "item.completed").await;
     let pending = send(
@@ -361,7 +369,9 @@ async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input
     assert!(first[0].contains("Status: running a turn right now"));
     assert!(first[0].contains("] Initial request"));
     assert!(first[0].contains("Task list (1/2 done):\n- [x] Read the code\n- [>] Run the checks"));
-    assert!(!first[0].contains("UNFINISHED ANSWER"));
+    assert!(first[0].contains(" (still writing)] UNFINISHED ANSWER\n"));
+    assert!(first[0].find("] Initial request").unwrap() < first[0].find("UNFINISHED").unwrap());
+    assert!(!first[0].contains("PRIVATE REASONING"));
     assert!(!first[0].contains("UNDELIVERED QUESTION"));
     assert!(first[0].ends_with("</parent_thread>\n\nWhat is it doing?"));
 
@@ -400,6 +410,9 @@ async fn side_conversation_reads_live_finished_messages_but_logs_the_typed_input
         })
         .collect();
     assert!(steers[0][0].contains("The main thread finished its first turn."));
+    // The unfinished item ended with its run: it is no longer shown as being written.
+    assert!(!steers[0][0].contains("UNFINISHED ANSWER"));
+    assert!(!steers[0][0].contains("(still writing)"));
     assert!(steers[0][0].contains("] Edited follow-up"));
     assert!(!steers[0][0].contains("UNDELIVERED QUESTION"));
     assert!(steers[0][0].ends_with("</parent_thread>\n\nWhat changed?"));

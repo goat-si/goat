@@ -2438,4 +2438,85 @@ mod tests {
         assert_eq!(got, big);
         assert!(frames > 1, "sent in pieces");
     }
+
+    // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails.
+    #[tokio::test]
+    async fn typing_into_an_ended_terminal_is_ignored_but_an_unknown_terminal_is_refused() {
+        let (core, _dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let id = open_and_watch(&mut ws).await;
+        write(
+            &mut ws,
+            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
+        )
+        .await;
+        let exited = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
+        assert_eq!(exited["reason"], "killed");
+        for frame in [
+            json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
+            json!({"type":"terminal_resize","terminalId":id,"cols":100,"rows":30}),
+            // One queue serves the connection in order: this refusal comes after the two above.
+            json!({"type":"terminal_input","terminalId":"t999","data":"x"}),
+        ] {
+            write(&mut ws, frame).await;
+        }
+        let err = read_until(&mut ws, |f| f["type"] == "error").await;
+        assert_eq!(err["code"], "terminal_error");
+        assert_eq!(err["message"], "t999: terminal t999 is not attached");
+        assert!(
+            !core
+                .log()
+                .iter()
+                .any(|l| l.starts_with(&format!("input {id} ls"))),
+            "{:?}",
+            core.log()
+        );
+    }
+
+    // v1 Manager.ts:1401-1413 (assertValidCwd, run first by every open, :2162) and its messages
+    // (contracts terminal.ts:415-417, 426-428).
+    #[tokio::test]
+    async fn terminal_open_refuses_a_missing_folder_or_a_file_with_v1s_message() {
+        let (core, dir, url) = terminal_setup().await;
+        let mut ws = connect(&url).await;
+        let missing = dir.path().join("gone").display().to_string();
+        let file = dir.path().join("notes.txt");
+        std::fs::write(&file, "x").unwrap();
+        let file = file.display().to_string();
+        for (req, cwd, message) in [
+            (
+                "o1",
+                &missing,
+                format!(
+                    "Terminal folder does not exist: {missing}. Restore the folder at this path before retrying."
+                ),
+            ),
+            (
+                "o2",
+                &file,
+                format!("Terminal cwd is not a directory: {file}"),
+            ),
+        ] {
+            write(&mut ws, json!({"type":"terminal_open","reqId":req,"clientRequestId":req,"threadId":"t","cwd":cwd,"cols":80,"rows":24})).await;
+            let reply = read_until(&mut ws, |f| {
+                f["type"] == "command_result" && f["reqId"] == req
+            })
+            .await;
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert_eq!(reply["error"]["reason"], "invalid_request", "{reply}");
+            assert_eq!(reply["error"]["message"], message, "{reply}");
+        }
+        assert!(
+            !core.log().iter().any(|l| l.starts_with("run")),
+            "{:?}",
+            core.log()
+        );
+        let folder = dir.path().display().to_string();
+        write(&mut ws, json!({"type":"terminal_open","reqId":"o3","clientRequestId":"o3","threadId":"t","cwd":folder,"cols":80,"rows":24})).await;
+        let opened = read_until(&mut ws, |f| {
+            f["type"] == "command_result" && f["reqId"] == "o3"
+        })
+        .await;
+        assert_eq!(opened["value"]["terminal"]["cwd"], folder, "{opened}");
+    }
 }

@@ -100,7 +100,7 @@ it("reports a gap when the shared frame queue falls behind a terminal's bounded 
   }
 });
 
-it("refuses an invalid grid and keeps input stopped until a valid view resubscribes", () => {
+it("refuses an invalid grid and drops input quietly until a valid view resubscribes", () => {
   const { frames, terminalId, subscribe, write, drain, output } = setup();
   subscribe("first");
   drain();
@@ -114,10 +114,9 @@ it("refuses an invalid grid and keeps input stopped until a valid view resubscri
   write("still stopped");
   drain();
   expect(frames.filter((frame) => frame.type === "error")).toMatchObject([
-    { code: "terminal_error", message: terminalId + ": input stopped: the terminal core is not keeping up; open the terminal view again" },
+    { code: "terminal_error", message: terminalId + ": input dropped: the terminal core is not keeping up; type or paste it again" },
     { code: "terminal_error", subId: "zero-cols", message: terminalId + ": cols and rows must be at least 1" },
     { code: "terminal_error", subId: "zero-rows", message: terminalId + ": cols and rows must be at least 1" },
-    { code: "terminal_error", message: terminalId + ": input stopped after an overflow; open the terminal view again" },
   ]);
   expect(output().at(-1)?.cursor).toEqual(after);
   subscribe("new", after);
