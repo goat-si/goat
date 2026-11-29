@@ -822,12 +822,12 @@ Source: GOAT v1 `~/Developer/goat` at `916b5ccc1b2` (`git show 916b5ccc1b2:<path
 | apps/desktop/src/hostSupervisor.ts (attach-or-spawn, exit 75, attached watch) | structure/decisions/ADR-0024-one-host-server.md ("prefer the live server, attach-only; start one only when none can serve") | ported decision; GOAT 2 has one data dir per server, so no managed second store and no idle migration |
 | crates/goat2-host/src/server.rs (`bind_exclusive`, `StartError::AlreadyRunning`, `status`, `/health` identity, `host.json` instance/owner/version/token) | written new | v1 had no guard against 127.0.0.1 beside *:PORT (2026-11-18 401 incident, PRD /lifecycle) |
 | crates/goat2-host/src/config.rs (`serve`, `status`, `version`, `HostOwner`) | written new, after v1 `goat serve` / `goat service status` naming (docs/user/background-service.md:13-18) | |
+| crates/goat2-host/src/lifecycle.rs, apps/desktop/src/main.ts (quit question), hostSupervisor.ts workStatus / detachAndRelease | written new (v1 has no quit question: `git grep -i "keep running\|before-quit" 916b5ccc1b2 -- apps/desktop/src` finds only DesktopLifecycle's shutdown sequencing) | PRD /lifecycle wording: "N threads running on this Mac will stop · Keep Running in Background / Quit and Stop" |
 
 Performance: the attached host is watched by one `/health` request every 5 s (one timer, no
 per-thread work); v1's headless attach polled its descriptor every 5 s plus session issue/renew
 (DesktopHeadlessServer.ts:36-40). Replaced v1 hazard: two servers and two stores on one machine
 (double memory, a second event loop, split thread lists).
-| crates/goat2-host/src/lifecycle.rs, apps/desktop/src/main.ts (quit question), hostSupervisor.ts workStatus / detachAndRelease | written new (v1 has no quit question: `git grep -i "keep running\|before-quit" 916b5ccc1b2 -- apps/desktop/src` finds only DesktopLifecycle's shutdown sequencing) | PRD /lifecycle wording: "N threads running on this Mac will stop · Keep Running in Background / Quit and Stop" |
 
 ## packages/agent-cursor (lane P3-K, 2026-11-29)
 

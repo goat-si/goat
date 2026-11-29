@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } from "electron";
 import { HostSupervisor, type HostState } from "./hostSupervisor.ts";
+import { QUIT_BUTTONS, quitDialogText, quitPrompt } from "./quitPrompt.ts";
 import { applyEngineHelperEnv } from "./backend/engineHelperEnv.ts";
 import { RotatingLogFile } from "./app/RotatingLogFile.ts";
 import {
@@ -52,7 +53,9 @@ const IS_DEV_CHANNEL = true;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "../../..");
 // Dev build identity (structure/10_processes.md): own data dir and host port, nothing shared with GOAT v1.
-const DATA_DIR = process.env.GOAT2_DATA_DIR ?? join(homedir(), ".goat2-dev");
+// Absolute once, here: the host's env, its cwd and the host.json look-up must name the same folder
+// (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
+const DATA_DIR = resolve(process.env.GOAT2_DATA_DIR ?? join(homedir(), ".goat2-dev"));
 const HOST_PORT = Number(process.env.GOAT2_HOST_PORT ?? 3873);
 
 // v1 DesktopWindow.ts constants.
@@ -629,15 +632,17 @@ let quitting = false;
 let askBeforeQuit = true;
 
 async function confirmQuit(): Promise<"stop" | "keep" | "cancel"> {
-  if (!askBeforeQuit || supervisor.state.mode !== "owned") return "stop";
-  const work = await supervisor.workStatus();
-  if (work === null || work.busyThreads === 0) return "stop";
-  const n = work.busyThreads;
+  const ownedLive = supervisor.state.mode === "owned" && supervisor.state.pid !== null;
+  const prompt = quitPrompt({
+    ask: askBeforeQuit,
+    ownedLive,
+    work: askBeforeQuit && ownedLive ? await supervisor.workStatus() : null,
+  });
+  if (prompt.kind === "none") return "stop";
   const options = {
     type: "question" as const,
-    message: `${n} ${n === 1 ? "thread" : "threads"} running on this Mac will stop`,
-    detail: "Keep GOAT 2 running in the background to let them finish, or quit and stop them.",
-    buttons: ["Keep Running in Background", "Quit and Stop", "Cancel"],
+    ...quitDialogText(prompt),
+    buttons: [...QUIT_BUTTONS],
     defaultId: 0,
     cancelId: 2,
   };

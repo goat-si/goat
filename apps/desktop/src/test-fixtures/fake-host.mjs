@@ -21,6 +21,8 @@
 //                           (FAKE_HOST_NO_IDENTITY=1 leaves the identity out)
 //   FAKE_HOST_NO_TOKEN=1    host.json without a token
 //   FAKE_HOST_NO_OWNER=1    host.json without an owner
+//   FAKE_HOST_PGID          pgid written to host.json (default: the pid; 0 = Windows shape)
+//   FAKE_HOST_DETACH_DELAY_MS   POST /lifecycle/detach answers this late
 //   FAKE_HOST_HEALTH_OWNER  owner /health answers (default: host.json's current owner, else app)
 //   mode health-other-instance   /health names another instance than host.json
 //   FAKE_HOST_BUSY          GET /lifecycle answers this many busy threads (token required);
@@ -84,9 +86,11 @@ const server = createServer((req, res) => {
       return void res.end(JSON.stringify({ busyThreads: Number(process.env.FAKE_HOST_BUSY ?? 0), detached: record.owner === "service" }));
     }
     if (req.method === "POST" && req.url === "/lifecycle/detach") {
-      writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
-      res.writeHead(200, { "content-type": "application/json" });
-      return void res.end(JSON.stringify({ detached: true, owner: "service" }));
+      return void setTimeout(() => {
+        writeFileSync(hostJson, JSON.stringify({ ...record, owner: "service" }), { mode: 0o600 });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ detached: true, owner: "service" }));
+      }, Number(process.env.FAKE_HOST_DETACH_DELAY_MS ?? 0));
     }
     return void res.writeHead(404).end();
   }
@@ -113,7 +117,7 @@ server.listen(port, "127.0.0.1", () => {
   console.log("booting");
   if (hostJson) {
     const legacy = process.env.FAKE_HOST_LEGACY === "1";
-    const record = { pid: process.pid, pgid: process.pid, port, generation };
+    const record = { pid: process.pid, pgid: Number(process.env.FAKE_HOST_PGID ?? process.pid), port, generation };
     if (process.env.FAKE_HOST_NO_TOKEN !== "1") record.token = `fake-token-${process.pid}`;
     if (legacy) {
       if (process.env.FAKE_HOST_NO_IDENTITY !== "1")

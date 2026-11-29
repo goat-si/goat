@@ -432,3 +432,110 @@ test("a host without an explicit app owner is never signalled, even on a version
   await pause(200);
   assert.equal(signalled, 0);
 });
+// Final review 570fbc8bc4 finding 2: a host detached through its own route says "service";
+// stop() must leave it running, and a stop during an in-flight detach waits for its answer.
+test("stop leaves a host running that its own server reports detached", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir);
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  cleanups.push(() => {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  const response = await fetch(`http://127.0.0.1:${supervisor.state.announce!.port}/lifecycle/detach`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${supervisor.state.token}` },
+  });
+  assert.equal(response.status, 200);
+  await supervisor.stop();
+  assert.equal(alive(pid), true, "a host now owned by no app is not killed");
+});
+
+test("stop during an in-flight detach waits for it and then leaves the host running", async () => {
+  const dir = tempDir();
+  const { supervisor } = await supervised(dir, {}, { FAKE_HOST_DETACH_DELAY_MS: "300" });
+  supervisor.start();
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const pid = supervisor.state.pid!;
+  cleanups.push(() => {
+    if (alive(pid)) process.kill(pid, "SIGKILL");
+  });
+  const detached = supervisor.detachAndRelease();
+  await supervisor.stop();
+  assert.equal(await detached, true);
+  assert.equal(alive(pid), true);
+});
+
+// Final review 570fbc8bc4 finding 3: an earlier replacement's late cleanup must not clear a newer
+// replacement's pending group.
+test("a late cleanup of an earlier replacement does not release a newer replacement's group", async () => {
+  const dir = tempDir();
+  const a = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_PIDS: join(dir, "a-pids") });
+  let releaseA!: () => void;
+  const gateA = new Promise<void>((resolve) => (releaseA = resolve));
+  let releaseB!: () => void;
+  const gateB = new Promise<void>((resolve) => (releaseB = resolve));
+  let b: ChildProcess | null = null;
+  const { supervisor, spawned } = await supervised(
+    dir,
+    {
+      expectedVersion: "0.0.0+new",
+      stuckRetryMs: 100,
+      killGroup: async (pgid, grace, wait) => {
+        if (pgid === a.pid) {
+          try {
+            process.kill(a.pid!, "SIGKILL");
+          } catch {}
+          await gateA;
+          return true;
+        }
+        if (b !== null && pgid === b.pid) {
+          try {
+            process.kill(b.pid!, "SIGKILL"); // the leader only: B's agent lives on
+          } catch {}
+          await gateB;
+          return true;
+        }
+        return killGroup(pgid, grace, wait);
+      },
+    },
+    { FAKE_HOST_VERSION: "0.0.0+new" },
+  );
+  supervisor.start();
+  await until(() => !alive(a.pid!)); // replacement A is ending A, held at its gate
+  b = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_MODE: "grandchild", FAKE_HOST_PIDS: join(dir, "b-pids") });
+  await until(() => readFileSync(join(dir, "b-pids"), "utf8").includes("agent "));
+  const bAgent = Number(readFileSync(join(dir, "b-pids"), "utf8").split("\n").find((l) => l.startsWith("agent "))!.split(" ")[1]);
+  void supervisor.restart(); // A's group is empty: the next look-up finds B and starts replacing it
+  await until(() => !alive(b!.pid!));
+  releaseA(); // A's late cleanup
+  await pause(200);
+  releaseB();
+  await pause(200);
+  void supervisor.restart();
+  await pause(400);
+  assert.equal(spawned(), 0, "nothing starts while B's agent lives");
+  assert.equal(supervisor.state.phase, "stuck");
+  process.kill(bAgent, "SIGKILL");
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+});
+
+// Final review 570fbc8bc4 finding 6: a verified host of another version that cannot be proven
+// replaceable (Windows records pgid 0) is used and marked, not left blocked.
+test("a host of another version without its own group recorded is attached with update needed", async () => {
+  const dir = tempDir();
+  const host = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_PGID: "0" });
+  let signalled = 0;
+  const { supervisor, spawned } = await supervised(dir, {
+    expectedVersion: "0.0.0+new",
+    killGroup: async () => ((signalled += 1), true),
+  });
+  supervisor.start();
+  await until(() => supervisor.state.phase === "ready");
+  assert.equal(supervisor.state.mode, "attached");
+  assert.equal(supervisor.state.updateNeeded, true);
+  assert.equal(supervisor.state.pid, host.pid);
+  assert.equal(signalled, 0);
+  assert.equal(spawned(), 0);
+});

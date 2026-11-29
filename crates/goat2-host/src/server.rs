@@ -692,16 +692,25 @@ fn get_health(port: u16) -> Option<serde_json::Value> {
     }
 }
 
-/// `goat2-host stop`: ask the data dir's server (the one `host.json` names and that answers as
-/// itself) to stop, with the token from `host.json`, and wait until it is gone (15 s).
+/// `goat2-host stop`: ask the data dir's server to stop and wait until it is gone (15 s). One
+/// `host.json` read: that record's server must answer as itself (pid + instance) before its token
+/// is sent to it, and the wait is for that same instance to stop answering, so a record replaced
+/// meanwhile never redirects the request.
 pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
-    let st = status(data_dir);
-    if st["running"] != true {
+    let Some(record) = read_host_json(&data_dir.join("host.json")) else {
+        return Ok(json!({ "stopped": false, "reason": "no host.json for this data dir" }));
+    };
+    let answers_as_record = |port: u16| {
+        get_health(port).is_some_and(|h| {
+            h["instance"].as_str() == Some(record.instance.as_str())
+                && h["pid"].as_u64() == Some(u64::from(record.pid))
+        })
+    };
+    if !answers_as_record(record.port) {
         return Ok(
-            json!({ "stopped": false, "reason": "no running server for this data dir", "status": st }),
+            json!({ "stopped": false, "reason": "the host.json server does not answer", "pid": record.pid }),
         );
     }
-    let record = read_host_json(&data_dir.join("host.json")).ok_or("host.json disappeared")?;
     let token = record.token.as_deref().ok_or("host.json has no token")?;
     match local_request(record.port, "POST", "/lifecycle/stop", Some(token)) {
         Some((200, _)) => {}
@@ -710,8 +719,8 @@ pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
-        if status(data_dir)["running"] != true {
-            return Ok(json!({ "stopped": true, "pid": record.pid }));
+        if !answers_as_record(record.port) {
+            return Ok(json!({ "stopped": true, "pid": record.pid, "instance": record.instance }));
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
@@ -1241,6 +1250,51 @@ mod tests {
             read_host_json(&path).unwrap().token.as_deref(),
             Some("secret")
         );
+    }
+
+    // Final review 570fbc8bc4 finding 5: stop sends the token only to the server host.json names,
+    // after it answered as that record, and waits for that same instance.
+    #[tokio::test]
+    async fn stop_sends_its_token_only_to_the_recorded_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
+        let lifecycle = running.lifecycle.clone();
+        let stopper = tokio::spawn(async move {
+            lifecycle.stopped().await;
+            running.shutdown().await;
+        });
+        let data = dir.path().to_path_buf();
+        let report = tokio::task::spawn_blocking(move || request_stop(&data))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(report["stopped"], true, "{report}");
+        stopper.await.unwrap();
+
+        // A record whose port is answered by another server: nothing is sent, it keeps running.
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = start(fake_cfg(other_dir.path(), 0)).await.unwrap();
+        let stale = HostJson {
+            pid: std::process::id(),
+            port: other.ready.port,
+            instance: "not-the-one-answering".into(),
+            token: Some(other.ui_token.clone()),
+            ..HostJson::default()
+        };
+        write_host_json(&dir.path().join("host.json"), &stale).unwrap();
+        let data = dir.path().to_path_buf();
+        let report = tokio::task::spawn_blocking(move || request_stop(&data))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(report["stopped"], false, "{report}");
+        let stop_seen = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            other.lifecycle.stopped(),
+        )
+        .await;
+        assert!(stop_seen.is_err(), "the other server got no stop request");
+        other.shutdown().await;
     }
 
     // Final review finding 4: macOS ACLs are not the mode. A data dir whose ACL makes new files
