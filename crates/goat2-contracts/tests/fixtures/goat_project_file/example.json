@@ -1,0 +1,36 @@
+{
+  "$schema": "https://goat-si.github.io/goat/schema/goat.json",
+  "iconPath": "assets/logo.svg",
+  "defaultThreadEnvMode": "worktree",
+  "worktreeSubmodules": "top-level",
+  "worktreeSparseExclude": [
+    ".repos/",
+    "vendor/big"
+  ],
+  "scripts": [
+    {
+      "name": "Setup",
+      "command": "pnpm install --frozen-lockfile",
+      "icon": "configure",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    {
+      "name": "Dev",
+      "command": "pnpm dev",
+      "runOnSettle": false,
+      "stopOnSettle": true,
+      "runAsCheck": false,
+      "checkInSharedCheckout": false,
+      "previewUrl": "http://localhost:5173",
+      "autoOpenPreview": true
+    },
+    {
+      "name": "Check",
+      "command": "pnpm -r typecheck",
+      "icon": "lint",
+      "runAsCheck": true,
+      "checkInSharedCheckout": true
+    }
+  ]
+}

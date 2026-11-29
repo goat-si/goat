@@ -1,0 +1,55 @@
+{
+  "theme": "goat.default",
+  "arrow": {
+    "viewBox": { "x": 0, "y": 0, "width": 24, "height": 24 },
+    "path": "M4 2 L4 21 L9 16 L17 16.8 Z",
+    "hotspot": { "x": 4, "y": 2 },
+    "sizePx": 20,
+    "fill": "#0D0D0D",
+    "stroke": "#FFFFFF",
+    "strokeWidthPx": 1.5,
+    "strokeLinejoin": "round",
+    "shadow": "0 1px 2px rgba(0,0,0,0.30)"
+  },
+  "halo": { "color": "#0D0D0D", "radiusPt": 14, "peakAlpha": 0.11 },
+  "float": { "periodMs": 4000, "swayPt": 1.6, "bobPt": 2.0, "tiltDeg": 1.2, "parkAfterMs": 10000 },
+  "rotate": { "mode": "lean", "maxDeg": 15 },
+  "label": {
+    "mode": "minimal",
+    "offsetPx": { "x": 14, "y": 18 },
+    "heightPx": 20,
+    "radiusPx": 10,
+    "paddingXPx": 8,
+    "background": "#0D0D0D",
+    "color": "#FFFFFF",
+    "fontSizePx": 11.5,
+    "fontWeight": 500,
+    "stackStepPx": 22,
+    "needsYouDot": { "sizePx": 6, "color": "#0169CC" }
+  },
+  "motion": { "style": "signature_arc", "timing": "steady" },
+  "phases": {
+    "moving": { "visible": true, "opacity": 1 },
+    "acting": {
+      "visible": true,
+      "opacity": 1,
+      "holdMs": 700,
+      "ripple": { "diameterPx": 16, "color": "rgba(13,13,13,0.25)", "fromScale": 0.6, "toScale": 2.2, "durationMs": 600, "easing": "ease-out" }
+    },
+    "thinking": {
+      "visible": true,
+      "opacity": 1,
+      "breathe": { "diameterPx": 16, "color": "rgba(13,13,13,0.25)", "opacityFrom": 0.1, "opacityTo": 0.45, "scaleFrom": 0.8, "scaleTo": 1.12, "periodMs": 1200, "iterations": 4 }
+    },
+    "resting": { "visible": true, "opacity": 0.35 },
+    "yielded": { "visible": false, "opacity": 0 },
+    "hidden": { "visible": false, "opacity": 0 }
+  },
+  "humanInput": {
+    "browser": { "visible": true, "opacity": 0.18, "holdMs": 750 },
+    "native": { "visible": false, "opacity": 0 }
+  },
+  "reducedMotion": { "fadeMs": 100, "ripple": false, "breathe": false },
+  "windowBorder": { "color": "#0D0D0D", "widthPx": 2, "activeOpacity": 0.35, "restingOpacity": 0.15, "needsYouColor": "#0169CC" },
+  "budget": { "mainThreadMsPerFrame": 1, "fps": 60 }
+}

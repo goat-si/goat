@@ -862,6 +862,7 @@ name = "goat2-contracts"
 version = "0.0.0"
 dependencies = [
  "jsonschema",
+ "regex",
  "schemars 1.2.3",
  "serde",
  "serde_json",

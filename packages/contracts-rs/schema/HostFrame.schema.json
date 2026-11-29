@@ -1464,6 +1464,36 @@
       ],
       "type": "object"
     },
+    "ForkedFrom": {
+      "description": "Origin of a fork (v1 orchestrationV2.ts:447 @ 916b5ccc1b2).",
+      "properties": {
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        }
+      },
+      "required": [
+        "threadId",
+        "seq",
+        "runId"
+      ],
+      "type": "object"
+    },
     "HeldInputs": {
       "description": "Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the\nfront of `queuedInputs`; `dropped` discards them.",
       "properties": {
@@ -3759,6 +3789,20 @@
       ],
       "type": "object"
     },
+    "SettledOverride": {
+      "anyOf": [
+        {
+          "enum": [
+            "settled",
+            "active"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "StreamingCapabilities": {
       "description": "v1 `OrchestrationV2StreamingCapabilities`.",
       "properties": {
@@ -3908,6 +3952,12 @@
             "null"
           ]
         },
+        "autoSettleDisabledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "botId": {
           "anyOf": [
             {
@@ -3958,6 +4008,16 @@
         },
         "followUpMode": {
           "$ref": "#/$defs/FollowUpMode"
+        },
+        "forkedFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForkedFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "id": {
           "$ref": "#/$defs/ThreadId"
@@ -4021,6 +4081,34 @@
           ],
           "description": "Card index column for lookups by project."
         },
+        "settledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settledOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettledOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snoozedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snoozedUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "status": {
           "$ref": "#/$defs/ThreadStatus"
         },
@@ -4028,13 +4116,39 @@
           "description": "At most [CARD_TITLE_MAX_CHARS] characters.",
           "type": "string"
         },
+        "titleSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "unread": {
           "description": "Derived by the host when it serves a card: the thread's last item not from the person is\nnewer than the `lastReadSeq` that `mark_read` keeps in `~/.goat2/ui-state.json`. Read state\nis UI state, not thread history (PRD model.md, storage.md): the store never sets it, so it\nis never written to `card.json` or `goat.jsonl` and is not part of the frozen format.\nOmitted when false.",
           "type": "boolean"
         },
+        "unsettledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "updatedAt": {
           "description": "RFC 3339 UTC timestamp.",
           "type": "string"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadWorkspace"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -4063,10 +4177,26 @@
             "null"
           ]
         },
+        "autoSettleDisabledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "followUpMode": {
           "anyOf": [
             {
               "$ref": "#/$defs/FollowUpMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "forkedFrom": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForkedFrom"
             },
             {
               "type": "null"
@@ -4107,10 +4237,64 @@
             }
           ]
         },
+        "settledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "settledOverride": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SettledOverride"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "snoozedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snoozedUntil": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "title": {
           "type": [
             "string",
             "null"
+          ]
+        },
+        "titleSource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TitleSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "unsettledAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadWorkspace"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -4189,6 +4373,20 @@
         "seq"
       ],
       "type": "object"
+    },
+    "ThreadEnvMode": {
+      "anyOf": [
+        {
+          "enum": [
+            "local",
+            "worktree"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
@@ -4381,6 +4579,73 @@
         "usedTokens"
       ],
       "type": "object"
+    },
+    "ThreadWorkspace": {
+      "description": "Workspace from PRD part5/worktree.md section 2. Engine cwd is worktreePath ?? root.",
+      "properties": {
+        "baseRef": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/ThreadEnvMode"
+        },
+        "preparation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorktreePreparation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "root": {
+          "type": "string"
+        },
+        "worktreePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "root",
+        "worktreePath",
+        "branch",
+        "baseRef",
+        "managed",
+        "preparation"
+      ],
+      "type": "object"
+    },
+    "TitleSource": {
+      "anyOf": [
+        {
+          "enum": [
+            "auto",
+            "person",
+            "agent"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "TokenUsageCost": {
       "properties": {
@@ -5443,6 +5708,21 @@
         }
       },
       "type": "object"
+    },
+    "WorktreePreparation": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "preparing",
+            "failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

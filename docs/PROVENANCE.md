@@ -828,3 +828,25 @@ per-thread work); v1's headless attach polled its descriptor every 5 s plus sess
 (DesktopHeadlessServer.ts:36-40). Replaced v1 hazard: two servers and two stores on one machine
 (double memory, a second event loop, split thread lists).
 | crates/goat2-host/src/lifecycle.rs, apps/desktop/src/main.ts (quit question), hostSupervisor.ts workStatus / detachAndRelease | written new (v1 has no quit question: `git grep -i "keep running\|before-quit" 916b5ccc1b2 -- apps/desktop/src` finds only DesktopLifecycle's shutdown sequencing) | PRD /lifecycle wording: "N threads running on this Mac will stop · Keep Running in Background / Quit and Stop" |
+
+## packages/agent-cursor (lane P3-K, 2026-11-29)
+
+Motion source: `@trycua/cursor-motion` (MIT, Copyright (c) 2025 Cua AI, Inc.), trycua/cua @ `5328bc4d5c9f2cb393256fb13799453aabae1c51`
+`libs/typescript/cursor-motion/`, the web port of goat-cu's `cua-cursor-motion` crate that the PRD (`part3/cursor.md` 2-1, lane hand-off)
+names; goat-si/goat-cu @ `3de2d77082638ee5f67a5b422b67f436ed990cb2` (0.62.0-goat.2, MIT) carries the same crate and the same
+`fixtures/golden.json` (sha1 `7616a1b6f37ca86ed97b6d1df1b7257882acb907` in both). GOAT v1 source at `916b5ccc1b2`.
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| packages/agent-cursor/src/motion/{geom,rng,ease,path,dubins,style,params,spec,plan,effects}.ts | trycua/cua 5328bc4 libs/typescript/cursor-motion/src/ same names | verbatim except: relative imports gain `.ts` (NodeNext); the constructor parameter properties of `Path` (path.ts:13-16) and `Trajectory` (plan.ts:294-305) are written out as fields assigned in the constructor (`erasableSyntaxOnly`), same fields and order |
+| packages/agent-cursor/src/motion/LICENSE | libs/typescript/cursor-motion/LICENSE | verbatim |
+| packages/agent-cursor/src/motion/index.ts | libs/typescript/cursor-motion/src/index.ts | adapted: same exports minus `render.ts` (canvas player drawing the Cua arrow) and `driver.ts` (Cua Driver CLI snippets); GOAT 2 draws its own arrow from cursorSpec.json |
+| packages/agent-cursor/test/golden.test.ts | libs/typescript/cursor-motion/tests/golden.test.ts | verbatim except the import path and the fixture path |
+| packages/agent-cursor/test/fixtures/golden.json | goat-cu 3de2d77 rust/crates/cua-cursor-motion/fixtures/golden.json | byte-identical (339 style cases, 24 custom-spec cases) |
+| packages/agent-cursor/src/ordering.ts | goat v1 apps/desktop/src/preview/CursorStateOrdering.ts:16-61; apps/web/src/browser/agentCursorOwner.ts:13-30 | adapted: same accept rules on the GOAT 2 `AgentCursorSnapshot`; `agentCursorAfterState` keeps the drawn snapshot (and its point when the new report has none) instead of v1's placement object |
+| packages/agent-cursor/test/ordering.test.ts | goat v1 apps/desktop/src/preview/CursorStateOrdering.test.ts:10-36 | adapted to the GOAT 2 wire shape; adds a next-generation takeover case and `agentCursorAfterState` cases |
+| packages/agent-cursor/src/cursorSpec.json, src/spec.ts | PRD part3/cursor.md 3-2 (arrow), 3-3 (label), 3-4 (phase looks and times), 3-7 (window border), 6 (float, lean); goat-cu cursor_pose.rs:154-156 (halo radius 14 pt, peak alpha 0.11), params.ts DEFAULT_PARAMS (signature_arc, steady) | written new: the values in one file. Phase timings match v1 (apps/web/src/components/preview/AgentBrowserCursor.tsx:12 700 ms press hold, useAgentCursorMotion.ts:92-99 1200 ms x 4 breathe at 0.1-0.45 / 0.8-1.12, agentBrowserCursorLogic.ts:3-6 0.18 human / 0.35 resting, apps/desktop/src/preview/Manager.ts:1231 750 ms human hold); halo colour is the neutral `#0D0D0D` at the goat-cu alpha |
+| packages/agent-cursor/src/snapshot.ts | none | written new: fraction (fx, fy) to surface pixels and the goat-cu glide for a snapshot, seeded by owner + sequence |
+| crates/goat2-host/src/cursor/phases.rs, cursor/mod.rs | goat v1 apps/server/src/cua/ScreenCursorPhases.ts:1-169; packages/contracts/src/screenCode.ts:157-165 (ScreenTargetRef); packages/contracts/src/computerUseOverlay.ts:31-39 (hide reasons) | ported to Rust: same rules (thinking per host call, resting after the generation's last call, ended generations stay down, A -> B -> A bumps the generation, endCell, finishTurn); v1's NUL-joined string keys become tuples and its detached ended state becomes `None`; publishes the wire `AgentCursorSnapshot` plus the hide reason. Tests port ScreenCursorPhases.test.ts:5-67 and add a takeover / finishTurn case |
+
+Perf: v1 wrote the glide formula twice (web `apps/web/src/components/preview/cursorMotion.ts` and Swift `Overlay.swift` ~277-286) and the phone/recording paths used a fixed 150 ms CSS transition; GOAT 2 has one motion, planned once per move at 120 Hz samples and played back by time (no per-frame planning). v1's web thinking pulse and the PRD's spec both end after 4 loops; `snapshot.test.ts` asserts the breathe count stays finite.
