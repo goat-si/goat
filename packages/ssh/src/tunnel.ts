@@ -3500,7 +3500,13 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
                 Effect.andThen(
                   existingOnly(requestOptions)
                     ? Effect.void
-                    : retries.failed(knownKey, requestGeneration, error, target),
+                    : retries.failed(
+                        knownKey,
+                        requestGeneration,
+                        error,
+                        target,
+                        () => !closed && !ensureSuperseded(ticket),
+                      ),
                 ),
               )
             : Effect.void,

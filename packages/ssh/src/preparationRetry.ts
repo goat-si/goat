@@ -122,10 +122,12 @@ export function makePreparationRetries<E, R>(options: {
     generation: number | undefined,
     error: unknown,
     target: DesktopSshEnvironmentTarget,
+    stillWanted: () => boolean = () => true,
   ) {
     if (yield* SshAutomaticRetry) return;
     yield* cancel(key);
-    if (!isTransientPreparationFailure(error) || !options.wanted(key, generation)) return;
+    if (!isTransientPreparationFailure(error) || !options.wanted(key, generation) || !stillWanted())
+      return;
     const loop: RetryLoop = { generation };
     loops.set(key, loop);
     loop.fiber = yield* Effect.forkIn(run(key, loop, target, error), options.scope);
