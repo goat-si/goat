@@ -249,7 +249,7 @@ fn settlement_admission_matches_v1_wording_and_order() {
     let parent = queued("p", InputSource::System);
     let continuations = vec![continuation.input_id.clone()];
     let blocker = |r: &[RequestOpened], running, p: &[QueuedInput]| {
-        rules::settlement_admission(r, running, p, &continuations).blocker
+        rules::settlement_admission(r, running, p, &continuations, &[]).blocker
     };
     assert_eq!(
         blocker(std::slice::from_ref(&a), true, std::slice::from_ref(&user)),
@@ -272,6 +272,7 @@ fn settlement_admission_matches_v1_wording_and_order() {
         false,
         &[auto.clone(), continuation.clone()],
         &continuations,
+        &[],
     );
     assert_eq!(ok.blocker, None);
     assert_eq!(ok.cancel_requests, vec![q.request_id]);
@@ -383,6 +384,7 @@ fn actions_are_refused_as_v1_refuses_them() {
         pending: vec![queued("u", InputSource::User)],
         automatic: Vec::new(),
         latest_run_id: None,
+        engine_requests: Vec::new(),
     };
     assert_eq!(
         msg(
@@ -400,6 +402,7 @@ fn actions_are_refused_as_v1_refuses_them() {
         pending: Vec::new(),
         automatic: Vec::new(),
         latest_run_id: None,
+        engine_requests: Vec::new(),
     };
     assert_eq!(
         msg(
@@ -621,6 +624,7 @@ fn a_queued_parent_message_blocks_a_snooze_and_a_child_result_does_not() {
         pending: vec![queued("p", InputSource::System)],
         automatic: Vec::new(),
         latest_run_id: None,
+        engine_requests: Vec::new(),
     };
     assert_eq!(
         decide(&snooze, &c, &f, &parent, NOW).unwrap_err().message,
@@ -641,6 +645,7 @@ fn a_queued_parent_message_blocks_a_snooze_and_a_child_result_does_not() {
         )],
         automatic: Vec::new(),
         latest_run_id: None,
+        engine_requests: Vec::new(),
     };
     assert!(decide(&snooze, &c, &f, &child, NOW).is_ok());
 }

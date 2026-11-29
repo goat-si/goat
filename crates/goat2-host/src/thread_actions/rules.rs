@@ -189,17 +189,26 @@ pub fn is_automatic(input: &QueuedInput, continuations: &[InputId]) -> bool {
 
 /// v1 `settlementAdmission`. `running`: a run is going, starting or waiting for a slot (v1
 /// `preparing | starting | running | waiting`). `pending`: inputs still queued;
-/// `continuations`: which of them are engine continuations.
+/// `continuations`: which of them are engine continuations; `engine_requests`: open requests
+/// the engine raised (its runless session requests).
 pub fn settlement_admission(
     open_requests: &[RequestOpened],
     running: bool,
     pending: &[QueuedInput],
     continuations: &[InputId],
+    engine_requests: &[RequestId],
 ) -> Admission {
-    // Only a question can be withdrawn; every other request needs its answer first.
-    let blocking = open_requests
-        .iter()
-        .any(|r| r.kind != RequestKind::Question);
+    // Only an agent's own question (MCP request.ask) can be withdrawn; an approval, a sign-in,
+    // a decision, and any request the engine itself has open need their answer first (v1
+    // ThreadSettlementAdmission.ts:14-16: only a `user_input` answered by message is withdrawn;
+    // owner parity decision 2026-11-29: settling while the engine has an open approval or
+    // question is refused).
+    let blocking = open_requests.iter().any(|r| {
+        r.kind != RequestKind::Question
+            || r.item_id.is_some()
+            || r.run_id.is_some()
+            || engine_requests.contains(&r.request_id)
+    });
     let queued = pending.iter().any(|q| !is_automatic(q, continuations));
     let blocker = if blocking {
         Some("is waiting on an approval or question. Answer it before settling.")

@@ -4273,6 +4273,12 @@ impl goat2_host::store::ThreadStore for FlakyStore {
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> goat2_host::store::StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
     }
+    fn latest_run_started(
+        &self,
+        id: &ThreadId,
+    ) -> goat2_host::store::StoreResult<Option<goat2_contracts::RunId>> {
+        self.inner.latest_run_started(id)
+    }
     fn flush(&self) -> goat2_host::store::StoreResult<()> {
         self.inner.flush()
     }

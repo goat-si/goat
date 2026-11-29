@@ -178,6 +178,10 @@ pub struct ThreadRead {
 pub struct Page {
     pub lines: Vec<LogLine>,
     pub has_more: bool,
+    /// Seq of the oldest line this page scanned, including lines this build skips (unknown
+    /// event types are not in `lines`). Page on with `before = first_seq`: a page of only skipped
+    /// lines has no `lines` but still moves the cursor. `None` when nothing was scanned.
+    pub first_seq: Option<u64>,
 }
 
 /// Result of `cards_after`.
@@ -2640,6 +2644,7 @@ impl Store {
         Ok(Page {
             has_more: first_seq.is_some_and(|s| s > 1),
             lines: out,
+            first_seq,
         })
     }
 

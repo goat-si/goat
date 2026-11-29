@@ -58,6 +58,8 @@ pub struct ActorFacts {
     /// The thread's latest run (the active one, else the last started); filled only when an
     /// action asks for it (`Settle.expected_latest_run_id`).
     pub latest_run_id: Option<goat2_contracts::RunId>,
+    /// Open requests the engine raised outside any run (its session requests).
+    pub engine_requests: Vec<goat2_contracts::RequestId>,
 }
 
 /// What an admitted action does, in order.
@@ -210,6 +212,7 @@ fn settle(
         facts.running,
         &facts.pending,
         &facts.automatic,
+        &facts.engine_requests,
     );
     if let Some(blocker) = admission.blocker {
         return Err(refuse(format!("Thread {} {blocker}", card.id)));

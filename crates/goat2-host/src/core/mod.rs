@@ -657,6 +657,19 @@ impl Host {
         self.actor(id).is_some_and(|tx| tx.send(msg).is_ok())
     }
 
+    /// Send to a thread's actor only if it is already running (never spawns one).
+    pub(crate) fn send_if_live(&self, id: &ThreadId, msg: Msg) -> bool {
+        let tx = self
+            .inner
+            .actors
+            .lock()
+            .expect("actors")
+            .get(id)
+            .filter(|tx| !tx.is_closed())
+            .cloned();
+        tx.is_some_and(|tx| tx.send(msg).is_ok())
+    }
+
     /// Subscribe to the providers list; the first subscription starts the initial probes.
     pub(crate) fn providers_subscribe(
         &self,

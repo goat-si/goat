@@ -134,6 +134,10 @@ pub enum Msg {
     },
     Tick,
     IdleCheck(u64),
+    /// The auto-settle sweep settled this thread: stop its idle engine session as a settle does
+    /// (v1 dispatches `thread.settle` for an automatic settlement, which detaches the provider
+    /// sessions, ThreadSettlementService.ts:505, Orchestrator.ts:2884-2888).
+    Settled,
     MemoryLimit {
         pgen: u64,
         bytes: u64,
@@ -155,6 +159,7 @@ impl std::fmt::Debug for Msg {
             Msg::Engine { .. } => "engine",
             Msg::Tick => "tick",
             Msg::IdleCheck(_) => "idle_check",
+            Msg::Settled => "settled",
             Msg::MemoryLimit { .. } => "memory_limit",
         })
     }
@@ -492,6 +497,14 @@ impl Actor {
                 }
             }
             Msg::Tick => self.maybe_start(),
+            Msg::Settled => {
+                let settled = self.host.inner.store.card(&self.id).is_some_and(|c| {
+                    c.settled_override == Some(goat2_contracts::SettledOverride::Settled)
+                });
+                if settled && matches!(self.phase, Phase::Idle) && self.session.is_some() {
+                    self.stop_session("settled").await;
+                }
+            }
             Msg::IdleCheck(gen_) => {
                 if gen_ == self.idle_gen
                     && matches!(self.phase, Phase::Idle)
@@ -2533,13 +2546,18 @@ impl Actor {
         let id = self.id.clone();
         let running = !matches!(self.phase, Phase::Idle);
         let automatic: Vec<InputId> = self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        let engine_requests: Vec<RequestId> = self
+            .session_requests
+            .iter()
+            .map(|(_, r)| r.clone())
+            .collect();
         // Only a settle that names the run it expects needs the latest run (a log read on an
         // idle thread, never in a sweep).
         let latest_run_id = match &op {
             crate::thread_actions::OrganizeOp::Settle {
                 expected_latest_run_id: Some(_),
                 ..
-            } => self.latest_run_id(),
+            } => self.latest_run_id()?,
             _ => None,
         };
         let mut outcome: Option<Result<crate::thread_actions::Plan, Refusal>> = None;
@@ -2562,6 +2580,7 @@ impl Actor {
                 pending,
                 automatic: automatic.clone(),
                 latest_run_id: latest_run_id.clone(),
+                engine_requests: engine_requests.clone(),
             };
             match crate::thread_actions::decide(
                 &op,
@@ -2618,32 +2637,20 @@ impl Actor {
             Some(Err(refusal)) => return Err(refusal),
             None => return Err(Refusal::new(Reason::ThreadNotFound, "thread not found")),
         };
-        // After the commit: the engine hears about withdrawn runless questions, and dropped
-        // continuations are forgotten.
-        for request_id in &plan.cancel_requests {
-            let Some(key) = self
-                .session_requests
-                .iter()
-                .find(|(_, r)| r == request_id)
-                .map(|(k, _)| k.clone())
-            else {
-                continue;
-            };
-            self.session_requests.retain(|(k, _)| k != &key);
-            self.settled_session_keys.insert(key.clone());
-            if let Some(session) = &self.session {
-                let answer = RequestAnswer {
-                    outcome: RequestOutcome::Cancel,
-                    text: None,
-                    answers: None,
-                };
-                if session.session.answer_request(&key, answer).await.is_err() {
-                    tracing::warn!(thread = %self.id, "the engine did not take a withdrawn question");
-                }
-            }
-        }
+        // After the commit, dropped continuations are forgotten. Withdrawn questions are only
+        // the agent's own (MCP request.ask): a request the engine has open refuses the settle,
+        // so the engine is never told about a withdrawal.
         self.continuations
             .retain(|(input, _)| !plan.cancel_inputs.contains(input));
+        // v1 detaches the provider sessions on `thread.settle` (Orchestrator.ts:2884-2888;
+        // owner parity decision 2026-11-29): the engine stops now, not at the idle timeout. A
+        // settle is admitted only on an idle thread with no engine request open.
+        if matches!(op, crate::thread_actions::OrganizeOp::Settle { .. })
+            && matches!(self.phase, Phase::Idle)
+            && self.session.is_some()
+        {
+            self.stop_session("settled").await;
+        }
         match appended {
             Some(appended) => Ok(appended.card),
             None => store
@@ -2654,26 +2661,19 @@ impl Actor {
 
     /// The thread's latest run: the active one, else the last `run.started` in the log (read
     /// backwards a page at a time; only for a settle that names its expected run).
-    fn latest_run_id(&self) -> Option<RunId> {
+    /// A failed read is an internal refusal, never a `stale_run` the run did not earn.
+    fn latest_run_id(&self) -> Result<Option<RunId>, Refusal> {
         if let Phase::Running(run) = &self.phase {
-            return Some(run.run_id.clone());
+            return Ok(Some(run.run_id.clone()));
         }
-        let store = &self.host.inner.store;
-        let mut before = store.last_seq(&self.id)? + 1;
-        loop {
-            let (lines, more) = store.read_page(&self.id, before, 512).ok()?;
-            if let Some(run) = lines.iter().rev().find_map(|line| match &line.event {
-                LogEvent::RunStarted(started) => Some(started.run_id.clone()),
-                _ => None,
-            }) {
-                return Some(run);
-            }
-            let first = lines.first()?.seq;
-            if !more {
-                return None;
-            }
-            before = first;
-        }
+        self.host
+            .inner
+            .store
+            .latest_run_started(&self.id)
+            .map_err(|err| {
+                tracing::warn!(thread = %self.id, %err, "could not read the latest run");
+                Refusal::new(Reason::Internal, "could not read the thread's latest run")
+            })
     }
 
     async fn edit_queue(&mut self, edit: QueueEdit) -> Result<(), Refusal> {
