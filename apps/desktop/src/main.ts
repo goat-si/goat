@@ -210,7 +210,7 @@ const HOST_SUFFIX: Partial<Record<HostState["phase"], string>> = {
 // the Dev build's title always carries the build and host state (lane G brief).
 function windowTitle(state: HostState): string {
   const suffix =
-    HOST_SUFFIX[state.phase] ??
+    (state.phase === "blocked" && state.blockedBy !== null ? state.blockedBy : HOST_SUFFIX[state.phase]) ??
     (state.mode === "attached" && state.updateNeeded ? "host update needed" : undefined);
   return [DISPLAY_NAME, versionLabel, suffix].filter(Boolean).join(" · ");
 }

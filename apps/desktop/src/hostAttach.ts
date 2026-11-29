@@ -8,7 +8,6 @@
 // reports the runtime record's own server start" is used, here the `instance` and pid in /health.
 // Not repeated from v1: the Windows skip of that lookup (appServer.ts:71-75). Liveness is
 // process.kill(pid, 0) plus an HTTP probe, both available on every platform.
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -131,23 +130,11 @@ export async function probeHost(
   return (await answersAs(record, options.timeoutMs)) ? { kind: "live", record } : { kind: "silent", record };
 }
 
-/** The group leader's identity as goat2-host records it (server.rs process_identity); unix only. */
-export function groupIdentity(pgid: number): string | null {
-  if (process.platform === "win32") return null;
-  try {
-    const out = execFileSync("ps", ["-o", "lstart=", "-o", "comm=", "-p", String(pgid)], { encoding: "utf8", timeout: 5_000 });
-    return out.trim() || null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Whether this record's process may be ended by the app: it must still be the recorded host. A
- * current record must still answer /health as itself; an older one must have a recorded group whose
- * leader still has the recorded identity (start time + executable), so a reused pid is never hit.
+ * Whether this record's process may be ended by the app: a current record that still answers
+ * /health as itself. An older (legacy) record never proves it: a goat2-host from before
+ * instance/owner may have been started by hand, so it is never signalled.
  */
 export async function provenHost(record: HostRecord): Promise<boolean> {
-  if (!record.legacy) return answersAs(record);
-  return record.pgid !== null && record.identity !== null && groupIdentity(record.pgid) === record.identity;
+  return !record.legacy && answersAs(record);
 }

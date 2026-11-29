@@ -11,6 +11,7 @@
 //   mode health-redirect         /health answers 302 to /ok, which answers 200
 //   mode no-announce             never print the start line
 //   mode already-running         exit 75 at once (goat2-host: another host serves the data dir)
+//   FAKE_HOST_HOLDER_PID         with already-running: exit 75 only while this pid is alive
 //   GOAT2_DATA_DIR    when set, write <dir>/host.json as goat2-host does (pid, port, generation,
 //                     token, instance, owner from GOAT2_HOST_OWNER, version from FAKE_HOST_VERSION)
 //                     before the start line, answer /health with {pid, instance, generation}, and
@@ -36,7 +37,17 @@ const record = (role, pid) => {
 };
 record("host", process.pid);
 if (modes.has("exit-now")) process.exit(3);
-if (modes.has("already-running")) process.exit(75);
+if (modes.has("already-running")) {
+  const holder = Number(process.env.FAKE_HOST_HOLDER_PID ?? 0);
+  let held = holder === 0;
+  if (!held) {
+    try {
+      process.kill(holder, 0);
+      held = true;
+    } catch {}
+  }
+  if (held) process.exit(75);
+}
 if (modes.has("exit-clean")) process.exit(0);
 const dataDir = process.env.GOAT2_DATA_DIR;
 const instance = `fake-${process.pid}-${Date.now()}`;

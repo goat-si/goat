@@ -241,29 +241,73 @@ test("replacing a host that does not exit holds the new host until it is gone", 
   assert.equal(spawned(), 1);
 });
 
-// Review r1 finding 4: a live host from before this build (record without instance).
-test("an older host whose recorded identity still matches is replaced", async () => {
+// Review r1 finding 4 / r2 finding 1: an older host (record without instance) may have been
+// started by hand: it is never signalled, and the app says what blocks it.
+test("an older host is never signalled; the blocked state names it", async () => {
   const dir = tempDir();
   const old = await outsideHost(dir, { FAKE_HOST_LEGACY: "1" });
-  const { supervisor, spawned } = await supervised(dir);
-  supervisor.start();
-  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
-  assert.equal(alive(old.pid!), false);
-  assert.equal(spawned(), 1);
-});
-
-test("an older host that cannot be proven is waited for, not respawned against in a loop", async () => {
-  const dir = tempDir();
-  const old = await outsideHost(dir, { FAKE_HOST_LEGACY: "1", FAKE_HOST_NO_IDENTITY: "1" });
-  const { supervisor, spawned } = await supervised(dir, {}, { FAKE_HOST_MODE: "already-running" });
+  const { supervisor } = await supervised(dir, {}, { FAKE_HOST_MODE: "already-running", FAKE_HOST_HOLDER_PID: String(old.pid) });
   supervisor.start();
   await until(() => supervisor.state.phase === "blocked");
-  await pause(600); // twelve blocked retries at 50 ms if it still respawned
-  assert.equal(spawned(), 1, "one attempt, then it waits for the holder");
-  assert.equal(alive(old.pid!), true, "an unproven process is never signalled");
-  assert.equal(supervisor.state.phase, "blocked");
+  assert.match(supervisor.state.blockedBy ?? "", /older goat2-host \(pid \d+\)/);
+  await pause(300);
+  assert.equal(alive(old.pid!), true, "never signalled");
+});
+
+// Review r2 finding 2: a live pid in host.json is not proof the lock is held. Retries back off
+// (no tight loop), and once the lock is free the next look-up starts a host.
+test("a blocked start backs off and starts a host once the holder is gone", async () => {
+  const dir = tempDir();
+  const old = await outsideHost(dir, { FAKE_HOST_LEGACY: "1", FAKE_HOST_NO_IDENTITY: "1" });
+  const { supervisor, spawned } = await supervised(dir, {}, { FAKE_HOST_MODE: "already-running", FAKE_HOST_HOLDER_PID: String(old.pid) });
+  supervisor.start();
+  await until(() => supervisor.state.phase === "blocked");
+  await pause(600); // 50, 100, 200, 400 ms waits: at most 4 starts, never one per tick
+  assert.ok(spawned() <= 4, `${spawned()} starts in 600 ms`);
   process.kill(old.pid!, "SIGKILL");
-  await until(() => spawned() >= 2); // holder gone: it tries again
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+});
+
+// Review r2 finding 3: a replaced group whose leader exited but whose agent lives still blocks.
+test("a replaced host's group that outlives its leader holds the next host", async () => {
+  const dir = tempDir();
+  const old = await outsideHost(dir, { FAKE_HOST_VERSION: "0.0.0+old", GOAT2_HOST_OWNER: "app", FAKE_HOST_MODE: "grandchild", FAKE_HOST_PIDS: join(dir, "old-pids") });
+  let calls = 0;
+  const { supervisor, spawned } = await supervised(
+    dir,
+    {
+      expectedVersion: "0.0.0+new",
+      stuckRetryMs: 100,
+      killGroup: (pgid, grace, wait) => {
+        calls += 1;
+        if (calls === 1) {
+          process.kill(old.pid!, "SIGKILL"); // the leader goes, its agent stays
+          return Promise.resolve(false);
+        }
+        return calls < 4 ? Promise.resolve(false) : killGroup(pgid, grace, wait);
+      },
+    },
+    { FAKE_HOST_VERSION: "0.0.0+new" },
+  );
+  supervisor.start();
+  await until(() => supervisor.state.phase === "stuck");
+  await until(() => !alive(old.pid!));
+  await pause(250);
+  assert.equal(spawned(), 0, "nothing starts while the old group has a process");
+  await until(() => supervisor.state.mode === "owned" && supervisor.state.phase === "ready");
+  const agent = Number(readFileSync(join(dir, "old-pids"), "utf8").split("\n").find((l) => l.startsWith("agent "))!.split(" ")[1]);
+  assert.equal(alive(agent), false, "the old agent was ended before the new host started");
+});
+
+// Review r2 finding 9: an attached host must give a token too.
+test("a live host without a token is not attached and no second host starts", async () => {
+  const dir = tempDir();
+  await outsideHost(dir, { FAKE_HOST_NO_TOKEN: "1" });
+  const { supervisor, spawned } = await supervised(dir);
+  supervisor.start();
+  await until(() => supervisor.state.phase === "blocked");
+  assert.equal(supervisor.state.mode, null);
+  assert.equal(spawned(), 0);
 });
 
 // Review r1 finding 6: readiness of an owned host needs its token and the same /health identity.

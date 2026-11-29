@@ -341,13 +341,30 @@ fn write_host_json(path: &Path, value: &HostJson) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     {
-        // Windows: the data dir sits in the user's profile, whose ACL already limits it to the
-        // user; create_new so a planted file is never reused.
+        // Windows: create_new so a planted file is never reused, then a private ACL (only this
+        // user, inheritance removed) before the token is written, whatever --data-dir inherits.
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)?;
+        let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+            (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"),
+            (_, Ok(u)) => u,
+            _ => return Err(std::io::Error::other("no USERNAME for the host.json ACL")),
+        };
+        let acl = std::process::Command::new("icacls")
+            .arg(&tmp)
+            .args(["/inheritance:r", "/grant:r", &format!("{user}:F")])
+            .output()?;
+        if !acl.status.success() {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(std::io::Error::other(format!(
+                "icacls on host.json failed: {}",
+                String::from_utf8_lossy(&acl.stdout).trim()
+            )));
+        }
         f.write_all(&body)?;
     }
     std::fs::rename(tmp, path)
@@ -913,7 +930,9 @@ mod tests {
         }
     }
 
-    // The other direction: while the host runs, a stray server cannot take its port on any address.
+    // The other direction: while the host runs, a stray server cannot take its loopback port, nor
+    // the wildcard address that captured v1's clients; and whatever else binds (Linux lets [::1]
+    // and [::] in beside bound-only guards), 127.0.0.1 clients keep reaching this host.
     #[tokio::test]
     async fn while_the_host_runs_no_other_server_listens_on_its_port() {
         let dir = tempfile::tempdir().unwrap();
@@ -922,17 +941,31 @@ mod tests {
         for ip in [
             std::net::IpAddr::from(Ipv4Addr::LOCALHOST),
             Ipv4Addr::UNSPECIFIED.into(),
-            Ipv6Addr::UNSPECIFIED.into(),
-            Ipv6Addr::LOCALHOST.into(),
         ] {
             let addr = SocketAddr::new(ip, port);
             match reuse_listen(addr) {
                 Ok(_) => panic!("a second server listened on {addr} beside the host"),
                 Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
-                // No IPv6 on this machine: nothing can listen there.
-                Err(e) => assert!(ip.is_ipv6(), "{addr}: {e}"),
+                Err(e) => panic!("{addr}: {e}"),
             }
         }
+        let mut others = Vec::new();
+        for ip in [Ipv6Addr::UNSPECIFIED, Ipv6Addr::LOCALHOST] {
+            // Refused on macOS; allowed on Linux. Either way it must not capture 127.0.0.1.
+            if let Ok(other) = reuse_listen(SocketAddr::new(ip.into(), port)) {
+                others.push(other);
+            }
+        }
+        for _ in 0..5 {
+            let health: serde_json::Value = reqwest::get(format!("http://127.0.0.1:{port}/health"))
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(health["instance"], running.instance.as_str());
+        }
+        drop(others);
         running.shutdown().await;
         // The port is free again once the host is gone.
         drop(reuse_listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).unwrap());

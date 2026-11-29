@@ -56,10 +56,12 @@ pub struct Spec {
 }
 
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
+    crate::config::home_dir()
 }
+
+/// Every definition file this module writes carries this text; a file at our path without it is
+/// someone else's and is never overwritten or removed.
+const MARKER: &str = "GOAT 2 server (goat2-host service)";
 
 /// `None` for the default data dir (`~/.goat2`), else 8 hex of its path's SHA-256.
 pub fn suffix(data_dir: &Path) -> Option<String> {
@@ -140,8 +142,18 @@ fn args(spec: &Spec) -> Vec<String> {
 }
 
 fn check(spec: &Spec, forbidden: &[char], what: &str) -> Result<(), String> {
-    for value in [spec.exe.to_string_lossy(), spec.data_dir.to_string_lossy()] {
-        if bad_text(&value) || value.contains(forbidden) {
+    if bad_text(&spec.path_env) {
+        return Err(format!(
+            "cannot write a {what} with this PATH: it has control characters (a newline would split the {what})"
+        ));
+    }
+    for path in [&spec.exe, &spec.data_dir] {
+        let Some(value) = path.to_str() else {
+            return Err(format!(
+                "cannot write a {what} that starts {path:?} exactly (not UTF-8); use a path without such bytes"
+            ));
+        };
+        if bad_text(value) || value.contains(forbidden) {
             return Err(format!(
                 "cannot write a {what} that starts {value:?} exactly (control characters or {forbidden:?}); use a path without them"
             ));
@@ -166,6 +178,7 @@ pub fn render_plist(spec: &Spec) -> Result<String, String> {
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- {MARKER} -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
@@ -204,7 +217,7 @@ pub fn render_unit(spec: &Spec) -> Result<String, String> {
     let exec = words.join(" ");
     let path_env = systemd_word(&format!("PATH={}", spec.path_env));
     Ok(format!(
-        "[Unit]\nDescription=GOAT 2 server (goat2-host serve)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={exec}\nEnvironment={path_env}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription={MARKER}\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={exec}\nEnvironment={path_env}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
     ))
 }
 
@@ -212,7 +225,7 @@ pub fn render_unit(spec: &Spec) -> Result<String, String> {
 /// so a path with % is refused (as Pen does).
 pub fn render_task(spec: &Spec, account: &str) -> Result<String, String> {
     check(spec, &['%', '"'], "task")?;
-    let arguments: Vec<String> = args(spec).iter().map(|a| format!("\"{a}\"")).collect();
+    let arguments: Vec<String> = args(spec).iter().map(|a| win_quote(a)).collect();
     let (exe, user, arguments) = (
         xml_text(&spec.exe.to_string_lossy()),
         xml_text(account),
@@ -222,7 +235,7 @@ pub fn render_task(spec: &Spec, account: &str) -> Result<String, String> {
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>GOAT 2 server (goat2-host service install registers it, service uninstall removes it)</Description>
+    <Description>{MARKER}</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
@@ -269,6 +282,31 @@ pub fn render_task(spec: &Spec, account: &str) -> Result<String, String> {
 </Task>
 "#
     ))
+}
+
+/// One Windows command-line argument (CommandLineToArgvW rules): quoted, backslashes doubled only
+/// where they precede a quote, including the closing one (`D:\` becomes `"D:\\"`).
+pub fn win_quote(arg: &str) -> String {
+    let mut out = String::from("\"");
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.push_str(&"\\".repeat(backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
 }
 
 /// Windows task name: `<base>-<short account>-<hash>` (v1 `taskName`: task names are machine-wide).
@@ -347,11 +385,65 @@ fn linger_note() -> Option<String> {
     None
 }
 
-fn write_file(path: &Path, body: &[u8]) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+/// Refuses a path that holds something other than our own definition. A symlink is never
+/// followed (replacing or removing it touches only the link).
+fn ours_or_absent(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "{} is a symlink, not a GOAT 2 service definition; remove it first",
+            path.display()
+        )),
+        Ok(_) => {
+            let body = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if String::from_utf8_lossy(&body).contains(MARKER) {
+                Ok(true)
+            } else {
+                Err(format!(
+                    "{} exists and is not a GOAT 2 service definition; leaving it alone",
+                    path.display()
+                ))
+            }
+        }
     }
-    std::fs::write(path, body).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A unique, exclusively created file beside `path` (or in `dir`), written, then renamed over
+/// `path`: the old file or link is replaced, never written through.
+fn write_definition(path: &Path, body: &[u8]) -> Result<(), String> {
+    ours_or_absent(path)?;
+    let dir = path.parent().ok_or("no parent folder")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let tmp = unique_file(
+        dir,
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("goat2"),
+        body,
+    )?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+fn unique_file(dir: &Path, stem: &str, body: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let tmp = dir.join(format!(".{stem}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    f.write_all(body)
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    Ok(tmp)
+}
+
+fn remove_definition(path: &Path) -> Result<(), String> {
+    if ours_or_absent(path)? {
+        std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn utf16_file(s: &str) -> Vec<u8> {
@@ -383,7 +475,7 @@ fn start(manager: Manager, spec: &Spec) -> Result<(), String> {
     match manager {
         Manager::Launchd => {
             let path = plist_path(data_dir).ok_or("no HOME")?;
-            write_file(&path, render_plist(spec)?.as_bytes())?;
+            write_definition(&path, render_plist(spec)?.as_bytes())?;
             let target = format!("{}/{}", gui_domain(), label(data_dir));
             let _ = run("launchctl", &["bootout", &target]);
             // bootout returns before launchd has removed the job; a bootstrap right after it fails
@@ -412,7 +504,7 @@ fn start(manager: Manager, spec: &Spec) -> Result<(), String> {
         }
         Manager::Systemd => {
             let path = unit_path(data_dir).ok_or("no HOME")?;
-            write_file(&path, render_unit(spec)?.as_bytes())?;
+            write_definition(&path, render_unit(spec)?.as_bytes())?;
             run("systemctl", &["--user", "daemon-reload"])?;
             let unit = format!("{}.service", unit_base(data_dir));
             run("systemctl", &["--user", "enable", &unit])?;
@@ -422,8 +514,11 @@ fn start(manager: Manager, spec: &Spec) -> Result<(), String> {
         Manager::Task => {
             let account = account()?;
             let name = task_name(data_dir, &account);
-            let xml = data_dir.join(".goat2-task.xml");
-            write_file(&xml, &utf16_file(&render_task(spec, &account)?))?;
+            let xml = unique_file(
+                &std::env::temp_dir(),
+                "goat2-task",
+                &utf16_file(&render_task(spec, &account)?),
+            )?;
             let created = run(
                 "schtasks",
                 &[
@@ -443,31 +538,67 @@ fn start(manager: Manager, spec: &Spec) -> Result<(), String> {
     Ok(())
 }
 
+fn wait_until(timeout: std::time::Duration, done: impl Fn() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if done() {
+            return true;
+        }
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// Stops and removes the registration, then checks it is really gone (a manager error with the
+/// job still present is an error; an absent job is fine).
 fn stop_and_remove(manager: Manager, data_dir: &Path) -> Result<(), String> {
+    let ten = std::time::Duration::from_secs(10);
     match manager {
         Manager::Launchd => {
             let target = format!("{}/{}", gui_domain(), label(data_dir));
-            let _ = run("launchctl", &["bootout", &target]); // may already be gone
-            if let Some(path) = plist_path(data_dir)
-                && path.exists()
-            {
-                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let loaded = || run("launchctl", &["print", &target]).is_ok();
+            if loaded() {
+                let answer = run("launchctl", &["bootout", &target]);
+                if !wait_until(ten, || !loaded()) {
+                    return Err(format!(
+                        "launchd still has {target} after bootout ({})",
+                        answer.err().unwrap_or_default()
+                    ));
+                }
+            }
+            if let Some(path) = plist_path(data_dir) {
+                remove_definition(&path)?;
             }
         }
         Manager::Systemd => {
             let unit = format!("{}.service", unit_base(data_dir));
-            let _ = run("systemctl", &["--user", "disable", "--now", &unit]);
-            if let Some(path) = unit_path(data_dir)
-                && path.exists()
-            {
-                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let active = || {
+                run("systemctl", &["--user", "is-active", &unit])
+                    .is_ok_and(|s| s.trim() == "active")
+            };
+            let answer = run("systemctl", &["--user", "disable", "--now", &unit]);
+            if !wait_until(ten, || !active()) {
+                return Err(format!(
+                    "{unit} is still active after disable --now ({})",
+                    answer.err().unwrap_or_default()
+                ));
+            }
+            if let Some(path) = unit_path(data_dir) {
+                remove_definition(&path)?;
             }
             run("systemctl", &["--user", "daemon-reload"])?;
         }
         Manager::Task => {
             let name = task_name(data_dir, &account()?);
-            let _ = run("schtasks", &["/End", "/TN", &name]);
-            let _ = run("schtasks", &["/Delete", "/TN", &name, "/F"]);
+            if run("schtasks", &["/Query", "/TN", &name]).is_ok() {
+                let _ = run("schtasks", &["/End", "/TN", &name]);
+                run("schtasks", &["/Delete", "/TN", &name, "/F"])?;
+                if run("schtasks", &["/Query", "/TN", &name]).is_ok() {
+                    return Err(format!("task {name} is still registered after /Delete"));
+                }
+            }
         }
     }
     Ok(())
@@ -496,49 +627,63 @@ pub fn status(data_dir: &Path) -> Value {
     report
 }
 
-/// Wait until the data dir's server answers as itself.
-fn wait_running(data_dir: &Path, timeout: std::time::Duration) -> bool {
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        if crate::server::status(data_dir)["running"] == true {
-            return true;
-        }
-        if std::time::Instant::now() > deadline {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
+fn server_generation(data_dir: &Path) -> Option<u64> {
+    let st = crate::server::status(data_dir);
+    (st["running"] == true)
+        .then(|| st["generation"].as_u64())
+        .flatten()
 }
 
 /// `service install`: write the service for this executable and start it (unless `start` is
-/// false). Installing again repairs or moves the service to this executable.
+/// false). Installing again repairs or moves the service to this executable. The report's
+/// `state` is `running` (the service's server answers), `waiting` (an app-owned host holds the
+/// data dir; the service takes over when it stops) or `installed` (--no-start).
 pub fn install(spec: &Spec, start_now: bool) -> Result<Value, String> {
     let manager = Manager::for_this_os().ok_or("no supported service manager on this OS")?;
     std::fs::create_dir_all(spec.data_dir.join("logs"))
         .map_err(|e| format!("{}: {e}", spec.data_dir.display()))?;
-    if start_now {
-        start(manager, spec)?;
-        if !wait_running(&spec.data_dir, std::time::Duration::from_secs(20)) {
-            let mut report = status(&spec.data_dir);
-            report["warning"] = json!(
-                "the service was started but its server did not answer within 20 s (an app-owned host may hold the data dir; the service waits for it)"
-            );
-            return Ok(report);
-        }
-    } else {
+    if !start_now {
         match manager {
-            Manager::Launchd => write_file(
+            Manager::Launchd => write_definition(
                 &plist_path(&spec.data_dir).ok_or("no HOME")?,
                 render_plist(spec)?.as_bytes(),
             )?,
-            Manager::Systemd => write_file(
+            Manager::Systemd => write_definition(
                 &unit_path(&spec.data_dir).ok_or("no HOME")?,
                 render_unit(spec)?.as_bytes(),
             )?,
             Manager::Task => return Err("--no-start is not supported for a Windows task".into()),
         }
+        let mut report = status(&spec.data_dir);
+        report["state"] = json!("installed");
+        return Ok(report);
     }
-    Ok(status(&spec.data_dir))
+    let before = server_generation(&spec.data_dir);
+    start(manager, spec)?;
+    let data_dir = &spec.data_dir;
+    // Ours: a service-owned server of a new start. An app-owned host that answers means waiting.
+    let settled = wait_until(std::time::Duration::from_secs(20), || {
+        let st = crate::server::status(data_dir);
+        st["running"] == true && (st["owner"] == "app" || st["generation"].as_u64() != before)
+    });
+    let mut report = status(data_dir);
+    let server = &report["server"];
+    if !settled {
+        return Err(format!(
+            "the service is registered but its server did not answer within 20 s: {report}"
+        ));
+    }
+    report["state"] = json!(if server["owner"] == "app" {
+        "waiting"
+    } else {
+        "running"
+    });
+    if report["state"] == "waiting" {
+        report["note"] = json!(
+            "the GOAT 2 app's own host serves this data dir; the service takes over when it stops"
+        );
+    }
+    Ok(report)
 }
 
 /// `service uninstall`: stop and remove the service; the data dir is kept.
@@ -549,6 +694,7 @@ pub fn uninstall(data_dir: &Path) -> Result<Value, String> {
 }
 
 /// `service restart`: stop the running server (ending this machine's work) and start it again.
+/// Succeeds only when a new server start answers.
 pub fn restart(data_dir: &Path) -> Result<Value, String> {
     let manager = Manager::for_this_os().ok_or("no supported service manager on this OS")?;
     if !installed(manager, data_dir) {
@@ -557,6 +703,7 @@ pub fn restart(data_dir: &Path) -> Result<Value, String> {
             data_dir.display()
         ));
     }
+    let before = server_generation(data_dir);
     match manager {
         Manager::Launchd => {
             let target = format!("{}/{}", gui_domain(), label(data_dir));
@@ -572,8 +719,16 @@ pub fn restart(data_dir: &Path) -> Result<Value, String> {
             run("schtasks", &["/Run", "/TN", &name])?;
         }
     }
-    wait_running(data_dir, std::time::Duration::from_secs(20));
-    Ok(status(data_dir))
+    let renewed = wait_until(std::time::Duration::from_secs(20), || {
+        server_generation(data_dir).is_some_and(|g| Some(g) != before)
+    });
+    let report = status(data_dir);
+    if !renewed {
+        return Err(format!(
+            "restart was requested but no new server start answered within 20 s: {report}"
+        ));
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -642,5 +797,61 @@ mod tests {
         let name = task_name(Path::new(r"C:\d"), r"PC\Jun Kim");
         assert!(name.contains("-jun-kim-"), "{name}");
         assert_eq!(utf16_file("A")[..4], [0xff, 0xfe, b'A', 0]);
+    }
+    #[test]
+    fn windows_quoting_doubles_backslashes_before_a_quote() {
+        assert_eq!(win_quote(r"D:\"), r#""D:\\""#);
+        assert_eq!(win_quote(r"C:\a b\c"), r#""C:\a b\c""#);
+        assert_eq!(win_quote(r#"a\"b"#), r#""a\\\"b""#);
+        assert_eq!(win_quote("serve"), r#""serve""#);
+    }
+
+    #[test]
+    fn a_path_or_path_env_the_format_cannot_carry_is_refused() {
+        let mut s = spec("/opt/goat2-host", "/d");
+        s.path_env = "/usr/bin\nExecStartPre=/bin/evil".into();
+        assert!(render_unit(&s).is_err());
+        assert!(render_plist(&s).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let mut s = spec("/opt/goat2-host", "/d");
+            s.data_dir = PathBuf::from(std::ffi::OsStr::from_bytes(b"/d\xff"));
+            assert!(render_unit(&s).is_err());
+            assert!(render_plist(&s).is_err());
+        }
+    }
+
+    // Review r2 finding 4: a definition path holding a foreign file or a symlink is never written
+    // through or replaced.
+    #[test]
+    fn definitions_never_overwrite_a_foreign_file_or_follow_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("precious.json");
+        std::fs::write(&data, b"threads").unwrap();
+        let foreign = dir.path().join("foreign.plist");
+        std::fs::write(&foreign, b"someone else's job").unwrap();
+        assert!(write_definition(&foreign, MARKER.as_bytes()).is_err());
+        assert!(remove_definition(&foreign).is_err());
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"someone else's job");
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.plist");
+            std::os::unix::fs::symlink(&data, &link).unwrap();
+            assert!(write_definition(&link, MARKER.as_bytes()).is_err());
+            assert_eq!(std::fs::read(&data).unwrap(), b"threads");
+        }
+        let ours = dir.path().join("ours.plist");
+        write_definition(&ours, format!("v1 {MARKER}").as_bytes()).unwrap();
+        write_definition(&ours, format!("v2 {MARKER}").as_bytes()).unwrap();
+        assert!(std::fs::read_to_string(&ours).unwrap().starts_with("v2"));
+        remove_definition(&ours).unwrap();
+        assert!(!ours.exists());
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 }

@@ -27,7 +27,7 @@
 //   hosts never overlap. Quitting does not wait for it.
 // - stdin stays an open pipe the shell never writes. If the shell dies without running stop(),
 //   the host sees EOF and exits (host-side rule, lane E).
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import type { Writable } from "node:stream";
 import {
   emptyRecoveryRecord,
@@ -77,6 +77,8 @@ export interface HostState {
   readonly owner: HostOwner | null;
   /** The attached host runs another version than the one this app ships. */
   readonly updateNeeded: boolean;
+  /** Why the app is waiting instead of starting a host (phase "blocked"); null otherwise. */
+  readonly blockedBy: string | null;
 }
 
 /** First JSON line the host prints on stdout (owner contract 2026-11-28). */
@@ -141,10 +143,13 @@ export interface HostSupervisorOptions {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** True while any process is still in the group (ESRCH = empty). */
+/**
+ * True while any process is still in the group (ESRCH = empty). Windows has no process groups:
+ * there the "group" is the host's pid and its process tree (taskkill /T), and alive means the pid.
+ */
 export function groupAlive(pgid: number): boolean {
   try {
-    process.kill(-pgid, 0);
+    process.kill(process.platform === "win32" ? pgid : -pgid, 0);
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "EPERM";
@@ -152,6 +157,16 @@ export function groupAlive(pgid: number): boolean {
 }
 
 function signalGroup(pgid: number, signal: NodeJS.Signals): void {
+  if (process.platform === "win32") {
+    // Node cannot signal a tree on Windows: taskkill ends the host and the agents it started.
+    const args = ["/PID", String(pgid), "/T", ...(signal === "SIGKILL" ? ["/F"] : [])];
+    try {
+      execFileSync("taskkill", args, { stdio: "ignore", timeout: 10_000 });
+    } catch {
+      // Already gone, or refused: the caller checks groupAlive.
+    }
+    return;
+  }
   try {
     process.kill(-pgid, signal);
   } catch {
@@ -194,6 +209,7 @@ export class HostSupervisor {
     token: null,
     owner: null,
     updateNeeded: false,
+    blockedBy: null,
   };
   #stopping = false;
   #stopPromise: Promise<void> | null = null;
@@ -204,8 +220,8 @@ export class HostSupervisor {
   #attachTimer: ReturnType<typeof setTimeout> | null = null;
   #blockedTimer: ReturnType<typeof setTimeout> | null = null;
   #blockedTries = 0;
-  /** pid named by host.json when our host last exited 75; never spawn against it again. */
-  #blockedHolder: number | null = null;
+  /** A replaced host's group that did not exit: nothing new starts until it is empty. */
+  #pendingGroup: number | null = null;
   /** /health identity of the host process being started (dataDir only). */
   #healthIdentity: { readonly pid: unknown; readonly instance: unknown } | null = null;
   /** Wakes every stuck-group wait (restart and crash recovery can each hold one). */
@@ -253,6 +269,15 @@ export class HostSupervisor {
       this.#spawn();
       return;
     }
+    if (this.#pendingGroup !== null) {
+      if (groupAlive(this.#pendingGroup)) {
+        this.#holdForPendingGroup();
+        return;
+      }
+      this.#log(`host group ${this.#pendingGroup} is gone`);
+      this.#pendingGroup = null;
+      this.#set({ stuckGroup: null });
+    }
     const lookup = ++this.#lookup;
     this.#looking = true;
     this.#set({ phase: "starting", pid: null, announce: null, mode: null, token: null, owner: null, updateNeeded: false });
@@ -270,22 +295,18 @@ export class HostSupervisor {
             return;
           }
           this.#looking = false;
+          if (probe.record.token === null) {
+            // Answers as itself but gives no token: it cannot be used, and it holds the data dir.
+            this.#waitBlocked(`host pid ${probe.record.pid} answers but its host.json has no token`);
+            return;
+          }
           this.#attach(probe.record, mismatch);
           return;
         }
-        if (probe.kind === "legacy" && (await provenHost(probe.record))) {
-          // A goat2-host from before this build (always app-started): replace it.
-          if (lookup !== this.#lookup || this.#stopping) return;
-          this.#log(`an older goat2-host (pid ${probe.record.pid}) serves this data dir; replacing it`);
-          await this.#replace(probe.record, lookup);
-          return;
-        }
-        if (lookup !== this.#lookup || this.#stopping) return;
-        if ((probe.kind === "silent" || probe.kind === "legacy") && probe.record.pid === this.#blockedHolder) {
-          // Our last host found this very process holding the data dir: wait for it, do not respawn.
-          this.#looking = false;
-          this.#waitBlocked(`pid ${probe.record.pid} still holds this data dir without answering as its host.json`);
-          return;
+        if (probe.kind === "legacy") {
+          // An older goat2-host may have been started by hand: never signalled by the app. A start
+          // below finds out whether it still holds the data dir (exit 75 -> blocked, named).
+          this.#log(`host.json is from an older goat2-host (pid ${probe.record.pid}); starting a host to see whether it still holds the data dir`);
         }
         if (probe.kind === "silent") {
           this.#log(`host.json names pid ${probe.record.pid}, which does not answer on port ${probe.record.port}; starting a host`);
@@ -303,7 +324,7 @@ export class HostSupervisor {
     const delay = Math.min((this.#opts.blockedRetryMs ?? 1_000) * 2 ** this.#blockedTries, 10_000);
     this.#blockedTries += 1;
     this.#log(`${why}; looking again in ${delay} ms`);
-    this.#set({ phase: "blocked", pid: null, mode: null, token: null, announce: null });
+    this.#set({ phase: "blocked", pid: null, mode: null, token: null, announce: null, blockedBy: why });
     this.#clearBlocked();
     this.#blockedTimer = setTimeout(() => {
       this.#blockedTimer = null;
@@ -328,23 +349,37 @@ export class HostSupervisor {
     if (lookup !== this.#lookup || this.#stopping) return;
     this.#looking = false;
     if (!ended) {
-      this.#log(`host pid=${record.pid} did not exit; holding the next host until it is gone`);
-      this.#set({ phase: "stuck", stuckGroup: record.pgid ?? record.pid });
-      this.#blockedTimer = setTimeout(() => {
-        this.#blockedTimer = null;
-        if (!this.#stopping && this.#child === null && !this.#recoveryActive) this.#attachOrSpawn();
-      }, this.#opts.stuckRetryMs ?? 5_000);
+      // Remembered even if its leader exits: agents left in the group still own the data dir's work.
+      this.#pendingGroup = record.pgid ?? record.pid;
+      this.#log(`host pid=${record.pid} did not exit; holding the next host until its group is gone`);
+      this.#holdForPendingGroup();
       return;
     }
     this.#set({ stuckGroup: null });
     this.#attachOrSpawn();
   }
 
+  /** "stuck" on a replaced group: signal it again every stuckRetryMs, then look again once empty. */
+  #holdForPendingGroup(): void {
+    const pgid = this.#pendingGroup;
+    if (pgid === null) return;
+    this.#set({ phase: "stuck", stuckGroup: pgid, pid: null, mode: null, announce: null, token: null });
+    this.#clearBlocked();
+    this.#blockedTimer = setTimeout(() => {
+      this.#blockedTimer = null;
+      if (this.#stopping) return;
+      void (this.#opts.killGroup ?? killGroup)(pgid, 0, this.#opts.killWaitMs).then(() => {
+        if (!this.#stopping && this.#child === null && !this.#recoveryActive) this.#attachOrSpawn();
+      });
+    }, this.#opts.stuckRetryMs ?? 5_000);
+  }
+
   /** SIGTERM, then SIGKILL after the grace: the host's group on unix, its pid where there is none. */
   async #endRecordedHost(record: HostRecord): Promise<boolean> {
     const grace = this.#opts.stopGraceMs ?? 5_000;
-    if (record.pgid !== null && process.platform !== "win32") {
-      return (this.#opts.killGroup ?? killGroup)(record.pgid, grace, this.#opts.killWaitMs);
+    if (record.pgid !== null || process.platform === "win32") {
+      // unix: the host's group; Windows: its pid and process tree (killGroup is platform-aware).
+      return (this.#opts.killGroup ?? killGroup)(record.pgid ?? record.pid, grace, this.#opts.killWaitMs);
     }
     const signal = (name: NodeJS.Signals) => {
       try {
@@ -362,8 +397,8 @@ export class HostSupervisor {
   #attach(record: HostRecord, updateNeeded: boolean): void {
     this.#log(`attached to running host pid=${record.pid} port=${record.port} owner=${record.owner}${updateNeeded ? ` version=${record.version} (update needed)` : ""}`);
     this.#blockedTries = 0;
-    this.#blockedHolder = null;
     this.#set({
+      blockedBy: null,
       phase: "ready",
       pid: record.pid,
       mode: "attached",
@@ -651,7 +686,7 @@ export class HostSupervisor {
     }
     this.#reachedReady = true;
     this.#blockedTries = 0;
-    this.#blockedHolder = null;
+    this.#set({ blockedBy: null });
     this.#log("host ready");
     this.#set({ phase: "ready" });
   }
@@ -668,9 +703,16 @@ export class HostSupervisor {
     if (reason === `code=${ALREADY_RUNNING_EXIT}` && this.#opts.dataDir !== undefined) {
       // Another host holds the data dir: attach to it once it answers. Not a crash. The holder
       // host.json names now is remembered, so an unchanged holder is waited for, not respawned at.
-      this.#blockedHolder = readHostRecord(this.#opts.dataDir)?.pid ?? null;
+      // Each later look-up may start a host again (the store lock decides), at a growing interval.
+      const holder = readHostRecord(this.#opts.dataDir);
       this.#set({ lastExit: reason });
-      this.#waitBlocked("another host serves this data dir");
+      this.#waitBlocked(
+        holder?.legacy
+          ? `an older goat2-host (pid ${holder.pid}) serves this data dir; quit it to continue`
+          : holder !== null
+            ? `goat2-host pid ${holder.pid} holds this data dir but does not answer as its host.json`
+            : "another goat2-host holds this data dir",
+      );
       return;
     }
     if (reason === "code=0" && !wasUp) {
