@@ -1597,7 +1597,7 @@ async fn an_exit_reason_never_carries_a_key_from_stderr() {
     .await;
     assert!(reason.starts_with("Codex exited unexpectedly (status 3); details: diag "));
     let text = seen.lock().unwrap()[0].text.clone();
-    assert!(text.contains("<redacted credential>"), "{text}");
+    assert!(text.contains("[REDACTED]"), "{text}");
     assert!(!text.contains(key) && !text.contains(HEX_KEY), "{text}");
 }
 
@@ -2110,7 +2110,7 @@ async fn a_failed_turn_reason_never_carries_a_quoted_key() {
     };
     assert_eq!(
         reason,
-        "stream error: Incorrect API key provided: <redacted credential>; api-key <redacted credential>"
+        "stream error: Incorrect API key provided: [REDACTED]; api-key [REDACTED]"
     );
     assert!(!format!("{events:?}").contains(key));
     assert!(!format!("{events:?}").contains(HEX_KEY));
@@ -2167,7 +2167,7 @@ async fn a_declined_steer_reason_never_carries_a_key() {
     assert_eq!(
         steered,
         SteerResult::Declined {
-            reason: "upstream refused api-key <redacted credential>".into()
+            reason: "upstream refused api-key [REDACTED]".into()
         }
     );
     until(&mut h, is_finished).await;
