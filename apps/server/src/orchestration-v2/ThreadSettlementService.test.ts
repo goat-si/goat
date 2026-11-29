@@ -42,6 +42,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { makeSettlementTestJournal } from "./ThreadSettlementService.testJournal.ts";
+import { settlementActivationTests } from "./ThreadSettlementService.activation-test-cases.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadSettlementService from "./ThreadSettlementService.ts";
 import { SkipThreadArchiveRestore } from "./ThreadArchiveGate.ts";
@@ -550,6 +552,7 @@ export const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
   const summaryRecovery = yield* Ref.make<ReadonlyArray<boolean | undefined>>([]);
   const invalidatedCwds = yield* Ref.make<ReadonlyArray<string>>([]);
   const domainEvents = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+  const journal = makeSettlementTestJournal(domainEvents);
   const closedIdle = yield* Queue.unbounded<{ readonly threadId: string }>();
   const scriptRuns =
     yield* Queue.unbounded<ProjectSetupScriptRunner.ProjectSetupScriptRunnerInput>();
@@ -666,6 +669,7 @@ export const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
             : yield* Effect.die(new Error(`Unexpected thread read: ${threadId}`));
         }),
     }),
+    journal.layer,
     Layer.mock(Orchestrator.OrchestratorV2)({
       streamDomainEvents: Stream.fromPubSub(domainEvents),
       dispatch,
@@ -725,6 +729,7 @@ export const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (
     invalidatedCwds,
     closedIdle,
     scriptRuns,
+    commitEvent: journal.commit,
     publishEvent: (event: OrchestrationV2DomainEvent) => PubSub.publish(domainEvents, event),
     updateSettings,
     publishRefresh: PubSub.publish(pullRequestRefreshes, 1),
@@ -1436,27 +1441,7 @@ describe("ThreadSettlementServiceV2 terminals", () => {
   settlementAdmissionTests({ makeHarness, makeThread, makeSnapshot, startHarness });
   settlementShellHintTests({ makeHarness, makeThread, makeSnapshot, startHarness });
 
-  it.effect("keeps the terminals of a thread re-engaged before the event ran", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const settled = appThread("reengaged-thread", "settled");
-        const reengaged = appThread("reengaged-thread", "active");
-        const marker = appThread("marker-thread", "settled");
-        const fixture = yield* makeHarness({
-          snapshot: makeSnapshot([]),
-          currentThreads: [reengaged, marker],
-        });
-
-        yield* Effect.gen(function* () {
-          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
-          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
-          yield* fixture.publishEvent(settledEvent(settled));
-          yield* fixture.publishEvent(settledEvent(marker));
-          assert.deepStrictEqual(yield* Queue.take(fixture.closedIdle), { threadId: marker.id });
-        }).pipe(Effect.provide(fixture.layer));
-      }),
-    ),
-  );
+  settlementActivationTests({ makeHarness, makeSnapshot, startHarness });
 
   settlementMissingWorktreeTests({ makeHarness, makeSnapshot });
 
