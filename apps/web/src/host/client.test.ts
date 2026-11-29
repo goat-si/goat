@@ -229,8 +229,35 @@ describe("cold start from the cache against the real host", () => {
     onState(cb: (s: ConnectionState) => void) { this.stateCbs.add(cb); return () => { this.stateCbs.delete(cb); }; }
     open() { this.state = "open"; for (const cb of this.stateCbs) cb("open"); }
     emit(frame: HostFrame) { for (const cb of this.frameCbs) cb(frame); }
-    close() {}
+    close() { this.state = "closed"; for (const cb of this.stateCbs) cb("closed"); }
   }
+
+  it("resumes a terminal with the last opaque cursor and grid and ignores stale output", () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const frames: HostFrame[] = [];
+    const stop = client.watchTerminal("t1", { cols: 120, rows: 30 }, (frame) => frames.push(frame));
+    transport.open();
+    const first = transport.sent.findLast((f) => f.type === "subscribe_terminal");
+    expect(first).toMatchObject({ terminalId: "t1", cols: 120, rows: 30 });
+    const cursor = { epoch: 44, position: 991 };
+    const output = { type: "terminal_output" as const, subId: first!.subId, terminalId: "t1", cursor, data: "é" };
+    transport.emit(output);
+    client.resizeTerminal("t1", { cols: 90, rows: 40 });
+    transport.close();
+    transport.open();
+    const resumed = transport.sent.findLast((f) => f.type === "subscribe_terminal");
+    expect(resumed).toMatchObject({ terminalId: "t1", after: cursor, cols: 90, rows: 40 });
+    expect(resumed!.subId).not.toBe(first!.subId);
+    transport.emit(output);
+    transport.emit({ ...output, subId: resumed!.subId, terminalId: "t2" });
+    const reset = { ...output, subId: resumed!.subId, cursor: { epoch: 56, position: 3 }, data: "new", reset: true, gap: true };
+    transport.emit(reset);
+    stop();
+    transport.emit(reset);
+    expect(frames).toEqual([output, reset]);
+    expect(transport.sent.at(-1)).toEqual({ type: "unsubscribe", subId: resumed!.subId });
+  });
 
   it("the host's current cards replace cached ones with a higher cardSeq, and cards it no longer has are dropped", () => {
     const world = demoWorld();

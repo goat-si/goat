@@ -276,6 +276,7 @@ const settingsValueAtom = Atom.family((environmentId: EnvironmentId) =>
 
 /** v1 ServerConfig fields the lifted provider screens read; the rest of v1's config has no GOAT 2 source. */
 export interface Goat2ServerConfig {
+  readonly availableEditors?: undefined;
   readonly environment: {
     readonly environmentId: EnvironmentId;
     readonly label: string;
