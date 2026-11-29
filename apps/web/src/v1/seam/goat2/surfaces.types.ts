@@ -12,6 +12,9 @@ export declare const V1Fixture: ComponentType;
 export declare const GoatWordmark: ComponentType<SVGProps<SVGSVGElement>>;
 /** v1's project icon without a favicon (ProjectFavicon fallback: ProjectMonogram from the project name). */
 export declare const ProjectAvatar: ComponentType<{ name: string; className?: string }>;
+/** Gap G11: the open thread's header breadcrumb (v1 ChatHeader.tsx:330-372, :421): the project middle-truncates within
+ * half the row, the title takes the rest and ellipsizes before the window controls. */
+export declare const ThreadHeaderBreadcrumb: ComponentType<{ project: string; title: string }>;
 /** Thread-mode title bar controls from v1 (sidebar toggle, back, forward, GOAT logo; seam goat2/ThreadSidebarTopBar.tsx). */
 export declare const ThreadTitlebarControls: ComponentType<{
   readonly sidebarOpen: boolean;

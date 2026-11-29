@@ -1,7 +1,7 @@
 // P3-W: the thread header's five fixed buttons (PRD part3/sidebar.md R0 and section 4: notes · side chat · ≡ · terminal ·
 // panel). Notes (no notes service in GOAT 2) and ≡ (the details popover is still to come) are Planned shells
 // (structure/60_planned.md): disabled, described by their Planned tooltip.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 test("an open thread's header shows notes, side chat, details, terminal and panel in that order", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -23,4 +23,51 @@ test("an open thread's header shows notes, side chat, details, terminal and pane
   await expect(controls.getByRole("button", { name: "Notes for this thread · not built yet" })).toBeDisabled();
   await expect(controls.locator('[data-planned="thread-notes"]')).toHaveCount(1);
   await expect(controls.locator('[data-planned="thread-details"]')).toHaveAttribute("aria-disabled", "true");
+});
+
+// Gap G11: the header's pieces in order, measured after MiddleTruncate has fitted (it fits in a frame).
+async function headerBoxes(page: Page) {
+  await expect(page.locator("[data-thread-header]").getByRole("navigation", { name: "Thread breadcrumb" })).toBeVisible();
+  await page.waitForTimeout(300);
+  return page.evaluate(() => {
+    const box = (sel: string) => { const b = document.querySelector(sel)!.getBoundingClientRect(); return { left: b.left, right: b.right, width: b.width }; };
+    const title = document.querySelector("[data-thread-header-title] [data-slot=workspace-breadcrumb-text]")!;
+    return {
+      project: box("[data-thread-header-project]"),
+      separator: box("[data-thread-header] li[aria-hidden=true]"),
+      title: box("[data-thread-header-title]"),
+      stamp: box("[data-window-controls] [data-demo-tag]"),
+      controls: box("[data-window-controls]"),
+      titleCut: title.scrollWidth > title.clientWidth,
+      viewport: window.innerWidth,
+    };
+  });
+}
+
+test("gap G11: in a narrow chat column the header truncates instead of running into the stamp, right panel open or closed (v1 ChatHeader.tsx:330-372, :421)", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click();
+  await expect(page.locator('[data-timeline="t-copy"]')).toBeVisible();
+  const check = (b: Awaited<ReturnType<typeof headerBoxes>>) => {
+    expect(b.project.right).toBeLessThanOrEqual(b.separator.left);
+    expect(b.separator.right).toBeLessThanOrEqual(b.title.left);
+    // The title (v1 min-w-10) ends before the controls; the stamp is drawn after it and inside the window.
+    expect(b.title.width).toBeGreaterThanOrEqual(40);
+    expect(b.title.right).toBeLessThanOrEqual(b.controls.left);
+    expect(b.title.right).toBeLessThanOrEqual(b.stamp.left);
+    expect(b.stamp.width).toBeGreaterThan(0);
+    expect(b.stamp.right).toBeLessThanOrEqual(b.viewport);
+  };
+  // Right panel closed in a narrow window: the same order and no overlap.
+  await page.setViewportSize({ width: 900, height: 800 });
+  check(await headerBoxes(page));
+  // Right panel open: the chat column is about 430px, too narrow for the whole title, which ellipsizes.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.locator("[data-window-controls]").getByRole("button", { name: "Toggle right panel" }).click();
+  await expect(page.locator("[data-right-panel-tabbar]")).toBeVisible();
+  const open = await headerBoxes(page);
+  check(open);
+  expect(open.titleCut).toBe(true);
 });
