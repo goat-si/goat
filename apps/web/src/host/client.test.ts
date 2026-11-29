@@ -285,11 +285,39 @@ describe("cold start from the cache against the real host", () => {
     expect(resumed.subId).not.toBe(first.subId);
     expect(transport.sent).toContainEqual({ type: "unsubscribe", subId: first.subId });
     transport.emit(output);
-    expect(frames).toEqual([output, overflow]);
+    expect(frames).toEqual([output]);
     expect(await interrupted).toMatchObject({ message: "Terminal input was interrupted." });
     expect(transport.sent.filter((f) => f.type === "terminal_input").map((f) => f.data.length)).toEqual(Array(8).fill(32768));
     await client.writeTerminal("t1", "new input");
     expect(transport.sent.at(-1)).toEqual({ type: "terminal_input", terminalId: "t1", data: "new input" });
+  });
+
+  it("routes unscoped terminal errors to every active view of the named terminal", () => {
+    const transport = new ScriptedTransport();
+    const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+    const grid = { cols: 80, rows: 24 };
+    const first: HostFrame[] = [];
+    const second: HostFrame[] = [];
+    const other: HostFrame[] = [];
+    const stop = client.watchTerminal("t1", grid, (frame) => first.push(frame));
+    client.watchTerminal("t1", grid, (frame) => second.push(frame));
+    client.watchTerminal("t10", grid, (frame) => other.push(frame));
+    transport.open();
+
+    const error = { type: "error" as const, code: "terminal_error", message: "t1: terminal t1 is not attached" };
+    transport.emit(error);
+    expect(first).toEqual([error]);
+    expect(second).toEqual([error]);
+    expect(other).toEqual([]);
+
+    stop();
+    const writeError = { ...error, message: "t1: core write failed: connection closed" };
+    transport.emit(writeError);
+    transport.emit({ ...error, code: "invalid_request" });
+    transport.emit({ ...error, message: "unscoped failure" });
+    expect(first).toEqual([error]);
+    expect(second).toEqual([error, writeError]);
+    expect(other).toEqual([]);
   });
 
   it("the host's current cards replace cached ones with a higher cardSeq, and cards it no longer has are dropped", () => {

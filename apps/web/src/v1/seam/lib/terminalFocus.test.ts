@@ -3,7 +3,7 @@ import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { useRightPanelStore } from "../rightPanelStore";
-import { useTerminalUiStateStore } from "../terminalUiStateStore";
+import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import {
   consumePendingTerminalFocus,
   focusActiveDrawerTerminal,
@@ -13,7 +13,7 @@ import {
   focusTerminalOnNavigation,
   registerTerminalFocusTarget,
   restoreFocusOnThreadEnter,
-} from "./terminalFocus";
+} from "../../lib/terminalFocus";
 
 const threadRef = (threadId: string) =>
   scopeThreadRef(EnvironmentId.make("env"), ThreadId.make(threadId));
