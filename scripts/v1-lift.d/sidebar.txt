@@ -37,3 +37,6 @@ apps/web/src/worktreeCleanup.ts
 apps/web/src/components/ThreadPullRequestsMiniList.tsx
 apps/web/src/components/sidebar/topLevelThreadCandidates.ts
 packages/client-runtime/src/diffCount.ts
+apps/web/src/components/sidebar/SidebarListMarkers.tsx
+apps/web/src/components/sidebar/SidebarPriorityHeader.tsx
+apps/web/src/components/ui/collapsible-section-header.tsx
