@@ -202,6 +202,28 @@ pub enum ClientFrame {
         thread_id: ThreadId,
         item_id: ItemId,
     },
+    /// Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).
+    /// Answer: `command_result` with `assetUrl`; `not_found` when the thread or attachment is gone.
+    #[serde(deserialize_with = "closed_create_asset_url")]
+    #[schemars(extend("additionalProperties" = false))]
+    CreateAssetUrl {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        attachment_id: String,
+    },
+    /// One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`
+    /// with `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a
+    /// refusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.
+    #[serde(deserialize_with = "closed_mcp_app_request")]
+    #[schemars(extend("additionalProperties" = false))]
+    McpAppRequest {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        item_id: ItemId,
+        request: crate::mcp_app::McpAppRequestBody,
+    },
     RefreshProviders {
         req_id: String,
         client_request_id: String,
@@ -888,6 +910,12 @@ impl ClientFrame {
             | Self::GetTurnItem {
                 client_request_id, ..
             }
+            | Self::CreateAssetUrl {
+                client_request_id, ..
+            }
+            | Self::McpAppRequest {
+                client_request_id, ..
+            }
             | Self::TerminalOpen {
                 client_request_id, ..
             }
@@ -1009,6 +1037,22 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub terminals: Option<Vec<crate::terminal::TerminalSummary>>,
+    /// `create_asset_url`: the minted URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asset_url: Option<crate::mcp_app::AssetUrl>,
+    /// `mcp_app_request` `call_tool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_call_tool: Option<crate::mcp_app::McpAppCallToolResult>,
+    /// `mcp_app_request` `tool_info`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_tool_info: Option<crate::mcp_app::McpAppToolInfo>,
+    /// `mcp_app_request` `read_resource`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_read_resource: Option<crate::mcp_app::McpAppReadResourceResult>,
     /// `workspace_list_entries`: the folder's children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1327,6 +1371,13 @@ closed_frame!(closed_unsnooze_thread, (String, String, ThreadId), {
 closed_frame!(closed_set_auto_settle, (String, String, ThreadId, bool), {
     req_id: String, client_request_id: String, thread_id: ThreadId, enabled: bool
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.enabled));
+closed_frame!(closed_create_asset_url, (String, String, ThreadId, String), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, attachment_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment_id));
+closed_frame!(closed_mcp_app_request, (String, String, ThreadId, ItemId, crate::mcp_app::McpAppRequestBody), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, item_id: ItemId,
+    request: crate::mcp_app::McpAppRequestBody
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.item_id, r.request));
 
 fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let value = String::deserialize(d)?;

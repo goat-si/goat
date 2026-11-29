@@ -1,0 +1,7 @@
+{
+  "type": "create_asset_url",
+  "reqId": "r",
+  "clientRequestId": "c",
+  "threadId": "t",
+  "attachmentId": "att-1"
+}
