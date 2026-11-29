@@ -54,7 +54,8 @@ describe("state", () => {
     expect(providerState(noted)).toMatchObject({ word: "Ready" });
     expect(readyNote(noted)).toBe(note);
     expect(readyNote({ ...noted, enabled: false })).toBeNull();
-    expect(readyNote({ ...noted, probe: { ...noted.probe, message: null } })).toBeNull();
+    const { message: _note, ...quiet } = noted.probe;
+    expect(readyNote({ ...noted, probe: quiet })).toBeNull();
     // Other states carry their message in their own banner or card.
     expect(readyNote({ ...noted, probe: { ...noted.probe, status: "error" as const } })).toBeNull();
   });
