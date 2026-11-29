@@ -811,6 +811,7 @@ fn from_snapshot(
     };
     ProviderProbeResult {
         installed: true,
+        program: None,
         version: snapshot.version,
         installed_version: None,
         cli: Some(ServerProviderCli::Present),
@@ -1627,6 +1628,7 @@ fn failed(
 ) -> ProviderProbeResult {
     ProviderProbeResult {
         installed,
+        program: None,
         version,
         installed_version: None,
         cli,
@@ -1642,20 +1644,253 @@ fn failed(
 /// The executable the probe runs: the path as given when it has a directory, else the first
 /// match on PATH (the factory's PATH override first).
 fn resolve_binary(program: &Path, options: &CodexEngineOptions) -> Option<String> {
+    let cwd = std::env::current_dir().ok()?;
+    resolve_program(program, options, &cwd).map(|p| p.path.display().to_string())
+}
+
+/// The file identity used to notice a replaced executable between turns.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProgramIdentity {
+    pub device: u64,
+    pub inode: u64,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// A resolved Codex command and the executable whose identity it currently represents.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolvedProgram {
+    pub path: PathBuf,
+    pub canonical: PathBuf,
+    pub native: Option<PathBuf>,
+    pub identity: ProgramIdentity,
+}
+
+/// Resolve synchronously, without launching a process. v1 codexNativeLaunch.ts:187-246.
+pub fn resolve_program(
+    program: &Path,
+    options: &CodexEngineOptions,
+    cwd: &Path,
+) -> Option<ResolvedProgram> {
+    let path = find_program(program, options, cwd)?;
+    let entry = if path.is_absolute() {
+        path.clone()
+    } else {
+        cwd.join(&path)
+    };
+    let canonical = entry.canonicalize().ok()?;
+    let native = native_codex(&entry, &canonical);
+    let metadata = std::fs::metadata(native.as_ref().unwrap_or(&canonical)).ok()?;
+    #[cfg(unix)]
+    let (device, inode) = {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    };
+    #[cfg(not(unix))]
+    let (device, inode) = (0, 0);
+    Some(ResolvedProgram {
+        path,
+        canonical,
+        native,
+        identity: ProgramIdentity {
+            device,
+            inode,
+            size: metadata.len(),
+            modified: metadata.modified().ok(),
+        },
+    })
+}
+
+fn find_program(program: &Path, options: &CodexEngineOptions, cwd: &Path) -> Option<PathBuf> {
     if program.components().count() > 1 {
-        return program.is_file().then(|| program.display().to_string());
+        let candidate = if program.is_absolute() {
+            program.to_path_buf()
+        } else {
+            cwd.join(program)
+        };
+        return candidate.is_file().then(|| program.to_path_buf());
     }
     let path = options
         .env_set
         .iter()
         .rev()
-        .find(|(k, _)| k == "PATH")
+        .find(|(k, _)| {
+            #[cfg(windows)]
+            {
+                k.to_string_lossy().eq_ignore_ascii_case("PATH")
+            }
+            #[cfg(not(windows))]
+            {
+                k == "PATH"
+            }
+        })
         .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var_os("PATH"))?;
+        .or_else(|| options.host_env.var_os("PATH"))?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
-        .find(|candidate| is_executable(candidate))
-        .map(|p: PathBuf| p.display().to_string())
+        .find(|candidate| {
+            is_executable(&if candidate.is_absolute() {
+                candidate.clone()
+            } else {
+                cwd.join(candidate)
+            })
+        })
+}
+
+fn read_small_json(path: &Path) -> Option<Value> {
+    use std::io::Read;
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > 64 * 1024 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(64 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn native_codex(entry: &Path, canonical: &Path) -> Option<PathBuf> {
+    let (triple, package) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => ("aarch64-apple-darwin", "codex-darwin-arm64"),
+        ("macos", "x86_64") => ("x86_64-apple-darwin", "codex-darwin-x64"),
+        ("linux", "aarch64") => ("aarch64-unknown-linux-musl", "codex-linux-arm64"),
+        ("linux", "x86_64") => ("x86_64-unknown-linux-musl", "codex-linux-x64"),
+        _ => return None,
+    };
+    let js = locate_codex_js(entry, canonical)?.canonicalize().ok()?;
+    if js.file_name()? != "codex.js" || js.parent()?.file_name()? != "bin" {
+        return None;
+    }
+    let root = js.parent()?.parent()?;
+    let root_package = read_small_json(&root.join("package.json"))?;
+    if root_package.get("name")?.as_str()? != "@openai/codex" {
+        return None;
+    }
+    let version = root_package.get("version")?.as_str()?;
+    let package_root = js
+        .parent()?
+        .ancestors()
+        .map(|p| p.join("node_modules/@openai").join(package))
+        .find(|p| p.join("package.json").is_file());
+    let vendor = package_root
+        .map_or_else(|| root.join("vendor"), |p| p.join("vendor"))
+        .join(triple);
+    let metadata = read_small_json(&vendor.join("codex-package.json"))?;
+    if metadata.get("version")?.as_str()? != version
+        || metadata.get("target")?.as_str()? != triple
+        || metadata.get("entrypoint")?.as_str()? != "bin/codex"
+    {
+        return None;
+    }
+    let binary = vendor.join("bin/codex").canonicalize().ok()?;
+    is_executable(&binary).then_some(binary)
+}
+
+// v1 codexNativeLaunch.ts:112-125,165-202: follow only recognized launchers.
+fn locate_codex_js(entry: &Path, canonical: &Path) -> Option<PathBuf> {
+    if canonical.file_name()? == "codex.js" {
+        return Some(canonical.to_path_buf());
+    }
+    if canonical.file_name()? == "vp" && entry.file_name()? == "codex" {
+        let packages = entry.parent()?.parent()?.join("packages");
+        let meta = read_small_json(&packages.join("@openai/codex.json"))?;
+        if meta.get("name")?.as_str()? != "@openai/codex" {
+            return None;
+        }
+        let install = meta.get("installId").and_then(Value::as_str).unwrap_or("");
+        let install_dir = if install.starts_with('#') {
+            packages.join(format!("@openai/codex{install}"))
+        } else {
+            packages.join("@openai/codex").join(install)
+        };
+        return [
+            "lib/node_modules/@openai/codex/bin/codex.js",
+            "node_modules/@openai/codex/bin/codex.js",
+        ]
+        .into_iter()
+        .map(|p| install_dir.join(p))
+        .find(|p| p.is_file());
+    }
+    pnpm_shim_target(entry, canonical)
+}
+
+fn pnpm_shim_target(entry: &Path, canonical: &Path) -> Option<PathBuf> {
+    let metadata = std::fs::metadata(canonical).ok()?;
+    if !metadata.is_file() || metadata.len() > 64 * 1024 {
+        return None;
+    }
+    let script = std::fs::read_to_string(canonical).ok()?;
+    let mut lines = script.lines();
+    if lines.next()? != "#!/bin/sh" {
+        return None;
+    }
+    let mut target: Option<&str> = None;
+    let mut marker: Option<&str> = None;
+    let mut legacy = false;
+    for line in lines {
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("# cmd-shim-target=") {
+            marker = Some(value.trim());
+        }
+        if line == r#"basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")"# {
+            legacy = true;
+        }
+        let contains_word = |word: &str| {
+            line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|part| part == word)
+        };
+        if contains_word("export")
+            && !(line.starts_with("export NODE_PATH=\"")
+                && line.ends_with('"')
+                && !line.contains('`'))
+        {
+            return None;
+        }
+        if contains_word("exec") && !line.starts_with("exec ") && !line.starts_with("exec\t") {
+            return None;
+        }
+        if line.starts_with("exec ") || line.starts_with("exec\t") {
+            let after_exec = line.strip_prefix("exec")?.trim_start();
+            let after_node = [
+                "\"$basedir/node\"",
+                "\"$basedir/node.exe\"",
+                "node.exe",
+                "node",
+            ]
+            .iter()
+            .find_map(|p| after_exec.strip_prefix(p))?;
+            if !after_node.starts_with(char::is_whitespace) {
+                return None;
+            }
+            let after_node = after_node.trim_start();
+            let rest = ["\"$basedir/", "\"$basedir_abs/", "\"$basedir_win/"]
+                .iter()
+                .find_map(|p| after_node.strip_prefix(p))?;
+            let (candidate, after_target) = rest.split_once('"')?;
+            if !after_target.starts_with(char::is_whitespace)
+                || after_target.trim() != "\"$@\""
+                || candidate.is_empty()
+                || candidate.contains(['$', '`'])
+                || target.is_some_and(|existing| existing != candidate)
+            {
+                return None;
+            }
+            target = Some(candidate);
+        }
+    }
+    let target = target?;
+    let base = match marker {
+        Some(marker) if marker == target => canonical.parent()?,
+        None if legacy => entry.parent()?,
+        _ => return None,
+    };
+    Some(base.join(target))
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -1822,6 +2057,173 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_binary_uses_live_host_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/provider-program");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let dir = scratch.join(format!("codex-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let binary = dir.join("goat-test-overlay-codex");
+        std::fs::write(&binary, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let options = CodexEngineOptions::default();
+        options
+            .host_env
+            .set([(
+                String::from("PATH"),
+                Some(dir.to_string_lossy().into_owned()),
+            )])
+            .unwrap();
+        assert_eq!(
+            resolve_binary(Path::new("goat-test-overlay-codex"), &options),
+            Some(binary.display().to_string())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolver_uses_child_cwd_for_relative_path_entries() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/provider-program")
+            .join(format!("relative-cwd-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let executable = root.join("bin/codex");
+        std::fs::write(&executable, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let options = CodexEngineOptions::default();
+        options
+            .host_env
+            .set([("PATH".into(), Some("bin".into()))])
+            .unwrap();
+        let result = resolve_program(Path::new("codex"), &options, &root).unwrap();
+        assert_eq!(result.canonical, executable.canonicalize().unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", target_arch = "x86_64")
+    ))]
+    #[test]
+    fn resolver_identifies_matching_npm_native_binary() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let scratch = PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".cache/goat2/scratch/provider-program");
+        let root = scratch.join(format!("npm-resolver-{}", std::process::id()));
+        let package = root.join("node_modules/@openai/codex");
+        let bin = root.join("bin");
+        let triple = if cfg!(target_os = "macos") {
+            "aarch64-apple-darwin"
+        } else {
+            "x86_64-unknown-linux-musl"
+        };
+        let vendor = package.join("vendor").join(triple);
+        std::fs::create_dir_all(package.join("bin")).unwrap();
+        std::fs::create_dir_all(vendor.join("bin")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            package.join("package.json"),
+            r#"{"name":"@openai/codex","version":"1.2.3"}"#,
+        )
+        .unwrap();
+        std::fs::write(package.join("bin/codex.js"), "#!/usr/bin/env node\n").unwrap();
+        std::fs::set_permissions(
+            package.join("bin/codex.js"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let native = vendor.join("bin/codex");
+        std::fs::write(&native, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&native, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            vendor.join("codex-package.json"),
+            format!(r#"{{"version":"1.2.3","target":"{triple}","entrypoint":"bin/codex"}}"#),
+        )
+        .unwrap();
+        symlink(package.join("bin/codex.js"), bin.join("codex")).unwrap();
+        let options = CodexEngineOptions::default();
+        options
+            .host_env
+            .set([("PATH".into(), Some(bin.to_string_lossy().into_owned()))])
+            .unwrap();
+        let resolved = resolve_program(Path::new("codex"), &options, &root).unwrap();
+        assert_eq!(resolved.native, Some(native.canonicalize().unwrap()));
+        std::fs::write(&native, "#!/bin/sh\n# updated binary\n").unwrap();
+        assert!(
+            resolved.identity
+                != resolve_program(Path::new("codex"), &options, &root)
+                    .unwrap()
+                    .identity
+        );
+        std::fs::write(
+            vendor.join("codex-package.json"),
+            format!(r#"{{"version":"9.9.9","target":"{triple}","entrypoint":"bin/codex"}}"#),
+        )
+        .unwrap();
+        assert!(
+            resolve_program(Path::new("codex"), &options, &root)
+                .unwrap()
+                .native
+                .is_none()
+        );
+        std::fs::write(
+            vendor.join("codex-package.json"),
+            format!(r#"{{"version":"1.2.3","target":"{triple}","entrypoint":"bin/codex"}}"#),
+        )
+        .unwrap();
+        let shim = bin.join("pnpm-codex");
+        std::fs::write(&shim, "#!/bin/sh\n# cmd-shim-target=../node_modules/@openai/codex/bin/codex.js\nexec node \"$basedir/../node_modules/@openai/codex/bin/codex.js\" \"$@\"\n").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            resolve_program(&shim, &options, &root).unwrap().native,
+            Some(native.canonicalize().unwrap())
+        );
+        std::fs::write(&shim, "#!/bin/sh\n# cmd-shim-target=../node_modules/@openai/codex/bin/codex.js\nif [ -x \"$basedir/node\" ]; then\n  exec \"$basedir/node\"  \"$basedir/../node_modules/@openai/codex/bin/codex.js\" \"$@\"\nelse\n  exec node \"$basedir/../node_modules/@openai/codex/bin/codex.js\" \"$@\"\nfi\n").unwrap();
+        assert_eq!(
+            resolve_program(&shim, &options, &root).unwrap().native,
+            Some(native.canonicalize().unwrap())
+        );
+        std::fs::write(&shim, "#!/bin/sh\n# cmd-shim-target=../node_modules/@openai/codex/bin/codex.js\nexec node \"$basedir/../node_modules/@openai/codex/bin/codex.js\" \"$@\"\nexec /other\n").unwrap();
+        assert!(
+            resolve_program(&shim, &options, &root)
+                .unwrap()
+                .native
+                .is_none()
+        );
+        let vite = root.join("vite");
+        std::fs::create_dir_all(vite.join("bin")).unwrap();
+        std::fs::create_dir_all(
+            vite.join("packages/@openai/codex/active/lib/node_modules/@openai"),
+        )
+        .unwrap();
+        std::fs::write(
+            vite.join("packages/@openai/codex.json"),
+            r#"{"name":"@openai/codex","installId":"active"}"#,
+        )
+        .unwrap();
+        symlink(
+            &package,
+            vite.join("packages/@openai/codex/active/lib/node_modules/@openai/codex"),
+        )
+        .unwrap();
+        std::fs::write(vite.join("bin/vp"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(vite.join("bin/vp"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        symlink(vite.join("bin/vp"), vite.join("bin/codex")).unwrap();
+        assert_eq!(
+            resolve_program(&vite.join("bin/codex"), &options, &root)
+                .unwrap()
+                .native,
+            Some(native.canonicalize().unwrap())
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn time_round_trips() {

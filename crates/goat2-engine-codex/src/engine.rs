@@ -71,6 +71,8 @@ pub type DiagnosticsSink = Arc<dyn Fn(CodexDiagnostic) -> bool + Send + Sync>;
 /// Settings for every session a [CodexEngineFactory] starts.
 #[derive(Clone)]
 pub struct CodexEngineOptions {
+    /// Live desktop shell environment, shared with the host.
+    pub host_env: Arc<goat2_engine_api::host_env::HostEnv>,
     /// The codex binary (default `codex` on PATH).
     pub program: PathBuf,
     /// Extra launch arguments after v1's `app-server -c thread_unload_delay_secs=0`.
@@ -107,6 +109,7 @@ pub struct CodexEngineOptions {
 impl Default for CodexEngineOptions {
     fn default() -> Self {
         Self {
+            host_env: Arc::default(),
             program: PathBuf::from("codex"),
             extra_args: Vec::new(),
             env_set: Vec::new(),
@@ -163,7 +166,10 @@ impl EngineFactory for CodexEngineFactory {
         }
         let options = instance_options(&self.options, target.launch.as_ref());
         let launch = base_launch(&options, &options.program, PathBuf::new(), layout.as_ref());
-        let env = std::env::vars_os()
+        let env = options
+            .host_env
+            .vars_os()
+            .into_iter()
             .chain(launch.env_set)
             .filter(|(key, _)| {
                 !launch.env_remove.contains(key)
@@ -316,6 +322,7 @@ pub(crate) fn base_launch(
     layout: Option<&HomeLayout>,
 ) -> Launch {
     let mut launch = Launch::new(program).without_host_identity();
+    launch.host_env = Arc::clone(&options.host_env);
     for arg in ["app-server", "-c", "thread_unload_delay_secs=0"] {
         launch = launch.arg(arg);
     }
@@ -417,12 +424,14 @@ fn launch_for(
     // After the layout, so the home exists and its canonical spelling is known too.
     let redact = Redactor::for_layout(layout.as_ref());
     let options = instance_options(options, spec.launch());
-    let launch = base_launch(
+    let mut launch = base_launch(
         &options,
         &options.program,
         PathBuf::from(&spec.engine.cwd),
         layout.as_ref(),
     );
+    launch.resolved_program =
+        crate::probe::resolve_program(&options.program, &options, Path::new(&spec.engine.cwd));
     Ok((launch, redact))
 }
 

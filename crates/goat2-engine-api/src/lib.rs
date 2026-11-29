@@ -8,6 +8,7 @@
 //! `Accepted | Declined | RefusedUnowned | Unknown`, which the host records as `input.delivered`.
 
 use async_trait::async_trait;
+pub mod host_env;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
