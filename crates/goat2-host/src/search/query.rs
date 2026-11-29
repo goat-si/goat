@@ -1,0 +1,400 @@
+//! Search queries over the index (v1 `ThreadSearch.ts` hit rules; see the module docs).
+
+use std::collections::{HashMap, HashSet};
+
+use goat2_contracts::{ProjectId, ThreadId, ThreadSearchSource};
+use rusqlite::types::Value;
+use rusqlite::{Connection, params_from_iter};
+
+use super::rules::{
+    self, MATCH_SCAN_LIMIT, MESSAGE_CANDIDATE_LIMIT, MESSAGE_HIT_LIMIT, MESSAGE_SCAN_LIMIT,
+    MessageMatcher, MessageSearch,
+};
+use super::{
+    SearchIndex, SearchMatch, SearchRequest, SearchResult, SearchResults, lock, parse_ms,
+    status_from, status_text,
+};
+
+impl SearchIndex {
+    /// Search titles and finished messages (v1 `ThreadSearch.search` hit rules, `matchThreads`
+    /// order): one best match per thread, threads newest first, at most 1,000 threads.
+    pub fn search(&self, req: &SearchRequest) -> SearchResult<SearchResults> {
+        let conn = lock(&self.read);
+        let (index_complete, progress) = self.status();
+        let empty = SearchResults {
+            matches: Vec::new(),
+            total: 0,
+            truncated: false,
+            next_offset: None,
+            index_complete,
+            progress,
+        };
+        let eligible = Eligibility::new(req);
+        let (mut found, order, message_rows_capped) =
+            match rules::build_message_search(&req.query, true) {
+                Some(messages) => word_matches(&conn, req, &messages, &eligible)?,
+                // v1 `matchThreads` (ThreadSearch.ts:703-771, 783): a query of at least two
+                // characters with no word long enough for messages (two Latin letters such as
+                // "CI") still finds titles holding it, ASCII case ignored.
+                None if req.query.trim().chars().count() >= 2 => {
+                    short_title_matches(&conn, req.query.trim(), &eligible)?
+                }
+                None => return Ok(empty),
+            };
+
+        // Newest first, as goat_thread_list orders; the id breaks the last tie.
+        let rank: HashMap<String, (i64, String)> = order
+            .into_iter()
+            .map(|(ms, id)| (id.clone(), (ms, id)))
+            .collect();
+        found.sort_by(|a, b| rank[b.thread_id.as_str()].cmp(&rank[a.thread_id.as_str()]));
+        let truncated = message_rows_capped || found.len() > MATCH_SCAN_LIMIT;
+        found.truncate(MATCH_SCAN_LIMIT);
+        let total = found.len();
+        let limit = req.limit.max(1);
+        let matches: Vec<SearchMatch> = found.into_iter().skip(req.offset).take(limit).collect();
+        let next_offset = (req.offset + limit < total).then_some(req.offset + limit);
+        Ok(SearchResults {
+            matches,
+            total,
+            truncated,
+            next_offset,
+            index_complete,
+            progress,
+        })
+    }
+}
+
+type Found = (Vec<SearchMatch>, Vec<(i64, String)>, bool);
+
+/// Message and title matches for a query with a long word (v1 `ThreadSearch.search` hit rules).
+fn word_matches(
+    conn: &Connection,
+    req: &SearchRequest,
+    messages: &MessageSearch,
+    eligible: &Eligibility,
+) -> SearchResult<Found> {
+    let titles = rules::build_message_search(&req.query, false)
+        .expect("a query with a long token also has one without the index");
+    let matcher = MessageMatcher::new(&req.query);
+    let rows = message_hits(conn, messages, eligible)?;
+    let message_rows_capped = rows.len() >= MESSAGE_HIT_LIMIT;
+    let mut best: HashMap<String, Hit> = HashMap::new();
+    for row in rows {
+        let text: Vec<char> = rules::links_as_text(&row.text).chars().collect();
+        let Some(m) = matcher.matches(&text) else {
+            continue;
+        };
+        let hit = Hit {
+            quality: m.quality,
+            offset: m.offset,
+            text,
+            row,
+        };
+        match best.get(&hit.row.thread.thread_id) {
+            Some(current) if !hit.better_than(current) => {}
+            _ => {
+                best.insert(hit.row.thread.thread_id.clone(), hit);
+            }
+        }
+    }
+    let mut found: Vec<SearchMatch> = Vec::with_capacity(best.len());
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut order: Vec<(i64, String)> = Vec::with_capacity(best.len());
+    for (id, hit) in best {
+        seen.insert(id.clone());
+        order.push((hit.row.thread.updated_ms, id));
+        let source = if hit.row.role == "user" {
+            ThreadSearchSource::User
+        } else {
+            ThreadSearchSource::Assistant
+        };
+        found.push(hit.row.thread.into_match(
+            source,
+            rules::build_search_snippet(&hit.text, hit.offset),
+            Some(hit.row.message_id),
+            Some(hit.row.created_at),
+        ));
+    }
+    for thread in title_hits(conn, &titles, eligible)? {
+        if seen.contains(&thread.thread_id) {
+            continue;
+        }
+        let title: Vec<char> = thread.title.chars().collect();
+        let Some(m) = matcher.matches(&title) else {
+            continue;
+        };
+        order.push((thread.updated_ms, thread.thread_id.clone()));
+        let snippet = rules::build_search_snippet(&title, m.offset);
+        found.push(thread.into_match(ThreadSearchSource::Title, snippet, None, None));
+    }
+    Ok((found, order, message_rows_capped))
+}
+
+/// Titles holding `query`, ASCII case ignored (v1 `matchThreads` `LIKE '%query%'`).
+fn short_title_matches(
+    conn: &Connection,
+    query: &str,
+    eligible: &Eligibility,
+) -> SearchResult<Found> {
+    let mut params: Vec<Value> = eligible.params.clone();
+    params.push(Value::Text(query.to_owned()));
+    let sql = format!(
+        "SELECT {THREAD_COLUMNS} FROM threads AS t
+         WHERE {} AND instr(lower(t.title), lower(?)) > 0",
+        eligible.sql
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt
+        .query_map(params_from_iter(params), thread_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    let needle: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let mut found = Vec::with_capacity(rows.len());
+    let mut order = Vec::with_capacity(rows.len());
+    for thread in rows {
+        let title: Vec<char> = thread.title.chars().collect();
+        let folded: Vec<char> = title.iter().map(|c| c.to_ascii_lowercase()).collect();
+        let at = (0..folded.len().saturating_sub(needle.len()) + 1)
+            .find(|&i| folded[i..].starts_with(&needle))
+            .unwrap_or(0);
+        order.push((thread.updated_ms, thread.thread_id.clone()));
+        let snippet = rules::build_search_snippet(&title, at);
+        found.push(thread.into_match(ThreadSearchSource::Title, snippet, None, None));
+    }
+    Ok((found, order, false))
+}
+
+/// A best-match candidate: the best word match, then what the person wrote, then the newest
+/// (ThreadSearch.ts:621 `compareHits`).
+struct Hit {
+    quality: f64,
+    offset: usize,
+    text: Vec<char>,
+    row: MessageRow,
+}
+
+impl Hit {
+    fn better_than(&self, other: &Hit) -> bool {
+        if self.quality != other.quality {
+            return self.quality > other.quality;
+        }
+        let user = |h: &Hit| h.row.role == "user";
+        if user(self) != user(other) {
+            return user(self);
+        }
+        self.row.created_at > other.row.created_at
+    }
+}
+
+struct ThreadRow {
+    thread_id: String,
+    title: String,
+    project_id: Option<String>,
+    status: String,
+    updated_at: String,
+    updated_ms: i64,
+    archived: bool,
+}
+
+impl ThreadRow {
+    fn into_match(
+        self,
+        source: ThreadSearchSource,
+        snippet: String,
+        message_id: Option<String>,
+        message_created_at: Option<String>,
+    ) -> SearchMatch {
+        SearchMatch {
+            thread_id: ThreadId::from(self.thread_id.as_str()),
+            project_id: self.project_id.as_deref().map(ProjectId::new),
+            title: self.title,
+            status: status_from(&self.status),
+            updated_at: self.updated_at,
+            archived: self.archived,
+            source,
+            snippet,
+            message_id,
+            message_created_at,
+        }
+    }
+}
+
+struct MessageRow {
+    thread: ThreadRow,
+    message_id: String,
+    role: String,
+    text: String,
+    created_at: String,
+}
+
+const THREAD_COLUMNS: &str =
+    "t.thread_id, t.title, t.project_id, t.status, t.updated_at, t.updated_ms, t.archived";
+
+fn thread_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadRow> {
+    Ok(ThreadRow {
+        thread_id: r.get(0)?,
+        title: r.get(1)?,
+        project_id: r.get(2)?,
+        status: r.get(3)?,
+        updated_at: r.get(4)?,
+        updated_ms: r.get(5)?,
+        archived: r.get(6)?,
+    })
+}
+
+/// The thread filters, applied before every limit so other threads cannot use them up
+/// (ThreadSearch.ts:225 `eligible`).
+struct Eligibility {
+    sql: String,
+    params: Vec<Value>,
+}
+
+impl Eligibility {
+    fn new(req: &SearchRequest) -> Self {
+        let mut sql = String::from("1");
+        let mut params = Vec::new();
+        if !req.include_archived {
+            sql.push_str(" AND t.archived = 0");
+        }
+        if let Some(project) = &req.project_id {
+            sql.push_str(" AND t.project_id = ?");
+            params.push(Value::Text(project.as_str().to_owned()));
+        }
+        if let Some(statuses) = &req.statuses {
+            sql.push_str(" AND t.status IN (");
+            sql.push_str(&vec!["?"; statuses.len()].join(", "));
+            sql.push(')');
+            params.extend(statuses.iter().map(|s| Value::Text(status_text(s))));
+            if statuses.is_empty() {
+                sql.push_str(" AND 0");
+            }
+        }
+        for (bound, op) in [(&req.updated_after, ">="), (&req.updated_before, "<")] {
+            if let Some(bound) = bound {
+                sql.push_str(&format!(" AND t.updated_ms {op} ?"));
+                params.push(Value::Integer(parse_ms(bound).unwrap_or(if op == ">=" {
+                    i64::MAX
+                } else {
+                    i64::MIN
+                })));
+            }
+        }
+        if !req.exclude.is_empty() {
+            sql.push_str(" AND t.thread_id NOT IN (");
+            sql.push_str(&vec!["?"; req.exclude.len()].join(", "));
+            sql.push(')');
+            params.extend(
+                req.exclude
+                    .iter()
+                    .map(|id| Value::Text(id.as_str().to_owned())),
+            );
+        }
+        Self { sql, params }
+    }
+}
+
+/// SQL that a `column` contains every substring and one spelling of every short non-ASCII word
+/// (ThreadSearch.ts:308-324).
+fn narrowing(column: &str, search: &MessageSearch, params: &mut Vec<Value>) -> String {
+    let mut sql = String::from("1");
+    let accented = rules::holds_accented_latin(column);
+    for s in &search.substrings {
+        sql.push_str(&format!(
+            " AND (instr(lower({column}), ?) > 0 OR (({accented}) AND {column} GLOB ?))"
+        ));
+        params.push(Value::Text(s.token.clone()));
+        params.push(Value::Text(s.accent_insensitive.clone()));
+    }
+    for spellings in &search.short_spellings {
+        let any = vec![format!("instr({column}, ?) > 0"); spellings.len()].join(" OR ");
+        sql.push_str(&format!(" AND ({any})"));
+        params.extend(spellings.iter().map(|s| Value::Text(s.clone())));
+    }
+    sql
+}
+
+/// The newest hits (ThreadSearch.ts:221 `messageHitsQuery`): through the trigram index, or a scan
+/// of the newest 20,000 messages when a word is too short for trigrams.
+fn message_hits(
+    conn: &Connection,
+    search: &MessageSearch,
+    eligible: &Eligibility,
+) -> SearchResult<Vec<MessageRow>> {
+    let mut params: Vec<Value> = Vec::new();
+    let sql = match &search.fts_match {
+        Some(fts) => {
+            params.push(Value::Text(fts.clone()));
+            params.push(Value::Text(fts.clone()));
+            params.push(Value::Integer(MESSAGE_CANDIDATE_LIMIT as i64 - 1));
+            params.extend(eligible.params.iter().cloned());
+            let narrow = narrowing("m.text", search, &mut params);
+            format!(
+                "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at
+                 FROM message_search
+                 JOIN messages AS m ON m.rowid = message_search.rowid
+                 JOIN threads AS t ON t.thread_id = m.thread_id
+                 WHERE message_search MATCH ?
+                   -- How many of the newest index hits the filters may pass over.
+                   AND message_search.rowid >= coalesce((
+                     SELECT rowid FROM message_search WHERE message_search MATCH ?
+                     ORDER BY rowid DESC LIMIT 1 OFFSET ?), -9223372036854775808)
+                   AND {} AND {narrow}
+                 ORDER BY message_search.rowid DESC
+                 LIMIT {MESSAGE_HIT_LIMIT}",
+                eligible.sql
+            )
+        }
+        None => {
+            params.push(Value::Integer(MESSAGE_SCAN_LIMIT - 1));
+            params.extend(eligible.params.iter().cloned());
+            let narrow = narrowing("m.text", search, &mut params);
+            format!(
+                "SELECT {THREAD_COLUMNS}, m.message_id, m.role, m.text, m.created_at
+                 FROM messages AS m
+                 JOIN threads AS t ON t.thread_id = m.thread_id
+                 WHERE m.indexed = 1
+                   -- A scan reads every message it passes, so it stops at the newest ones.
+                   -- Rowids are message times (alloc_rowid), so these are the newest messages.
+                   AND m.rowid >= coalesce((
+                     SELECT rowid FROM messages WHERE indexed = 1
+                     ORDER BY rowid DESC LIMIT 1 OFFSET ?), -9223372036854775808)
+                   AND {} AND {narrow}
+                 ORDER BY m.rowid DESC
+                 LIMIT {MESSAGE_HIT_LIMIT}",
+                eligible.sql
+            )
+        }
+    };
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt
+        .query_map(params_from_iter(params), |r| {
+            Ok(MessageRow {
+                thread: thread_row(r)?,
+                message_id: r.get(7)?,
+                role: r.get(8)?,
+                text: r.get(9)?,
+                created_at: r.get(10)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// Threads whose title holds every token (checked again by the matcher).
+fn title_hits(
+    conn: &Connection,
+    search: &MessageSearch,
+    eligible: &Eligibility,
+) -> SearchResult<Vec<ThreadRow>> {
+    let mut params: Vec<Value> = eligible.params.clone();
+    let narrow = narrowing("t.title", search, &mut params);
+    let sql = format!(
+        "SELECT {THREAD_COLUMNS} FROM threads AS t WHERE {} AND {narrow}",
+        eligible.sql
+    );
+    let mut stmt = conn.prepare_cached(&sql)?;
+    let rows = stmt
+        .query_map(params_from_iter(params), thread_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}

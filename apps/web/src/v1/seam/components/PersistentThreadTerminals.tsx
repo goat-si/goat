@@ -1,8 +1,13 @@
 // v1 ChatTerminalDrawers' per-thread mount. GOAT 2 opens terminals explicitly
 // and places the IDs returned by the host in v1's persisted drawer layout.
+// P3-T panel move: the thread's terminal list, opens and closes live in the thread's registry
+// (seam/state/threadTerminals.ts), shared with the right-panel terminal tabs (PersistentThreadTerminalPanel below,
+// v1 PersistentThreadTerminals.tsx:261-412). The drawer shows only the terminals no panel tab holds (v1 :123-129) and
+// offers "Move terminal to right panel" for its active terminal; a panel tab offers "Move terminal to drawer".
+// Each place shows its own open and close failures (and both the list failure); terminal tabs drop terminals the host
+// no longer lists (useReconcilePanelTerminals).
 import type { ScopedThreadRef, ThreadId, ResolvedKeybindingsConfig } from "@goat/contracts";
-import { resolveTerminalSessionLabel } from "@goat/shared/terminalLabels";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { useClient, useHostSelector } from "../../../host/HostProvider.tsx";
 import type { TerminalSummary } from "../../../host/wire.ts";
 import ThreadTerminalDrawer from "../../components/ThreadTerminalDrawer";
@@ -10,13 +15,18 @@ import {
   isTerminalCloseShortcut, isTerminalNewShortcut, isTerminalSplitShortcut, isTerminalSplitVerticalShortcut,
 } from "../../keybindings";
 import { confirmTerminalClose } from "../../lib/terminalCloseConfirm";
-import { focusActiveDrawerTerminal, focusTerminal, isTerminalFocused } from "../../lib/terminalFocus";
+import {
+  focusActiveDrawerTerminal, focusActivePanelTerminal, focusTerminal, getTerminalFocusOwner, type TerminalFocusOwner,
+} from "../../lib/terminalFocus";
 import { type TerminalContextSelection } from "../../lib/terminalContext";
+import { useRightPanelStore, type RightPanelSurface } from "../../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { MAX_TERMINALS_PER_GROUP } from "../../types";
+import { setTerminalsVisible } from "../state/terminal";
+import { adoptDrawerTerminalIds, terminalLabelsOf as labelsOf, useThreadTerminals } from "../state/threadTerminals";
 import {
-  initialTerminalGrid, setTerminalMetadata, setTerminalVisible, terminalCommandValue,
-} from "../state/terminal";
+  TerminalMoveAction, moveDrawerTerminalToPanel, movePanelTerminalToDrawer, usePanelTerminalIds, useReconcilePanelTerminals,
+} from "../goat2/terminal/terminalMove";
 
 export type PersistentTerminalLaunchContext = { cwd: string };
 
@@ -37,6 +47,28 @@ interface Props {
 const currentLayout = (threadRef: ScopedThreadRef) =>
   selectThreadTerminalUiState(useTerminalUiStateStore.getState().terminalUiStateByThreadKey, threadRef);
 
+/** v1's split / new / close chords for the focused terminal's owner (v1 useChatTerminalActions.ts:347-372). */
+function useTerminalChords(owner: TerminalFocusOwner, enabled: boolean, keybindings: ResolvedKeybindingsConfig, actions: {
+  split: (direction: "horizontal" | "vertical") => void; create: () => void; close: () => void;
+}) {
+  const handle = useEffectEvent((event: KeyboardEvent) => {
+    if (event.repeat || event.isComposing || getTerminalFocusOwner() !== owner) return;
+    const options = { context: { terminalOpen: true, terminalFocus: true } };
+    if (isTerminalSplitShortcut(event, keybindings, options)) actions.split("horizontal");
+    else if (isTerminalSplitVerticalShortcut(event, keybindings, options)) actions.split("vertical");
+    else if (isTerminalNewShortcut(event, keybindings, options)) actions.create();
+    else if (isTerminalCloseShortcut(event, keybindings, options)) actions.close();
+    else return;
+    event.preventDefault();
+  });
+  useEffect(() => {
+    if (!enabled) return;
+    const onKey = (event: KeyboardEvent) => handle(event);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [enabled]);
+}
+
 export function PersistentThreadTerminalDrawer({
   threadRef, threadId, active, composerHeight, launchContext, keybindings,
   splitShortcutLabel, splitVerticalShortcutLabel, newShortcutLabel, closeShortcutLabel,
@@ -47,60 +79,36 @@ export function PersistentThreadTerminalDrawer({
   const cwd = launchContext?.cwd ?? threadCwd;
   const layout = useTerminalUiStateStore((state) => selectThreadTerminalUiState(state.terminalUiStateByThreadKey, threadRef));
   const visible = active && layout.terminalOpen;
-  const [summaries, setSummaries] = useState<ReadonlyArray<TerminalSummary> | null>(null);
-  const latest = useRef<ReadonlyArray<TerminalSummary> | null>(null);
-  const revision = useRef(0);
-  const [error, setError] = useState<string | null>(null);
-  const [opening, setOpening] = useState(false);
-  const openingRef = useRef(false);
-  const listing = useRef(false);
-  const closing = useRef(new Set<string>());
-  const mounted = useRef(false);
+  const { registry, state: terminals } = useThreadTerminals(client, threadId);
+  const { summaries, listRevision, opening } = terminals;
+  const error = terminals.listError ?? terminals.errors.drawer;
+  useReconcilePanelTerminals(threadRef, summaries);
+  const panelIds = new Set(usePanelTerminalIds(threadRef));
+  const labels = labelsOf(summaries);
+  const drawerIds = layout.terminalIds.filter((id) => labels.has(id) && !panelIds.has(id));
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
   const visibleRef = useRef(false);
   const autoOpen = useRef(true);
 
-  useLayoutEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      setTerminalMetadata(client, threadId, null);
-    };
-  }, [client, threadId]);
+  const owner = `drawer:${useId()}`;
+  const shownKey = visible ? drawerIds.join("\0") : "";
   useLayoutEffect(() => {
     visibleRef.current = visible;
-    setTerminalVisible(threadId, visible);
+    setTerminalsVisible(threadId, owner, shownKey === "" ? [] : shownKey.split("\0"));
     return () => {
       visibleRef.current = false;
-      setTerminalVisible(threadId, false);
+      setTerminalsVisible(threadId, owner, []);
     };
-  }, [threadId, visible]);
+  }, [threadId, owner, visible, shownKey]);
 
-  const replaceSummaries = (next: ReadonlyArray<TerminalSummary>) => {
-    latest.current = next;
-    revision.current++;
-    if (!mounted.current) return;
-    setTerminalMetadata(client, threadId, next);
-    setSummaries(next);
-  };
-  const report = (failure: unknown) => {
-    if (mounted.current) setError(failure instanceof Error ? failure.message : String(failure));
-  };
-
-  const launch = async (direction?: "horizontal" | "vertical") => {
-    if (!cwd || !latest.current || listing.current || openingRef.current || client.getSnapshot().connection !== "open") return;
+  const launch = (direction?: "horizontal" | "vertical") => {
+    if (!cwd || !registry) return;
     const start = currentLayout(threadRef);
     const group = start.terminalGroups.find(({ id }) => id === start.activeTerminalGroupId);
     if (direction && group && group.terminalIds.length >= MAX_TERMINALS_PER_GROUP) return;
-    openingRef.current = true;
-    setOpening(true);
-    setError(null);
-    try {
-      const terminal = terminalCommandValue(await client.terminalOpen({ threadId, cwd, ...initialTerminalGrid }))?.terminal;
-      if (!terminal) throw new Error("The host returned no terminal.");
+    void registry.launch(cwd, "drawer", (terminal) => {
       const store = useTerminalUiStateStore.getState();
       const wasOpen = currentLayout(threadRef).terminalOpen;
-      const next = [...(latest.current ?? []), terminal];
-      replaceSummaries(next);
       if (direction && group) {
         // A click in a different group while the command was pending leaves the original split intact.
         const latestLayout = currentLayout(threadRef);
@@ -113,98 +121,53 @@ export function PersistentThreadTerminalDrawer({
       } else store.newTerminal(threadRef, terminal.terminalId);
       if (!wasOpen) store.setTerminalOpen(threadRef, false);
       if (visibleRef.current && currentLayout(threadRef).terminalOpen) focusTerminal(threadRef, terminal.terminalId);
-    } catch (failure) {
-      report(failure);
-    } finally {
-      openingRef.current = false;
-      if (mounted.current) setOpening(false);
-    }
+    });
   };
 
+  // The saved layout's terminals keep their host watch while the drawer is mounted, finished ones included.
+  const keptKey = layout.terminalIds.join("\0");
+  useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
+
+  // The server owns the IDs. Keep v1's order and split layout for the IDs it still serves, minus the ones a panel tab
+  // holds, and adopt only live terminals (adoptDrawerTerminalIds). Runs for each host list, also one the registry made
+  // before this drawer mounted.
   const adoptList = useEffectEvent((next: ReadonlyArray<TerminalSummary>) => {
     const first = autoOpen.current;
     autoOpen.current = false;
-    // The server owns the IDs. Keep v1's order and split layout for the IDs it still serves.
-    const existing = currentLayout(threadRef).terminalIds;
-    const existingIds = new Set(existing);
-    const serverIds = new Set(next.map(({ terminalId }) => terminalId));
-    const ids = [...existing.filter((id) => serverIds.has(id)), ...next
-      .map(({ terminalId }) => terminalId).filter((id) => !existingIds.has(id))];
+    const ids = adoptDrawerTerminalIds(currentLayout(threadRef).terminalIds, next, panelIds);
     useTerminalUiStateStore.getState().reconcileTerminalIds(threadRef, ids);
-    replaceSummaries(next);
-    setError(null);
-    if (visible && first && ids.length === 0) void launch();
+    if (visible && first && ids.length === 0) launch();
     else if (visible && first) focusActiveDrawerTerminal(threadRef);
   });
-  const failList = useEffectEvent(report);
-  useEffect(() => {
-    if (connection !== "open") return;
-    let subscribed = true;
-    listing.current = true;
-    const listedAtRevision = revision.current;
-    void client.terminalList(threadId).then((result) => {
-      if (!subscribed) return;
-      listing.current = false;
-      const terminals = terminalCommandValue(result)?.terminals;
-      if (!terminals) throw new Error("The host returned no terminal list.");
-      if (revision.current === listedAtRevision) adoptList(terminals);
-    }).catch((failure: unknown) => {
-      if (subscribed) failList(failure);
-    });
-    return () => {
-      subscribed = false;
-      listing.current = false;
-    };
-  }, [client, connection, threadId]);
+  // summaries also changes with this client's own opens and closes; only a host list is adopted.
+  const adoptLatest = useEffectEvent(() => { if (summaries) adoptList(summaries); });
+  useEffect(() => { if (listRevision > 0) adoptLatest(); }, [listRevision]);
 
-  const close = async (terminalId: string) => {
-    // The lifted viewport also reports its exit on a deferred callback. The
-    // command may already have finished and removed that pane by then.
-    if (closing.current.has(terminalId) || !latest.current?.some((entry) => entry.terminalId === terminalId)) return;
-    closing.current.add(terminalId);
-    setError(null);
-    try {
-      terminalCommandValue(await client.terminalClose(terminalId));
-      replaceSummaries(latest.current?.filter((entry) => entry.terminalId !== terminalId) ?? []);
+  const close = (terminalId: string) => {
+    void registry?.close(terminalId, "drawer", () => {
       useTerminalUiStateStore.getState().closeTerminal(threadRef, terminalId);
       if (visibleRef.current) focusActiveDrawerTerminal(threadRef);
-    } catch (failure) {
-      report(failure);
-    } finally {
-      closing.current.delete(terminalId);
-    }
+    });
   };
 
-  const labels = new Map(summaries?.map((summary) => [
-    summary.terminalId, resolveTerminalSessionLabel(summary.terminalId, { label: summary.title }),
-  ]));
-  const handleTerminalKey = useEffectEvent((event: KeyboardEvent) => {
-    if (event.repeat || event.isComposing || !isTerminalFocused()) return;
-    const options = { context: { terminalOpen: true, terminalFocus: true } };
-    if (isTerminalSplitShortcut(event, keybindings, options)) void launch("horizontal");
-    else if (isTerminalSplitVerticalShortcut(event, keybindings, options)) void launch("vertical");
-    else if (isTerminalNewShortcut(event, keybindings, options)) void launch();
-    else if (isTerminalCloseShortcut(event, keybindings, options)) {
+  useTerminalChords("drawer", visible, keybindings, {
+    split: (direction) => launch(direction),
+    create: () => launch(),
+    close: () => {
       const id = layout.activeTerminalId;
       if (id && labels.has(id)) {
         void confirmTerminalClose([labels.get(id)!]).then((confirmed) => {
-          if (confirmed) void close(id);
+          if (confirmed) close(id);
         });
       }
-    } else return;
-    event.preventDefault();
+    },
   });
-  useEffect(() => {
-    if (!visible) return;
-    const onKey = (event: KeyboardEvent) => handleTerminalKey(event);
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [visible]);
 
   if (!cwd) return null;
   const launchLocations = new Map(summaries?.map((summary) => [summary.terminalId, { cwd: summary.cwd }]));
+  const moveId = drawerIds.includes(layout.activeTerminalId) ? layout.activeTerminalId : null;
   return (
-    <div hidden={!visible}>
+    <div hidden={!visible} ref={setRoot}>
       {visible && error && <div role="alert" className="px-3 py-1 text-xs text-destructive">{error}</div>}
       {visible && !error && (opening || !summaries) && (
         <div role="status" className="px-3 py-1 text-xs text-muted-foreground">
@@ -218,13 +181,13 @@ export function PersistentThreadTerminalDrawer({
         visible={visible}
         height={layout.terminalHeight}
         composerHeight={composerHeight}
-        terminalIds={layout.terminalIds.filter((id) => labels.has(id))}
+        terminalIds={drawerIds}
         activeTerminalId={layout.activeTerminalId}
         terminalGroups={layout.terminalGroups}
         activeTerminalGroupId={layout.activeTerminalGroupId}
-        onSplitTerminal={() => void launch("horizontal")}
-        onSplitTerminalVertical={() => void launch("vertical")}
-        onNewTerminal={() => void launch()}
+        onSplitTerminal={() => launch("horizontal")}
+        onSplitTerminalVertical={() => launch("vertical")}
+        onNewTerminal={() => launch()}
         splitShortcutLabel={splitShortcutLabel}
         splitVerticalShortcutLabel={splitVerticalShortcutLabel}
         newShortcutLabel={newShortcutLabel}
@@ -234,11 +197,125 @@ export function PersistentThreadTerminalDrawer({
           useTerminalUiStateStore.getState().setActiveTerminal(threadRef, id);
           if (visible) focusTerminal(threadRef, id);
         }}
-        onCloseTerminal={(id) => void close(id)}
+        onCloseTerminal={(id) => close(id)}
         onHeightChange={(height) => useTerminalUiStateStore.getState().setTerminalHeight(threadRef, height)}
         terminalLabelsById={labels}
         terminalLaunchLocationsById={launchLocations}
       />
+      {visible && moveId !== null && (
+        <TerminalMoveAction root={root} sidebar={drawerIds.length > 1} to="panel" onMove={() => moveDrawerTerminalToPanel(threadRef, moveId)} />
+      )}
+    </div>
+  );
+}
+
+export interface PersistentThreadTerminalPanelProps {
+  readonly threadRef: ScopedThreadRef;
+  readonly threadId: ThreadId;
+  readonly surface: Extract<RightPanelSurface, { kind: "terminal" }>;
+  /** The thread's workspace folder: where the tab's new terminals start. */
+  readonly cwd: string;
+  /** The panel is open and this tab is its active surface (hidden: no painting, v1 :399). */
+  readonly visible: boolean;
+  readonly keybindings: ResolvedKeybindingsConfig;
+  readonly splitShortcutLabel?: string | undefined;
+  readonly splitVerticalShortcutLabel?: string | undefined;
+  readonly newShortcutLabel?: string | undefined;
+  readonly closeShortcutLabel?: string | undefined;
+}
+
+/** A right-panel terminal tab (v1 PersistentThreadTerminalPanel + usePanelTerminalActions.ts): the lifted drawer in
+ * panel mode over the tab's terminal ids, which the thread's registry keeps listed and watched. */
+export function PersistentThreadTerminalPanel({
+  threadRef, threadId, surface, cwd, visible, keybindings,
+  splitShortcutLabel, splitVerticalShortcutLabel, newShortcutLabel, closeShortcutLabel,
+}: PersistentThreadTerminalPanelProps) {
+  const client = useClient();
+  const { registry, state: terminals } = useThreadTerminals(client, threadId);
+  useReconcilePanelTerminals(threadRef, terminals.summaries);
+  const error = terminals.listError ?? terminals.errors.panel;
+  const labels = labelsOf(terminals.summaries);
+  // Until the host's list answers, the tab draws nothing rather than a terminal the host may no longer have.
+  const terminalIds = surface.terminalIds.filter((id) => labels.has(id));
+  const activeTerminalId = terminalIds.includes(surface.activeTerminalId) ? surface.activeTerminalId : (terminalIds[0] ?? "");
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const owner = `panel:${surface.id}:${useId()}`;
+  // The tab's terminals keep their host watch while it is mounted, finished ones included (a tab never adopts).
+  const keptKey = surface.terminalIds.join("\0");
+  useLayoutEffect(() => registry?.keep(owner, keptKey === "" ? [] : keptKey.split("\0")), [registry, owner, keptKey]);
+  const shownKey = visible ? terminalIds.join("\0") : "";
+  useLayoutEffect(() => {
+    setTerminalsVisible(threadId, owner, shownKey === "" ? [] : shownKey.split("\0"));
+    return () => setTerminalsVisible(threadId, owner, []);
+  }, [threadId, owner, shownKey]);
+
+  const place = (direction?: "horizontal" | "vertical") => {
+    if (direction && terminalIds.length >= MAX_TERMINALS_PER_GROUP) return;
+    void registry?.launch(cwd, "panel", ({ terminalId }) => {
+      const store = useRightPanelStore.getState();
+      if (direction) store.splitTerminal(threadRef, surface.id, terminalId, direction);
+      else store.openTerminal(threadRef, terminalId);
+      focusTerminal(threadRef, terminalId);
+    });
+  };
+  const close = (terminalId: string) => {
+    void registry?.close(terminalId, "panel", () => {
+      useTerminalUiStateStore.getState().closeTerminal(threadRef, terminalId);
+      useRightPanelStore.getState().closeTerminal(threadRef, surface.id, terminalId);
+      focusActivePanelTerminal(threadRef);
+    });
+  };
+  useTerminalChords("right-panel", visible, keybindings, {
+    split: (direction) => place(direction),
+    create: () => place(),
+    close: () => {
+      const label = labels.get(activeTerminalId);
+      if (label) void confirmTerminalClose([label]).then((confirmed) => { if (confirmed) close(activeTerminalId); });
+    },
+  });
+
+  const launchLocations = new Map(terminals.summaries?.map((summary) => [summary.terminalId, { cwd: summary.cwd }]));
+  return (
+    <div ref={setRoot} data-panel-terminal={surface.id} className="flex min-h-0 flex-1 flex-col">
+      {visible && error && <div role="alert" className="px-3 py-1 text-xs text-destructive">{error}</div>}
+      {terminals.summaries && (
+        <ThreadTerminalDrawer
+          mode="panel"
+          visible={visible}
+          threadRef={threadRef}
+          threadId={threadId}
+          cwd={cwd}
+          height={0}
+          terminalIds={terminalIds}
+          activeTerminalId={activeTerminalId}
+          terminalGroups={[{
+            id: surface.id,
+            terminalIds,
+            ...(surface.splitDirection === "vertical" ? { splitDirection: "vertical" as const } : {}),
+          }]}
+          activeTerminalGroupId={surface.id}
+          onSplitTerminal={() => place("horizontal")}
+          onSplitTerminalVertical={() => place("vertical")}
+          onNewTerminal={() => place()}
+          splitShortcutLabel={splitShortcutLabel}
+          splitVerticalShortcutLabel={splitVerticalShortcutLabel}
+          newShortcutLabel={newShortcutLabel}
+          closeShortcutLabel={closeShortcutLabel}
+          onActiveTerminalChange={(terminalId) => {
+            useRightPanelStore.getState().activateTerminal(threadRef, surface.id, terminalId);
+            focusTerminal(threadRef, terminalId);
+          }}
+          onCloseTerminal={(terminalId) => close(terminalId)}
+          onHeightChange={() => undefined}
+          terminalLabelsById={labels}
+          terminalLaunchLocationsById={launchLocations}
+          keybindings={keybindings}
+        />
+      )}
+      {visible && activeTerminalId !== "" && (
+        <TerminalMoveAction root={root} sidebar={terminalIds.length > 1} to="drawer"
+          onMove={() => movePanelTerminalToDrawer(threadRef, surface.id, activeTerminalId)} />
+      )}
     </div>
   );
 }

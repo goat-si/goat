@@ -24,7 +24,9 @@ type Target<I> = { environmentId: EnvironmentId; input: I };
 
 const hostAtom = Atom.make<HostClient | null>(null).pipe(Atom.keepAlive);
 const metadata = Atom.make<AsyncResult.AsyncResult<ReadonlyArray<TerminalSummary>>>(AsyncResult.initial(true)).pipe(Atom.keepAlive);
-const activeByThread = new Set<string>();
+// P3-T panel move: who shows which of a thread's terminals. The drawer and each right-panel terminal tab are owners; a
+// terminal publishes only while an owner shows it, so the hidden place never paints (one session drawn in one place).
+const visibleByThread = new Map<string, Map<string, ReadonlySet<string> | "all">>();
 const listenersByThread = new Map<string, Map<string, BufferListener>>();
 const metadataByThread = new Map<string, ReadonlyArray<HostTerminalSummary>>();
 
@@ -34,7 +36,7 @@ export function installTerminalHost(client: HostClient) {
     if (appAtomRegistry.get(hostAtom) !== client) return;
     appAtomRegistry.set(hostAtom, null);
     metadataByThread.clear();
-    activeByThread.clear();
+    visibleByThread.clear();
     appAtomRegistry.set(metadata, AsyncResult.initial(true));
   };
 }
@@ -68,13 +70,37 @@ export function setTerminalMetadata(client: HostClient, threadId: string, summar
   ]));
 }
 
-export function setTerminalVisible(threadId: string, visible: boolean) {
-  if (!visible) {
-    activeByThread.delete(threadId);
-    return;
+function isTerminalShown(threadId: string, terminalId: string) {
+  for (const shown of visibleByThread.get(threadId)?.values() ?? []) {
+    if (shown === "all" || shown.has(terminalId)) return true;
   }
-  activeByThread.add(threadId);
-  for (const listener of listenersByThread.get(threadId)?.values() ?? []) listener.publish();
+  return false;
+}
+
+/** One owner (the drawer, a panel tab) shows these terminals of the thread; an empty list hides them all. */
+export function setTerminalsVisible(threadId: string, owner: string, terminalIds: readonly string[] | "all") {
+  const owners = visibleByThread.get(threadId) ?? new Map<string, ReadonlySet<string> | "all">();
+  if (terminalIds !== "all" && terminalIds.length === 0) owners.delete(owner);
+  else owners.set(owner, terminalIds === "all" ? "all" : new Set(terminalIds));
+  if (owners.size === 0) visibleByThread.delete(threadId);
+  else visibleByThread.set(threadId, owners);
+  for (const [terminalId, listener] of listenersByThread.get(threadId) ?? []) {
+    if (isTerminalShown(threadId, terminalId)) listener.publish();
+  }
+}
+
+/** Every terminal of the thread is shown (or none): the shape the drawer used before P3-T's panel move. */
+export function setTerminalVisible(threadId: string, visible: boolean) {
+  setTerminalsVisible(threadId, "thread", visible ? "all" : []);
+}
+
+/**
+ * Keeps the terminal's host subscription and buffer alive while no viewport draws it (P3-T panel move): moving a
+ * terminal between the drawer and a right-panel tab unmounts one viewport and mounts the other, and the watch must stay
+ * on its cursor (no new subscribe_terminal, no reset) so output written during the move is kept.
+ */
+export function retainTerminalWatch(threadId: string, terminalId: string): () => void {
+  return appAtomRegistry.mount(attachFamily(JSON.stringify([GOAT2_ENVIRONMENT_ID, threadId, terminalId])));
 }
 
 function failure(message: string) {
@@ -99,7 +125,7 @@ const attachFamily = Atom.family((key: string) => {
     // Hidden drawers keep the bounded replay state. Publishing it would still run WASM writes even
     // though the lifted renderer has stopped painting. Resume once from the surface's own cursor.
     const publish = () => {
-      if (!activeByThread.has(threadId) || buffer === published) return;
+      if (!isTerminalShown(threadId, terminalId) || buffer === published) return;
       published = buffer;
       get.setSelf<BufferResult>(AsyncResult.success(buffer));
     };

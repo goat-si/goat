@@ -977,6 +977,7 @@ dependencies = [
  "rand 0.9.5",
  "reqwest",
  "rmcp",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -987,6 +988,8 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-general-category",
+ "unicode-normalization",
  "uuid",
  "windows-sys 0.61.2",
 ]
