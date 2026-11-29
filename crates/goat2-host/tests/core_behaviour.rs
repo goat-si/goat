@@ -8503,3 +8503,81 @@ async fn operation_handoff_reads_store_without_an_active_run() {
         "not_found"
     );
 }
+
+#[tokio::test]
+async fn operation_handoff_pages_past_unknown_only_events() {
+    use goat2_host::api::HandoffObservation;
+    let keep = tempfile::tempdir().unwrap();
+    let path = keep.path().to_path_buf();
+    let (id, head) = first_generation(path.clone(), |t| {
+        Box::pin(async move {
+            let id = start_user_thread(&t, "handoff-skipped-page", None).await;
+            let opened = goat2_contracts::RequestOpened {
+                opened_at: None,
+                request_id: "older-approval".into(),
+                run_id: None,
+                item_id: None,
+                kind: RequestKind::Approval,
+                summary: "Approve".into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: None,
+                expires_at: None,
+                secret: None,
+                handoff: None,
+            };
+            t.host
+                .store()
+                .append(&id, vec![LogEvent::RequestOpened(opened)])
+                .unwrap();
+            let head = t.host.store().last_seq(&id).unwrap();
+            (id, head)
+        })
+    });
+    let log = path.join("threads").join(id.as_str()).join("goat.jsonl");
+    let mut file = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+    use std::io::Write;
+    for seq in head + 1..=head + 600 {
+        writeln!(
+            file,
+            "{{\"v\":1,\"seq\":{seq},\"at\":\"2026-11-29T00:00:00Z\",\"type\":\"future.thing\"}}"
+        )
+        .unwrap();
+    }
+    let resolved = LogEvent::RequestResolved(goat2_contracts::RequestResolved {
+        request_id: "older-approval".into(),
+        outcome: RequestOutcome::Decline,
+        option_id: None,
+        text: None,
+        answers: None,
+    });
+    let line = goat2_contracts::LogLine::new(head + 601, "2026-11-29T00:00:00Z", resolved);
+    writeln!(file, "{}", serde_json::to_string(&line).unwrap()).unwrap();
+    for seq in head + 602..=head + 901 {
+        writeln!(
+            file,
+            "{{\"v\":1,\"seq\":{seq},\"at\":\"2026-11-29T00:00:00Z\",\"type\":\"future.thing\"}}"
+        )
+        .unwrap();
+    }
+    drop(file);
+    let t = open_at(&path, None, FakeEngine::new(manual()), 2).await;
+    assert!(!running(&t, &id));
+    let before = t.host.store().last_seq(&id).unwrap() + 1;
+    let (lines, has_more) = t.host.store().read_page(&id, before, 256).unwrap();
+    assert!(
+        lines.is_empty() && has_more,
+        "activation: page contains only skipped events"
+    );
+    let index = goat2_host::search::SearchIndex::open(&path).unwrap();
+    let wrapper = goat2_host::search::SearchingStore::new(t.host.store().clone(), index);
+    let (lines, has_more, first_seq) =
+        goat2_host::store::ThreadStore::read_page_cursor(&wrapper, &id, before, 256).unwrap();
+    assert!(lines.is_empty() && has_more && first_seq.is_some());
+    assert_eq!(
+        t.host.handoff_read(&id, "older-approval").await.unwrap(),
+        HandoffObservation::Cancelled
+    );
+}
