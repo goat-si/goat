@@ -425,15 +425,16 @@ impl SearchIndex {
             // [SearchIndex::remove] also takes after the store deleted the thread: a write racing
             // a delete never leaves its rows behind, a delayed write of an older epoch (deleted and
             // made again under the same id) changes nothing, and an unreadable thread is an error.
-            match store.card_checked(id).map_err(store_err)? {
+            // The card columns are written from the live card (same epoch, the newest).
+            let live = match store.card_checked(id).map_err(store_err)? {
                 None => {
                     delete_thread_rows(&tx, id.as_str())?;
                     tx.commit()?;
                     return Ok(0);
                 }
                 Some(live) if live.epoch != card.epoch => return Ok(0),
-                Some(_) => {}
-            }
+                Some(live) => live,
+            };
             let mut row = read_row(&tx, id.as_str())?;
             if row.as_ref().is_some_and(|r| r.epoch != card.epoch.as_str()) {
                 // The thread was made again under the same id: its old rows go.
@@ -481,7 +482,7 @@ impl SearchIndex {
             if whole {
                 indexed_seq = indexed_seq.max(card.applied_seq);
             }
-            write_row(&tx, card, indexed_seq, missing_to, row.map(|r| r.meta_seq))?;
+            write_row(&tx, &live, indexed_seq, missing_to, row.map(|r| r.meta_seq))?;
             tx.commit()?;
             return Ok(count);
         }
@@ -513,8 +514,11 @@ impl SearchIndex {
             if !self.is_complete() && cards.is_empty() {
                 self.mark_complete(&conn, true)?;
             }
-            let mut stmt =
-                conn.prepare("SELECT thread_id, epoch, indexed_seq, missing_to FROM threads")?;
+            let mut stmt = conn.prepare(
+                "SELECT thread_id, epoch, min(indexed_seq, meta_seq), missing_to FROM threads",
+            )?;
+            // The lower of the two: a row is up to date only when its messages and its card
+            // columns (title, status, ...) both reached the card's appliedSeq.
             stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,

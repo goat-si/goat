@@ -340,8 +340,9 @@ impl SearchIndex {
         });
         let (rows, generation): (HashMap<String, (String, i64, i64)>, u64) = {
             let conn = lock(&self.write);
-            let mut stmt =
-                conn.prepare("SELECT thread_id, epoch, missing_to, indexed_seq FROM threads")?;
+            let mut stmt = conn.prepare(
+                "SELECT thread_id, epoch, missing_to, min(indexed_seq, meta_seq) FROM threads",
+            )?;
             let rows = stmt
                 .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
                 .collect::<Result<_, _>>()?;
@@ -408,7 +409,9 @@ impl SearchIndex {
             let read_to = covered;
             let mut conn = lock(&self.write);
             let tx = conn.transaction()?;
-            match store.card_checked(id).map_err(store_err)? {
+            // The card columns are written from the live card (same epoch, the newest): the
+            // read below can reach past the card the queue took.
+            let live = match store.card_checked(id).map_err(store_err)? {
                 None => {
                     delete_thread_rows(&tx, id.as_str())?;
                     tx.commit()?;
@@ -416,8 +419,8 @@ impl SearchIndex {
                 }
                 // Made again under the same id since the queue read its card: the next pass has it.
                 Some(live) if live.epoch != card.epoch => return Ok(()),
-                Some(_) => {}
-            }
+                Some(live) => live,
+            };
             let row = read_row(&tx, id.as_str())?.filter(|r| r.epoch == card.epoch.as_str());
             if let Some(r) = &row
                 && r.indexed_seq > read_to
@@ -457,7 +460,7 @@ impl SearchIndex {
                 }
             }
             let indexed_seq = row.as_ref().map_or(read_to, |r| r.indexed_seq.max(read_to));
-            write_row(&tx, card, indexed_seq, 0, row.map(|r| r.meta_seq))?;
+            write_row(&tx, &live, indexed_seq, 0, row.map(|r| r.meta_seq))?;
             tx.commit()?;
             return Ok(());
         }

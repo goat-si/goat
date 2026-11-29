@@ -1813,3 +1813,56 @@ fn review4_2_shutdown_does_not_wait_for_an_on_demand_rebuild() {
     assert!(prompt.is_ok(), "shutdown waited for the rebuild");
     drop(blocking);
 }
+
+// ---- review round 5 on 3d067a13b9 ----
+
+#[test]
+fn review5_1_a_backfill_with_an_older_card_writes_the_live_title() {
+    let mut w = World::new();
+    let t = w.thread("t", "old egret title", None);
+    w.say(&t, "hello", None);
+    w.store = None;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
+    }
+    let index = w.open();
+    index.catch_up(&**w.store().inner()).unwrap();
+    // The queue took the card, then a rename landed whose index write failed (written past the
+    // index), then the backfill read the log.
+    let stale = w.store().card(&t).unwrap();
+    w.store()
+        .inner()
+        .append(&t, vec![title("new heron title")])
+        .unwrap();
+    let head = w.store().last_seq(&t).unwrap();
+    let lines = w.store().inner().read_after(&t, 0).unwrap();
+    index
+        .backfill_commit(&**w.store().inner(), &stale, lines, head)
+        .unwrap();
+    assert_eq!(w.find("heron"), vec!["t".to_owned()]);
+    assert!(w.find("egret").is_empty());
+}
+
+#[test]
+fn review5_1_a_row_whose_card_columns_fell_behind_is_read_again_at_start() {
+    let mut w = World::new();
+    let t = w.thread("t", "fresh grebe title", None);
+    w.say(&t, "hello", None);
+    // The card columns lag (an old title, an older meta_seq) while the messages are current.
+    let path = w.index().path().to_owned();
+    w.store = None;
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute(
+            "UPDATE threads SET title = 'stale loon title', meta_seq = meta_seq - 1",
+            [],
+        )
+        .unwrap();
+    }
+    let index = w.open();
+    assert_eq!(w.find("loon"), vec!["t".to_owned()]);
+    let report = index.catch_up(&**w.store().inner()).unwrap();
+    assert_eq!(report.read, 1);
+    assert!(w.find("loon").is_empty());
+    assert_eq!(w.find("grebe"), vec!["t".to_owned()]);
+}

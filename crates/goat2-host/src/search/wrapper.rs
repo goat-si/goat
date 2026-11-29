@@ -103,9 +103,17 @@ impl ThreadStore for SearchingStore {
         id: &ThreadId,
         build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
     ) -> StoreResult<Option<Appended>> {
-        // The events are built under the store's lock, unseen here: take the texts anyway.
-        let delivered = self.delivered(id, None);
-        self.indexed_opt(id, &delivered, self.inner.append_decided(id, build))
+        // The events are built under the thread's write lock: look at them there and take the
+        // waiting inputs' texts only for a batch that delivers one (the fold is not changing
+        // while the lock is held).
+        let mut delivered = Delivered::new();
+        let mut decide = |card: &ThreadCard| {
+            let events = build(card);
+            delivered = self.delivered(id, Some(&events));
+            events
+        };
+        let appended = self.inner.append_decided(id, &mut decide);
+        self.indexed_opt(id, &delivered, appended)
     }
 
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
