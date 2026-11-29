@@ -54,6 +54,36 @@ export const createPreviewManager = (
       navigate: (tabId, url) => tabs.navigate(tabId, url),
       goBack: async (tabId) => void (await tabs.goBack(tabId)),
       goForward: async (tabId) => void (await tabs.goForward(tabId)),
+      // The lease rides the tab's shared ControlSession (one debugger per guest); DevTools holding it is a refusal.
+      cdp: async (tabId) => {
+        const webContentsId = store.get().get(tabId)?.webContentsId;
+        if (webContentsId == null) return null;
+        const wc = port.fromId(webContentsId);
+        if (!wc || wc.isDestroyed()) return null;
+        if (wc.isDevToolsOpened()) return "devtools_open";
+        let session: Awaited<ReturnType<typeof control.ensureControlSession>>;
+        try {
+          session = await control.ensureControlSession(wc);
+        } catch {
+          return wc.isDestroyed() ? null : "devtools_open";
+        }
+        // Lifecycle events for the lease (content-free after projection); failures leave them off.
+        void session.debugger.sendCommand("Page.setLifecycleEventsEnabled", { enabled: true }).catch(() => undefined);
+        const debuggerOf = session.debugger;
+        return {
+          send: (method, params) => debuggerOf.sendCommand(method, params),
+          onEvent: (listener) => {
+            const onMessage = (_event: Electron.Event, method: string, params: unknown) => listener(method, params);
+            debuggerOf.on("message", onMessage);
+            return () => debuggerOf.off("message", onMessage);
+          },
+          onDetach: (listener) => {
+            const onDetach = () => listener();
+            debuggerOf.on("detach", onDetach);
+            return () => debuggerOf.off("detach", onDetach);
+          },
+        };
+      },
     },
     renderer: {
       open: (request) => emitAgentTab({ action: "open", ...request }),

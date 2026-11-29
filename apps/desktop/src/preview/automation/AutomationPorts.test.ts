@@ -2,7 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
-import type { AgentTabRef, AutomationEvent } from "./AutomationPort.ts";
+import type { AgentTabRef, AutomationEvent, CdpLease } from "./AutomationPort.ts";
 import { createAutomationPorts, MAX_AGENT_TABS_PER_THREAD, runtimeTabIdFor } from "./AutomationPorts.ts";
 
 const THREAD = "env1:thread1";
@@ -30,6 +30,13 @@ function harness(openWaitMs = 1000) {
   const listeners = new Set<(id: string, s: DesktopPreviewTabState) => void>();
   const calls: string[] = [];
   const opens: Array<{ threadKey: string; tabId: string; url: string }> = [];
+  // One fake debugger session per tab: records sends, emits events and detaches on demand.
+  const sent: Array<[string, string, Record<string, unknown>]> = [];
+  const eventListeners = new Set<(method: string, params: unknown) => void>();
+  const detachListeners = new Set<() => void>();
+  let devtools = false;
+  let sendResult: unknown = {};
+  let sendFails = false;
   let next = 0;
   const ports = createAutomationPorts({
     epoch: "0".repeat(32),
@@ -43,6 +50,20 @@ function harness(openWaitMs = 1000) {
       },
     },
     tabs: {
+      cdp: async (id) =>
+        devtools
+          ? "devtools_open"
+          : tabs.get(id)?.webContentsId
+            ? {
+                send: async (method, params) => {
+                  sent.push([id, method, params]);
+                  if (sendFails) throw new Error("detached");
+                  return sendResult;
+                },
+                onEvent: (listener) => (eventListeners.add(listener), () => eventListeners.delete(listener)),
+                onDetach: (listener) => (detachListeners.add(listener), () => detachListeners.delete(listener)),
+              }
+            : null,
       state: (id) => tabs.get(id) ?? null,
       subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
       navigate: async (id, url) => void calls.push(`navigate ${id} ${url}`),
@@ -66,7 +87,18 @@ function harness(openWaitMs = 1000) {
     set(id, state(id, { webContentsId, navStatus: { kind: "Loading", url: request.url, title: "" }, ...over }));
     return id;
   };
-  return { ports, tabs, calls, opens, set, remove, attach };
+  const cdpEvent = (method: string, params: unknown) => {
+    for (const listener of [...eventListeners]) listener(method, params);
+  };
+  const detach = () => {
+    for (const listener of [...detachListeners]) listener();
+  };
+  return {
+    ports, tabs, calls, opens, set, remove, attach, sent, cdpEvent, detach,
+    setDevtools: (value: boolean) => (devtools = value),
+    setSendResult: (value: unknown) => (sendResult = value),
+    setSendFails: (value: boolean) => (sendFails = value),
+  };
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const E = "0".repeat(32);
@@ -251,4 +283,79 @@ test("destroy disconnects every port and ends waiting opens", async () => {
   const result = await opening;
   assert.ok("kind" in result && result.kind === "unknown");
   assert.equal(((await port.openAgentTab({ requestId: id(2), url: "https://example.com/" })) as { reason?: string }).reason, "disconnected");
+});
+
+async function openTab(h: ReturnType<typeof harness>, port: ReturnType<ReturnType<typeof harness>["ports"]["portFor"]>, seq = 1) {
+  const opening = port.openAgentTab({ requestId: id(seq), url: "https://example.com/" });
+  await flush();
+  const runtime = h.attach(40 + seq);
+  return { ref: (await opening) as AgentTabRef, runtime };
+}
+
+test("I2 lease: geometry reads are projected, effecting sends need ids and go through the ledger once", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref, runtime } = await openTab(h, port);
+  const lease = (await port.cdp(ref)) as CdpLease;
+  h.setSendResult({ model: { width: 10, height: 5, content: [0, 0, 10, 0, 10, 5, 0, 5], shapeOutside: { secret: "hunter2" } }, extra: "hunter2" });
+  const box = await lease.send("DOM.getBoxModel", { backendNodeId: 3 });
+  assert.ok(!("kind" in box));
+  assert.ok(!JSON.stringify(box).includes("hunter2"));
+  h.setSendResult({});
+  assert.equal(((await lease.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1 })) as { reason?: string }).reason, "request_id_required");
+  const first = await lease.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1 }, id(2));
+  assert.ok(!("kind" in first) && first.receipt?.kind === "dispatched");
+  const replay = await lease.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 1, y: 1, button: "left", clickCount: 1 }, id(2));
+  assert.ok(!("kind" in replay) && replay.receipt?.kind === "dispatched");
+  assert.equal(h.sent.filter(([, method]) => method === "Input.dispatchMouseEvent").length, 1);
+  assert.equal(((await lease.send("Runtime.evaluate", { expression: "document.cookie" })) as { reason?: string }).reason, "method_not_allowed");
+  assert.equal(((await lease.send("Input.dispatchKeyEvent", { type: "keyDown", modifiers: 2, key: "v" }, id(3))) as { reason?: string }).reason, "params_not_allowed");
+  assert.ok(h.sent.every(([tab]) => tab === runtime));
+  // A failure after the send began answers unknown.
+  h.setSendFails(true);
+  const lost = await lease.send("Page.reload", {}, id(4));
+  assert.ok(!("kind" in lost) && lost.receipt?.kind === "unknown");
+});
+
+test("I2 lease events: only allowed ones, projected, only to the leasing port", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const other = h.ports.portFor(THREAD);
+  const { ref } = await openTab(h, port);
+  const mine: AutomationEvent[] = [];
+  const theirs: AutomationEvent[] = [];
+  port.subscribe((event) => mine.push(event));
+  other.subscribe((event) => theirs.push(event));
+  await port.cdp(ref);
+  h.cdpEvent("Runtime.consoleAPICalled", { args: [{ value: "hunter2" }] });
+  h.cdpEvent("Page.javascriptDialogOpening", { type: "prompt", message: "hunter2", url: "https://x/?hunter2" });
+  await flush();
+  const cdp = mine.filter((event) => event.kind === "cdp");
+  assert.equal(cdp.length, 1);
+  assert.deepEqual(cdp[0]?.kind === "cdp" ? cdp[0].params : null, { type: "prompt" });
+  assert.equal(theirs.filter((event) => event.kind === "cdp").length, 0);
+  assert.ok(!JSON.stringify(mine).includes("hunter2"));
+});
+
+test("I2 lease ends: debugger detach, replaced guest, dispose; DevTools refuses a new lease", async () => {
+  const h = harness();
+  const port = h.ports.portFor(THREAD);
+  const { ref, runtime } = await openTab(h, port);
+  const events: AutomationEvent[] = [];
+  port.subscribe((event) => events.push(event));
+  const lease = (await port.cdp(ref)) as CdpLease;
+  h.detach();
+  await flush();
+  assert.ok(events.some((event) => event.kind === "lease_lost" && event.reason === "lease_lost"));
+  assert.equal(((await lease.send("Page.getLayoutMetrics", {})) as { reason?: string }).reason, "lease_lost");
+  const second = (await port.cdp(ref)) as CdpLease;
+  h.set(runtime, { ...(h.tabs.get(runtime) as DesktopPreviewTabState), webContentsId: 99 });
+  await flush();
+  assert.ok(events.some((event) => event.kind === "lease_lost" && event.leaseId === second.leaseId && event.reason === "stale_generation"));
+  const third = (await port.cdp({ ...ref, generation: 2 })) as CdpLease;
+  port.dispose();
+  assert.equal(((await third.send("Page.getLayoutMetrics", {})) as { reason?: string }).reason, "lease_lost");
+  h.setDevtools(true);
+  const fresh = h.ports.portFor(THREAD);
+  assert.equal(((await fresh.cdp({ ...ref, generation: 2 })) as { reason?: string }).reason, "devtools_open");
 });

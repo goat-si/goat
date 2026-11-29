@@ -8,12 +8,23 @@
 // An agent tab is a Browser tab of the thread's right panel: openAgentTab asks the renderer (AgentTabRenderer) to add
 // it in the background and host its guest; the open settles when the tab's guest is attached. Closing the Browser
 // surface (the person, or closeAgentTab) closes the tab: a state event with reset "closed".
-// Not in I1 (refused method_not_allowed until their slices): cdp (I2), observe / logs (I3), capture / fillSecret /
-// requestHandoff (I4).
+// I2: cdp(ref) leases the tab's shared debugger: every send passes admitLeaseCall (thread, generation, controller,
+// closed params) and sends only the rebuilt params; effecting methods go through the ledger; results and the allowed
+// events are projected (projectCdpResult / projectCdpEvent) and events reach only the leasing port. A lease ends with
+// lease_lost on debugger detach (DevTools, a crash), a replaced guest, a closed tab, the person taking over, end() or
+// dispose().
+// Not yet (refused method_not_allowed until their slices): observe / logs (I3), capture / fillSecret / requestHandoff
+// (I4).
 import type { DesktopPreviewTabState } from "../previewContracts.ts";
 import { normalizePreviewUrl } from "../previewUrl.ts";
 import {
+  admitLeaseCall,
   AUTOMATION_PORT_VERSION,
+  CDP_ALLOWED_EVENTS,
+  EFFECTING_CDP_METHODS,
+  projectCdpEvent,
+  projectCdpResult,
+  type CdpLease,
   createBoundedQueue,
   createReceiptLedger,
   newAutomationEpoch,
@@ -34,8 +45,17 @@ export interface AgentTabRenderer {
   close(request: { readonly threadKey: string; readonly tabId: string }): void;
 }
 
-/** The Manager surface I1 needs (runtime tab ids). */
+/** A tab's debugger session (the shared ControlSession), as the lease sees it. */
+export interface AutomationCdpSession {
+  send(method: string, params: Record<string, unknown>): Promise<unknown>;
+  onEvent(listener: (method: string, params: unknown) => void): () => void;
+  onDetach(listener: () => void): () => void;
+}
+
+/** The Manager surface the port needs (runtime tab ids). */
 export interface AutomationTabSource {
+  /** The tab's debugger session, "devtools_open" while DevTools holds it, or null without a live guest. */
+  cdp(runtimeTabId: string): Promise<AutomationCdpSession | "devtools_open" | null>;
   state(runtimeTabId: string): DesktopPreviewTabState | null;
   subscribe(listener: (runtimeTabId: string, state: DesktopPreviewTabState) => void): () => void;
   navigate(runtimeTabId: string, url: string): Promise<void>;
@@ -155,6 +175,25 @@ export function createAutomationPorts(deps: {
   const portFor = (threadKey: string): AutomationPort => {
     let disposed = false;
     const ends = new Set<() => void>();
+    /** This port's subscribers (lease events go only to the port that holds the lease). */
+    const own = new Set<(event: AutomationEvent) => void>();
+    /** Live leases of this port: lease id -> end with a reason. */
+    const leases = new Map<string, (reason: AutomationRefusal["reason"]) => void>();
+    let leaseSeq = 0;
+    const offState = (() => {
+      // A state change that ends the agent's hold on a tab ends its leases.
+      const onState = (event: AutomationEvent, eventThread: string) => {
+        if (eventThread !== threadKey || event.kind !== "state") return;
+        for (const [leaseId, endLease] of [...leases]) {
+          if (!leaseId.startsWith(`${event.ref.tabId}#`)) continue;
+          if (event.reset === "closed") endLease("tab_closed");
+          else if (event.reset === "guest_replaced") endLease("stale_generation");
+          else if (event.controller === "human") endLease("user_in_control");
+        }
+      };
+      listeners.add(onState);
+      return () => listeners.delete(onState);
+    })();
     const threadLedger = () => ledger.forThread(threadKey);
     const live = (ref: AgentTabRef): { tab: AgentTab; state: DesktopPreviewTabState } | AutomationRefusal => {
       if (disposed || destroyed) return refusal("disconnected", "This automation port was disposed.");
@@ -268,8 +307,73 @@ export function createAutomationPorts(deps: {
           direction === "back" ? deps.tabs.goBack(ref.tabId) : deps.tabs.goForward(ref.tabId),
         );
       },
-      async cdp() {
-        return notYet("The CDP lease");
+      async cdp(ref) {
+        const checked = live(ref);
+        if ("kind" in checked) return checked;
+        const session = await deps.tabs.cdp(ref.tabId);
+        if (session === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
+        if (session === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
+        const recheck = live(ref);
+        if ("kind" in recheck) return recheck;
+        const leaseId = `${ref.tabId}#${++leaseSeq}`;
+        let leaseLive = true;
+        const offs: Array<() => void> = [];
+        const endLease = (reason: AutomationRefusal["reason"] | null) => {
+          if (!leaseLive) return;
+          leaseLive = false;
+          leases.delete(leaseId);
+          for (const off of offs.splice(0)) off();
+          if (reason !== null) for (const listener of [...own]) listener({ kind: "lease_lost", ref, leaseId, reason });
+        };
+        leases.set(leaseId, endLease);
+        offs.push(
+          session.onDetach(() => endLease("lease_lost")),
+          session.onEvent((method, params) => {
+            if (!leaseLive || !CDP_ALLOWED_EVENTS.has(method)) return;
+            const current = agentTabs.get(ref.tabId);
+            if (current === undefined || current.closed || current.generation !== ref.generation || current.controller !== "agent") return;
+            const projected = projectCdpEvent(method, params);
+            if (projected === null) return;
+            for (const listener of [...own]) listener({ kind: "cdp", ref, leaseId, method, params: projected });
+          }),
+        );
+        const lease: CdpLease = {
+          leaseId,
+          ref,
+          async send(method, params, requestId) {
+            const tab = agentTabs.get(ref.tabId);
+            const state = deps.tabs.state(ref.tabId);
+            const admitted = admitLeaseCall({
+              boundThreadId: threadKey,
+              ref,
+              current: tab && !tab.closed && state ? { threadId: tab.threadKey, generation: tab.generation, controller: tab.controller, devtoolsOpen: false } : null,
+              leaseLive: leaseLive && !disposed && !destroyed,
+              method,
+              ...(params ? { params } : {}),
+              ...(requestId ? { requestId } : {}),
+            });
+            if ("kind" in admitted) return admitted;
+            if (!EFFECTING_CDP_METHODS.has(method)) {
+              try {
+                return { result: projectCdpResult(method, await session.send(method, admitted.params)) ?? {} };
+              } catch {
+                return refusal("lease_lost", `${method} failed on the page.`);
+              }
+            }
+            const reservation = threadLedger().reserve(requestId as string, `cdp|${ref.tabId}|${method}|${JSON.stringify(admitted.params)}`);
+            if (reservation.kind !== "new") return reservation.kind === "refused" ? reservation.receipt : { result: {}, receipt: reservation.receipt };
+            try {
+              const result = projectCdpResult(method, await session.send(method, admitted.params)) ?? {};
+              return { result, receipt: threadLedger().settle(requestId as string, { kind: "dispatched", requestId: requestId as string, ref, at: now() }) };
+            } catch {
+              return { result: {}, receipt: threadLedger().settle(requestId as string, { kind: "unknown", requestId: requestId as string, ref, at: now(), reason: "lost_channel" }) };
+            }
+          },
+          end() {
+            endLease(null);
+          },
+        };
+        return lease;
       },
       async observe() {
         return notYet("observe()");
@@ -318,15 +422,20 @@ export function createAutomationPorts(deps: {
           if (ended) return;
           ended = true;
           listeners.delete(onEvent);
+          own.delete(onOwn);
           ends.delete(end);
         };
+        const onOwn = (event: AutomationEvent) => onEvent(event, threadKey);
         listeners.add(onEvent);
+        own.add(onOwn);
         ends.add(end);
         return end;
       },
       dispose() {
         if (disposed) return;
         disposed = true;
+        for (const endLease of [...leases.values()]) endLease("disconnected");
+        offState();
         for (const end of [...ends]) end();
       },
     };
