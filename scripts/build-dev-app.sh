@@ -363,6 +363,33 @@ rm -rf "$HELPER_DEPLOY"
 pnpm --filter @goat2/engine-helper deploy --prod "$HELPER_DEPLOY"
 [[ -f "$HELPER_DEPLOY/dist/main.js" ]] || { echo "engine helper build has no dist/main.js" >&2; exit 1; }
 
+# Lane P3-T terminal: herdr-core `hc`, run by goat2-host (terminal::paths looks beside goat2-host,
+# so Contents/Resources/bin/hc). The release tarball is fetched by URL and must match this SHA-256,
+# taken from https://releases.herdr.dev/core/0.1.22/manifest.json (target macos-aarch64); its
+# version must equal goat2-host terminal::HC_PINNED_VERSION. Apache-2.0: LICENSE and
+# THIRD-PARTY-NOTICES ship beside it. Cached outside the build worktree (which is cleaned each build).
+HC_VERSION="0.1.22"
+HC_URL="https://releases.herdr.dev/core/$HC_VERSION/herdr-core-macos-aarch64.tar.gz"
+HC_SHA256="90798daadefa8d126b90ef0bcdbe9c7dda9c6cfbf011a247065ab5da348f350e"
+echo "==> herdr-core hc $HC_VERSION"
+HC_PINNED="$(sed -n 's/^pub const HC_PINNED_VERSION: &str = "\(.*\)";$/\1/p' crates/goat2-host/src/terminal/mod.rs)"
+[[ "$HC_PINNED" == "$HC_VERSION" ]] \
+  || { echo "goat2-host pins hc '$HC_PINNED', this script bundles $HC_VERSION: not building" >&2; exit 1; }
+[[ "$(uname -m)" == "arm64" ]] || { echo "the bundled hc is macos-aarch64; this Mac is $(uname -m)" >&2; exit 1; }
+HC_CACHE="$HOME/Library/Caches/goat2-devbuild"
+HC_TARBALL="$HC_CACHE/herdr-core-$HC_VERSION-macos-aarch64.tar.gz"
+mkdir -p "$HC_CACHE"
+if [[ ! -f "$HC_TARBALL" || "$(shasum -a 256 "$HC_TARBALL" | cut -d' ' -f1)" != "$HC_SHA256" ]]; then
+  curl -fsSL "$HC_URL" -o "$HC_TARBALL.part"
+  mv -f "$HC_TARBALL.part" "$HC_TARBALL"
+fi
+[[ "$(shasum -a 256 "$HC_TARBALL" | cut -d' ' -f1)" == "$HC_SHA256" ]] \
+  || { echo "herdr-core $HC_VERSION download does not match its pinned SHA-256: not building" >&2; exit 1; }
+HC_STAGE="$REPO/build/herdr-core"
+rm -rf "$HC_STAGE"
+mkdir -p "$HC_STAGE"
+tar -xzf "$HC_TARBALL" -C "$HC_STAGE" herdr-core LICENSE THIRD-PARTY-NOTICES
+
 OUT="$REPO/build/goat2-dev"
 APP="$OUT/$APP_NAME.app"
 echo "==> assembling $APP"
@@ -435,6 +462,9 @@ cat > "$RES/app/build-info.json" <<EOF
 EOF
 cp "$HOST_BIN" "$RES/bin/goat2-host"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
+install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
+mkdir -p "$RES/herdr-core"
+cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
 mkdir -p "$RES/engine-helper"
 cp "$HELPER_DEPLOY/package.json" "$RES/engine-helper/package.json"
 ditto "$HELPER_DEPLOY/dist" "$RES/engine-helper/dist"
@@ -461,6 +491,10 @@ echo "==> checks: engine helper loads its engines in the signed app"
 BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 [[ "$BRIDGE_CHECK" == *"requires GOAT_ACP_MCP_ENDPOINT"* ]] \
   || { echo "the bundled goat2-acp-mcp-bridge does not run: not installing $APP_NAME" >&2; exit 1; }
+# The signed bundle's hc must run and be exactly the pinned version.
+HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
+[[ "$HC_CHECK" == "hc $HC_VERSION" ]] \
+  || { echo "the bundled hc reports '$HC_CHECK', expected 'hc $HC_VERSION': not installing $APP_NAME" >&2; exit 1; }
 
 if [[ -n "$BUILD_SHA" && -n "$OUT_TAG" ]]; then
   HANDOVER="$HOME/$OUT_ROOT/$OUT_TAG"
