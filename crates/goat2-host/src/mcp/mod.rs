@@ -520,7 +520,7 @@ impl Service {
         if e["idempotency"] == "key"
             && let Some(id) = args.get("clientRequestId").and_then(Value::as_str)
         {
-            let key = (caller.thread_id.to_string(), path.to_owned(), id.to_owned());
+            let key = keys::key_for(caller.thread_id.as_str(), path, id);
             let mut map = self.reservations.lock().await;
             if let Some((old, rx)) = map.get(&key) {
                 if old != &args {
@@ -587,6 +587,47 @@ impl Service {
                 let result = dispatch(svc.host.as_ref(), &caller, &path, args, e).await;
                 let settle = settlement(&result);
                 let release = settle == Settle::Release;
+                // A domain that settles its own key does so in its own transaction with its
+                // record: it admitted its accepted answer (replayed by the store while this start
+                // runs), completed, released or marked it unknown. The router writes nothing and
+                // keeps nothing in memory: a retry reads the store, so a later settlement is never
+                // shadowed by an answer held here (P5-M review).
+                if let (true, Keys::Durable(store)) = (svc.host.settles_own_key(&path), &keys) {
+                    // A call refused before the domain took the key (bad arguments, an early
+                    // error) leaves this start's row running: the router settles that one as
+                    // any other call; a row the domain admitted or settled is left alone
+                    // (review P2).
+                    let (store, k, r) = (store.clone(), key.clone(), result.clone());
+                    let written = tokio::task::spawn_blocking(move || {
+                        store.with_db(|db| {
+                            let tx = db.transaction()?;
+                            let untouched = store
+                                .state_in(&tx, &k)?
+                                .is_some_and(|row| row.this_boot && row.state == "running");
+                            if untouched {
+                                match settle {
+                                    Settle::Release => store.release_in(&tx, &k)?,
+                                    Settle::Complete => store.complete_in(&tx, &k, &r, now_ms())?,
+                                    Settle::Unknown => store.unknown_in(&tx, &k)?,
+                                }
+                            }
+                            tx.commit()
+                        })
+                    })
+                    .await;
+                    // Unconfirmed (the store could not be read or written): nobody hears an
+                    // answer the store may not back, every waiter gets outcome_unknown, and the
+                    // key keeps whatever row it has, so nothing reruns (P5-M review).
+                    let answer = if matches!(written, Ok(Ok(()))) {
+                        result
+                    } else {
+                        tracing::warn!(%path, "a keyed MCP outcome could not be confirmed");
+                        outcome_unknown()
+                    };
+                    svc.reservations.lock().await.remove(&key);
+                    tx.send_replace(Some(answer));
+                    return;
+                }
                 // Settled durably before anyone hears the outcome, so a retry after a restart
                 // replays what this call did. If that write fails, the caller still gets the
                 // outcome (as v1, ToolAdmission.ts settle: logged, receipt abandoned) and the

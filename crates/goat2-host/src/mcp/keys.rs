@@ -30,6 +30,26 @@ pub(crate) const MAX_RESULT_BYTES: usize = goat2_contracts::limits::BLOB_THRESHO
 /// (thread id, path, clientRequestId): keys are per calling thread, as the memory map was.
 pub(crate) type Key = (String, String, String);
 
+/// The key the MCP router reserves for a keyed call: what a domain that settles its own key
+/// ([crate::api::McpHost::settles_own_key]) passes to the *_in functions.
+pub(crate) fn key_for(thread_id: &str, path: &str, client_request_id: &str) -> Key {
+    (
+        thread_id.to_owned(),
+        path.to_owned(),
+        client_request_id.to_owned(),
+    )
+}
+
+/// A key's row as a domain sees it ([KeyStore::state_in]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyState {
+    /// running | admitted | completed | unknown
+    pub state: String,
+    /// Reserved by this host start (a running row from another start is an unknown outcome).
+    pub this_boot: bool,
+    pub expires_at: i64,
+}
+
 pub(crate) enum Found {
     /// No live row: reserved now as running (this start).
     Reserved,
@@ -127,6 +147,9 @@ pub(crate) struct KeyStore {
     /// Set once the hourly prune runs: started from the first call inside a Tokio runtime
     /// (an open outside one, e.g. a first synchronous use, starts it later; review P2).
     pruning: std::sync::atomic::AtomicBool,
+    /// Tests: fail the n-th with_db call from now (0 = never).
+    #[cfg(test)]
+    pub(crate) fail_with_db: std::sync::atomic::AtomicUsize,
 }
 
 impl KeyStore {
@@ -198,6 +221,8 @@ impl KeyStore {
             boot: uuid::Uuid::new_v4().simple().to_string(),
             domains,
             pruning: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_with_db: std::sync::atomic::AtomicUsize::new(0),
         };
         store.prune(now_ms)?;
         Ok(store)
@@ -247,11 +272,24 @@ impl KeyStore {
 
     /// The one connection, under its lock, for a [KeyDomain]'s own queries (use
     /// `db.transaction()` for a compare-and-set). Blocking: call it in `spawn_blocking`.
+    /// Inside it use only the *_in functions: the plain ones (reserve, complete, ...) take the
+    /// same lock and would deadlock.
     #[allow(dead_code)] // the first domains (P5-K merge-back, P5-M approvals) land next
     pub(crate) fn with_db<T>(
         &self,
         f: impl FnOnce(&mut Connection) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering;
+            let n = self.fail_with_db.load(Ordering::SeqCst);
+            if n > 0 {
+                self.fail_with_db.store(n - 1, Ordering::SeqCst);
+                if n == 1 {
+                    return Err(rusqlite::Error::InvalidQuery);
+                }
+            }
+        }
         f(&mut self.db.lock().expect("mcp keys"))
     }
 
@@ -279,21 +317,32 @@ impl KeyStore {
     /// completed rows past `expires_at` on each reservation; here every expired row, so the file
     /// stays bounded by a day of keyed calls).
     pub(crate) fn reserve(&self, key: &Key, args: &Value, now_ms: i64) -> rusqlite::Result<Found> {
-        let db = self.db.lock().expect("mcp keys");
+        self.reserve_in(&self.db.lock().expect("mcp keys"), key, args, now_ms)
+    }
+
+    /// [KeyStore::reserve] on a connection (or transaction) the caller holds through
+    /// [KeyStore::with_db]: how a domain admits its record and the key atomically.
+    pub(crate) fn reserve_in(
+        &self,
+        db: &Connection,
+        key: &Key,
+        args: &Value,
+        now_ms: i64,
+    ) -> rusqlite::Result<Found> {
         db.execute(
             "DELETE FROM mcp_keys WHERE state = 'completed' AND expires_at <= ?1",
             params![now_ms],
         )?;
         let digest = self.digest(args);
-        let row: Option<(String, String, Option<String>)> = db
+        let row: Option<(String, String, Option<String>, String)> = db
             .query_row(
-                "SELECT args_digest, state, result FROM mcp_keys
+                "SELECT args_digest, state, result, boot FROM mcp_keys
                  WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3",
                 params![key.0, key.1, key.2],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((stored, state, result)) = row else {
+        let Some((stored, state, result, boot)) = row else {
             db.execute(
                 "INSERT INTO mcp_keys (thread_id, path, client_request_id, args_digest, state, boot, expires_at)
                  VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6)",
@@ -311,8 +360,11 @@ impl KeyStore {
         if stored != digest {
             return Ok(Found::Mismatch);
         }
-        Ok(match (state.as_str(), result) {
-            ("completed", Some(result)) => match serde_json::from_str(&result) {
+        // An admitted row (a domain's accepted answer, [KeyStore::admit_in]) replays while this
+        // start runs; from an earlier start its outcome is unknown, as a running row's.
+        let replayable = state == "completed" || (state == "admitted" && boot == self.boot);
+        Ok(match (replayable, result) {
+            (true, Some(result)) => match serde_json::from_str(&result) {
                 Ok(result) => Found::Replay(Box::new(result)),
                 Err(_) => Found::Unknown,
             },
@@ -330,13 +382,82 @@ impl KeyStore {
         result: &SurfaceResult,
         now_ms: i64,
     ) -> rusqlite::Result<()> {
+        self.complete_in(&self.db.lock().expect("mcp keys"), key, result, now_ms)
+    }
+
+    /// The key's row, read inside the caller's transaction: a domain checks the router's
+    /// reservation is this start's running row before linking its record to it.
+    pub(crate) fn state_in(
+        &self,
+        db: &Connection,
+        key: &Key,
+    ) -> rusqlite::Result<Option<KeyState>> {
+        db.query_row(
+            "SELECT state, boot, expires_at FROM mcp_keys
+             WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3",
+            params![key.0, key.1, key.2],
+            |r| {
+                let boot: String = r.get(1)?;
+                Ok(KeyState {
+                    state: r.get(0)?,
+                    this_boot: boot == self.boot,
+                    expires_at: r.get(2)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    /// A domain that settles its own key ([crate::api::McpHost::settles_own_key]) records its
+    /// accepted answer inside its admission transaction: until it settles, a retry in this host
+    /// start replays that answer; after a restart the outcome is unknown. Acts only on this
+    /// start's running row; an answer over [MAX_RESULT_BYTES] is refused, and the domain then
+    /// settles the key (unknown_in, or release_in when nothing ran) before its handler returns:
+    /// a row still running when the handler returns is taken by the router as an early refusal.
+    #[allow(dead_code)] // the first domain that settles its own key (P5-M operations) lands next
+    pub(crate) fn admit_in(
+        &self,
+        db: &Connection,
+        key: &Key,
+        accepted: &SurfaceResult,
+    ) -> rusqlite::Result<()> {
+        let accepted = serde_json::to_string(accepted)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        if accepted.len() > MAX_RESULT_BYTES {
+            return Err(rusqlite::Error::ToSqlConversionFailure(
+                "accepted answer too large to keep".into(),
+            ));
+        }
+        let changed = db.execute(
+            "UPDATE mcp_keys SET state = 'admitted', result = ?4
+             WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3 AND boot = ?5
+               AND state = 'running'",
+            params![key.0, key.1, key.2, accepted, self.boot],
+        )?;
+        if changed == 1 {
+            Ok(())
+        } else {
+            Err(rusqlite::Error::QueryReturnedNoRows)
+        }
+    }
+
+    /// [KeyStore::complete] inside the caller's transaction ([KeyStore::with_db]). A domain
+    /// whose outcome is too large or cannot be serialized calls [KeyStore::unknown_in] instead.
+    pub(crate) fn complete_in(
+        &self,
+        db: &Connection,
+        key: &Key,
+        result: &SurfaceResult,
+        now_ms: i64,
+    ) -> rusqlite::Result<()> {
         let result = serde_json::to_string(result)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         // Too large to keep: the key stays taken, and a replay says the outcome is unknown.
         let result = (result.len() <= MAX_RESULT_BYTES).then_some(result);
-        let changed = self.db.lock().expect("mcp keys").execute(
+        let changed = db.execute(
             "UPDATE mcp_keys SET state = 'completed', result = ?4, expires_at = ?6
-             WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3 AND boot = ?5",
+             WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3 AND boot = ?5
+               AND state IN ('running', 'admitted')",
             params![
                 key.0,
                 key.1,
@@ -346,7 +467,8 @@ impl KeyStore {
                 now_ms + KEY_LIFETIME_MS
             ],
         )?;
-        // This start's running row must still be there; otherwise the outcome was not kept.
+        // This start's open (running or admitted) row must still be there; otherwise the
+        // outcome was not kept, and a settled row is never overwritten.
         if changed == 1 {
             Ok(())
         } else {
@@ -357,9 +479,15 @@ impl KeyStore {
     /// Effects are uncertain (v1 `unknown`): the key stays taken, never expires (only completed
     /// rows do) and replays as an unknown outcome.
     pub(crate) fn unknown(&self, key: &Key) -> rusqlite::Result<()> {
-        let changed = self.db.lock().expect("mcp keys").execute(
+        self.unknown_in(&self.db.lock().expect("mcp keys"), key)
+    }
+
+    /// [KeyStore::unknown] inside the caller's transaction ([KeyStore::with_db]).
+    pub(crate) fn unknown_in(&self, db: &Connection, key: &Key) -> rusqlite::Result<()> {
+        let changed = db.execute(
             "UPDATE mcp_keys SET state = 'unknown', result = NULL
-             WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3 AND boot = ?4",
+             WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3 AND boot = ?4
+               AND state IN ('running', 'admitted')",
             params![key.0, key.1, key.2, self.boot],
         )?;
         if changed == 1 {
@@ -371,12 +499,35 @@ impl KeyStore {
 
     /// Nothing ran (a retryable error): the key may be used again.
     pub(crate) fn release(&self, key: &Key) -> rusqlite::Result<()> {
-        self.db.lock().expect("mcp keys").execute(
+        self.release_in(&self.db.lock().expect("mcp keys"), key)
+    }
+
+    /// [KeyStore::release] inside the caller's transaction ([KeyStore::with_db]). Only this
+    /// start's running row goes (nothing ran): an admitted, completed or unknown row stays.
+    /// Releasing a key that is already gone is not an error (the router may release after a
+    /// domain did).
+    pub(crate) fn release_in(&self, db: &Connection, key: &Key) -> rusqlite::Result<()> {
+        db.execute(
             "DELETE FROM mcp_keys
-             WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3 AND boot = ?4",
+             WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3 AND boot = ?4
+               AND state = 'running'",
             params![key.0, key.1, key.2, self.boot],
         )?;
         Ok(())
+    }
+
+    /// Restart reconciliation for a domain: a key a stopped host left running or admitted is
+    /// marked unknown, inside the domain's transaction with its own record, so a retry and the
+    /// domain's reads agree. Acts only on rows from another start; true when it changed one.
+    #[allow(dead_code)] // the first domain that settles its own key (P5-M operations) lands next
+    pub(crate) fn orphan_unknown_in(&self, db: &Connection, key: &Key) -> rusqlite::Result<bool> {
+        let changed = db.execute(
+            "UPDATE mcp_keys SET state = 'unknown', result = NULL
+             WHERE thread_id = ?1 AND path = ?2 AND client_request_id = ?3 AND boot != ?4
+               AND state IN ('running', 'admitted')",
+            params![key.0, key.1, key.2, self.boot],
+        )?;
+        Ok(changed == 1)
     }
 }
 
@@ -552,6 +703,122 @@ mod tests {
             store
                 .reserve(&key("long"), &args, done_at + KEY_LIFETIME_MS)
                 .unwrap(),
+            Found::Reserved
+        ));
+    }
+
+    /// A domain settles the router's reservation inside its own transaction: it sees this
+    /// start's running row, completes it with its record, and a rolled-back transaction leaves
+    /// the key running (P5-M operations).
+    #[test]
+    fn a_domain_settles_the_key_in_its_own_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeyStore::open(dir.path(), 0).unwrap();
+        let args = json!({"task": "op"});
+        let k = key_for("thread", "operation.start", "a");
+        assert!(matches!(
+            store.reserve(&k, &args, 0).unwrap(),
+            Found::Reserved
+        ));
+        // Rolled back: nothing changes.
+        store
+            .with_db(|db| {
+                let tx = db.transaction()?;
+                let state = store.state_in(&tx, &k)?.expect("reserved");
+                assert_eq!((state.state.as_str(), state.this_boot), ("running", true));
+                store.complete_in(&tx, &k, &SurfaceResult::ok(json!({"done": 1})), 5)?;
+                tx.rollback()
+            })
+            .unwrap();
+        let running = store.with_db(|db| store.state_in(db, &k)).unwrap().unwrap();
+        assert_eq!(running.state, "running");
+        // Committed: completed with the transaction's expiry, replayed on a retry.
+        store
+            .with_db(|db| {
+                let tx = db.transaction()?;
+                store.complete_in(&tx, &k, &SurfaceResult::ok(json!({"done": 1})), 5)?;
+                tx.commit()
+            })
+            .unwrap();
+        let done = store.with_db(|db| store.state_in(db, &k)).unwrap().unwrap();
+        assert_eq!(
+            (done.state.as_str(), done.expires_at),
+            ("completed", 5 + KEY_LIFETIME_MS)
+        );
+        assert!(matches!(
+            store.reserve(&k, &args, 6).unwrap(),
+            Found::Replay(_)
+        ));
+        // An admitted answer replays in this start; after a restart its outcome is unknown.
+        let adm = key_for("thread", "operation.start", "adm");
+        store.reserve(&adm, &args, 0).unwrap();
+        store
+            .with_db(|db| store.admit_in(db, &adm, &SurfaceResult::ok(json!({"accepted": 1}))))
+            .unwrap();
+        assert!(matches!(
+            store.reserve(&adm, &args, 0).unwrap(),
+            Found::Replay(_)
+        ));
+        assert!(
+            store
+                .with_db(|db| store.admit_in(db, &adm, &SurfaceResult::ok(json!({}))))
+                .is_err(),
+            "only a running row is admitted"
+        );
+        // Settled rows are never overwritten or dropped by a later settlement.
+        assert!(store.with_db(|db| store.release_in(db, &adm)).is_ok());
+        assert_eq!(
+            store
+                .with_db(|db| store.state_in(db, &adm))
+                .unwrap()
+                .unwrap()
+                .state,
+            "admitted",
+            "release keeps an admitted row"
+        );
+        assert!(
+            store
+                .with_db(|db| store.complete_in(db, &k, &SurfaceResult::ok(json!({})), 9))
+                .is_err(),
+            "a completed row is not completed again"
+        );
+        let reopened = KeyStore::open(dir.path(), 0).unwrap();
+        assert!(matches!(
+            reopened.reserve(&adm, &args, 0).unwrap(),
+            Found::Unknown
+        ));
+        // A restarted domain marks the orphan unknown in its own transaction, once.
+        assert!(
+            reopened
+                .with_db(|db| reopened.orphan_unknown_in(db, &adm))
+                .unwrap()
+        );
+        assert_eq!(
+            reopened
+                .with_db(|db| reopened.state_in(db, &adm))
+                .unwrap()
+                .unwrap()
+                .state,
+            "unknown"
+        );
+        assert!(
+            !reopened
+                .with_db(|db| reopened.orphan_unknown_in(db, &adm))
+                .unwrap()
+        );
+        // Unknown and release in a transaction act on this start's running row only.
+        let u = key_for("thread", "operation.start", "u");
+        store.reserve(&u, &args, 0).unwrap();
+        store.with_db(|db| store.unknown_in(db, &u)).unwrap();
+        assert!(matches!(
+            store.reserve(&u, &args, 0).unwrap(),
+            Found::Unknown
+        ));
+        let r = key_for("thread", "operation.start", "r");
+        store.reserve(&r, &args, 0).unwrap();
+        store.with_db(|db| store.release_in(db, &r)).unwrap();
+        assert!(matches!(
+            store.reserve(&r, &args, 0).unwrap(),
             Found::Reserved
         ));
     }

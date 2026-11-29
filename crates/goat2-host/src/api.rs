@@ -354,6 +354,18 @@ pub trait McpHost: Send + Sync + 'static {
     fn keys(&self) -> Option<crate::mcp::keys::KeysHandle> {
         None
     }
+    /// True for a path whose handler settles its own keyed-call reservation in its domain's
+    /// transaction (state_in, then admit_in with its accepted answer, later complete_in /
+    /// unknown_in / release_in): the MCP router reserves the key, never settles it and keeps no
+    /// answer in memory, so retries read the store. No effect may start before the admission
+    /// commits, and the admission (or a settlement) must commit before the handler returns: a
+    /// row still running then is settled by the router as an early refusal. A waiter may hear
+    /// outcome_unknown (the router could not confirm the row) and a later retry the admitted
+    /// answer: unknown is never a claim that nothing ran.
+    fn settles_own_key(&self, path: &str) -> bool {
+        let _ = path;
+        false
+    }
     /// The caller for a grant: the thread's active run now. Refuses (no effect) when no run is
     /// active, or when the process or host generation is old.
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;
