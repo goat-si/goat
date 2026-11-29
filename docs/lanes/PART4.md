@@ -102,6 +102,13 @@ lane G rebuilds Dev, never touch `dev`). Ask the owner: `aside session queue <ow
   "is it on" probing, per-kind byte counters, line management.
 - PRD: https://goat2.lidgeai.com/prd/mesh-design (`prd-src/mesh-design.md`), `part4/plan.md` stage C.
 - Done: same Wi-Fi → direct, relay bytes 0; 200 fake devices start in 2-3 round trips (relay test mode).
+- **Must fix (owner, 2026-11-29, found by R-0):** an outbound `pen pipe` must count the bytes of a session that ssh
+  ends. OpenSSH ends its still-running ProxyCommand with SIGHUP (seen with OpenSSH 10.5p1), but v1 `pen pipe` stops
+  only on SIGINT/SIGTERM (`apps/pen/internal/cli/pipe.go:161 @ 916b5ccc1b2`), so its deferred final report
+  (`pipe.go:210-212`, `internal/cli/traffic.go:131-146`) never goes out: ssh sessions shorter than the 2 min report
+  interval (`traffic.go:21`) count nothing on the dialing machine and longer ones lose their last stretch of under
+  2 min. (The receiving daemon meters the sessions it accepts on its own and is not affected.) Handle SIGHUP like
+  SIGTERM in Pen 2 and test it: a pipe ended by SIGHUP reports its bytes. Evidence: `docs/measure/pen-relay.md` (Limits).
 - Gate: R-D `pen/` import.
 
 ### R-B relay (stage C)

@@ -958,3 +958,10 @@ Perf: v1 wrote the glide formula twice (web `apps/web/src/components/preview/cur
 | `crates/goat2-host/src/core/side_chat.rs`, `core/actor.rs` | `apps/server/src/orchestration-v2/SideChatNote.ts:25-77` | Verbatim `SIDE_CHAT_NOTE`. Ported slash-command detection and unreadable-parent handling. The host adds the prefix during engine dispatch so the log records the original input. |
 | `crates/goat2-host/src/core/side_chat.rs` | `apps/server/src/orchestration-v2/SideChatParentContext.ts:8-136` | Ported status, workspace, newest messages, UTF-16 limits and plan formatting. GOAT 2 reads successful input deliveries and completed items from paged log history, using the current run's latest plan item. The transcript budget includes labels, truncation markers and newlines. |
 | `crates/goat2-host/src/core/side_chat/tests.rs`, `tests/core_behaviour/side_chat.rs` | `apps/server/src/orchestration-v2/SideChatNote.test.ts`, `SideChatParentContext.test.ts` | Ported note, slash, failed read, live refresh, running and interrupted status, plan and transcript bounds. The host fake engine also verifies the dispatch text and the original text on disk. |
+
+## R-0 relay measure (v1 pin `916b5ccc1b2`)
+
+| GOAT 2 path | Source path | How |
+|---|---|---|
+| docs/measure/pen-relay-sample.py | none lifted; reads v1 Pen `pen ls --json` `relays24h` (`apps/pen/internal/daemon/control.go:82-85,398-402`) and OpenCodex `ocx link status` `traffic` (`opencodex src/link/traffic.ts:14-37,56-67`) | new: operator script, stdlib Python, no code shared with v1 |
+| docs/measure/pen-relay.md | v1 `docs/internals/pen.md`, `docs/operations/pen.md` (cited by line) | new: method and numbers; v1 text cited, not copied |
