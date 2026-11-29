@@ -1249,6 +1249,15 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        match &self.inner.projects {
+            Ok(projects) => Ok(projects.subscribe()),
+            Err(reason) => Err(reason.clone()),
+        }
+    }
+
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
     }

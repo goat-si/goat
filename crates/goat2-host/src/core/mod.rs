@@ -217,6 +217,9 @@ pub(crate) struct Inner {
     signin_links: Mutex<SigninLinks>,
     /// Provider instances, probes and the `providers` list (docs/part2/provider-wire.md).
     pub providers: crate::providers::Providers,
+    /// Projects in `<dataDir>/projects.json` (lane P5-P), or why the file could not be opened (it is
+    /// then never written; the `projects` feed answers with the reason).
+    pub projects: Result<Arc<crate::projects::Projects>, String>,
     /// ACP registry agents: catalog, URL sign-ins waiting for consent, per-agent factories.
     pub acp_registry: OnceLock<crate::engine::acp::RegistrySource>,
     engine_groups_hook: Mutex<EngineGroupsNotifier>,
@@ -300,6 +303,14 @@ impl Host {
     ) -> StoreResult<Self> {
         let (cards_tx, _) = broadcast::channel(1024);
         let providers = crate::providers::Providers::open(&opts.data_dir, factories);
+        let projects = crate::projects::Projects::open(
+            crate::projects::ProjectsOptions::for_data_dir(&opts.data_dir),
+        )
+        .map(Arc::new)
+        .map_err(|e| {
+            tracing::warn!(error = %e, "projects.json is not available");
+            e.to_string()
+        });
         let terminals = Arc::new(crate::terminal::TerminalService::new(
             crate::terminal::TerminalConfig::from_env(opts.data_dir.clone()),
         ));
@@ -332,6 +343,7 @@ impl Host {
                 terminals,
                 signin_links: Mutex::new((0, HashMap::new())),
                 providers,
+                projects,
                 acp_registry: OnceLock::new(),
                 engine_groups_hook: Mutex::new(EngineGroupsNotifier { hook: None, seq: 0 }),
                 tasks: Mutex::new(Vec::new()),

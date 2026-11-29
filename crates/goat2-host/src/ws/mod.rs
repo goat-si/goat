@@ -198,9 +198,18 @@ async fn connection(socket: WebSocket, app: App) {
                             // refusal carries the subId so the client can match it.
                             ClientFrame::SubscribeInbox { sub_id }
                             | ClientFrame::SubscribeAttention { sub_id, .. }
-                            | ClientFrame::SubscribeProjects { sub_id }
                             | ClientFrame::SubscribeSettings { sub_id } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
+                            }
+                            ClientFrame::SubscribeProjects { sub_id } => {
+                                if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                match app.host.watch_projects() {
+                                    Ok(rx) => {
+                                        let tx=tx.clone(); let id=sub_id.clone();
+                                        let handle=tokio::spawn(async move { projects(rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                    }
+                                    Err(reason) => error(&tx,Some(sub_id),None,"not_available",reason),
+                                }
                             }
                             _ => error(&tx,None,None,"bad_frame","unsupported frame"),
                         }
@@ -240,6 +249,27 @@ async fn providers(
                 },
             );
         }
+        if rx.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// `subscribe_projects` (C5-2c): the whole list of live projects at once, then again after every change.
+async fn projects(
+    mut rx: tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>,
+    tx: Tx,
+    sub_id: String,
+) {
+    loop {
+        let projects = rx.borrow_and_update().clone();
+        send(
+            &tx,
+            HostFrame::Projects {
+                sub_id: sub_id.clone(),
+                projects,
+            },
+        );
         if rx.changed().await.is_err() {
             return;
         }
