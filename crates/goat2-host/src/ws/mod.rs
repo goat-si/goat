@@ -247,6 +247,43 @@ async fn providers(
     }
 }
 
+/// Which card each thread was last sent at, for one cards subscription.
+///
+/// Cards are published after the store append returns, outside any lock, so two threads' cards
+/// can reach a subscription out of cardSeq order (thread X's card 9 after thread Y's card 10).
+/// Each card is judged against its own thread's last one, never against the newest card of any
+/// thread: a global high-water mark dropped X's card 9 and X kept an old card until its next
+/// change (lane D, Part 1 demo criterion 2: a thread waiting for a run slot read idle). The
+/// cursor handed to the client stays the highest cardSeq the subscription has covered.
+#[derive(Debug, Default)]
+struct CardsSeen {
+    /// Cards at or below this were in the client's cache when it subscribed (its resume cursor).
+    floor: u64,
+    by_thread: HashMap<ThreadId, u64>,
+    cursor: u64,
+}
+
+impl CardsSeen {
+    fn from_cursor(floor: u64) -> Self {
+        Self {
+            floor,
+            by_thread: HashMap::new(),
+            cursor: floor,
+        }
+    }
+
+    /// True when this card (or removal) is newer than what the thread was last sent at.
+    fn fresh(&mut self, thread: &ThreadId, card_seq: u64) -> bool {
+        let seen = self.by_thread.get(thread).copied().unwrap_or(self.floor);
+        if card_seq <= seen {
+            return false;
+        }
+        self.by_thread.insert(thread.clone(), card_seq);
+        self.cursor = self.cursor.max(card_seq);
+        true
+    }
+}
+
 async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<CardCursor>) {
     let mut rx = host.watch_cards();
     let store = host.store();
@@ -254,10 +291,10 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
     // tombstones in Part 1) answers every card plus a reset.
     let read = store.cards_after(after.as_ref());
     let epoch = read.cursor.epoch.clone();
-    let mut last = match (&read.reset, &after) {
+    let mut seen = CardsSeen::from_cursor(match (&read.reset, &after) {
         (None, Some(cursor)) => cursor.card_seq,
         _ => 0,
-    };
+    });
     if let (Some(reason), Some(_)) = (read.reset, &after) {
         send(
             &tx,
@@ -269,8 +306,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
         );
     }
     for card in read.cards {
-        if card.card_seq > last {
-            last = card.card_seq;
+        if seen.fresh(&card.id, card.card_seq) {
             send(
                 &tx,
                 HostFrame::CardChanged {
@@ -295,14 +331,13 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             sub_id: sub_id.clone(),
             cursor: CardCursor {
                 epoch,
-                card_seq: last,
+                card_seq: seen.cursor,
             },
         },
     );
     loop {
         match rx.recv().await {
-            Ok(CardUpdate::Changed(card)) if card.card_seq > last => {
-                last = card.card_seq;
+            Ok(CardUpdate::Changed(card)) if seen.fresh(&card.id, card.card_seq) => {
                 send(
                     &tx,
                     HostFrame::CardChanged {
@@ -314,8 +349,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             Ok(CardUpdate::Removed {
                 thread_id,
                 card_seq,
-            }) if card_seq > last => {
-                last = card_seq;
+            }) if seen.fresh(&thread_id, card_seq) => {
                 send(
                     &tx,
                     HostFrame::CardRemoved {
@@ -351,9 +385,9 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                         epoch: epoch.clone(),
                     },
                 );
-                last = 0;
+                seen = CardsSeen::from_cursor(0);
                 for card in store.cards() {
-                    last = last.max(card.card_seq);
+                    seen.fresh(&card.id, card.card_seq);
                     send(
                         &tx,
                         HostFrame::CardChanged {
@@ -377,7 +411,7 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
                         sub_id: sub_id.clone(),
                         cursor: CardCursor {
                             epoch,
-                            card_seq: last,
+                            card_seq: seen.cursor,
                         },
                     },
                 );
@@ -619,7 +653,7 @@ mod tests {
     };
     use async_trait::async_trait;
     use goat2_contracts::{
-        EngineConfig, FollowUpMode, LogEvent, ThreadChanged, ThreadCreated, ThreadKind,
+        EngineConfig, FollowUpMode, LogEvent, ThreadCard, ThreadChanged, ThreadCreated, ThreadKind,
     };
     use tokio::net::{TcpListener, TcpStream};
     use tokio_tungstenite::{
@@ -884,6 +918,69 @@ mod tests {
         // The store's reason for a cursor older than a deletion (lane A DESIGN.md cursor table).
         assert_eq!(reset["reason"], "thread_missing");
     }
+
+    /// Lane D, Part 1 demo criterion 2: cards are published after the store append, outside any
+    /// lock, so thread X's card can reach a subscription after thread Y's newer one. X's card
+    /// still goes out; only an older card of the same thread is dropped.
+    #[tokio::test]
+    async fn a_card_published_after_another_threads_newer_card_still_goes_out() {
+        let (_dir, host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
+        let first = read(&mut ws).await;
+        assert_eq!(first["type"], "card_changed");
+        let base: ThreadCard = serde_json::from_value(first["card"].clone()).unwrap();
+        assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
+        let card = |id: &str, seq: u64, title: &str| {
+            let mut c = base.clone();
+            c.id = ThreadId::from(id);
+            c.card_seq = seq;
+            c.title = title.into();
+            CardUpdate::Changed(Arc::new(c))
+        };
+        // Y's card 60 overtakes X's card 50.
+        host.cards.send(card("y", 60, "y queued")).unwrap();
+        host.cards.send(card("x", 50, "x queued")).unwrap();
+        let got = read(&mut ws).await;
+        assert_eq!(
+            (got["card"]["id"].clone(), got["card"]["cardSeq"].clone()),
+            (json!("y"), json!(60))
+        );
+        let got = read(&mut ws).await;
+        assert_eq!(got["card"]["title"], "x queued", "{got}");
+        // An older card of the same thread is still dropped.
+        host.cards.send(card("x", 45, "x stale")).unwrap();
+        host.cards.send(card("x", 51, "x running")).unwrap();
+        assert_eq!(read(&mut ws).await["card"]["title"], "x running");
+        // A removal follows the same per-thread rule.
+        host.cards
+            .send(CardUpdate::Removed {
+                thread_id: "y".into(),
+                card_seq: 61,
+            })
+            .unwrap();
+        host.cards.send(card("y", 59, "y stale")).unwrap();
+        host.cards.send(card("x", 52, "x done")).unwrap();
+        assert_eq!(read(&mut ws).await["type"], "card_removed");
+        assert_eq!(read(&mut ws).await["card"]["title"], "x done");
+    }
+
+    #[test]
+    fn cards_seen_judges_each_thread_by_its_own_last_card() {
+        let x = ThreadId::from("x");
+        let y = ThreadId::from("y");
+        let mut seen = CardsSeen::from_cursor(10);
+        assert!(!seen.fresh(&x, 9), "in the client's cache at its cursor");
+        assert!(seen.fresh(&y, 60));
+        assert!(
+            seen.fresh(&x, 50),
+            "another thread's newer card does not hide it"
+        );
+        assert!(!seen.fresh(&x, 50));
+        assert!(!seen.fresh(&x, 45));
+        assert_eq!(seen.cursor, 60);
+    }
+
     #[tokio::test]
     async fn thread_replay_cursors_stream_resync_and_page() {
         let (_dir, host, url) = setup().await;
