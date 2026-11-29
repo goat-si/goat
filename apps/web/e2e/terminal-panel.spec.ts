@@ -1,0 +1,118 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { FakeHost } from "../src/host/fakeHost.ts";
+
+// P3-T panel move (PRD part3/sidebar.md P3-T done criterion 3, standalone S13): the header's terminal drawer toggle,
+// and a drawer terminal moved to a right-panel tab and back keeps its session: no new terminal_open, the same host
+// subscription (no resubscribe or reset), its earlier output, and only one place draws it.
+
+interface TerminalTestWindow extends Window {
+  __goat2Fake?: Pick<FakeHost, "received" | "send" | "terminals">;
+  __terminalPaints?: string[];
+}
+
+type Owner = "drawer" | "right-panel";
+const input = 'textarea[aria-label="Terminal input"]';
+const inputsOf = (page: Page, owner: Owner) => page.locator(`[data-terminal-owner="${owner}"]:visible ${input}`);
+const frames = (page: Page) => page.evaluate(() => (window as TerminalTestWindow).__goat2Fake!.received
+  .map((frame) => ({ type: frame.type, terminalId: "terminalId" in frame ? frame.terminalId : undefined, subId: "subId" in frame ? frame.subId : undefined })));
+const painted = (page: Page, owner: Owner, text: string) => page.evaluate(([who, value]) =>
+  Boolean((window as TerminalTestWindow).__terminalPaints?.some((line) => line.startsWith(`${who}:`) && line.includes(value!))), [owner, text]);
+const clearPaints = (page: Page) => page.evaluate(() => { (window as TerminalTestWindow).__terminalPaints!.length = 0; });
+
+async function openThread(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    const paints: string[] = [];
+    (window as TerminalTestWindow).__terminalPaints = paints;
+    const fill = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+      const owner = this.canvas.closest<HTMLElement>("[data-terminal-owner]")?.dataset.terminalOwner;
+      if (owner) {
+        if (paints.length >= 2048) paints.shift();
+        paints.push(`${owner}:${text}`);
+      }
+      if (maxWidth === undefined) fill.call(this, text, x, y);
+      else fill.call(this, text, x, y, maxWidth);
+    };
+  });
+  await page.goto("/?fake=1NEM-1");
+  await page.getByTestId("sidebar-settled-shelf-toggle").click();
+  await page.locator('[data-sidebar-row="goat2-local:t-copy"][data-testid=sidebar-row-card]').click();
+}
+
+test("header toggle opens the drawer; a split pane moves to a right-panel tab and back on the same session", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await openThread(page);
+
+  // 1. The header's terminal button is v1's "Toggle terminal drawer" with v1's shortcut label.
+  const toggle = page.locator("[data-terminal-drawer-toggle]");
+  await expect(toggle).toHaveAccessibleName("Toggle terminal drawer");
+  await expect(toggle).toHaveAttribute("title", /^Toggle terminal drawer \(.+\)$/);
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  await expect.poll(() => painted(page, "drawer", "GOAT demo terminal")).toBe(true);
+
+  // 2. Split to two and type into the new pane.
+  const drawer = page.locator('[data-terminal-owner="drawer"]:visible');
+  await drawer.getByRole("button", { name: /^Split Terminal Horizontally/ }).click();
+  await expect(inputsOf(page, "drawer")).toHaveCount(2);
+  const moved = await page.evaluate(() => (window as TerminalTestWindow).__goat2Fake!.terminals.list("t-copy")[1]!.terminalId);
+  await inputsOf(page, "drawer").nth(1).focus();
+  await page.keyboard.type("before-move-echo");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => painted(page, "drawer", "before-move-echo")).toBe(true);
+  const subscription = (await frames(page)).filter((frame) => frame.type === "subscribe_terminal" && frame.terminalId === moved);
+  expect(subscription).toHaveLength(1);
+
+  // 3. Move the pane to a right-panel tab. Output the host writes in the same task as the click is not lost.
+  await clearPaints(page);
+  await page.evaluate((terminalId) => {
+    (window as TerminalTestWindow).__goat2Fake!.send({ type: "terminal_input", terminalId, data: "during-move-output\r" });
+    document.querySelector<HTMLButtonElement>('button[aria-label="Move terminal to right panel"]')!.click();
+  }, moved);
+  await expect(inputsOf(page, "right-panel")).toHaveCount(1);
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  await expect(page.locator("[data-right-panel-tabbar]")).toBeVisible();
+  await expect.poll(() => painted(page, "right-panel", "before-move-echo")).toBe(true);
+  await expect.poll(() => painted(page, "right-panel", "during-move-output")).toBe(true);
+
+  // Keep typing into the same session from the tab; only the tab draws it.
+  await inputsOf(page, "right-panel").focus();
+  await page.keyboard.type("after-move-typed");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => painted(page, "right-panel", "after-move-typed")).toBe(true);
+  expect(await painted(page, "drawer", "after-move-typed")).toBe(false);
+  const typed = (await frames(page)).filter((frame) => frame.type === "terminal_input");
+  expect(typed.at(-1)?.terminalId).toBe(moved);
+
+  // 4. Move it back: the tab closes with its last terminal; the drawer takes it as a new active group (v1 newTerminal),
+  // lists both terminals in its sidebar and draws the moved one again from its buffer.
+  await clearPaints(page);
+  await page.getByRole("button", { name: "Move terminal to drawer" }).click();
+  await expect(inputsOf(page, "right-panel")).toHaveCount(0);
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  await expect(drawer.getByRole("button", { name: /^Close Demo Terminal/ })).toHaveCount(2);
+  await expect.poll(() => painted(page, "drawer", "after-move-typed")).toBe(true);
+  // (The tab may repaint once as it loses focus to the click, before it unmounts; output after the move is drawn once.)
+  await clearPaints(page);
+  await page.evaluate((terminalId) => {
+    (window as TerminalTestWindow).__goat2Fake!.send({ type: "terminal_input", terminalId, data: "after-return-output\r" });
+  }, moved);
+  await expect.poll(() => painted(page, "drawer", "after-return-output")).toBe(true);
+  expect(await painted(page, "right-panel", "after-return-output")).toBe(false);
+
+  // One session throughout: two terminal_open in all, one subscription for the moved terminal, never unsubscribed.
+  const all = await frames(page);
+  expect(all.filter((frame) => frame.type === "terminal_open")).toHaveLength(2);
+  expect(all.filter((frame) => frame.type === "subscribe_terminal" && frame.terminalId === moved)).toHaveLength(1);
+  expect(all.some((frame) => frame.type === "unsubscribe" && frame.subId === subscription[0]!.subId)).toBe(false);
+  expect(all.filter((frame) => frame.type === "terminal_close")).toHaveLength(0);
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect(inputsOf(page, "drawer")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
