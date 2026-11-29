@@ -1,0 +1,5 @@
+{
+  "signal": "cpu",
+  "level": "critical",
+  "message": "one\u2028two"
+}

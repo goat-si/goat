@@ -1,0 +1,16 @@
+{
+  "root": "host_disk_pressure",
+  "input": {
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "availableBytes": 100,
+    "totalBytes": 200,
+    "futureField": "ignored"
+  },
+  "output": {
+    "level": "ok",
+    "since": "2026-11-29T00:00:00Z",
+    "availableBytes": 100,
+    "totalBytes": 200
+  }
+}
