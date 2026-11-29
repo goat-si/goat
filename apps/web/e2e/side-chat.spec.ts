@@ -291,6 +291,9 @@ test("reload brings back the live Side tabs with the same numbers; an archived o
 test("side chats made by another client get tabs in number order", async ({ page }) => {
   await openThread(page);
   await hostCommand(page, { type: "start_thread", kind: "user", title: "Side 3", sideChatOf: "t-copy" });
+  // Side 3's card reaches this client in an earlier update than Side 1's, so its tab is made first.
+  await expect.poll(async () => (await sideChats(page, "t-copy")).length).toBe(1);
+  await page.waitForTimeout(300);
   await hostCommand(page, { type: "start_thread", kind: "user", title: "Side 1", sideChatOf: "t-copy" });
   await expect.poll(async () => (await sideChats(page, "t-copy")).length).toBe(2);
   await page.getByRole("button", { name: "Toggle side chat" }).click();

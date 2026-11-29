@@ -82,7 +82,8 @@ export function liveSideChats(cards: Cards, parentId: string): EnvironmentThread
 /**
  * Starts the next "Side N" of the main thread in a new tab, unless one is still starting (one in flight per main
  * thread, sideChatStarts.ts). A prompt waits for the side chat under its own key (v1 sideChatStore pendingPrompts, keyed
- * by the new side thread) and its tab asks it; focus moves to its composer once it shows. Returns whether it started.
+ * by the new side thread) and useSideChats asks it once the side chat's card is here; focus moves to its composer once
+ * it shows. Returns whether it started.
  */
 export function newSideChat(client: Client, parentId: string, options: { readonly prompt?: string; readonly focus?: boolean } = {}): boolean {
   const { cards } = client.getSnapshot().state;
