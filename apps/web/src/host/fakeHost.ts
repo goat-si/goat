@@ -363,7 +363,21 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         if (frame.type === "rename_thread") { this.append(t, { type: "thread.changed", title: frame.title }); this.touch(t, { title: frame.title }); }
-        else { const archivedAt = frame.archived ? now : null; this.append(t, { type: "thread.changed", archivedAt }); this.touch(t, { archivedAt }); }
+        else {
+          // As the host (commands.rs archive_thread): a side chat archives alone; a main thread's archive takes its live
+          // side chats with the same stamp, and unarchiving releases only those.
+          const setArchived = (x: FakeThread, archivedAt: string | null) => { this.append(x, { type: "thread.changed", archivedAt }); this.touch(x, { archivedAt }); };
+          if (t.card.sideChatOf) setArchived(t, frame.archived ? now : null);
+          else if ((t.card.archivedAt !== null) !== frame.archived) {
+            const sides = Object.values(this.world.threads).filter((x) => x.card.sideChatOf === t.card.id);
+            const was = t.card.archivedAt;
+            setArchived(t, frame.archived ? now : null);
+            for (const side of sides) {
+              if (frame.archived && side.card.archivedAt === null) setArchived(side, now);
+              if (!frame.archived && was !== null && side.card.archivedAt === was) setArchived(side, null);
+            }
+          }
+        }
         return this.ok({ threadId: t.card.id });
       }
       case "settle_thread":
@@ -427,6 +441,7 @@ export class FakeHost implements Transport {
         const main = frame.sideChatOf ? this.world.threads[frame.sideChatOf]?.card : undefined;
         if (frame.sideChatOf && !main) return this.fail("thread_not_found", "No such main thread.");
         if (main && (main.sideChatOf || frame.kind !== "user" || frame.parent || frame.botId)) return this.fail("not_allowed", "A side chat must be an independent user thread beside a main thread.");
+        if (main?.archivedAt) return this.fail("not_allowed", "Unarchive the main thread before opening a new side chat.");
         const modelSelection = frame.modelSelection ?? main?.engine.modelSelection;
         if (!modelSelection) return this.fail("invalid_request", "modelSelection is required");
         const card = blankCard(id, frame.kind, frame.title ?? (main ? `Side chat: ${main.title}` : "New thread"), now, { botId: frame.botId ?? null, parent: frame.parent ? { threadId: frame.parent, byItemId: "user" } : null, model: modelSelection.model, cwd: frame.cwd ?? main?.engine.cwd ?? "~" });

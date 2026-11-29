@@ -3,7 +3,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 
 export interface UiState {
-  mode: "bots" | "threads" | "settings";
+  mode: "bots" | "threads" | "settings" | "inbox";
   botId: string;
   sidebarOpen: boolean;
   panelOpen: boolean;

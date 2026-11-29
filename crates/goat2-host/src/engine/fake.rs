@@ -105,6 +105,8 @@ struct Shared {
     active_turn: HashMap<ThreadId, String>,
     rss: HashMap<ThreadId, u64>,
     pgids: HashMap<ThreadId, i32>,
+    /// Threads whose session shutdown never finishes (an engine that ignores the stop).
+    hang_shutdown: std::collections::HashSet<ThreadId>,
     /// When set, answer_request fails with an error naming the key (as the Codex driver does).
     fail_answers: bool,
     /// What [EngineFactory::probe] answers; `None` = Unsupported (the trait default).
@@ -192,6 +194,15 @@ impl FakeEngine {
             .expect("fake")
             .pgids
             .insert(thread_id.clone(), pgid);
+    }
+
+    /// Make this thread's session shutdown never finish.
+    pub fn hang_shutdown(&self, thread_id: &ThreadId) {
+        self.shared
+            .lock()
+            .expect("fake")
+            .hang_shutdown
+            .insert(thread_id.clone());
     }
 
     pub fn set_rss(&self, thread_id: &ThreadId, bytes: u64) {
@@ -811,11 +822,17 @@ impl EngineSession for FakeSession {
     }
 
     async fn shutdown(&self) {
-        let mut shared = self.engine.shared.lock().expect("fake");
-        shared.calls.push(FakeCall::Shutdown {
-            thread_id: self.thread_id.clone(),
-        });
-        shared.senders.remove(&self.thread_id);
-        shared.active_turn.remove(&self.thread_id);
+        let hangs = {
+            let mut shared = self.engine.shared.lock().expect("fake");
+            shared.calls.push(FakeCall::Shutdown {
+                thread_id: self.thread_id.clone(),
+            });
+            shared.senders.remove(&self.thread_id);
+            shared.active_turn.remove(&self.thread_id);
+            shared.hang_shutdown.contains(&self.thread_id)
+        };
+        if hangs {
+            std::future::pending::<()>().await;
+        }
     }
 }

@@ -19,7 +19,8 @@ import { WorkerPanel } from "./bot-home/WorkerPanel.tsx";
 import { SETTINGS_GOAT_BOT_PATH, SETTINGS_PROVIDERS_PATH } from "./settings/SettingsMode.tsx";
 import { SettingsNav, settingsSection } from "./settings/SettingsNav.tsx";
 import { PlannedSettingsPage } from "./settings/PlannedSettingsPage.tsx";
-import { installProviderPort, setV1Navigator } from "@v1/surfaces";
+import { installProviderPort, setV1Navigator, useV1InboxSummary, V1Boundary, V1InboxScreen } from "@v1/surfaces";
+import { InboxBridge } from "./inbox/InboxBridge.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange } from "./providers/ModelChip.tsx";
 import { hostProviderPort, type HostProviderPort } from "./providers/hostProviderPort.ts";
 import { ProvidersProvider } from "./providers/context.tsx";
@@ -38,7 +39,8 @@ function sortBots(rows: BotRowData[]) {
 
 export function App({ ui: store, scene }: { ui: UiStore; scene: string | null }) {
   if (scene === "2D0-1") return <div style={{ height: "100%", overflow: "auto" }}><FaceGallery /></div>;
-  return <WithProviders><Workspace ui={store} scene={scene} /></WithProviders>;
+  // The inbox bridge stays mounted in every mode: the rail count and the inbox read it (gap G6).
+  return <WithProviders><InboxBridge /><Workspace ui={store} scene={scene} /></WithProviders>;
 }
 
 /** One provider port per host client: the GOAT 2 provider screens read it from context, the lifted v1 seam from
@@ -61,6 +63,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   useEffect(() => bindUiHistory(store), [store]);
   // Thread read baselines in every mode (threads/readState.ts).
   useReadBaselines(ui, setUi);
+  // v1 decision inbox summary (gap G6): the rail's Inbox count is the requests waiting on the person.
+  const inbox = useV1InboxSummary();
   // Cards and bots only: streamed text in an open thread does not re-render the workspace.
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards && a.bots === b.bots);
   const demo = useHostSelector((s) => s.demo, Object.is);
@@ -76,6 +80,8 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
   // "/<environmentId>/<threadId>" opens the thread in thread mode.
   useEffect(() => {
     setV1Navigator((to) => {
+      // v1's decision inbox route (DecisionInboxSidebarRow links to it): GOAT 2's inbox mode (gap G6).
+      if (to.pathname === "/decisions") { setUi({ mode: "inbox" }); return; }
       if (to.pathname.startsWith("/settings")) {
         setUi({ mode: "settings", settingsPath: to.pathname, settingsSearch: to.search as Record<string, string> });
         return;
@@ -142,7 +148,11 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
       </div>}
       nav={<>
         <P.RailActivity button={plannedProps("activity")} />
-        <P.RailInbox button={plannedProps("inbox")} />
+        <div style={{ position: "relative" }} data-rail-inbox="">
+          <P.RailInbox button={btn(inbox.count > 0 ? `Inbox, ${inbox.count} waiting on you` : "Inbox", () => setUi({ mode: "inbox" }),
+            { "data-active": ui.mode === "inbox", title: inbox.count > 0 ? `Inbox · ${inbox.count} waiting on you` : "Inbox", ...(ui.mode === "inbox" ? { "aria-current": "page" as const } : {}) })} />
+          {inbox.count > 0 ? <P.RailBadge count={inbox.count} /> : null}
+        </div>
         <P.RailUsage button={plannedProps("usage")} />
         <P.RailPulls button={plannedProps("pull-requests")} />
         <P.RailMemory button={plannedProps("library-memory")} />
@@ -161,6 +171,21 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
     return (
       <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
         <ThreadMode ui={ui} setUi={setUi} rail={rail} lights={desktop ? null : <P.ThreadTrafficLights />} stamp={stamp} toggleSidebar={toggleSidebar} />
+      </div>
+    );
+  }
+  if (ui.mode === "inbox") {
+    const inboxTop = main ? <P.TopTitle face={<Face bot={main} size={20} />} name="Inbox" button={{}} /> : <span />;
+    return (
+      <div data-desktop={desktop ? "" : undefined} style={{ height: "100%" }}>
+        <P.Frame top={<P.TopBar>{topLeft}<P.TopRight>{inboxTop}<span /></P.TopRight></P.TopBar>} rail={rail} sidebar={null}
+          main={<V1Boundary data-inbox-main="" style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, height: "100%" }}>
+            {/* An item opens where it is answered (structure/71, 70): a bot's own thread in bot home, any other in thread mode. */}
+            <V1InboxScreen onOpenThread={(threadId) => {
+              const bot = rows.find((r) => r.threadId === threadId);
+              setUi(bot ? { mode: "bots", botId: bot.botId, panelThreadId: null } : { mode: "threads", threadId });
+            }} />
+          </V1Boundary>} />
       </div>
     );
   }

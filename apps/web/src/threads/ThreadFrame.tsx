@@ -9,7 +9,9 @@
 import type { ReactNode } from "react";
 import type { El } from "../paper/parts.tsx";
 
-export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth, headerInset }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined }) {
+// P3-T wp5b: the side chat toggle (sideChat) sits before the menu, in the PRD's fixed order (part3/sidebar.md: notes, side
+// chat, menu, terminal, panel); v1 ChatHeader.tsx:506-522.
+export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu, bottom, panel, stamp, sidebarWidth, headerInset, sideChat }: { rail: ReactNode; main: ReactNode; header: ReactNode; lights: ReactNode; sidebar: ReactNode; toggle: ReactNode; menu: El; bottom: El; panel: El; stamp: ReactNode; sidebarWidth: number; headerInset?: number | undefined; sideChat?: ReactNode }) {
   const mainLeft = `${44 + sidebarWidth}px`;
   return (
     <div data-frame="" data-thread-frame="" style={{ backgroundColor: '#FFFFFF', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', fontSize: '12px', fontSynthesis: 'none', lineHeight: '16px', MozOsxFontSmoothing: 'grayscale', overflow: 'clip', overflowWrap: 'anywhere', WebkitFontSmoothing: 'antialiased' }}>
@@ -34,6 +36,7 @@ export function ThreadFrame({ rail, main, header, lights, sidebar, toggle, menu,
         </div>
         <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '4px', height: '40px', position: 'absolute', right: '13px', top: '0px' }}>
           {stamp}
+          {sideChat}
           <div {...menu} style={{ alignItems: 'center', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', flexShrink: 0, height: '28px', justifyContent: 'center', minWidth: '28px', width: '28px' }}>
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" style={{ flexShrink: '0', opacity: '0.8' }}>
               <path d="M20 7L4 7" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" />

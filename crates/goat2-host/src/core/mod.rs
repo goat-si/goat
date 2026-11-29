@@ -17,6 +17,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// How long the host waits for all engine sessions together at shutdown before it kills the
+/// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
+pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
+
+/// An engine start admitted before shutdown (see `Inner::starting`).
+struct StartInFlight {
+    /// The engine's process group once the factory produced it.
+    group: Option<i32>,
+    task: Option<tokio::task::AbortHandle>,
+}
+
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
     ENGINE_IDLE_STOP_SECS, ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT,
@@ -93,6 +104,9 @@ pub struct Runtime {
     pub process_generation: u64,
     pub session_alive: bool,
     pub active_run: Option<RunId>,
+    /// Engine-native subagents of this session still working (they outlive their turn and keep
+    /// the engine; stopping the host ends them too).
+    pub live_subagents: usize,
     /// A run is active or inputs are queued.
     pub busy: bool,
     /// `thread.report_result` for the active run.
@@ -179,6 +193,16 @@ pub(crate) struct Inner {
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     pub sessions: Mutex<HashMap<ThreadId, LiveSession>>,
+    /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
+    /// after that is shut down instead of registered.
+    pub shutting_down: std::sync::atomic::AtomicBool,
+    /// Engine starts admitted before shutdown that are not registered or discarded yet (also
+    /// those still waiting for a start slot), by start id. Changed under the `sessions` lock
+    /// together with `shutting_down`: shutdown waits for them within its budget and kills the
+    /// process group of any that did not end.
+    starting: Mutex<HashMap<u64, StartInFlight>>,
+    start_seq: std::sync::atomic::AtomicU64,
+    starts_settled: tokio::sync::Notify,
     pub bots: Mutex<Vec<BotProfile>>,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
@@ -296,6 +320,10 @@ impl Host {
                 child_reservations: Mutex::new(HashMap::new()),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
+                shutting_down: std::sync::atomic::AtomicBool::new(false),
+                starting: Mutex::new(HashMap::new()),
+                start_seq: std::sync::atomic::AtomicU64::new(0),
+                starts_settled: tokio::sync::Notify::new(),
                 bots: Mutex::new(Vec::new()),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
@@ -384,6 +412,17 @@ impl Host {
         &self.inner.store
     }
 
+    /// Threads with a run active or inputs queued: the work that stops when this host stops.
+    pub fn busy_threads(&self) -> usize {
+        self.inner
+            .runtime
+            .lock()
+            .expect("runtime")
+            .values()
+            .filter(|rt| rt.busy || rt.active_run.is_some() || rt.live_subagents > 0)
+            .count()
+    }
+
     pub fn options(&self) -> &HostOptions {
         &self.inner.opts
     }
@@ -408,17 +447,152 @@ impl Host {
         Ok(())
     }
 
+    /// Admits an engine start, or None once shutdown began (nothing new starts after that).
+    pub(crate) fn admit_start(&self) -> Option<u64> {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return None;
+        }
+        let id = self
+            .inner
+            .start_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.starting.lock().expect("starting").insert(
+            id,
+            StartInFlight {
+                group: None,
+                task: None,
+            },
+        );
+        Some(id)
+    }
+
+    /// The task running an admitted start (aborted if it outlives the shutdown budget).
+    pub(crate) fn start_task(&self, id: u64, task: tokio::task::AbortHandle) {
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.task = Some(task);
+        }
+    }
+
+    /// An admitted start produced an engine in this process group. True when the host is
+    /// shutting down: the caller shuts the engine down instead of handing it on.
+    pub(crate) fn start_produced(&self, id: u64, group: Option<i32>) -> bool {
+        let _sessions = self.inner.sessions.lock().expect("sessions");
+        if let Some(start) = self.inner.starting.lock().expect("starting").get_mut(&id) {
+            start.group = group;
+        }
+        self.is_shutting_down()
+    }
+
+    /// Registers a started engine and settles its start, unless shutdown began (false: the caller
+    /// shuts it down, then settles the start).
+    pub(crate) fn register_session(
+        &self,
+        thread: &ThreadId,
+        start: u64,
+        pgen: u64,
+        session: Arc<dyn EngineSession>,
+    ) -> bool {
+        let mut sessions = self.inner.sessions.lock().expect("sessions");
+        if self.is_shutting_down() {
+            return false;
+        }
+        sessions.insert(thread.clone(), (pgen, session));
+        self.settle_start(start);
+        true
+    }
+
+    /// An admitted start ended (registered, failed, or its engine was shut down).
+    pub(crate) fn settle_start(&self, id: u64) {
+        if self
+            .inner
+            .starting
+            .lock()
+            .expect("starting")
+            .remove(&id)
+            .is_some()
+        {
+            self.inner.starts_settled.notify_waiters();
+        }
+    }
+
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.inner
+            .shutting_down
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
-        let sessions: Vec<_> = self
-            .inner
-            .sessions
-            .lock()
-            .expect("sessions")
-            .drain()
-            .collect();
+        let sessions: Vec<_> = {
+            let mut sessions = self.inner.sessions.lock().expect("sessions");
+            self.inner
+                .shutting_down
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            sessions.drain().collect()
+        };
+        // All engines at once, within one budget; a group whose shutdown did not finish in time is
+        // killed (only those: a group that ended cleanly is never signalled again).
+        let mut set = tokio::task::JoinSet::new();
+        let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
         for (_, (_, session)) in sessions {
-            session.shutdown().await;
+            let group = session.process_group_id();
+            let task = set.spawn(async move { session.shutdown().await });
+            pending.insert(task.id(), group);
+        }
+        let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
+        while !pending.is_empty() {
+            match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
+                Ok(Some(Ok((id, ())))) => {
+                    pending.remove(&id);
+                }
+                Ok(Some(Err(err))) => {
+                    pending.remove(&err.id());
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+        set.abort_all();
+        // Starts admitted before the fence end within the same budget: each one shuts its engine
+        // down itself once it sees the fence. Whatever is left is aborted, and its group killed.
+        loop {
+            let settled = self.inner.starts_settled.notified();
+            tokio::pin!(settled);
+            settled.as_mut().enable();
+            if self.inner.starting.lock().expect("starting").is_empty() {
+                break;
+            }
+            if tokio::time::timeout_at(deadline, settled).await.is_err() {
+                break;
+            }
+        }
+        let stuck: Vec<StartInFlight> = self
+            .inner
+            .starting
+            .lock()
+            .expect("starting")
+            .drain()
+            .map(|(_, start)| start)
+            .collect();
+        let mut groups: Vec<i32> = pending.into_values().flatten().collect();
+        for start in stuck {
+            if let Some(task) = start.task {
+                task.abort();
+            }
+            groups.extend(start.group);
+        }
+        for group in groups {
+            tracing::warn!(
+                group,
+                "engine did not stop in time; killing its process group"
+            );
+            #[cfg(unix)]
+            if group > 1 {
+                // SAFETY: a negative pid signals that process group; errors are ignored.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+            }
         }
         self.engine_groups_changed();
         for task in self.inner.tasks.lock().expect("tasks").drain(..) {

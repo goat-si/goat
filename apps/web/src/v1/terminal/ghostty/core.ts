@@ -554,20 +554,25 @@ export class GhosttyTerminalCore {
     return encoded;
   }
 
-  encodePaste(data: string): string {
+  isBracketedPaste(): boolean {
+    this.ensureActive();
+    return this.modeEnabled(2004);
+  }
+
+  encodePaste(data: string, bracketed?: boolean): string {
     this.ensureActive();
     const input = encoder.encode(data);
     if (input.length === 0) return "";
     const inputPointer = this.runtime.alloc(input.length);
     this.runtime.bytes(inputPointer, input.length).set(input);
-    const bracketed = this.modeEnabled(2004);
+    const useBrackets = bracketed ?? this.modeEnabled(2004);
     const written = this.runtime.call("ghostty_wasm_alloc_usize");
     let encoded = "";
     const sizeResult = this.runtime.call(
       "ghostty_paste_encode",
       inputPointer,
       input.length,
-      bracketed ? 1 : 0,
+      useBrackets ? 1 : 0,
       0,
       0,
       written,
@@ -579,7 +584,7 @@ export class GhosttyTerminalCore {
         "ghostty_paste_encode",
         inputPointer,
         input.length,
-        bracketed ? 1 : 0,
+        useBrackets ? 1 : 0,
         output,
         outputSize,
         written,
