@@ -46,6 +46,7 @@ import {
   use,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -193,6 +194,11 @@ interface MessagesTimelineProps {
   /** Which request is waiting, so a second one of the same kind is announced too. */
   awaitingRequestId?: string | null;
   footer?: ReactNode;
+  /**
+   * GOAT 2 adaptation (P3-R for P3-A, recorded in scripts/v1-lift.d/timeline_render.txt): hides rows another GOAT 2
+   * surface already shows, after deriveMessagesTimelineRows and before row stabilization. Keep it a stable reference.
+   */
+  rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
   listRef: React.RefObject<LegendListRef | null>;
   onScrollableNodeChange?: (node: HTMLElement | null) => void;
   timelineEntries: ReadonlyArray<TimelineEntry>;
@@ -290,6 +296,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   cloudRun = null,
   onRetryCloudRun,
   footer = null,
+  rowsFilter,
   onCancelWorktreeSetup,
   retryableWorkspacePreparationRunIds = EMPTY_RUN_IDS,
   onRetryWorkspacePreparation,
@@ -655,7 +662,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     cloudRun,
     ...display,
   });
-  const rows = useStableRows(rawRows, listIdentityKey);
+  const filteredRows = useMemo(() => (rowsFilter ? rowsFilter(rawRows) : rawRows), [rawRows, rowsFilter]);
+  const rows = useStableRows(filteredRows, listIdentityKey);
   // Run status/timestamps change per stream event; keep them out of shared row context.
   const runs = useStableHandoffRuns(runsProp);
   const minimapItems = deriveTimelineMinimapItems(rows);

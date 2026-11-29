@@ -282,6 +282,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   streamKinds?: Readonly<Record<string, import("@goat2/contracts-rs").ContentStreamKind>>;
   /** Tool items still running (HostFrame item_started), drawn as v1 running items until their item.completed. */
   running?: Readonly<Record<string, import("@goat2/contracts-rs").TurnItem>>;
+  /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them (recorded adaptation of v1 MessagesTimeline); keep it a stable reference. */
+  rowsFilter?: <R extends { readonly kind: string; readonly id: string }>(rows: R[]) => R[];
   onOpenThread: (threadId: string) => void;
   /** Rows after the last entry (GOAT 2's outbox). */
   footer?: import("react").ReactNode;
