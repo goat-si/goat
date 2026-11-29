@@ -24,6 +24,13 @@ describe("GOAT 2 fleet adapter (lane R-E)", () => {
     expect(first.snapshot.totals).toEqual({ running: 3, attention: 0, reported: 0, machines: 1 });
     expect(first.connections.get("dev-1")?.state).toBe("connected");
     expect(first.currentMachineId).toBe("dev-1");
+    // No need-you counts from the host yet (lane C's FleetMachine.work, R-C3).
+    expect(first.attentionKnown).toBe(false);
+    const counted = snapshot(10);
+    (counted.machines[0] as unknown as { work: unknown }).work = { running: 3, attention: 2, agents: [] };
+    const known = adapt(counted, true);
+    expect(known.attentionKnown).toBe(true);
+    expect(known.snapshot.totals.attention).toBe(2);
   });
   it("keeps the last snapshot as last known while disconnected", () => {
     const adapt = createGoat2FleetAdapter(() => 1000);

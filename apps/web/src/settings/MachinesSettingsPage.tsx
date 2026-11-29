@@ -5,7 +5,7 @@
 // owning lanes only wire them. Settings configures; the rail operates (Paper "Rule · Settings configures, rail operates").
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
-import { plannedProps } from "../planned/Planned.tsx";
+import { Planned, plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip, type PlannedId } from "../planned/registry.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 
@@ -72,12 +72,15 @@ function PlannedToggle({ id, on }: { readonly id: PlannedId; readonly on: boolea
   );
 }
 
-function Row({ title, line, control, extra, last }: { readonly title: string; readonly line: string; readonly control: ReactNode; readonly extra?: ReactNode; readonly last?: boolean }) {
+function Row({ title, line, control, extra, last, planned }: { readonly title: string; readonly line: string; readonly control: ReactNode; readonly extra?: ReactNode; readonly last?: boolean; readonly planned?: PlannedId }) {
   return (
     <div style={{ alignItems: extra ? "start" : "center", borderBottom: last ? undefined : "1px solid #F0F0F0", boxSizing: "border-box", display: "flex", gap: 12, paddingBlock: 12, paddingInline: 14 }}>
       <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 8, minWidth: 0 }}>
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          <div style={t(13, 18, INK, 500)}>{title}</div>
+          <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+            <div style={t(13, 18, INK, 500)}>{title}</div>
+            {planned === undefined ? null : <Planned id={planned} />}
+          </div>
           <div style={t(12, 16, MUTED)}>{line}</div>
         </div>
         {extra}
@@ -120,7 +123,8 @@ function Detail({ machine, current, live }: { readonly machine: FleetMachine; re
       </div>
       <div style={{ display: "flex", gap: 10 }}>
         <Card label="Running" value={sample === null ? "—" : String(sample.admission.running)} />
-        <Card label="Waiting on you" value={String((machine as { work?: { attention: number } }).work?.attention ?? 0)} />
+        {/* Unknown until the host sends need-you counts (lane C's FleetMachine.work, R-C3): a dash, not a measured 0. */}
+        <Card label="Waiting on you" value={(() => { const work = (machine as { work?: { attention: number } }).work; return work === undefined ? "—" : String(work.attention); })()} />
         <Card label="Load" value={loadPercent === null ? "—" : `${loadPercent}%`} unit={loadPercent === null ? undefined : "per core"} />
         <Card label="Memory free" value={freeGiB === null ? "—" : `${freeGiB} GB`} unit={totalGiB === null ? undefined : `of ${totalGiB} GB`} />
       </div>
@@ -129,21 +133,24 @@ function Detail({ machine, current, live }: { readonly machine: FleetMachine; re
           <div style={{ alignItems: "center", display: "flex", height: 24 }}><div style={t(13, 18, INK, 600)}>On this Mac</div></div>
           <div style={{ borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", overflow: "clip" }}>
             <Row title="Run agents on this Mac" line="Turn off to only use your other machines. GOAT restarts to apply it."
-              control={<PlannedToggle id="machines-run-agents" on />} />
+              planned="machines-run-agents" control={<PlannedToggle id="machines-run-agents" on />} />
             <Row title="Let other devices connect" line="Phones and computers on your network or Tailscale can pair with this Mac. GOAT restarts to apply it."
-              control={<PlannedToggle id="machines-connect" on={false} />}
+              planned="machines-connect" control={<PlannedToggle id="machines-connect" on={false} />}
               extra={<div style={{ alignItems: "center", display: "flex", gap: 6, opacity: 0.5 }} title={plannedTooltip("machines-connect")}>
                 <div style={t(12, 16, FAINT)}>Reachable from</div><Chip>Same network</Chip><Chip>Your tailnet</Chip><Chip faint>Anywhere · GOAT Connect, soon</Chip>
               </div>} />
             <Row title="Phone notifications" line="Send bot activity to your phone as notifications and Live Activities." last
-              control={<PlannedToggle id="machines-phone-notifications" on={false} />} />
+              planned="machines-phone-notifications" control={<PlannedToggle id="machines-phone-notifications" on={false} />} />
           </div>
         </section>
       ) : null}
       {current ? (
         <section aria-label="Devices that can connect" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           <div style={{ alignItems: "center", display: "flex", height: 24, justifyContent: "space-between" }}>
-            <div style={t(13, 18, INK, 600)}>Devices that can connect</div>
+            <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
+              <div style={t(13, 18, INK, 600)}>Devices that can connect</div>
+              <Planned id="machines-pairing" />
+            </div>
             <div style={{ display: "flex", gap: 6 }}>
               <PlannedButton id="machines-pairing" framed={false}><span style={t(13, 16, MUTED)}>Revoke all others</span></PlannedButton>
               <PlannedButton id="machines-pairing"><Plus /><span style={t(13, 16, INK, 500)}>Pair a device</span></PlannedButton>
@@ -158,6 +165,7 @@ function Detail({ machine, current, live }: { readonly machine: FleetMachine; re
         style={{ all: "unset", alignItems: "center", borderRadius: 12, boxShadow: "#ECECEC 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", gap: 10, paddingBlock: 12, paddingInline: 14, opacity: 0.5, cursor: "default" }}>
         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden style={{ flexShrink: 0 }}><path d="m9 6 6 6-6 6" fill="none" stroke={MUTED} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
         <span style={t(13, 18, INK, 600)}>Details</span>
+        <Planned id="machines-details" />
         <span style={{ ...t(12, 16, FAINT), flex: "1 1 0%" }}>Port · Tailscale HTTPS · GOAT Connect · held webhooks · worktree checkouts · copy MCP URL / trace ID</span>
       </button>
     </div>
@@ -189,7 +197,8 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
       </button>
     );
   };
-  const running = (m: FleetMachine) => (!props.live ? "Reconnecting…" : `${m.sample?.admission.running ?? 0} running`);
+  // No sample yet: say so, never a measured 0.
+  const running = (m: FleetMachine) => (!props.live ? "Reconnecting…" : m.sample == null ? "Reading…" : `${m.sample.admission.running} running`);
   const group = (label: string) => <div style={{ paddingBottom: 4, paddingInline: 8, paddingTop: 12 }}><div style={t(12, 16, FAINT, 500)}>{label}</div></div>;
   return (
     <nav aria-label="Machines" style={{ backgroundColor: "#FFFFFF", borderRight: "1px solid #ECECEC", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", paddingBottom: 10, paddingInline: 8, paddingTop: 6, width: 280 }}>
@@ -213,6 +222,7 @@ function MachineList(props: { readonly snapshot: FleetSnapshot | null; readonly 
       <button type="button" disabled {...plannedProps("machines-add")}
         style={{ all: "unset", alignItems: "center", borderRadius: 8, boxShadow: "#DFDFDF 0px 0px 0px 1px inset", boxSizing: "border-box", display: "flex", flexShrink: 0, gap: 6, height: 34, justifyContent: "center", opacity: 0.5, cursor: "default" }}>
         <Plus /><span style={t(13, 18, INK, 500)}>Add a machine</span>
+        <Planned id="machines-add" style={{ marginLeft: 4 }} />
       </button>
     </nav>
   );

@@ -40,7 +40,7 @@ function Bracket({ at }: { readonly at: "tl" | "tr" | "bl" | "br" }) {
     borderTop: side(at[0] === "t"), borderBottom: side(at[0] === "b"), borderLeft: side(at[1] === "l"), borderRight: side(at[1] === "r") }} />;
 }
 
-function Stat(props: { readonly dot: string; readonly name: string; readonly value: number; readonly line?: string }) {
+function Stat(props: { readonly dot: string; readonly name: string; readonly value: number | string; readonly line?: string }) {
   return (
     <div style={{ boxSizing: "border-box", display: "flex", flexDirection: "column", gap: 2 }}>
       <div style={{ alignItems: "center", boxSizing: "border-box", display: "flex", gap: 10 }}>
@@ -107,7 +107,8 @@ export function FleetAnalysis(props: { readonly view: Goat2FleetView; readonly l
         <section aria-label="Threads" style={{ boxShadow: `${RULE} -1px 0px 0px inset`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 18, padding: 22, width: 300 }}>
           <div style={{ ...label(11), color: INK }}>THREADS</div>
           <Stat dot="#2F80ED" name="RUNNING" value={totals.running} line={`on ${totals.machines} ${totals.machines === 1 ? "machine" : "machines"}`} />
-          <Stat dot={NEEDS_YOU} name="NEED YOU" value={totals.attention} />
+          {/* Unknown until the host sends need-you counts (R-C3): a dash, not a measured 0. */}
+          <Stat dot={NEEDS_YOU} name="NEED YOU" value={view.attentionKnown ? totals.attention : "—"} />
         </section>
         <section aria-label="Hosts" style={{ boxShadow: `${RULE} -1px 0px 0px inset`, boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, gap: 18, padding: 22, width: 540 }}>
           <div style={{ alignItems: "center", display: "flex", gap: 12 }}>
