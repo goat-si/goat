@@ -51,7 +51,10 @@ impl Run {
         options.launch.kill_grace = Duration::from_secs(2);
         options.interrupt_settle_timeout = Duration::from_millis(300);
         options.control_timeout = Duration::from_secs(5);
-        options.steer_ack_timeout = Duration::from_secs(2);
+        // A milestone wait, not a timing assumption: a loaded machine can take seconds to
+        // answer a steer (lane G saw this under load ~41); tests that need the deadline to pass set
+        // their own.
+        options.steer_ack_timeout = Duration::from_secs(60);
         options.launch.env = vec![
             (
                 "GOAT2_FAKE_CLAUDE_SCRIPT".into(),
