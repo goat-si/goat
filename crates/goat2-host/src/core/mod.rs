@@ -538,6 +538,15 @@ impl Host {
         self.track(&task);
     }
 
+    /// The newest rate limits an engine reported for this provider instance, account id cleared
+    /// (what the providers list carries once the wire field lands; memory only).
+    pub fn provider_usage(
+        &self,
+        instance_id: &str,
+    ) -> Option<goat2_contracts::ProviderUsageSnapshot> {
+        self.inner.providers.latest_usage(instance_id)
+    }
+
     pub fn store(&self) -> &Arc<dyn ThreadStore> {
         &self.inner.store
     }

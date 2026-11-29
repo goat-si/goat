@@ -123,6 +123,13 @@ struct State {
     auth: HashMap<String, ProviderAuthState>,
     /// Latest install state per driver kind.
     installs: HashMap<String, ProviderInstallState>,
+    /// Latest rate limits per (instance, account), from engine events only (memory only, never
+    /// stored or logged; the account id never leaves the host).
+    /// Each with the order it arrived in: "newest" is the last one recorded, never a comparison
+    /// of the drivers' time strings.
+    usage: HashMap<(String, Option<String>), (u64, goat2_contracts::ProviderUsageSnapshot)>,
+    /// Bumped by every recorded usage snapshot.
+    usage_seq: u64,
     /// Per-instance generation, bumped by a settings change and by the start of each refresh: a
     /// probe result is applied only if its instance's generation did not move meanwhile.
     gens: HashMap<String, u64>,
@@ -228,6 +235,8 @@ impl Providers {
                 probes: HashMap::new(),
                 auth: HashMap::new(),
                 installs: HashMap::new(),
+                usage: HashMap::new(),
+                usage_seq: 0,
                 gens: HashMap::new(),
                 row_gens: HashMap::new(),
                 ready: false,
@@ -1271,6 +1280,47 @@ impl Providers {
                 true
             }
         });
+    }
+
+    /// An engine's rate limits ([goat2_engine_api::EngineEvent::ProviderUsage]) for the session's
+    /// instance, kept as the latest for that instance and account. A snapshot naming another
+    /// instance than the session's is dropped (a driver can only speak for its own account).
+    pub fn record_usage(
+        &self,
+        session_instance: Option<&goat2_contracts::ids::ProviderInstanceId>,
+        usage: goat2_contracts::ProviderUsageSnapshot,
+    ) {
+        if session_instance != Some(&usage.provider_instance_id) {
+            tracing::debug!("rate limits for another provider instance than the session's dropped");
+            return;
+        }
+        let key = (
+            usage.provider_instance_id.to_string(),
+            usage.account_id.clone(),
+        );
+        let mut state = self.state.lock().expect("providers");
+        state.usage_seq += 1;
+        let seq = state.usage_seq;
+        state.usage.insert(key, (seq, usage));
+    }
+
+    /// The rate limits recorded last for this instance (any account), account id cleared: what
+    /// the providers list shows.
+    pub fn latest_usage(
+        &self,
+        instance_id: &str,
+    ) -> Option<goat2_contracts::ProviderUsageSnapshot> {
+        let state = self.state.lock().expect("providers");
+        state
+            .usage
+            .iter()
+            .filter(|((instance, _), _)| instance == instance_id)
+            .map(|(_, entry)| entry)
+            .max_by_key(|(seq, _)| *seq)
+            .map(|(_, usage)| goat2_contracts::ProviderUsageSnapshot {
+                account_id: None,
+                ..usage.clone()
+            })
     }
 
     /// Rows of listed instances that have a probe result; one still waiting for its first probe

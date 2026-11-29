@@ -2296,6 +2296,19 @@ impl Actor {
                     self.host.usage_update(&self.id, usage);
                 }
             }
+            // Session-level: kept whether or not a run is going (never gated by TurnStarted).
+            EngineEvent::ProviderUsage { usage } => {
+                let instance = self
+                    .host
+                    .inner
+                    .store
+                    .card(&self.id)
+                    .map(|card| card.engine.provider_instance_id);
+                self.host
+                    .inner
+                    .providers
+                    .record_usage(instance.as_ref(), usage);
+            }
             EngineEvent::AuthRequired {
                 key,
                 turn_id,

@@ -441,6 +441,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
         EngineEvent::TurnStarted { .. }
         | EngineEvent::TurnFinished { .. }
         | EngineEvent::TokenUsage { .. }
+        | EngineEvent::ProviderUsage { .. }
         | EngineEvent::AuthRequired { .. }
         | EngineEvent::SessionRequestOpened { .. }
         | EngineEvent::RequestClosed { .. }
@@ -535,6 +536,8 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
             message: diagnostic(message),
         },
         EngineEvent::TokenUsage { turn_id, usage } => EngineEvent::TokenUsage { turn_id, usage },
+        // Numbers, labels and times from the rate-limit payload: nothing from the home.
+        EngineEvent::ProviderUsage { usage } => EngineEvent::ProviderUsage { usage },
         EngineEvent::SubagentUpdate {
             turn_id,
             subagent_id,

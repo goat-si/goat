@@ -7784,3 +7784,79 @@ async fn restart_stale_sessions_does_not_wait_past_its_deadline_for_a_busy_actor
     assert_eq!(t.host.restart_stale_sessions("codex").await, 1);
     eventually("busy session stopped", || shutdowns_of(&t, &busy) == 1).await;
 }
+
+/// Rate limits (EngineEvent::ProviderUsage) are session-level: kept during a run and while the
+/// thread is idle, for the session's own instance only, and shown without the account id.
+#[tokio::test]
+async fn provider_usage_is_kept_per_instance_with_or_without_a_run() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "usage", Some("hello")).await;
+    eventually("running", || running(&t, &id)).await;
+    let instance = t
+        .host
+        .store()
+        .card(&id)
+        .unwrap()
+        .engine
+        .provider_instance_id;
+    let snapshot = |instance: &str, at: &str| {
+        serde_json::from_value::<goat2_contracts::ProviderUsageSnapshot>(serde_json::json!({
+            "providerInstanceId": instance,
+            "accountId": "acct-secret",
+            "checkedAt": at,
+            "windows": [],
+        }))
+        .unwrap()
+    };
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: snapshot(instance.as_str(), "2026-11-30T00:00:01Z"),
+        },
+    ));
+    eventually("usage during the run", || {
+        t.host.provider_usage(instance.as_str()).is_some()
+    })
+    .await;
+    let seen = t.host.provider_usage(instance.as_str()).unwrap();
+    assert_eq!(
+        seen.account_id, None,
+        "the account id never leaves the host"
+    );
+    // Idle: still taken (never gated by a turn).
+    t.fake.finish_turn(&id, "done");
+    eventually("idle", || !running(&t, &id)).await;
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: snapshot(instance.as_str(), "2026-11-30T00:00:02Z"),
+        },
+    ));
+    eventually("usage while idle", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.checked_at == "2026-11-30T00:00:02Z")
+    })
+    .await;
+    // A snapshot naming another instance than the session's is dropped.
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: snapshot("someone-else", "2026-11-30T00:00:03Z"),
+        },
+    ));
+    // Ordered behind the dropped one in the same actor: once this lands, the other was judged.
+    assert!(t.fake.emit(
+        &id,
+        goat2_host::engine::EngineEvent::ProviderUsage {
+            usage: snapshot(instance.as_str(), "2026-11-30T00:00:04Z"),
+        },
+    ));
+    eventually("the later own snapshot", || {
+        t.host
+            .provider_usage(instance.as_str())
+            .is_some_and(|u| u.checked_at == "2026-11-30T00:00:04Z")
+    })
+    .await;
+    assert!(t.host.provider_usage("someone-else").is_none());
+}
