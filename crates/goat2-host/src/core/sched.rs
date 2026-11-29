@@ -434,6 +434,26 @@ impl Scheduler {
         self.changed();
     }
 
+    /// Withdraw a thread's waiting new-run request (a Stop, or a permit that already started
+    /// its run): it leaves the queue at once and the host status feed wakes, so `waiting` and
+    /// `waitingThreadIds` do not keep naming it until the next reading. A run taking its slot
+    /// back is never withdrawn here.
+    pub fn withdraw(self: &Arc<Self>, thread: &ThreadId) {
+        {
+            let mut state = self.state.lock().expect("sched");
+            let before = state.waiters.len();
+            state
+                .waiters
+                .retain(|w| w.resume || w.thread.as_ref() != Some(thread));
+            if state.waiters.len() == before {
+                return;
+            }
+            // Someone it held back may be admissible now.
+            self.admit(&mut state);
+        }
+        self.changed();
+    }
+
     fn release(self: &Arc<Self>) {
         {
             let mut state = self.state.lock().expect("sched");
@@ -489,6 +509,28 @@ mod tests {
         drop(human_permit);
         let _child_permit = child.try_recv().expect("child next");
         assert!(bg.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_withdrawn_request_leaves_the_queue_and_wakes_the_feed_at_once() {
+        let sched = Scheduler::new(None, 1);
+        sched.set_level(Level::Critical);
+        let t = ThreadId::from("t");
+        let _held = sched.acquire_for(Priority::Human, t.clone());
+        assert_eq!(sched.admission().held_by_pressure, vec![t.clone()]);
+        let mut feed = sched.watch();
+        feed.borrow_and_update();
+        // The receiver is still alive (the actor's wait task is only aborted): without
+        // withdraw the waiter stays listed until the next reading.
+        sched.withdraw(&t);
+        assert!(feed.has_changed().unwrap(), "the status feed wakes");
+        let admission = sched.admission();
+        assert_eq!(admission.waiting, 0);
+        assert!(admission.held_by_pressure.is_empty());
+        // Another thread's request is untouched.
+        let _other = sched.acquire_for(Priority::Human, ThreadId::from("u"));
+        sched.withdraw(&t);
+        assert_eq!(sched.admission().waiting, 1);
     }
 
     #[tokio::test]

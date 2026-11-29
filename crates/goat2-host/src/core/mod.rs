@@ -1207,8 +1207,11 @@ impl Host {
                 }),
             );
         }
-        self.inner.sched.set_level(snapshot.level);
+        // The reading first: set_level wakes the status feed, which must not pair the new
+        // admission with the old pressure.
+        let level = snapshot.level;
         self.inner.pressure_now.send_replace(snapshot);
+        self.inner.sched.set_level(level);
         self.inner.sched.touch();
     }
 

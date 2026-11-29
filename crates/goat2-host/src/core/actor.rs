@@ -1227,6 +1227,7 @@ impl Actor {
         // way): this permit starts the run, so that request is withdrawn.
         if let Some(wait) = self.permit_wait.take() {
             wait.abort();
+            self.host.inner.sched.withdraw(&self.id);
         }
         if !matches!(self.phase, Phase::WaitingPermit) {
             return;
@@ -2485,6 +2486,7 @@ impl Actor {
                 if let Some(wait) = self.permit_wait.take() {
                     wait.abort();
                 }
+                self.host.inner.sched.withdraw(&self.id);
                 if matches!(self.phase, Phase::Starting(_)) {
                     self.pgen += 1;
                     self.host.revoke_tokens(&self.id);
