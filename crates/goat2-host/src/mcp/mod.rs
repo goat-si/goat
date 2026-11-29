@@ -25,10 +25,10 @@ use std::{
 };
 use tokio::sync::{Mutex, watch};
 
-const REGISTRY: &str = include_str!("registry.json");
+mod catalog;
 fn registry() -> &'static Vec<Value> {
     static VALUE: OnceLock<Vec<Value>> = OnceLock::new();
-    VALUE.get_or_init(|| serde_json::from_str(REGISTRY).expect("valid embedded registry"))
+    VALUE.get_or_init(|| catalog::load(catalog::SOURCES).expect("valid embedded registry"))
 }
 fn entry(name: &str) -> Option<&'static Value> {
     registry()
@@ -36,11 +36,7 @@ fn entry(name: &str) -> Option<&'static Value> {
         .find(|e| e["path"] == name || e["name"] == name)
 }
 fn version() -> String {
-    let mut h = 0x811c9dc5u32;
-    for b in REGISTRY.bytes() {
-        h = (h ^ u32::from(b)).wrapping_mul(0x01000193);
-    }
-    format!("{h:08x}")
+    catalog::fingerprint(catalog::SOURCES)
 }
 fn nearest(name: &str) -> Vec<&'static str> {
     let first = name.split(['.', '_']).next().unwrap_or("");
@@ -705,6 +701,19 @@ impl Service {
         dispatch(self.host.as_ref(), &caller, path, args, e).await
     }
 }
+fn listed_tools(entries: &[Value]) -> Vec<Tool> {
+    entries
+        .iter()
+        .filter(|e| e["listing"] == "core")
+        .map(|e| {
+            Tool::new(
+                e["name"].as_str().unwrap_or("").to_owned(),
+                e["description"].as_str().unwrap_or("").to_owned(),
+                e["inputSchema"].as_object().cloned().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
 impl ServerHandler for Service {
     fn get_info(&self) -> ServerConfig {
         {
@@ -718,17 +727,7 @@ impl ServerHandler for Service {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = registry()
-            .iter()
-            .take(2)
-            .map(|e| {
-                Tool::new(
-                    e["name"].as_str().unwrap_or("").to_owned(),
-                    e["description"].as_str().unwrap_or("").to_owned(),
-                    e["inputSchema"].as_object().cloned().unwrap_or_default(),
-                )
-            })
-            .collect();
+        let tools = listed_tools(registry());
         Ok(ListToolsResult::with_all_items(tools))
     }
     async fn call_tool(

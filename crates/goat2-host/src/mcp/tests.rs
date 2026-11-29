@@ -1,4 +1,6 @@
 use super::*;
+
+mod registry_contract;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -289,12 +291,8 @@ async fn http_surface_auth_and_dispatch() {
     assert_eq!(host.calls.load(Ordering::SeqCst), 1);
 }
 #[test]
-fn registry_rules_and_examples() {
+fn registry_examples_decode() {
     for e in registry() {
-        assert!(e["description"].as_str().unwrap().chars().count() <= 400);
-        if e["effect"] != "read" {
-            assert!(e.get("idempotency").is_some() || e.get("idempotencyReason").is_some())
-        }
         for example in e["examples"].as_array().unwrap() {
             let a = example["args"].clone();
             let decoded: Result<(), _> = match e["path"].as_str().unwrap() {
@@ -311,7 +309,15 @@ fn registry_rules_and_examples() {
                 "request.ask" => serde_json::from_value::<api::RequestAskArgs>(a).map(|_| ()),
                 "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
                     .map(|a| assert_eq!(a.check(), Ok(()))),
-                _ => Ok(()),
+                // These meta tools use JSON values directly instead of dedicated serde types.
+                "surface.describe" | "surface.call" => {
+                    assert!(a.is_object(), "{} expects an object", e["path"]);
+                    if e["path"] == "surface.call" {
+                        assert!(a["path"].is_string());
+                    }
+                    Ok(())
+                }
+                path => panic!("no example decoder for {path}"),
             };
             assert!(decoded.is_ok(), "{}: {decoded:?}", e["path"]);
         }
@@ -345,7 +351,34 @@ fn registry_schema_fields_match_structs() {
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
             "html.render" => fields::<api::HtmlRenderArgs>(e),
-            _ => (),
+            // The meta tools have no dedicated serde input structs.
+            "surface.describe" | "surface.call" => (),
+            path => panic!("no schema comparison for {path}"),
+        }
+    }
+}
+
+/// Exercise the real Service admission and dispatcher over HTTP, with effects confined to Fake.
+#[tokio::test]
+async fn every_canonical_example_reaches_a_handler() {
+    let (url, _) = serve().await;
+    for e in registry() {
+        let path = e["path"].as_str().unwrap();
+        if e.get("canonicalPath").unwrap_or(&e["path"]).as_str() != Some(path) {
+            continue;
+        }
+        for example in e["examples"].as_array().unwrap() {
+            let result = call(
+                &url,
+                "good",
+                "goat_call",
+                json!({"path": path, "args": example["args"]}),
+            )
+            .await;
+            assert_ne!(
+                result["error"]["reason"], "unknown_path",
+                "{path}: {result}"
+            );
         }
     }
 }
