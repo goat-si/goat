@@ -124,3 +124,5 @@ Dev Claude turn left).
 | E2 host fixes (Linux + gate flakes) | `goat2_host_fixes` (GOAT-managed) | lidge | now | `mcp:ef52683b-cca5-4b69-b010-3d96ff0efd5f` |
 
 | P2-U one provider CLI + updater | `goat2_provider_program` (GOAT-managed) | mac-studio | now | `mcp:2492e7f3-cc75-48fe-a0d9-0bff1efcdd04` |
+
+| R-REF list_refs (contract + host vcs_refs + HostClient) | `goat2_list_refs` (GOAT-managed) | lidge | now | `mcp:e6c12f49-42ea-4a7b-b64f-107f2f130e9a` |
