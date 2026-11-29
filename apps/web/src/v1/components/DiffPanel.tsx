@@ -102,6 +102,7 @@ import {
   goat2DiffPreviewInput,
   reviewEnvironment,
   useChangesScopeStore,
+  useGoat2BranchRefs,
   useGoat2DiffList,
 } from "../state/review";
 import { buildBaseRefChoices, filterBaseRefChoices } from "../lib/baseRefChoices";
@@ -218,6 +219,7 @@ export default function DiffPanel({
           threadId: activeThreadId,
           scope: hostScope,
           runId: selectedRunId && selectedRunId !== LATEST_TURN ? selectedRunId : undefined,
+          baseRef: selectedBaseRef,
           ignoreWhitespace: diffIgnoreWhitespace,
         })
       : undefined;
@@ -258,7 +260,9 @@ export default function DiffPanel({
       ? "Edit"
       : hostScope === "thread"
         ? "Thread"
-        : selectedRunId === null
+        : hostScope === "branch"
+          ? "Branch vs base"
+          : selectedRunId === null
           ? GIT_REVIEW_SCOPES[selectedGitScope].title
           : followsLatest || awaitingCheckpoint || selectedTurn?.runId === latestTurn?.runId
             ? "This turn"
@@ -353,9 +357,19 @@ export default function DiffPanel({
   const loadDiffFiles: FileDiffContentsLoader = useStableCallback(async () => {
     throw new Error("Diff file contents are unavailable for this selection.");
   });
-  // GOAT 2: the branch base picker waits for the host's branch scope.
-  const canSelectBranchBase = false;
-  const baseRefChoices = buildBaseRefChoices([], []);
+  // GOAT 2: the branch base picker reads the folder's branches through the host's list_refs (v1 vcsEnvironment.listRefs).
+  const canSelectBranchBase = hostScope === "branch" && isGitRepo;
+  const branchRefsCwd = activeCwd;
+  const localBranchRefs = useGoat2BranchRefs(
+    canSelectBranchBase && branchRefsCwd ? { cwd: branchRefsCwd, refKind: "local", query: baseRefQuery } : null,
+  );
+  const remoteBranchRefs = useGoat2BranchRefs(
+    canSelectBranchBase && branchRefsCwd ? { cwd: branchRefsCwd, refKind: "remote", query: baseRefQuery } : null,
+  );
+  const baseRefChoices = buildBaseRefChoices(
+    localBranchRefs.data?.refs.filter((ref) => ref.name !== comparisonHeadRef) ?? [],
+    remoteBranchRefs.data?.refs ?? [],
+  );
   const matchingBaseRefChoices = filterBaseRefChoices(baseRefChoices, baseRefQuery);
   const valueForBaseRefChoice = (choice: (typeof baseRefChoices)[number]) =>
     selectedBaseRef && selectedBaseRef === choice.remote?.name
@@ -632,8 +646,8 @@ export default function DiffPanel({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start">
             <DropdownMenuRadioGroup value={selectedScopeValue} onValueChange={selectScopeValue}>
-              {/* GOAT 2 (PRD diff.md section 3): This turn / Thread / Uncommitted; Changes, Staged and
-                  Unstaged return when the host serves them. */}
+              {/* GOAT 2 (PRD diff.md section 3): This turn / Thread / Uncommitted / Branch vs base (v1's Changes);
+                  Staged and Unstaged return when the host serves them, PR with the forge (P3-G). */}
               <DropdownMenuRadioItem value="latest" closeOnClick>
                 <span>This turn</span>
               </DropdownMenuRadioItem>
@@ -642,6 +656,9 @@ export default function DiffPanel({
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="uncommitted" closeOnClick>
                 <span>Uncommitted</span>
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="branch" closeOnClick>
+                <span>Branch vs base</span>
               </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
             <DropdownMenuSub>

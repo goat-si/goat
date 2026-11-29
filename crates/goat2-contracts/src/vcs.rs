@@ -119,6 +119,15 @@ pub struct DiffList {
     pub to: Option<String>,
     pub files: Vec<DiffFileStat>,
     pub totals: CheckpointFileTotals,
+    /// \`branch\` scope: the base the branch is compared with (v1 review source \`baseRef\`, e.g.
+    /// \`origin/main\`); absent when no base was found (then the comparison is with HEAD, as v1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub base_ref: Option<String>,
+    /// \`branch\` scope: the folder's branch (v1 \`headRef\`); absent on a detached HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub head_ref: Option<String>,
     /// The thread's turn checkpoints, oldest first.
     pub turns: Vec<TurnCheckpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

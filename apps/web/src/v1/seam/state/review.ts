@@ -7,10 +7,11 @@ import type { ReviewDiffPreviewInput, ReviewDiffPreviewResult, ReviewDiffPreview
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import type { HostClient } from "../../../host/client.ts";
+import type { VcsListRefsResult } from "@goat2/contracts-rs";
 import type { DiffList, DiffScope } from "../../../host/wire.ts";
 
 /** What GOAT 2 adds to a v1 preview input: which thread and which Changes scope (PRD part3/diff.md section 3). */
@@ -19,6 +20,8 @@ export interface Goat2ReviewScope {
   readonly scope: DiffScope;
   /** The turn to show (scope "turn"); absent = the thread's latest turn. */
   readonly runId?: string;
+  /** The base to compare with (scope "branch"); absent = the host picks it as v1 does. */
+  readonly baseRef?: string;
 }
 export type Goat2ReviewPreviewInput = ReviewDiffPreviewInput & { readonly goat2: Goat2ReviewScope };
 
@@ -57,6 +60,7 @@ export function goat2DiffPreviewInput(input: {
   readonly threadId: string;
   readonly scope: DiffScope;
   readonly runId?: string | undefined;
+  readonly baseRef?: string | null | undefined;
   readonly ignoreWhitespace: boolean;
 }): Goat2ReviewPreviewInput {
   return {
@@ -64,7 +68,12 @@ export function goat2DiffPreviewInput(input: {
     scope: "working-tree",
     ignoreWhitespace: input.ignoreWhitespace,
     metadataOnly: true,
-    goat2: { threadId: input.threadId, scope: input.scope, ...(input.runId ? { runId: input.runId } : {}) },
+    goat2: {
+      threadId: input.threadId,
+      scope: input.scope,
+      ...(input.runId ? { runId: input.runId } : {}),
+      ...(input.scope === "branch" && input.baseRef ? { baseRef: input.baseRef } : {}),
+    },
   };
 }
 
@@ -86,10 +95,11 @@ export function useGoat2DiffList(input: ReviewDiffPreviewInput | undefined): Dif
 function source(list: DiffList): ReviewDiffPreviewSource {
   return {
     id: list.turn === undefined ? list.scope : list.scope + ":" + list.turn,
-    kind: "working-tree",
+    // The branch scope names its base and head as v1's branch-range source does (the header's comparison).
+    kind: list.scope === "branch" ? "branch-range" : "working-tree",
     title: list.scope,
-    baseRef: null,
-    headRef: null,
+    baseRef: list.scope === "branch" ? (list.baseRef ?? null) : null,
+    headRef: list.scope === "branch" ? (list.headRef ?? null) : null,
     diff: "",
     diffHash: (list.from ?? "") + ".." + (list.to ?? ""),
     truncated: false,
@@ -168,6 +178,7 @@ async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPr
     threadId: input.goat2.threadId,
     scope: input.goat2.scope,
     ...(input.goat2.runId ? { runId: input.goat2.runId } : {}),
+    ...(input.goat2.baseRef ? { baseRef: input.goat2.baseRef } : {}),
     ignoreWhitespace: input.ignoreWhitespace ?? true,
   });
   lists.set(listKey(input), list);
@@ -257,3 +268,37 @@ export const useChangesScopeStore = create<ChangesScopeState>()(
     { name: "goat2:changes-scope:v1", storage: createJSONStorage(() => localStorage) },
   ),
 );
+
+/** v1 vcsEnvironment.listRefs for the branch base picker (DiffPanel.tsx): the folder's local or remote branches
+ * through the host's list_refs (lane R-REF), read again when the folder, kind or query changes. */
+export function useGoat2BranchRefs(
+  input: { readonly cwd: string; readonly refKind: "local" | "remote"; readonly query: string } | null,
+): { readonly data: VcsListRefsResult | null } {
+  const [data, setData] = useState<VcsListRefsResult | null>(null);
+  const key = input ? JSON.stringify(input) : null;
+  useEffect(() => {
+    if (!input || !host) {
+      setData(null);
+      return;
+    }
+    let live = true;
+    void host
+      .listRefs({
+        cwd: input.cwd,
+        includeMatchingRemoteRefs: true,
+        refKind: input.refKind,
+        ...(input.query.trim().length > 0 ? { query: input.query.trim() } : {}),
+        limit: 100,
+      })
+      .then((answer) => {
+        if (live) setData(answer.ok ? answer.value : null);
+      }, () => {
+        if (live) setData(null);
+      });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the serialized input
+  }, [key]);
+  return { data };
+}

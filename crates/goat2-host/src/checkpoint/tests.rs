@@ -439,7 +439,7 @@ async fn folders_outside_git_and_threads_without_turns() {
         DiffListState::NoCheckpoint
     );
     assert_eq!(
-        fx.list(DiffScope::Branch).await.state,
+        fx.list(DiffScope::Pr).await.state,
         DiffListState::Unavailable
     );
 }
@@ -1182,6 +1182,7 @@ async fn the_latest_run_in_the_log_without_a_turn_reads_unavailable_as_itself() 
                 false,
                 None,
                 Some(&run2),
+                None,
             )
             .await;
         assert_eq!(list.state, DiffListState::Unavailable, "{asked:?} {list:?}");
@@ -1198,6 +1199,7 @@ async fn the_latest_run_in_the_log_without_a_turn_reads_unavailable_as_itself() 
             false,
             None,
             Some(&run2),
+            None,
         )
         .await;
     assert_eq!(
@@ -1483,4 +1485,113 @@ async fn after_repeated_baseline_timeouts_a_run_still_starts_from_the_previous_r
             .get(&fx.repo)
             .is_none()
     );
+}
+
+async fn branch_list(fx: &Fixture, base: Option<&str>) -> DiffList {
+    fx.svc
+        .diff_list_with(
+            &fx.thread,
+            fx.cwd(),
+            &DiffScope::Branch,
+            None,
+            false,
+            None,
+            None,
+            base,
+        )
+        .await
+}
+
+#[tokio::test]
+async fn branch_scope_lists_the_branch_since_its_base_with_working_tree_changes() {
+    let fx = Fixture::new();
+    git(&fx.repo, &["switch", "-q", "-c", "feature"]);
+    write(&fx.repo, "a.txt", "one\ntwo\nthree\nfour\n");
+    git(&fx.repo, &["commit", "-q", "-am", "feature work"]);
+    write(&fx.repo, "b.txt", "bee\nmore\n");
+    write(&fx.repo, "new.txt", "untracked\n");
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.base_ref.as_deref(), Some("main"));
+    assert_eq!(list.head_ref.as_deref(), Some("feature"));
+    assert_eq!(
+        paths(&list),
+        vec![
+            ("a.txt".into(), "change".into()),
+            ("b.txt".into(), "change".into()),
+            ("new.txt".into(), "new".into()),
+        ]
+    );
+    // The listed range serves its patches.
+    let patch = fx
+        .svc
+        .patch(
+            &fx.thread,
+            fx.cwd(),
+            list.from.as_deref().unwrap(),
+            list.to.as_deref().unwrap(),
+            &["a.txt".to_owned()],
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(patch.patch.contains("+four"), "{}", patch.patch);
+    // An explicit base reads the same.
+    let explicit = branch_list(&fx, Some("main")).await;
+    assert_eq!(explicit.base_ref.as_deref(), Some("main"));
+    assert_eq!(paths(&explicit), paths(&list));
+}
+
+#[tokio::test]
+async fn branch_scope_prefers_the_remote_default_branch() {
+    let fx = Fixture::new();
+    let main = git(&fx.repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    git(
+        &fx.repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/repo.git",
+        ],
+    );
+    git(&fx.repo, &["update-ref", "refs/remotes/origin/main", &main]);
+    git(
+        &fx.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    git(&fx.repo, &["switch", "-q", "-c", "topic"]);
+    write(&fx.repo, "c.txt", "topic\n");
+    git(&fx.repo, &["add", "c.txt"]);
+    git(&fx.repo, &["commit", "-q", "-m", "topic"]);
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.base_ref.as_deref(), Some("origin/main"));
+    assert_eq!(paths(&list), vec![("c.txt".into(), "new".into())]);
+}
+
+#[tokio::test]
+async fn branch_scope_without_a_base_compares_with_head_and_refuses_a_bad_base() {
+    let fx = Fixture::new();
+    // On main with no remote and no other branch: no base, so HEAD (v1).
+    write(&fx.repo, "b.txt", "bee\nedited\n");
+    let list = branch_list(&fx, None).await;
+    assert_eq!(list.state, DiffListState::Ready, "{list:?}");
+    assert_eq!(list.base_ref, None);
+    assert_eq!(list.head_ref.as_deref(), Some("main"));
+    assert_eq!(paths(&list), vec![("b.txt".into(), "change".into())]);
+    // A base with no common commit, and one that would read as an option.
+    let none = branch_list(&fx, Some("no-such-branch")).await;
+    assert_eq!(none.state, DiffListState::Unavailable, "{none:?}");
+    assert_eq!(
+        none.message.as_deref(),
+        Some("Could not find a common commit between 'no-such-branch' and HEAD.")
+    );
+    let option = branch_list(&fx, Some("--output=/tmp/x")).await;
+    assert_eq!(option.state, DiffListState::Unavailable, "{option:?}");
+    assert!(option.files.is_empty());
 }

@@ -374,6 +374,13 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         ignore_whitespace: Option<bool>,
+        /// `branch` scope: the base to compare with (a branch name such as `main` or
+        /// `origin/main`, or a full `refs/heads/` / `refs/remotes/` ref; v1 `baseRef`). Absent:
+        /// the host picks it as v1 does (configured base, upstream, remote default, main/master).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::GitRefName")]
+        base_ref: Option<crate::GitRefName>,
     },
     /// The patch of some files between two commits a `vcs_diff` answer named (`from`, `to`);
     /// `paths` are repository-relative, a renamed file lists its old and new path. Answer:

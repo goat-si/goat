@@ -36,13 +36,23 @@ class VcsHost implements Transport {
     this.sent.push(frame);
     queueMicrotask(() => {
       if (frame.type === "vcs_diff") {
+        const branch = frame.scope === "branch";
         const diff: DiffList = {
           scope: frame.scope, state: "ready", runId: "run-1", turn: 1, from: this.range.from, to: this.range.to, files: FILES,
+          ...(branch ? { baseRef: frame.baseRef ?? "origin/main", headRef: "feature" } : {}),
           totals: { count: 3, additions: 3, deletions: 2 },
           turns: [{ turn: 0, runId: null, status: "ready", capturedAt: "2026-11-29T00:00:00Z" },
             { turn: 1, runId: "run-1", status: "ready", capturedAt: "2026-11-29T00:01:00Z" }],
         };
         this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff });
+      } else if (frame.type === "list_refs") {
+        const ref = (name: string, remote?: string) => ({
+          name, current: name === "feature", isDefault: name === "main", worktreePath: null,
+          ...(remote ? { isRemote: true, remoteName: remote } : {}),
+        });
+        const refs = frame.refKind === "remote" ? [ref("origin/main", "origin"), ref("origin/release", "origin")] : [ref("feature"), ref("main"), ref("release")];
+        this.emit({ type: "command_result", reqId: frame.reqId, ok: true,
+          value: { listRefs: { refs, isRepo: true, hasPrimaryRemote: true, nextCursor: null, totalCount: refs.length } } } as HostFrame);
       } else if (frame.type === "vcs_patch") {
         this.emit({ type: "vcs_patch", reqId: frame.reqId, threadId: frame.threadId,
           patch: { patch: frame.paths.map(patchFor).join(""), truncated: false } });
@@ -154,4 +164,27 @@ it("reads the list once the connection opens, without a click", async () => {
   await expect.poll(() => diffs(host).length, { timeout: 5000 }).toBeGreaterThan(0);
   await expect.poll(() => patches(host).length, { timeout: 5000 }).toBe(3);
   expect(row.textContent).not.toContain("Not connected to the host.");
+});
+
+it("Branch vs base reads the branch scope, names its base, and reads again with a picked base", async () => {
+  const { host, row } = mount("t-changes-branch");
+  const trigger = await expect.poll(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]'), { timeout: 5000 }).not.toBeNull()
+    .then(() => row.querySelector<HTMLElement>('[aria-label^="Diff scope:"]')!);
+  await userEvent.click(trigger);
+  const item = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "Branch vs base"))
+    .toBeDefined().then(() => [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((n) => n.textContent?.trim() === "Branch vs base")!);
+  await userEvent.click(item);
+  await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && f.baseRef === undefined)).toBe(true);
+  await expect.poll(() => row.querySelector('[aria-label^="Diff scope:"]')?.textContent).toBe("Branch vs base");
+  // The header names the comparison as v1 does: the branch against its base.
+  await expect.poll(() => row.querySelector('[aria-label="Comparing feature against origin/main"]') !== null, { timeout: 5000 }).toBe(true);
+  // The base picker lists the folder's branches (list_refs) and a pick reads the list again with that base.
+  const picker = row.querySelector<HTMLElement>('[aria-label^="Change comparison target."]');
+  expect(picker).not.toBeNull();
+  await userEvent.click(picker!);
+  const release = await expect.poll(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((n) => n.textContent?.includes("release")), { timeout: 5000 })
+    .toBeDefined().then(() => [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((n) => n.textContent?.includes("release"))!);
+  await userEvent.click(release);
+  await expect.poll(() => diffs(host).some((f) => f.scope === "branch" && typeof f.baseRef === "string" && f.baseRef.includes("release")), { timeout: 5000 }).toBe(true);
+  expect(host.sent.some((f) => f.type === "list_refs")).toBe(true);
 });

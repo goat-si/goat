@@ -390,11 +390,11 @@ async fn connection(socket: WebSocket, app: App) {
                             }
                             ClientFrame::Pong { .. } => {}
                             // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
-                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace } => {
+                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace, base_ref } => {
                                 let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
                                 let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
-                                    let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true)).await;
+                                    let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true),base_ref.as_ref().map(|b| b.as_str())).await;
                                     tx.wait_drained().await;
                                     match answer { Some(diff) => send(&tx,HostFrame::VcsDiff {req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
                                     drop(slot);

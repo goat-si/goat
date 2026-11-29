@@ -1811,6 +1811,13 @@
     "DiffList": {
       "description": "Answer to `vcs_diff`: the file list of one scope, without patches. Patches come one request per\nopened file (`vcs_patch`) between `from` and `to`.",
       "properties": {
+        "baseRef": {
+          "description": "\\`branch\\` scope: the base the branch is compared with (v1 review source \\`baseRef\\`, e.g.\n\\`origin/main\\`); absent when no base was found (then the comparison is with HEAD, as v1).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "files": {
           "items": {
             "$ref": "#/$defs/DiffFileStat"
@@ -1819,6 +1826,13 @@
         },
         "from": {
           "description": "Commit ids to pass to `vcs_patch`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headRef": {
+          "description": "\\`branch\\` scope: the folder's branch (v1 \\`headRef\\`); absent on a detached HEAD.",
           "type": [
             "string",
             "null"
