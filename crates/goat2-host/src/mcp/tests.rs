@@ -56,9 +56,10 @@ impl McpHost for Fake {
             );
         }
         if a.task == "retry" && count == 0 {
+            // A v1 reason that proves nothing ran (FAILURE_CLASSES provider_unavailable).
             return SurfaceResult::err(
                 ErrorCode::Unavailable,
-                "not_started",
+                "provider_unavailable",
                 "No effect ran",
                 true,
             );
@@ -368,7 +369,7 @@ async fn keyed_outcomes_survive_a_restart() {
     // This fake's "retry" fails (retryable, nothing ran) only on its first call.
     let released = json!({"path":"thread.start","args":{"task":"retry","clientRequestId":"k2"}});
     let r = call(&url, "good", "goat_call", released.clone()).await;
-    assert_eq!(r["error"]["reason"], "not_started");
+    assert_eq!(r["error"]["reason"], "provider_unavailable");
     let refused = json!({"path":"thread.start","args":{"task":"refused","clientRequestId":"k1"}});
     let r = call(&url, "good", "goat_call", refused.clone()).await;
     assert_eq!(r["error"]["reason"], "not_empty");
@@ -427,4 +428,73 @@ async fn an_uncertain_failure_keeps_its_key_as_unknown() {
     let r = call(&url, "good", "goat_call", uncertain).await;
     assert_eq!(r["error"]["reason"], "outcome_unknown", "{r}");
     assert_eq!(second.calls.load(Ordering::SeqCst), 0);
+}
+
+/// Owner (gaps row E2-MCPKEYS): settlement follows v1 nothingRan, not `retryable`.
+#[test]
+fn settlement_follows_v1_failure_classes() {
+    let err = |code, reason: &str, retryable| SurfaceResult::err(code, reason, "x", retryable);
+    let cases = [
+        // v1 rows
+        (
+            err(ErrorCode::Unavailable, "provider_unavailable", true),
+            Settle::Release,
+        ),
+        (
+            err(ErrorCode::Unavailable, "host_unavailable", true),
+            Settle::Unknown,
+        ),
+        (
+            err(ErrorCode::FailedPrecondition, "provider_cli_missing", false),
+            Settle::Release,
+        ),
+        (
+            err(ErrorCode::NotFound, "thread_not_found", false),
+            Settle::Complete,
+        ),
+        (
+            err(ErrorCode::UnknownOutcome, "outcome_unknown", false),
+            Settle::Unknown,
+        ),
+        // GOAT 2 rows
+        (
+            err(ErrorCode::ResourceExhausted, "child_budget", true),
+            Settle::Release,
+        ),
+        (
+            err(ErrorCode::Unavailable, "log_unreadable", true),
+            Settle::Release,
+        ),
+        // Unknown reasons: the code alone proves nothing ran for no failure, whatever retryable says.
+        (
+            err(ErrorCode::Internal, "append_failed", false),
+            Settle::Unknown,
+        ),
+        (
+            err(ErrorCode::Unavailable, "something_new", true),
+            Settle::Unknown,
+        ),
+        (
+            err(ErrorCode::FailedPrecondition, "not_empty", false),
+            Settle::Complete,
+        ),
+        (SurfaceResult::ok(json!({})), Settle::Complete),
+    ];
+    for (result, want) in cases {
+        assert!(settlement(&result) == want, "{result:?}");
+    }
+}
+
+/// Final review P2: without a durable store (Windows, or a failed write), an uncertain outcome
+/// still answers outcome_unknown to later retries in this start; the first caller hears it.
+#[tokio::test]
+async fn an_uncertain_failure_replays_as_unknown_in_memory_too() {
+    let (url, host) = serve().await;
+    let uncertain =
+        json!({"path":"thread.start","args":{"task":"uncertain","clientRequestId":"m"}});
+    let r = call(&url, "good", "goat_call", uncertain.clone()).await;
+    assert_eq!(r["error"]["reason"], "append_failed");
+    let r = call(&url, "good", "goat_call", uncertain).await;
+    assert_eq!(r["error"]["reason"], "outcome_unknown", "{r}");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
 }

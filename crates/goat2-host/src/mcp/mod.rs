@@ -193,6 +193,7 @@ fn describe(args: &Value) -> SurfaceResult {
     )
 }
 
+mod failure_classes;
 // Unused on Windows, where keyed outcomes stay memory-only (lane E decision).
 #[cfg_attr(windows, allow(dead_code))]
 mod keys;
@@ -230,27 +231,40 @@ enum Settle {
     Unknown,
 }
 
-/// v1 rule: a transient failure (unavailable, timeout, resource_exhausted, internal) releases
-/// the key only when nothing ran, else its outcome is unknown; unknown_outcome stays unknown;
-/// every other result is completed. GOAT 2 marks nothing-ran failures `retryable` ("repeating
-/// the call cannot duplicate an effect").
+/// v1 `settlementOf`: the failure's class comes from its reason (v1 `FAILURE_CLASSES`, with
+/// GOAT 2's own reasons), else from its code alone, which proves nothing ran for no failure.
+/// unknown_outcome stays unknown; a non-transient failure completes unless it releases the key;
+/// a transient one (unavailable, timeout, resource_exhausted, internal) releases the key only
+/// when it proves nothing ran, else its outcome is unknown. (Before: `retryable` stood in for
+/// nothing-ran; owner, gaps row E2-MCPKEYS.) As in v1, a known reason's class code wins over
+/// the code the failure was raised with (lane E read).
 fn settlement(result: &SurfaceResult) -> Settle {
     let SurfaceResult::Error { error } = result else {
         return Settle::Complete;
     };
-    match error.code {
-        ErrorCode::UnknownOutcome => Settle::Unknown,
+    let failure =
+        failure_classes::class_of(&error.reason).unwrap_or(failure_classes::c(error.code));
+    if error.code == ErrorCode::UnknownOutcome || failure.code == ErrorCode::UnknownOutcome {
+        return Settle::Unknown;
+    }
+    let transient = matches!(
+        failure.code,
         ErrorCode::Unavailable
-        | ErrorCode::Timeout
-        | ErrorCode::ResourceExhausted
-        | ErrorCode::Internal => {
-            if error.retryable {
-                Settle::Release
-            } else {
-                Settle::Unknown
-            }
-        }
-        _ => Settle::Complete,
+            | ErrorCode::Timeout
+            | ErrorCode::ResourceExhausted
+            | ErrorCode::Internal
+    );
+    if !transient {
+        return if failure.releases_key {
+            Settle::Release
+        } else {
+            Settle::Complete
+        };
+    }
+    if failure.nothing_ran {
+        Settle::Release
+    } else {
+        Settle::Unknown
     }
 }
 
@@ -608,6 +622,7 @@ impl Service {
                     tx.send_replace(Some(answer));
                     return;
                 }
+                let held_args = args.clone();
                 let result = dispatch(svc.host.as_ref(), &caller, &path, args, e).await;
                 let settle = settlement(&result);
                 let release = settle == Settle::Release;
@@ -636,6 +651,15 @@ impl Service {
                 // stays bounded); otherwise the map keeps replaying it for this start.
                 if release || kept {
                     svc.reservations.lock().await.remove(&key);
+                } else if settle == Settle::Unknown {
+                    // Not kept durably (memory-only, or the write failed): later retries in this
+                    // start read outcome_unknown as a durable store would answer, while the
+                    // callers waiting now hear the outcome (review P2).
+                    let (_, unknown) = watch::channel(Some(outcome_unknown()));
+                    svc.reservations
+                        .lock()
+                        .await
+                        .insert(key.clone(), (held_args, unknown));
                 }
                 tx.send_replace(Some(result));
             });
