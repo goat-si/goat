@@ -1,0 +1,186 @@
+{
+  "cap": 2,
+  "snapshotWhenTwoRunOneWaits": {
+    "thr_578c2cfa79db4b50bdffd82c08841c5b": {
+      "status": "queued",
+      "appliedSeq": 2,
+      "cardSeq": 8
+    },
+    "thr_c949156869bf43ef82bce15645226e99": {
+      "status": "running",
+      "appliedSeq": 6,
+      "cardSeq": 10
+    },
+    "thr_f33091d859744b1e96a73be907dddc85": {
+      "status": "running",
+      "appliedSeq": 3,
+      "cardSeq": 9
+    }
+  },
+  "streamedLogAtSnapshot": {
+    "thr_578c2cfa79db4b50bdffd82c08841c5b": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_adcada101c424fdfa3dbac02ec3bca50",
+        "mode": "steer",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      }
+    ],
+    "thr_c949156869bf43ef82bce15645226e99": [
+      {
+        "seq": 1,
+        "type": "thread.created"
+      },
+      {
+        "seq": 2,
+        "type": "input.accepted",
+        "inputId": "in_347bc32bf2af4b7bae8e1a74c140b9fa",
+        "mode": "steer",
+        "from": {
+          "kind": "user"
+        },
+        "text": "Respond with the following text: fixture simple ok"
+      },
+      {
+        "seq": 3,
+        "type": "run.started",
+        "runId": "run_3eb2fb0b6e3041d4bbe4450667c72bc9",
+        "inputIds": [
+          "in_347bc32bf2af4b7bae8e1a74c140b9fa"
+        ]
+      },
+      {
+        "seq": 4,
+        "type": "run.accepted",
+        "runId": "run_3eb2fb0b6e3041d4bbe4450667c72bc9"
+      },
+      {
+        "seq": 5,
+        "type": "input.delivered",
+        "inputId": "in_347bc32bf2af4b7bae8e1a74c140b9fa",
+        "runId": "run_3eb2fb0b6e3041d4bbe4450667c72bc9",
+        "outcome": "accepted",
+        "as": "turn"
+      },
+      {
+        "seq": 6,
+        "type": "item.completed",
+        "runId": "run_3eb2fb0b6e3041d4bbe4450667c72bc9",
+        "item": {
+          "type": "assistant_message",
+          "text": "fixture simple ok"
+        }
+      }
+    ],
+    "thr_f33091d859744b1e96a73be907dddc85": []
+  },
+  "heldAfter500ms": true,
+  "maxRunningAtOnce": 2,
+  "allCompleted": true,
+  "statusTrail": [
+    {
+      "ms": 59.315,
+      "thread": "thr_c949156869bf43ef82bce15645226e99",
+      "status": "idle"
+    },
+    {
+      "ms": 64.944,
+      "thread": "thr_c949156869bf43ef82bce15645226e99",
+      "status": "queued"
+    },
+    {
+      "ms": 71.901,
+      "thread": "thr_f33091d859744b1e96a73be907dddc85",
+      "status": "idle"
+    },
+    {
+      "ms": 76.689,
+      "thread": "thr_f33091d859744b1e96a73be907dddc85",
+      "status": "queued"
+    },
+    {
+      "ms": 95.045,
+      "thread": "thr_c949156869bf43ef82bce15645226e99",
+      "status": "running"
+    },
+    {
+      "ms": 95.089,
+      "thread": "thr_578c2cfa79db4b50bdffd82c08841c5b",
+      "status": "idle"
+    },
+    {
+      "ms": 116.043,
+      "thread": "thr_578c2cfa79db4b50bdffd82c08841c5b",
+      "status": "queued"
+    },
+    {
+      "ms": 116.822,
+      "thread": "thr_f33091d859744b1e96a73be907dddc85",
+      "status": "running"
+    },
+    {
+      "ms": 653.857,
+      "thread": "thr_c949156869bf43ef82bce15645226e99",
+      "status": "idle"
+    },
+    {
+      "ms": 664.009,
+      "thread": "thr_f33091d859744b1e96a73be907dddc85",
+      "status": "idle"
+    },
+    {
+      "ms": 670.971,
+      "thread": "thr_578c2cfa79db4b50bdffd82c08841c5b",
+      "status": "running"
+    },
+    {
+      "ms": 683.007,
+      "thread": "thr_578c2cfa79db4b50bdffd82c08841c5b",
+      "status": "idle"
+    }
+  ],
+  "fakeMismatches": [],
+  "fakeReports": [
+    {
+      "consumed": 5,
+      "significantTotal": 2,
+      "significantConsumed": 2,
+      "outboundChecked": 5,
+      "mismatches": [],
+      "synthesized": [],
+      "mcpCalls": [],
+      "hostTexts": [],
+      "file": "report-0.json"
+    },
+    {
+      "consumed": 5,
+      "significantTotal": 2,
+      "significantConsumed": 2,
+      "outboundChecked": 5,
+      "mismatches": [],
+      "synthesized": [],
+      "mcpCalls": [],
+      "hostTexts": [],
+      "file": "report-1.json"
+    },
+    {
+      "consumed": 5,
+      "significantTotal": 2,
+      "significantConsumed": 2,
+      "outboundChecked": 5,
+      "mismatches": [],
+      "synthesized": [],
+      "mcpCalls": [],
+      "hostTexts": [],
+      "file": "report-2.json"
+    }
+  ]
+}

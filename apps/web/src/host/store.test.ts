@@ -27,6 +27,13 @@ describe("cards", () => {
 });
 
 describe("thread fold", () => {
+  it("renders a future item as a generic work step", () => {
+    const future = { ...item("t", "r1", "a1", "t", { type: "reasoning", text: "", streaming: false }), type: "future_item", title: "Future action" } as unknown as import("./wire.ts").TurnItem;
+    const s = run(withSub(),
+      ev(line(1, "t", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(line(2, "t", { type: "item.completed", runId: "r1", engineLocator: null, item: future })));
+    expect(deriveThread(s.threads.t).entries).toEqual([expect.objectContaining({ kind: "work", steps: [expect.objectContaining({ verb: "Item", detail: "Future action" })] })]);
+  });
   const accepted = (seq: number, id: string, text: string) => line(seq, "2026-11-28T01:00:00Z", { type: "input.accepted", inputId: id, from: { kind: "user" }, mode: "followup", text, clientRequestId: "c-" + id });
   it("shows a user message once its run starts, then the bot answer", () => {
     const s = run(withSub(),
@@ -65,6 +72,15 @@ describe("thread fold", () => {
     expect(s2.threads.t!.hasOlder).toBe(true);
     expect(d2.openRequests.map((r) => r.requestId)).toEqual(["rq2"]);
     expect(d2.queued.map((q) => q.text)).toEqual(["later"]);
+  });
+  it("an open request keeps the time it was opened across a checkpoint; one known only from a checkpoint takes the checkpoint's", () => {
+    const fold = { activeRunId: null, activeRunInputIds: [], activeRunReachedEngine: false, heldInputs: [], runningChildIds: [], lastRunOutcome: null, counters: { inputs: 0, runs: 0, items: 0 }, queuedInputs: [],
+      openRequests: [{ requestId: "early", runId: null, itemId: null, kind: "approval" as const, summary: "Early?" }, { requestId: "carried", runId: null, itemId: null, kind: "approval" as const, summary: "Carried?" }] };
+    const s = run(withSub(),
+      ev(line(1, "2026-11-28T01:00:00Z", { type: "request.opened", requestId: "early", runId: null, itemId: null, kind: "approval", summary: "Early?" })),
+      ev(line(2, "2026-11-28T02:00:00Z", { type: "checkpoint", card: card("t", 1), fold })));
+    const open = deriveThread(s.threads.t).openRequests as ReadonlyArray<{ requestId: string; at?: string }>;
+    expect(open.map((r) => [r.requestId, r.at])).toEqual([["early", "2026-11-28T01:00:00Z"], ["carried", "2026-11-28T02:00:00Z"]]);
   });
   it("shows a run's question when its input was accepted before the replay's checkpoint", () => {
     const card0 = card("t", 1);

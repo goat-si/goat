@@ -1,0 +1,7 @@
+{
+  "clientRequestId": "example",
+  "kind": "user",
+  "reqId": "example",
+  "type": "start_thread",
+  "sideChatOf": "main-thread"
+}

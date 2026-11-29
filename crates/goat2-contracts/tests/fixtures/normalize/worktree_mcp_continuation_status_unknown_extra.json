@@ -1,0 +1,23 @@
+{
+  "root": "worktree_mcp_continuation_status",
+  "input": {
+    "status": "future",
+    "extra": {
+      "nested": [
+        1,
+        true
+      ]
+    },
+    "delivery": null
+  },
+  "output": {
+    "status": "future",
+    "extra": {
+      "nested": [
+        1,
+        true
+      ]
+    },
+    "delivery": null
+  }
+}

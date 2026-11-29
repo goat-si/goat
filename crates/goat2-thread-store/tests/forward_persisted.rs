@@ -4,6 +4,91 @@ use goat2_thread_store::StoreError;
 use goat2_thread_store::contract::*;
 
 #[test]
+fn append_refuses_future_item_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let thread = tid("t");
+    store
+        .create_thread(Some(thread.clone()), created("b", "/w"))
+        .unwrap();
+    store
+        .append(&thread, vec![input("i", "q"), started("r", &["i"])])
+        .unwrap();
+    let event = item(
+        "r",
+        "future",
+        serde_json::json!({"type":"future_item", "data": {"a":1}}),
+    );
+    let err = store.append(&thread, vec![event]).unwrap_err();
+    assert!(
+        matches!(err, StoreError::InvalidEvent(ref s) if s.contains("item.type")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn future_item_replays_and_survives_checkpoint_and_card_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = tid("t");
+    {
+        let (store, _) = open(dir.path());
+        store
+            .create_thread(Some(t.clone()), created("s", "/w"))
+            .unwrap();
+    }
+    let body = serde_json::json!({"type":"future_item", "z":[1,null,{"nested":true}], "a":"value"});
+    let LogEvent::ItemCompleted(completed) = item("r", "future", body.clone()) else {
+        panic!()
+    };
+    let expected = serde_json::to_value(&completed.item).unwrap();
+    let mut request = match request("q", None, RequestKind::Unknown("future_request".into())) {
+        LogEvent::RequestOpened(value) => value,
+        _ => panic!(),
+    };
+    request.item = Some(Box::new(completed.item.clone()));
+    for (seq, event) in [
+        (2, LogEvent::ItemCompleted(completed)),
+        (3, LogEvent::RequestOpened(request)),
+    ] {
+        let line = LogLine::new(seq, "2026-11-29T00:00:00Z", event);
+        append_raw(
+            dir.path(),
+            "t",
+            format!("{}\n", serde_json::to_string(&line).unwrap()).as_bytes(),
+        );
+    }
+    let (store, report) = open(dir.path());
+    assert!(report.corrupt.is_empty(), "{:?}", report.corrupt);
+    let (_, fold) = replay(dir.path(), "t");
+    assert_eq!(
+        serde_json::to_value(fold.open_requests[0].item.as_ref().unwrap()).unwrap(),
+        expected
+    );
+    store
+        .append(
+            &t,
+            vec![
+                input("i", "x"),
+                started("r", &["i"]),
+                finished("r", RunOutcome::Completed),
+            ],
+        )
+        .unwrap();
+    let checkpoint = log_text(dir.path(), "t")
+        .lines()
+        .rev()
+        .find(|l| l.contains("\"type\":\"checkpoint\""))
+        .unwrap()
+        .to_owned();
+    let checkpoint: serde_json::Value = serde_json::from_str(&checkpoint).unwrap();
+    assert_eq!(checkpoint["fold"]["openRequests"][0]["item"], expected);
+    let cache: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("threads/t/card.json")).unwrap())
+            .unwrap();
+    assert_eq!(cache["fold"]["openRequests"][0]["item"], expected);
+}
+
+#[test]
 fn append_rejects_future_values_with_field_name() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = open(dir.path());

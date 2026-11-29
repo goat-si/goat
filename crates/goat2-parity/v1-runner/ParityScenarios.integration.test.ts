@@ -16,7 +16,7 @@ import * as IdAllocator from "@goat/provider-core/server/IdAllocator";
 import { checkpointWorkspace } from "@goat/provider-testing/replayWorkspace";
 import { readProviderReplayTranscript, materializeReplayTranscriptWorkspace } from "@goat/provider-testing/replayTranscript";
 import { pathToFileURL } from "node:url";
-import { readFileSync, writeFileSync, renameSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CodexOrchestratorReplayHarness } from "../../Adapters/CodexAdapterV2.testkit.ts";
@@ -57,8 +57,23 @@ it.effect("replays the parity scenario", () => Effect.scoped(Effect.gen(function
   const policies = new Set(owners.map((p: any) => JSON.stringify(p.runtimePolicyOverride ?? {})));
   if (policies.size !== 1) throw new Error(`v1 fixtures registering ${wanted} disagree on runtime policy`);
   const runtimePolicy = (owners[0] as any).runtimePolicyOverride ?? {};
+  // Part 1 demo, criterion 7 (bytes per turn): GOAT2_PARITY_MEASURE_BYTES=<file> replays only the
+  // first GOAT2_PARITY_MEASURE_SENDS sends (with the waits that follow each) on a file database,
+  // then checkpoints the WAL (TRUNCATE) and writes the database and WAL sizes to <file>. Replays
+  // are deterministic, so the difference between N and N-1 sends is the growth of turn N.
+  const measureOut = process.env.GOAT2_PARITY_MEASURE_BYTES;
+  if (measureOut !== undefined) {
+    const keep = Number(process.env.GOAT2_PARITY_MEASURE_SENDS ?? "NaN");
+    if (!Number.isInteger(keep) || keep < 0) throw new Error("GOAT2_PARITY_MEASURE_SENDS must be a whole number");
+    let seen = 0;
+    scenario.steps = scenario.steps.filter((step: any) => {
+      if (step.do === "send") seen += 1;
+      return seen <= keep && !(step.do === "send" && seen > keep);
+    });
+    if (scenario.steps.filter((step: any) => step.do === "send").length !== keep) throw new Error("scenario has fewer sends than GOAT2_PARITY_MEASURE_SENDS");
+  }
   const threadAliases = new Set(scenario.steps.map((s: any) => s.thread).filter(Boolean));
-  if (threadAliases.size !== 1) throw new Error(`single-thread runner got threads ${[...threadAliases]}`);
+  if (threadAliases.size !== 1 && !(measureOut !== undefined && threadAliases.size === 0)) throw new Error(`single-thread runner got threads ${[...threadAliases]}`);
   // A steer send as the last step, right after an idle wait, targets a run that already finished:
   // the runner dispatches it after the other steps and records v1's admission refusal.
   const lastStep = scenario.steps.at(-1);
@@ -231,6 +246,26 @@ it.effect("replays the parity scenario", () => Effect.scoped(Effect.gen(function
     databaseOptions = {databaseLayer: SqlitePersistence.layerFromPath(join(tempDir, "state.sqlite")).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)))};
     if (crashAfterSend !== undefined) snapshotPath = join(tempDir, "crash-state.sqlite");
   }
+  let measuredPath: string | undefined;
+  if (measureOut !== undefined) {
+    if (restartAfterSend !== undefined || crashAfterSend !== undefined) throw new Error("byte measurement does not combine with a restart");
+    const fs = yield* FileSystem.FileSystem;
+    const tempDir = yield* Effect.acquireRelease(fs.makeTempDirectory({prefix: "goat2-parity-bytes-"}), (d) => fs.remove(d, {recursive: true, force: true}).pipe(Effect.orDie));
+    measuredPath = join(tempDir, "statev2.sqlite");
+    databaseOptions = {databaseLayer: SqlitePersistence.layerFromPath(measuredPath).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)))};
+  }
+  // After the steps: let the workers finish, fold the WAL into the database, and record both sizes.
+  const measureBytes = Effect.gen(function* () {
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    yield* worker.drain();
+    const rows: any = yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      return yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
+    }).pipe(Effect.provide(databaseOptions.databaseLayer));
+    const size = (path: string) => { try { return statSync(path).size; } catch { return 0; } };
+    const result = {sends: Number(process.env.GOAT2_PARITY_MEASURE_SENDS), dbBytes: size(measuredPath!), walBytes: size(measuredPath! + "-wal"), checkpoint: rows?.[0] ?? null};
+    writeFileSync(measureOut!, JSON.stringify(result) + "\n");
+  });
   const stored = new Map<number, any>();
   let restartBoundary: number | undefined;
   // Crash: drain the worker, record the last event before the crash, and snapshot the database
@@ -299,7 +334,7 @@ it.effect("replays the parity scenario", () => Effect.scoped(Effect.gen(function
     const first = index === 0;
     const commands = phases.length === 1 ? materialized.commands : commandsOf(phase);
     const options = crashAfterSend === undefined
-      ? (first ? {...databaseOptions, ...(refused && phases.length === 1 ? {afterSteps: dispatchRefused} : {})} : {...databaseOptions, recoverOnStartup: true})
+      ? (first ? {...databaseOptions, ...(refused && phases.length === 1 ? {afterSteps: dispatchRefused} : {}), ...(measureOut !== undefined ? {afterSteps: measureBytes} : {})} : {...databaseOptions, recoverOnStartup: true})
       : first
         ? {...databaseOptions, afterSteps: crashSnapshot}
         : {databaseLayer: SqlitePersistence.layerFromPath(snapshotPath!).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))), recoverOnStartup: true, continueThreadsAfterServerUpdate: false, afterSteps: readRecovered};

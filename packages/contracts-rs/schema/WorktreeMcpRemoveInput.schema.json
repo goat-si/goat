@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "clientRequestId": {
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "deleteBranch": {
+      "type": "boolean"
+    },
+    "deleteUnsavedBranch": {
+      "type": "boolean"
+    },
+    "force": {
+      "type": "boolean"
+    },
+    "host": {
+      "maxLength": 255,
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "path": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "threadId": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    }
+  },
+  "title": "WorktreeMcpRemoveInput",
+  "type": "object"
+}

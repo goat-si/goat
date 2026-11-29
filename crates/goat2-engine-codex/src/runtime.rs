@@ -48,6 +48,49 @@ pub fn runtime_defaults(mode: RuntimeMode) -> RuntimeDefaults {
     }
 }
 
+/// The interactive `codex`'s `-c` overrides for a runtime mode: the approval policy, reviewer and
+/// sandbox of [runtime_defaults], which GOAT's app-server sends with every turn. The CLI's config
+/// (codex 0.167.0) refuses `approval_policy = "untrusted"` ("no longer supported"); the closest
+/// policy it takes is `on-request` in the read-only sandbox, where the person approves anything
+/// beyond reading. Placed after the person's own overrides, so the thread's mode wins as it does
+/// per turn.
+pub fn terminal_overrides(mode: RuntimeMode) -> Vec<std::ffi::OsString> {
+    let defaults = runtime_defaults(mode);
+    let approval = match &defaults.approval_policy {
+        Value::String(policy) if policy == "untrusted" => json!("on-request"),
+        policy => policy.clone(),
+    };
+    let sandbox = match defaults.sandbox_policy["type"].as_str() {
+        Some("workspaceWrite") => "workspace-write",
+        Some("dangerFullAccess") => "danger-full-access",
+        _ => "read-only",
+    };
+    [
+        format!("approval_policy={}", toml_inline(&approval)),
+        format!("approvals_reviewer=\"{}\"", defaults.approvals_reviewer),
+        format!("sandbox_mode=\"{sandbox}\""),
+    ]
+    .into_iter()
+    .flat_map(|setting| ["-c".into(), setting.into()])
+    .collect()
+}
+
+/// A TOML inline value for the strings, booleans and tables of [runtime_defaults].
+fn toml_inline(value: &Value) -> String {
+    match value {
+        Value::Object(table) => format!(
+            "{{{}}}",
+            table
+                .iter()
+                .map(|(key, value)| format!("{key}={}", toml_inline(value)))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        // A JSON string of these plain words is also a TOML basic string.
+        other => other.to_string(),
+    }
+}
+
 /// v1 `getModelSelectionStringOptionValue` (packages/shared/src/model.ts:71).
 pub fn string_option<'a>(selection: &'a ModelSelection, id: &str) -> Option<&'a str> {
     option(selection, id).and_then(|value| match value {

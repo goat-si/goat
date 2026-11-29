@@ -9,14 +9,28 @@ import type { ProviderAuthState } from "./ProviderAuthState.ts";
 import type { ProviderInstallState } from "./ProviderInstallState.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RunId } from "./RunId.ts";
+import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItem } from "./TurnItem.ts";
+import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 
 /**
  * `command_result.value`: ids the command created or touched.
  */
-export type CommandValue = { installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem, bot?: BotProfile, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
+export type CommandValue = {
+/**
+ * Result of handoff_worktree.
+ */
+worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem, bot?: BotProfile, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
 /**
  * True when this `clientRequestId` was already applied and the earlier result is returned.
  */
-deduped?: boolean, };
+deduped?: boolean,
+/**
+ * `terminal_open` / `terminal_open_tui`: the terminal started.
+ */
+terminal?: TerminalSummary,
+/**
+ * `terminal_list`: the thread's terminals.
+ */
+terminals?: Array<TerminalSummary>, };

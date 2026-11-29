@@ -15,7 +15,15 @@ pub enum Record {
         metadata: Option<serde_json::Map<String, Value>>,
     },
     #[serde(rename = "expect_outbound")]
-    ExpectOutbound { label: Option<String>, frame: Value },
+    ExpectOutbound {
+        label: Option<String>,
+        frame: Value,
+        /// The text is written by the host (a child result, a restart wake), so the fake does
+        /// not compare it whole; it must contain each of these strings (at least one, none empty).
+        /// Demo fixtures only; v1 recordings never carry it.
+        #[serde(rename = "hostTextContains", default)]
+        host_text_contains: Option<Vec<String>>,
+    },
     #[serde(rename = "emit_inbound")]
     EmitInbound {
         label: Option<String>,
@@ -23,6 +31,10 @@ pub enum Record {
         #[serde(rename = "afterMs")]
         after_ms: Option<u64>,
     },
+    /// The fake codex calls the host's MCP endpoint here (the bearer and URL GOAT gave it in
+    /// thread/start), as an agent's tool call would. Demo fixtures only.
+    #[serde(rename = "goat_mcp_call")]
+    GoatMcpCall { name: String, arguments: Value },
     #[serde(rename = "runtime_exit")]
     RuntimeExit {
         status: ExitStatus,
@@ -99,6 +111,15 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Record>, TranscriptError> {
                 return Err(TranscriptError::Invalid {
                     line: i + 1,
                     message: "empty label".into(),
+                });
+            }
+            Record::ExpectOutbound {
+                host_text_contains: Some(want),
+                ..
+            } if want.is_empty() || want.iter().any(|s| s.is_empty()) => {
+                return Err(TranscriptError::Invalid {
+                    line: i + 1,
+                    message: "hostTextContains must name at least one nonempty string".into(),
                 });
             }
             _ => {}

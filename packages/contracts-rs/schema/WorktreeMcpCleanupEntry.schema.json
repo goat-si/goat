@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "branch": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "path": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "branch",
+    "reason"
+  ],
+  "title": "WorktreeMcpCleanupEntry",
+  "type": "object"
+}

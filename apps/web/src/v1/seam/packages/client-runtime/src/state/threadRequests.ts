@@ -12,6 +12,12 @@ import type {
   RuntimeRequestId,
 } from "@goat/contracts";
 
+// v1 threadRequests.ts:308-311 (verbatim; lane F, gap G6: the decision inbox's thread details).
+export interface PendingThreadRequests {
+  readonly approvals: ReadonlyArray<ThreadPendingApproval>;
+  readonly userInputs: ReadonlyArray<ThreadPendingUserInput>;
+}
+
 export interface ThreadPendingApproval {
   readonly requestId: RuntimeRequestId;
   readonly requestKind: ProviderRequestKind;
@@ -67,4 +73,13 @@ export function seedUserInputDraftAnswers<Draft extends { readonly customAnswer?
       : [[question.id, { customAnswer: question.initialAnswer }] as const],
   );
   return seeds.length === 0 ? drafts : { ...drafts, ...Object.fromEntries(seeds) };
+}
+
+// v1 threadRequests.ts:331-337 (verbatim; lane F, gap G6: the inbox and the composer share question answers by this key).
+export function userInputDraftKey(
+  environmentId: string,
+  threadId: string | null,
+  requestId: string | undefined,
+): string {
+  return JSON.stringify([environmentId, threadId, requestId]);
 }

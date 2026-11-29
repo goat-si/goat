@@ -72,3 +72,5 @@ slot shown on P7). Placeholder data only.
 - Settings nav icons are simple line glyphs drawn for the board (not v1 Solar paths yet).
 
 **No placeholder icons (2026-11-29).** Picker/bot-settings bot avatars use the GOAT 2 bot faces (`packages/bot-face` shapes: GOAT round with horns, Reviewer squircle, CI Watch bean, Release pebble); blank send circles got the up-arrow glyph.
+
+P4b `2O3S-0` state 2 redrawn from v1 TraitsPicker.tsx:807-949 (2026-11-29): heading "Low", model link, edge-aligned effort slider at step 0 (track foreground/8, white 32px thumb, muted stop dots), then the boolean `Fast Mode` Switch (sm, checked) at the bottom; composer chip reads "Low Fast". v1 renders the slider horizontally (SliderPrimitive h-8 w-full), so it is drawn horizontal.

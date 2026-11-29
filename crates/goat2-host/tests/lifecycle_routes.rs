@@ -1,0 +1,122 @@
+//! POST /lifecycle/stop-if-idle on the real server (lane R-L slice 1b, final review 72d03cd886
+//! finding 4): the app's "Restart GOAT Host" ends a host only when the host itself reports no work
+//! and is still app-owned; the token is required.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{ClientFrame, ModelSelection, ThreadKind};
+use goat2_host::api::WsHost;
+use goat2_host::config::{EngineChoice, HostConfig};
+use goat2_host::engine::fake::{FakeEngine, FakeScript};
+
+fn cfg(dir: &std::path::Path) -> HostConfig {
+    HostConfig {
+        data_dir: dir.to_path_buf(),
+        port: 0,
+        ui_token: Some("ui-secret".into()),
+        engine: EngineChoice::Fake,
+        codex_bin: None,
+        claude_bin: None,
+        grok_bin: None,
+        fx_bin: None,
+        antigravity_bin: None,
+        exit_on_stdin_close: false,
+        owner: Default::default(),
+        owner_id: Some("install-a".into()),
+    }
+}
+
+async fn post(port: u16, path: &str, token: Option<&str>) -> (u16, serde_json::Value) {
+    let mut request = reqwest::Client::new().post(format!("http://127.0.0.1:{port}{path}"));
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    (
+        status,
+        response.json().await.unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn stop_if_idle_needs_the_token_refuses_busy_and_detached_hosts_and_stops_an_idle_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeEngine::new(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let running =
+        goat2_host::server::start_with_engine(cfg(dir.path()), Some(Arc::new(fake.clone())))
+            .await
+            .unwrap();
+    let port = running.ready.port;
+    let thread = running
+        .host
+        .command(ClientFrame::StartThread {
+            req_id: "r1".into(),
+            client_request_id: "c1".into(),
+            kind: ThreadKind::User,
+            title: Some("busy".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: Some("go".into()),
+            mode: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fake.active_turn(&thread).is_none() {
+        assert!(Instant::now() < deadline, "the engine never ran");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert_eq!(post(port, "/lifecycle/stop-if-idle", None).await.0, 401);
+    let (status, body) = post(port, "/lifecycle/stop-if-idle", Some("ui-secret")).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["refused"], "busy");
+    assert_eq!(body["busyThreads"], 1);
+
+    assert!(fake.finish_turn(&thread, "done"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while running.host.busy_threads() > 0 {
+        assert!(Instant::now() < deadline, "the run never finished");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (status, body) = post(port, "/lifecycle/stop-if-idle", Some("ui-secret")).await;
+    assert_eq!(status, 200, "{body}");
+    tokio::time::timeout(Duration::from_secs(2), running.lifecycle.stopped())
+        .await
+        .expect("an accepted stop-if-idle asks the host to stop");
+    running.shutdown().await;
+
+    // A detached host is not the app's to replace.
+    let other = tempfile::tempdir().unwrap();
+    let detached = goat2_host::server::start_with_engine(
+        cfg(other.path()),
+        Some(Arc::new(FakeEngine::new(FakeScript::default()))),
+    )
+    .await
+    .unwrap();
+    let port = detached.ready.port;
+    assert_eq!(
+        post(port, "/lifecycle/detach", Some("ui-secret")).await.0,
+        200
+    );
+    let (status, body) = post(port, "/lifecycle/stop-if-idle", Some("ui-secret")).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["refused"], "detached");
+    detached.shutdown().await;
+}

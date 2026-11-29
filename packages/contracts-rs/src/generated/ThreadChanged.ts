@@ -22,4 +22,8 @@ pinnedAt?: string | null,
 /**
  * Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).
  */
-pinOrderKey?: string | null, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null, };
+pinOrderKey?: string | null, workspace?: ThreadWorkspace | null, snoozedUntil?: string | null, snoozedAt?: string | null,
+/**
+ * Last snooze wake timestamp; null clears it.
+ */
+lastSnoozeWakeAt?: string | null, settledAt?: string | null, unsettledAt?: string | null, settledOverride?: SettledOverride | null, autoSettleDisabledAt?: string | null, forkedFrom?: ForkedFrom | null, titleSource?: TitleSource | null, };

@@ -110,6 +110,8 @@ fn same_thread(a: &Store, b: &Store) {
     let strip = |c: &ThreadCard| {
         let mut c = c.clone();
         c.updated_at = String::new();
+        c.last_activity_at = None;
+        c.latest_run_completed_at = None;
         c.epoch = Epoch::new("e");
         c
     };

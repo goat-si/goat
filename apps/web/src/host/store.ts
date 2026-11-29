@@ -5,6 +5,7 @@ import type {
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot,
 } from "./wire.ts";
 import { askAnswer } from "./askAnswer.ts";
+import { isKnownTurnItem } from "@goat2/contracts-rs";
 
 export interface ThreadView {
   threadId: string;
@@ -149,13 +150,25 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (!t || t.subId !== frame.subId) return none(state);
       return none(withThread(state, frame.threadId, (v) => ({ ...v, usage: { usage: frame.usage, updatedAt: frame.updatedAt } })));
     }
+    case "terminal_output":
+    case "terminal_exited":
     case "providers":
-      // Provider instances belong to the providers UI (goat2_providers_ui); the thread store ignores them.
+      // Terminal and provider subscriptions are handled directly by HostClient.
+      return none(state);
+    case "inbox":
+    case "attention":
+    case "settings":
+    case "projects":
+    case "host_status":
+      // These feeds belong to their own views; the thread store ignores them.
       return none(state);
     case "ping":
       return { state, outgoing: [{ type: "pong", at: frame.at }] };
     case "error":
     case "command_result":
+      return none(state);
+    default:
+      // Future host frames and feeds not yet consumed by this UI are ignored.
       return none(state);
   }
 }
@@ -189,6 +202,7 @@ export interface DerivedThread {
 
 function toolStep(item: TurnItem): WorkStep | null {
   const base = { key: item.id, status: item.status };
+  if (!isKnownTurnItem(item)) return { ...base, verb: "Item", detail: item.title ?? item.type };
   switch (item.type) {
     case "command_execution": {
       const failing = item.outputIndicatesFailure || (item.exitCode !== undefined && item.exitCode !== 0);
@@ -216,7 +230,9 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     acceptedClientRequestIds: new Set(), lastRun: null, requestItems: {},
   };
   if (!view) return out;
-  const requests = new Map<string, RequestOpened>();
+  // Each open request with the time it was opened (a request.opened line's at). A checkpoint's fold carries no time, so a
+  // request first seen there keeps the earlier time if known, else the checkpoint's (inbox and dock order, structure/71 §4).
+  const requests = new Map<string, RequestOpened & { readonly at?: string }>();
   const asks = new Map<string, TranscriptAsk>();
   const ask = (r: RequestOpened, at: string) => {
     if (asks.has(r.requestId)) return;
@@ -247,7 +263,7 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
         if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, clientRequestId: "", source: q.source.kind });
       }
       for (const q of line.fold.steeredInputs ?? []) delivered.add(q.inputId);
-      for (const r of line.fold.openRequests) { requests.set(r.requestId, r); ask(r, line.at); ownItem(r); }
+      for (const r of line.fold.openRequests) { requests.set(r.requestId, { ...r, at: requests.get(r.requestId)?.at ?? line.at }); ask(r, line.at); ownItem(r); }
       out.activeRunId = line.fold.activeRunId;
       continue;
     }
@@ -291,11 +307,11 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
       }
       case "item.completed": {
         const item = line.item;
-        if (item.type === "approval_request" || item.type === "user_input_request") {
+        if (isKnownTurnItem(item) && (item.type === "approval_request" || item.type === "user_input_request")) {
           out.requestItems[item.requestId] = item;
           break;
         }
-        if (item.type === "assistant_message") {
+        if (isKnownTurnItem(item) && item.type === "assistant_message") {
           out.entries.push({ kind: "bot", key: item.id, text: item.text, at: line.at, streaming: false });
         } else {
           const step = toolStep(item);

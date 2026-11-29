@@ -11,7 +11,14 @@ import type { ThreadEnvMode } from "./ThreadEnvMode.ts";
  * written absent when unset; `defaultModelSelection` and `deletedAt` are always written (null when unset).
  * Timestamps are RFC 3339 UTC. The host drops a deleted project 30 days after `deletedAt` (PRD).
  */
-export type Project = { id: ProjectId, title: string, workspaceRoot: string, repositoryIdentity?: RepositoryIdentity | null, faviconPath?: string | null, projectIcon?: ProjectIcon | null, defaultModelSelection: ModelSelection | null, defaultThreadEnvMode?: ThreadEnvMode | null,
+export type Project = { id: ProjectId, title: string,
+/**
+ * Set once someone renames the project (v1 `OrchestrationProjectShell.hasCustomTitle`,
+ * orchestrationProject.ts:11-13): a folder-default title can equal the repository name, so
+ * grouped labels need this to tell a chosen name apart. The host sets it on a title update and
+ * keeps it once set (v1 ProjectStore.ts:189-194, 262).
+ */
+hasCustomTitle?: boolean, workspaceRoot: string, repositoryIdentity?: RepositoryIdentity | null, faviconPath?: string | null, projectIcon?: ProjectIcon | null, defaultModelSelection: ModelSelection | null, defaultThreadEnvMode?: ThreadEnvMode | null,
 /**
  * Opt-in: background sync performs network I/O and may move the checkout.
  */

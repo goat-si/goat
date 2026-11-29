@@ -5,15 +5,21 @@
       "type": "string"
     },
     "ChannelAttentionKind": {
-      "description": "v1 `ChannelAttentionKind`.",
-      "enum": [
-        "question",
-        "approval",
-        "sign_in",
-        "failed",
-        "finished"
-      ],
-      "type": "string"
+      "anyOf": [
+        {
+          "enum": [
+            "question",
+            "approval",
+            "sign_in",
+            "failed",
+            "finished"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
     },
     "ChannelAttentionRequest": {
       "description": "v1 `ChannelAttentionRequest` (`ChannelTaskApprovalRef` fields + kind): which request on which thread\nneeds the person. v1 `host` / `environmentId` are not carried (Part 2 is local).",

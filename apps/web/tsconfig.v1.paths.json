@@ -47,6 +47,9 @@
       "@goat/client-runtime/errors": [
         "./src/v1/packages/client-runtime/src/errors/index.ts"
       ],
+      "@goat/client-runtime/goatBot": [
+        "./src/v1/seam/packages/client-runtime/src/goatBot/index.ts"
+      ],
       "@goat/client-runtime/goatToolSummary": [
         "./src/v1/packages/client-runtime/src/goatToolSummary.ts"
       ],
@@ -89,11 +92,23 @@
       "@goat/client-runtime/state/context-window": [
         "./src/v1/packages/client-runtime/src/state/contextWindow.ts"
       ],
+      "@goat/client-runtime/state/decision-inbox": [
+        "./src/v1/packages/client-runtime/src/state/decisionInbox.ts"
+      ],
+      "@goat/client-runtime/state/environment-hue": [
+        "./src/v1/packages/client-runtime/src/state/environmentHue.ts"
+      ],
+      "@goat/client-runtime/state/launch-fold": [
+        "./src/v1/packages/client-runtime/src/state/launchFold.ts"
+      ],
       "@goat/client-runtime/state/models": [
         "./src/v1/packages/client-runtime/src/state/models.ts"
       ],
       "@goat/client-runtime/state/provider-instance-display": [
         "./src/v1/packages/client-runtime/src/state/providerInstanceDisplay.ts"
+      ],
+      "@goat/client-runtime/state/pull-requests": [
+        "./src/v1/seam/packages/client-runtime/src/state/pullRequests.ts"
       ],
       "@goat/client-runtime/state/runtime": [
         "./src/v1/seam/packages/client-runtime/src/state/runtime.ts"
@@ -107,6 +122,9 @@
       "@goat/client-runtime/state/subagentRuntime": [
         "./src/v1/packages/client-runtime/src/state/subagentRuntime.ts"
       ],
+      "@goat/client-runtime/state/terminal": [
+        "./src/v1/seam/packages/client-runtime/src/state/terminal.ts"
+      ],
       "@goat/client-runtime/state/thread-activity-announcement": [
         "./src/v1/packages/client-runtime/src/state/threadActivityAnnouncement.ts"
       ],
@@ -116,20 +134,44 @@
       "@goat/client-runtime/state/thread-execution": [
         "./src/v1/packages/client-runtime/src/state/threadExecution.ts"
       ],
+      "@goat/client-runtime/state/thread-inbox": [
+        "./src/v1/packages/client-runtime/src/state/threadInbox.ts"
+      ],
+      "@goat/client-runtime/state/thread-list-priority": [
+        "./src/v1/packages/client-runtime/src/state/threadListPriority.ts"
+      ],
       "@goat/client-runtime/state/thread-requests": [
         "./src/v1/seam/packages/client-runtime/src/state/threadRequests.ts"
+      ],
+      "@goat/client-runtime/state/thread-search": [
+        "./src/v1/packages/client-runtime/src/state/threadSearch.ts"
+      ],
+      "@goat/client-runtime/state/thread-settled": [
+        "./src/v1/packages/client-runtime/src/state/threadSettled.ts"
+      ],
+      "@goat/client-runtime/state/thread-sort": [
+        "./src/v1/packages/client-runtime/src/state/threadSort.ts"
       ],
       "@goat/client-runtime/state/thread-workflows": [
         "./src/v1/packages/client-runtime/src/state/threadWorkflows.ts"
       ],
+      "@goat/client-runtime/state/threads": [
+        "./src/v1/seam/packages/client-runtime/src/state/threads.ts"
+      ],
       "@goat/client-runtime/state/turn-item-presentation": [
         "./src/v1/packages/client-runtime/src/state/turnItemPresentation.ts"
+      ],
+      "@goat/client-runtime/state/unsent-question-answers": [
+        "./src/v1/packages/client-runtime/src/state/unsentQuestionAnswers.ts"
       ],
       "@goat/client-runtime/state/user-input-draft": [
         "./src/v1/packages/client-runtime/src/state/userInputDraft.ts"
       ],
       "@goat/client-runtime/storage-migration": [
         "./src/v1/packages/client-runtime/src/storageMigration.ts"
+      ],
+      "@goat/client-runtime/thread-pull-requests": [
+        "./src/v1/packages/client-runtime/src/threadPullRequests.ts"
       ],
       "@goat/client-runtime/user-message": [
         "./src/v1/packages/client-runtime/src/userMessage.ts"
@@ -383,6 +425,9 @@
       "@goat/shared/standingInstructions": [
         "./src/v1/packages/shared/src/standingInstructions.ts"
       ],
+      "@goat/shared/terminalLabels": [
+        "./src/v1/packages/shared/src/terminalLabels.ts"
+      ],
       "@goat/shared/terminalOutput": [
         "./src/v1/packages/shared/src/terminalOutput.ts"
       ],
@@ -391,6 +436,9 @@
       ],
       "@goat/shared/threadFindText": [
         "./src/v1/packages/shared/src/threadFindText.ts"
+      ],
+      "@goat/shared/threadLaunchState": [
+        "./src/v1/packages/shared/src/threadLaunchState.ts"
       ],
       "@goat/shared/threadLinks": [
         "./src/v1/packages/shared/src/threadLinks.ts"
@@ -412,6 +460,9 @@
       ],
       "@goat/shared/usageFormat": [
         "./src/v1/packages/shared/src/usageFormat.ts"
+      ],
+      "@goat/shared/usageLimits": [
+        "./src/v1/packages/shared/src/usageLimits.ts"
       ],
       "@goat/shared/video": [
         "./src/v1/packages/shared/src/video.ts"
@@ -448,6 +499,9 @@
       ],
       "@tanstack/react-router": [
         "./src/v1/seam/npm/tanstack-react-router.tsx"
+      ],
+      "vite-plus/test": [
+        "./src/v1/seam/npm/vite-plus-test.ts"
       ]
     }
   }
