@@ -291,19 +291,29 @@ impl Owner {
     }
 }
 
+/// After `t` and a first digit 1-9, core ids count in these 30 symbols (herdr-core
+/// `terminals.rs` `SYMBOLS`, `id_shaped`): `t1`..`t9`, `t10`..`t9z`, `t100`, ...
+const ID_SYMBOLS: &[u8] = b"0123456789bcdfghjkmnpqrstvwxyz";
+
 /// `t7`, or `machine/t7` for a terminal on a machine the core added. Names are refused: the core lets a
-/// later terminal take a name, so only an address pins one terminal.
-fn check_address(address: &str) -> Result<(), TerminalError> {
-    let local =
-        address.rsplit_once('/').map_or(
-            address,
-            |(machine, local)| {
-                if machine.is_empty() { "" } else { local }
-            },
-        );
-    let ok =
-        local.len() > 1 && local.starts_with('t') && local[1..].bytes().all(|b| b.is_ascii_digit());
-    if ok {
+/// later terminal take a name, so only an id pins one terminal.
+pub(crate) fn check_address(address: &str) -> Result<(), TerminalError> {
+    let (machine, local) = match address.split_once('/') {
+        None => (None, address),
+        Some((machine, local)) => (Some(machine), local),
+    };
+    let machine_ok = machine.is_none_or(|m| {
+        !m.is_empty()
+            && m.len() <= 32
+            && m.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+            })
+    });
+    let id_ok = local.strip_prefix('t').is_some_and(|rest| {
+        rest.starts_with(|c: char| matches!(c, '1'..='9'))
+            && rest.bytes().all(|b| ID_SYMBOLS.contains(&b))
+    });
+    if machine_ok && id_ok {
         Ok(())
     } else {
         Err(TerminalError::BadAddress(address.to_string()))
@@ -371,6 +381,8 @@ impl TerminalService {
             })?;
         tokio::spawn(watch_labels(
             client.open_stream(channel),
+            channel,
+            client.downgrade(),
             self.owner.clone(),
             Arc::downgrade(&self.registry),
         ));
@@ -747,10 +759,13 @@ async fn pump(
 /// `missed` snapshot is checked the same way).
 async fn watch_labels(
     mut stream: mpsc::UnboundedReceiver<StreamEvent>,
+    channel: u32,
+    client: super::client::WeakHcClient,
     owner: Owner,
     registry: Weak<Mutex<Registry>>,
 ) {
     let mut pending = Vec::new();
+    let mut credit = 0usize;
     while let Some(event) = stream.recv().await {
         let StreamEvent::Data(bytes) = event else {
             if matches!(event, StreamEvent::Closed(_)) {
@@ -758,6 +773,21 @@ async fn watch_labels(
             }
             continue;
         };
+        // The event stream is credit-limited like an attach: return what was read.
+        credit += bytes.len();
+        if credit >= CREDIT_BATCH {
+            let Some(client) = client.upgrade() else {
+                return;
+            };
+            let _ = client
+                .send_frame(
+                    channel,
+                    frame::CREDIT,
+                    &u32::try_from(credit).unwrap_or(u32::MAX).to_le_bytes(),
+                )
+                .await;
+            credit = 0;
+        }
         pending.extend_from_slice(&bytes);
         while let Some(newline) = pending.iter().position(|&b| b == b'\n') {
             let line: Vec<u8> = pending.drain(..=newline).collect();
