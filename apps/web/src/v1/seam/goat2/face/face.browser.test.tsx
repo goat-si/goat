@@ -32,6 +32,8 @@ it("moves the GOAT bot and a member bot alike for the same activity", async () =
   const cases: Array<[string, Goat2SidebarCard | null, number, boolean]> = [
     ["working", running, 0, false],
     ["reading", null, 0, true],
+    // The person's message waits in the queue: v1 shows the bot reading it (goatBotRowFaceSignals).
+    ["reading", { ...base(), status: "queued", updatedAt: at } as Goat2SidebarCard, 0, false],
     ["waiting", running, 1, false],
     ["idle", { ...base(), status: "idle", latestAnswerExcerpt: "", updatedAt: at } as Goat2SidebarCard, 0, false],
   ];
@@ -46,5 +48,27 @@ it("moves the GOAT bot and a member bot alike for the same activity", async () =
     expect(goat.memberBody).toBe(false);
     expect(member.memberBody).toBe(true);
   }
+});
+
+it("keeps the moving face's eye animation running across re-renders with the same activity", async () => {
+  const running = { ...base(), status: "running", updatedAt: new Date().toISOString() } as Goat2SidebarCard;
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  // A card frame re-renders the face with new objects carrying the same activity.
+  const draw = (main: boolean) => flushSync(() => root.render(<V1BotFaceForCards face={{ shape: "cloud", color: "moss" }} main={main} size={40} place="header" card={{ ...running }} workers={[]} waitingCount={0} />));
+  for (const main of [true, false]) {
+    draw(main);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const eyes = () => host.querySelector<HTMLElement>("[data-face-eyes]")!;
+    const [first] = eyes().getAnimations();
+    expect(first, String(main)).toBeDefined();
+    for (let i = 0; i < 3; i++) draw(main);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(eyes().getAnimations(), String(main)).toEqual([first]);
+    expect(first!.playState, String(main)).toBe("running");
+  }
+  root.unmount();
+  host.remove();
 });
 

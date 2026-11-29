@@ -29,6 +29,6 @@ export function Face({ bot, size, live = false, place, reading = false }: {
   const waitingCount = bot.card?.openAsks ?? (bot.state === "needs-you" ? 1 : 0);
   return (
     <V1BotFace face={face} main={bot.role === "main"} size={size} place={place ?? (live ? "header" : "list")}
-      card={bot.card} workers={workers} waitingCount={waitingCount} reading={reading} title={bot.name} />
+      card={bot.card} workers={workers} waitingCount={waitingCount} reading={reading} />
   );
 }

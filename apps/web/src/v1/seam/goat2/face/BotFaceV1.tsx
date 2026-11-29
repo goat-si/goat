@@ -14,14 +14,15 @@ import {
   GOAT_BOT_HEAD_STROKE_WIDTH,
   GOAT_BOT_HEAD_VIEWBOX,
   goatBotFaceLabel,
+  goatBotRowReadingUntil,
 } from "@goat/client-runtime/goatBot";
 import { COLORS } from "@goat2/bot-face";
-import { useState } from "react";
+import { memo, useCallback, useState } from "react";
 import { GoatBotFace } from "../../../components/goatBot/GoatBotFace";
 import { cn } from "../../../lib/utils";
 import { faceArt } from "./faceArt.ts";
 import { MEMBER_BODY_TRANSFORM, memberBody, memberEyes, memberShapeId } from "./memberShapes.ts";
-import { useGoatBotFaceMotion, useGoatBotFaceState } from "./useBotFace.ts";
+import { useDeadlinePassed, useGoatBotFaceMotion, useGoatBotFaceState } from "./useBotFace.ts";
 import { botFaceInput } from "./faceShell.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 
@@ -30,7 +31,11 @@ const PERCENT_PER_UNIT = 5;
 const MEMBER_EYES_INK = "#FFFFFF";
 const NEEDS_YOU = "#0169CC";
 
-function MemberFace({ shape, color, state, motion }: { readonly shape: string; readonly color: string; readonly state: GoatBotFaceState; readonly motion: FaceMotion | null }) {
+// The lifted GoatBotFace starts its eye animation from a ref callback made in render; memo keeps a re-render with the
+// same state and motion from restarting it (the motion objects are faceMotion.ts constants).
+const StillGoatBotFace = memo(GoatBotFace);
+
+const MemberFace = memo(function MemberFace({ shape, color, state, motion }: { readonly shape: string; readonly color: string; readonly state: GoatBotFaceState; readonly motion: FaceMotion | null }) {
   // Fade only on a change, never when the face first appears.
   const [firstState] = useState(state);
   const [changed, setChanged] = useState(false);
@@ -39,14 +44,14 @@ function MemberFace({ shape, color, state, motion }: { readonly shape: string; r
   const eyesAt = memberEyes(id);
   const art = faceArt(state, eyesAt);
   const origin = { transformOrigin: `${(((eyesAt.left + eyesAt.right) / 2 - 2) / 20) * 100}% ${((eyesAt.y - 2) / 20) * 100}%` };
-  const animateEyes = (eyes: HTMLSpanElement | null) => {
+  const animateEyes = useCallback((eyes: HTMLSpanElement | null) => {
     if (eyes === null || motion === null) return;
     const animation = eyes.animate(
       motion.frames.map((frame) => ({ offset: frame.at, transform: `translateX(${frame.x * PERCENT_PER_UNIT}%) scaleY(${frame.scaleY})` })),
       { duration: motion.cycleMs, iterations: Infinity, easing: "linear" },
     );
     return () => animation.cancel();
-  };
+  }, [motion]);
   return (
     <span key={state} data-face={state} className={cn("relative inline-block size-full", changed && "transition-opacity duration-150 starting:opacity-0 motion-reduce:transition-none")}>
       <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} fill="none" xmlns="http://www.w3.org/2000/svg" className="absolute inset-0 size-full!" overflow="visible">
@@ -63,7 +68,7 @@ function MemberFace({ shape, color, state, motion }: { readonly shape: string; r
       </span>
     </span>
   );
-}
+});
 
 export type BotFacePlace = keyof typeof FACE_MOTION_RANK;
 
@@ -79,13 +84,15 @@ interface FaceLook {
   readonly title?: string | undefined;
 }
 
-export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput }) {
+export function BotFaceV1(props: FaceLook & { readonly input: GoatBotFaceInput; readonly readingSince?: number | null; readonly runSince?: number | null }) {
   const state = useGoatBotFaceState(props.input);
-  return <BotFaceDrawing {...props} state={state} since={props.input.tasks?.activeSince ?? null} />;
+  // Which work started last decides which of several working faces moves (v1 useGoatBotFace.ts:96-103).
+  const since = state === "reading" && props.readingSince != null ? props.readingSince : (props.input.tasks?.activeSince ?? props.runSince ?? null);
+  return <BotFaceDrawing shape={props.shape} color={props.color} main={props.main} size={props.size} place={props.place} title={props.title} state={state} since={since} />;
 }
 
 /** A face in a given state (the face gallery, the new-bot preview): v1's drawing and motion, no data behind it. */
-export function BotFaceDrawing(props: FaceLook & { readonly state: GoatBotFaceState; readonly since?: number | null }) {
+export const BotFaceDrawing = memo(function BotFaceDrawing(props: FaceLook & { readonly state: GoatBotFaceState; readonly since?: number | null }) {
   const { state } = props;
   const { watch, motion } = useGoatBotFaceMotion(state, { rank: FACE_MOTION_RANK[props.place], since: props.since ?? null });
   const said = goatBotFaceLabel(state);
@@ -104,7 +111,7 @@ export function BotFaceDrawing(props: FaceLook & { readonly state: GoatBotFaceSt
         color: props.main ? "color-mix(in srgb, var(--foreground) 82%, transparent)" : undefined }}
     >
       {props.main
-        ? <GoatBotFace state={state} motion={motion} className="size-full" />
+        ? <StillGoatBotFace state={state} motion={motion} className="size-full" />
         : <MemberFace shape={props.shape} color={hex} state={state} motion={motion} />}
       {state === "waiting" ? (
         <svg aria-hidden viewBox={GOAT_BOT_HEAD_VIEWBOX} className="absolute inset-0 size-full!" overflow="visible" data-needs-you-dot="">
@@ -113,10 +120,12 @@ export function BotFaceDrawing(props: FaceLook & { readonly state: GoatBotFaceSt
       ) : null}
     </span>
   );
-}
+});
 
 // GOAT 2 bot faces from v1's face engine (lane F; owner FACE FINAL): the bot's session card, its workers and what waits on
-// the person become v1's face input (face/faceShell.ts).
+// the person become v1's face input (face/faceShell.ts). A queued card is the person's message waiting for the bot, which
+// v1 shows as reading until GOAT_BOT_READING_LIMIT_MS (v1 goatBotRowFaceSignals, face.ts:94-120); the card's time stands in
+// for the message time and for a run's start (the card carries neither).
 export function V1BotFaceForCards(props: {
   readonly face: { readonly shape: string; readonly color: string };
   readonly main: boolean;
@@ -128,6 +137,13 @@ export function V1BotFaceForCards(props: {
   readonly reading?: boolean;
   readonly title?: string;
 }) {
-  const input = botFaceInput(props.card, props.workers, props.waitingCount, props.reading ?? false);
-  return <BotFaceV1 shape={props.face.shape} color={props.face.color} main={props.main} size={props.size} place={props.place} input={input} title={props.title} />;
+  const cardAt = props.card ? Date.parse(props.card.updatedAt) : Number.NaN;
+  const queuedAt = props.card?.status === "queued" ? props.card.updatedAt : null;
+  const readingUntil = queuedAt === null ? null : goatBotRowReadingUntil({ waitingCount: 0, latest: { at: queuedAt, author: "person" } });
+  const readingEnded = useDeadlinePassed(readingUntil);
+  const queuedReading = readingUntil !== null && !readingEnded;
+  const input = botFaceInput(props.card, props.workers, props.waitingCount, (props.reading ?? false) || queuedReading);
+  const readingSince = queuedReading && Number.isFinite(cardAt) ? cardAt : null;
+  const runSince = props.card?.status === "running" && Number.isFinite(cardAt) ? cardAt : null;
+  return <BotFaceV1 shape={props.face.shape} color={props.face.color} main={props.main} size={props.size} place={props.place} input={input} title={props.title} readingSince={readingSince} runSince={runSince} />;
 }

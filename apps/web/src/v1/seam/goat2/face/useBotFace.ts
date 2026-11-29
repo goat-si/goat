@@ -17,7 +17,7 @@ import {
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useStableCallback } from "../../../hooks/useStableCallback";
 
-function useDeadlinePassed(deadlineMs: number | null): boolean {
+export function useDeadlinePassed(deadlineMs: number | null): boolean {
   const store = deadlineStore(deadlineMs);
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }

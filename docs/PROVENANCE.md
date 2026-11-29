@@ -36,6 +36,7 @@ package.json / pnpm-workspace.yaml / catalog).
 |---|---|---|
 | `apps/web/src/v1/packages/client-runtime/src/goatBot/{face,faceHead,faceMotion}.ts`, `apps/web/src/v1/components/goatBot/GoatBotFace.tsx` | goat-si/goat 916b5ccc1b2 (same paths), lifted verbatim by scripts/v1-lift.py (`scripts/v1-lift.d/face.txt`) | GOAT 1 |
 | `packages/bot-face` | shapes and colours only (owner FACE FINAL, PRD goat2-design b794ff3): its renderer, the hermes `facePose` head sway and the OpenBot motion tokens were removed on 2026-11-29 with the horns, tuft and snout; every bot face is drawn by v1's face engine (seam `apps/web/src/v1/seam/goat2/face/`) | - |
+| `docs/motion/playground.html` (kept as history of the earlier engine; its `facePose` / `settlePose` copy) | NousResearch/hermes-agent `apps/desktop/src/plugins/hermes-bots/avatar.tsx`, main as of 2026-11-28 | MIT |
 | `docs/DESIGN.md` structure and rules | hermes-agent `apps/desktop/DESIGN.md`; OpenBot `docs/app-guidelines.md`; openmuse `docs/EXPERIENCE.md` | MIT (ideas, paraphrased) |
 
 ## goat2-contracts (lane C, 2026-11-28)
