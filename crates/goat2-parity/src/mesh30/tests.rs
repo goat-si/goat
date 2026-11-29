@@ -915,18 +915,18 @@ fn each_gate_fails_on_its_own_breach() {
             "notification banners in drop",
         ]
     );
-    // Hidden CPU over budget: 0.054 CPU-seconds per process over 3 s is 5.4%.
+    // Hidden CPU over budget: 0.081 CPU-seconds for each browser process over 3 s is 5.4%.
     let (m, s, mut c) = passing_inputs();
     let w = &mut c.windows[0];
     for p in &mut w.processes {
-        p.cpu_seconds = 0.054;
+        p.cpu_seconds = if p.role == Role::Host { 0.0 } else { 0.081 };
     }
     (
         w.cpu_percent,
         w.renderer_cpu_percent,
         w.browser_cpu_percent,
         w.host_cpu_percent,
-    ) = (5.4, 1.8, 1.8, 1.8);
+    ) = (5.4, 2.7, 2.7, 0.0);
     assert_eq!(failed_gates(&m, &s, &c), std::slice::from_ref(&cpu_gate));
     // Missing inputs never pass.
     let e = gate::evaluate(None, None, None, Some(1));
@@ -1714,13 +1714,13 @@ fn the_cpu_gate_divides_by_the_window_timestamps() {
         let (m, s, _) = passing_inputs();
         failing(&gate::evaluate(Some(&m), Some(&s), Some(c), Some(0)))
     };
-    // 0.1875 CPU-seconds over the 3.0 s the timestamps span is 6.25%; claiming 3.75 s (and
-    // percentages that agree with 3.75 s) would make it 5.0%.
+    // 0.1875 browser CPU-seconds over the 3.0 s the timestamps span is 6.25%; claiming 3.75 s
+    // (and percentages that agree with 3.75 s) would make it 5.0%.
     let over = |seconds: f64, scale: f64| {
         let (_, _, mut c) = passing_inputs();
         let w = &mut c.windows[0];
         for p in &mut w.processes {
-            p.cpu_seconds = 0.0625;
+            p.cpu_seconds = if p.role == Role::Host { 0.0 } else { 0.09375 };
         }
         w.seconds = seconds;
         (
@@ -1728,12 +1728,7 @@ fn the_cpu_gate_divides_by_the_window_timestamps() {
             w.renderer_cpu_percent,
             w.browser_cpu_percent,
             w.host_cpu_percent,
-        ) = (
-            6.25 * scale,
-            6.25 / 3.0 * scale,
-            6.25 / 3.0 * scale,
-            6.25 / 3.0 * scale,
-        );
+        ) = (6.25 * scale, 3.125 * scale, 3.125 * scale, 0.0);
         c
     };
     assert_eq!(
@@ -1753,6 +1748,47 @@ fn the_cpu_gate_divides_by_the_window_timestamps() {
     // The clean window passes.
     let (m, s, c) = passing_inputs();
     assert!(gate::evaluate(Some(&m), Some(&s), Some(&c), Some(0)).pass);
+}
+
+/// Lane F's first real run: the fake host's own CPU (about 2%) pushed the total over 5%. Phase 1
+/// gates the browser's processes only; the fake host is still sampled and named, not gated.
+#[test]
+fn the_cpu_gate_counts_the_browser_and_not_the_fake_host() {
+    let cpu_gate = gate::cpu_gate_name();
+    let with = |browser: f64, host: f64| {
+        let (m, s, mut c) = passing_inputs();
+        let w = &mut c.windows[0];
+        for p in &mut w.processes {
+            p.cpu_seconds = if p.role == Role::Host { host } else { browser };
+        }
+        // Two browser processes and the host over the 3.0 s window.
+        let pct = |x: f64| x / 3.0 * 100.0;
+        (
+            w.cpu_percent,
+            w.renderer_cpu_percent,
+            w.browser_cpu_percent,
+            w.host_cpu_percent,
+        ) = (
+            pct(2.0 * browser + host),
+            pct(browser),
+            pct(browser),
+            pct(host),
+        );
+        failing(&gate::evaluate(Some(&m), Some(&s), Some(&c), Some(0)))
+    };
+    // Browser 4.0%, fake host 3.0%: 7.0% in all, and it passes.
+    assert!(with(0.06, 0.09).is_empty());
+    // Browser 5.4% with an idle host fails.
+    assert_eq!(with(0.081, 0.0), std::slice::from_ref(&cpu_gate));
+    // A host process that is not sampled still fails, whatever the shares.
+    let (m, s, mut c) = passing_inputs();
+    c.windows[0].processes.retain(|p| p.role != Role::Host);
+    c.windows[0].host_cpu_percent = 0.0;
+    c.windows[0].cpu_percent = 1.0;
+    assert_eq!(
+        failing(&gate::evaluate(Some(&m), Some(&s), Some(&c), Some(0))),
+        [cpu_gate]
+    );
 }
 
 /// Rebuild a report from events changed by f (the same host report code, so it is consistent).

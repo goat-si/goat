@@ -824,7 +824,14 @@ fn reconnect_resumed(m: &MetricsReport, name: &str) -> (bool, String) {
 
 /// Name of the CPU gate (PRD perf.md: hidden-window streaming CPU, renderer + main + host).
 pub fn cpu_gate_name() -> String {
-    format!("hidden streaming CPU (browser + host) <= {CPU_MAX_PERCENT}%")
+    format!("hidden streaming CPU (renderer + browser) <= {CPU_MAX_PERCENT}%")
+}
+
+/// The processes the phase 1 CPU budget counts: every Chromium process (renderers, main, GPU,
+/// utility). The fake host's own CPU is sampled and reported but not gated: it says nothing
+/// about goat2-host, and phase 2 gates the real host's share with the rest.
+fn gated_role(r: Role) -> bool {
+    matches!(r, Role::Renderer | Role::Browser | Role::BrowserMain)
 }
 
 /// Percent of one core from the sampled process times, for the roles `pick` accepts.
@@ -995,14 +1002,14 @@ fn cpu_gates(g: &mut Gates, cpu: Option<&CpuReport>, metrics: Option<&MetricsRep
     }
     let worst = windows
         .iter()
-        .map(|w| window_percent(w, &|_| true))
+        .map(|w| window_percent(w, &gated_role))
         .fold(0.0, f64::max);
     let list = windows
         .iter()
         .map(|w| {
             format!(
-                "{:.2}% over {:.1} s, {} samples (renderer {:.2}%, browser {:.2}%, host {:.2}%)",
-                window_percent(w, &|_| true),
+                "{:.2}% over {:.1} s, {} samples (renderer {:.2}%, browser {:.2}%; fake host {:.2}%, not gated)",
+                window_percent(w, &gated_role),
                 window_span(w),
                 w.samples,
                 window_percent(w, &|r| r == Role::Renderer),

@@ -6,7 +6,9 @@ events, a reconnect, a send-queue overflow (caught up in place) and an epoch cha
 of 50 ms or more (so the 10,000-card reset after an epoch change renders within 50 ms), no unneeded stream
 re-subscription, no notification banner on reconnect and a notification re-evaluation within 16 ms, and a first
 interaction within 16 ms. The hidden window's streaming CPU is held to the budget of the
-PRD's table: 5% for renderer, main process and host together (`goat2-design/prd-src/perf.md:203`).
+PRD's table: 5% for renderer, main process and host together (`goat2-design/prd-src/perf.md:203`). Phase 1
+gates the browser's processes against the 5%; the fake host's own CPU is reported and not gated, because it
+says nothing about goat2-host. Phase 2 gates all three against the real host.
 
 Lane D owns the fake host and the runner; lane F owns the Playwright spec (`apps/web/e2e/mesh-30.spec.ts` on
 `goat2_ui_mesh30`, its own Playwright config, outside the default suite).
@@ -172,7 +174,7 @@ window.
 | Phase | What the spec does | Gates |
 |---|---|---|
 | `boot` | load the app, wait for 10,000 cards | not gated |
-| `hidden` | hide the app (its page must report `visibilityState: "hidden"`) | no long task, no banner, no stream re-subscription, streaming CPU <= 5% |
+| `hidden` | hide the app (its page must report `visibilityState: "hidden"`) | no long task, no banner, no stream re-subscription, the browser's streaming CPU <= 5% (fake host reported, not gated) |
 | `return` | back to the app | no long task, no banner, no stream re-subscription, first interaction <= 16 ms |
 | `focus` | a burst of focus events (CDP focus emulation) | no long task, no banner, no stream re-subscription, first interaction <= 16 ms |
 | `drop` | `POST /drop`, wait for the reconnect | no long task, no banner, notification re-evaluation <= 16 ms; `POST /drop` called in the phase; a connection closed by the drop and a new connection opened in the phase, whose first `subscribe_cards` resumes from the last cursor delivered to the dropped one; every `subscribe_cards` with a cursor and resumed; no `cards_reset` |
@@ -200,7 +202,8 @@ host reports.
 **CPU.** The sampler adds up the CPU time of every Chromium process under the Playwright run (renderers, the
 second page's included, and the browser's main, GPU and utility processes; the Playwright test runner itself is not
 counted) and of the host process, as CPU time over each `hidden` window: `/proc/<pid>/stat` on Linux, `ps -o time`
-on macOS. RESULT reports the renderer, other browser and host shares beside the gated sum. The gate recomputes
+on macOS. The gated sum is the browser's processes (renderers, main and helpers); RESULT reports the renderer,
+other browser and fake host shares beside it, and the fake host's share is not gated. The gate recomputes
 every percentage from the process CPU times over the span of the window's timestamps (the only denominator and
 the only duration it uses), requires the reported length to agree with that span within 50 ms, and matches windows to the host's `hidden` phases one to one (a window covers a phase when it opened within a second
 of the phase's start and closed within a second of its end): every hidden phase needs a window of its own, and a
