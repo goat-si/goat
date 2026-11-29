@@ -1,0 +1,6 @@
+# P3-T wp5b: side chat (v1 apps/web/src/components/sideChat) — store, logic and its unit test, verbatim.
+apps/web/src/components/sideChat/sideChatStore.ts
+apps/web/src/components/sideChat/sideChat.logic.ts
+apps/web/src/components/sideChat/sideChat.logic.test.ts
+apps/web/src/test-fixtures.ts
+pkg:@goat/client-runtime/state/unsent-question-answers

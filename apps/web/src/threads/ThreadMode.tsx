@@ -7,7 +7,7 @@ import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "../paper/parts.tsx";
 import { ThreadFrame } from "./ThreadFrame.tsx";
 import { useClient, useHostContext, useHostSelector, useThread, useThreadView } from "../host/HostProvider.tsx";
-import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1InboxSidebarRow, V1ThreadComposer, V1ThreadTerminal, V1ThreadTimeline, useThreadSidebarWidth } from "@v1/surfaces";
+import { ProjectAvatar, ThreadSidebarList, ThreadTitlebarControls, V1Boundary, V1InboxSidebarRow, V1SideChatSurface, V1SideChatToggle, V1ThreadComposer, V1ThreadTerminal, V1ThreadTimeline, sideChat, useThreadSidebarWidth } from "@v1/surfaces";
 import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import type { ThreadCard } from "../host/wire.ts";
@@ -52,6 +52,10 @@ function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: n
 // the sidebar column's width follows v1's rule (useThreadSidebarWidth: 256 by default, never narrower than that row).
 const RAIL = 44;
 const TITLEBAR_LEFT = 91;
+/** The side chat tab's width until P3-W's tab frame sizes the right panel (PRD part3/sidebar.md: 540px panel). */
+const SIDE_CHAT_PANEL_WIDTH = 540;
+/** "Send to main thread" (owner, P3-T wp5b): the side composer's text goes to the main thread with this prefix. */
+export const FROM_SIDE_CHAT_PREFIX = "From side chat:";
 
 // Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
 // reads made after it comes back (readState.ts ReadVisits).
@@ -116,6 +120,22 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     return () => { void markReadRef.current(id); };
   }, [ui.threadId, selectedLoaded]);
   const open = (id: string) => setUi({ threadId: id });
+  // Side chat (P3-T wp5b, v1 ChatView.tsx:919-928, 3236-3242): a main thread's right panel shows its side chat tab; a side
+  // chat has none of its own (v1 canOpenSideChat).
+  const sideChatAvailable = selected !== null && !selected.sideChatOf;
+  const sideChatShown = sideChat.useSideChatOpen(selected?.id ?? null) && sideChatAvailable;
+  const sideChatTarget = useRef<string | null>(null);
+  sideChatTarget.current = sideChatAvailable ? selected.id : null;
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const id = sideChatTarget.current;
+      if (id === null || event.defaultPrevented || event.repeat || event.isComposing || !sideChat.isSideChatToggleShortcut(event)) return;
+      event.preventDefault();
+      sideChat.toggleSideChat(id);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const providers = useProviderEntries();
   // The list's cards (structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
   const listCards = useMemo(() => {
@@ -162,10 +182,19 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           {...(ui.sidebarOpen ? { width: RAIL + sidebarWidth.width - TITLEBAR_LEFT - 12, bell: { count: bellCount, props: plannedProps("notifications") as HTMLAttributes<HTMLButtonElement> } } : {})} />
       </V1Boundary>}
       menu={plannedProps("thread-filters")} bottom={plannedProps("terminal-lens")} panel={plannedProps("multiplexer")}
+      sideChat={sideChatAvailable ? <V1SideChatToggle pressed={sideChatShown} onToggle={() => sideChat.toggleSideChat(selected.id)} shortcutLabel={sideChat.sideChatShortcutLabel} /> : null}
       header={selected ? <P.ThreadHeader icon={<ProjectAvatar name={project(selected)} className="size-3.5" />} project={project(selected)} title={selected.title} /> : null}
-      main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
-        <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open} />
-        <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
+      main={<div style={{ display: "flex", height: "100%", minHeight: 0, width: "100%" }}>
+        <div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flex: 1, flexDirection: "column", height: "100%", minHeight: 0, minWidth: 0, overflow: "clip" }}>
+          <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open} />
+          <V1ThreadTerminal threadId={selected?.id ?? null} cwd={selected?.engine.cwd ?? null} />
+        </div>
+        {sideChatShown && selected ? (
+          <div data-right-panel="side-chat" style={{ backgroundColor: "#FFFFFF", borderLeft: "0.5px solid #E2E2E2", boxSizing: "border-box", display: "flex", flexDirection: "column", flexShrink: 0, height: "100%", minHeight: 0, overflow: "clip", width: SIDE_CHAT_PANEL_WIDTH }}>
+            <V1SideChatSurface key={selected.id} parent={selected} cards={snap.cards} onOpenThread={open}
+              renderThread={(id) => <ThreadColumn key={id} card={snap.cards[id] ?? null} onStarted={open} sideChatOf={selected} />} />
+          </div>
+        ) : null}
       </div>} />
   );
 }
@@ -198,7 +227,8 @@ export function WorkFold({ e, nowIso }: { e: Extract<TranscriptEntry, { kind: "w
   </>;
 }
 
-function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted: (id: string) => void }) {
+/** sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T wp5b). */
+function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null; onStarted: (id: string) => void; sideChatOf?: ThreadCard }) {
   const client = useClient();
   const { now } = useHostContext();
   const thread = useThread(card?.id ?? null);
@@ -245,6 +275,12 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     hasOlder: thread.hasOlder, draft, setDraft, suspended: editing !== null });
   const submit = async () => {
     if (busy.current) return;
+    // `/side …` in a main thread opens its side chat with the question instead of sending (v1 useComposerSend.ts:800-818;
+    // over an open question it leaves the question pending, v1 sideChatFromComposer.ts:33-67). A side chat has none.
+    if (!editing && card && !card.sideChatOf) {
+      const command = sideChat.sideChatCommand(draft);
+      if (command) { sideChat.openSideChat(card.id, command.prompt); setDraft(""); return; }
+    }
     // A question in the dock: Enter answers it (Next question / Submit). Editing a queued message never touches the dock.
     if (!editing && dock.active === "question") { await dock.beforeSend(); return; }
     const text = draft.trim();
@@ -292,6 +328,22 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
       )) : null} />
   ) : null;
   const canSend = draft.trim() !== "" && !submitting;
+  // "Send to main thread" (owner, P3-T wp5b; v1 has none): the typed text goes to the main thread as one input, prefixed,
+  // under that thread's own follow-up rule (steer or followup), through the same outbox as its own composer.
+  const sendToMain = () => {
+    const text = draft.trim();
+    if (!sideChatOf || editing || !text || modelChangePending(sideChatOf.id)) return;
+    client.sendMessage({ threadId: sideChatOf.id }, `${FROM_SIDE_CHAT_PREFIX} ${text}`, sideChatOf.followUpMode === "steer" ? "steer" : "followup");
+    setDraft((d) => (d.trim() === text ? "" : d));
+  };
+  const canSendToMain = sideChatOf !== undefined && !editing && draft.trim() !== "";
+  const toMain = sideChatOf ? (
+    // An icon button beside send (the side panel's composer is narrow); the name is in its label and tooltip.
+    <div {...(btn("Send to main thread", sendToMain, { "aria-disabled": !canSendToMain, title: "Send to main thread" }) as object)} data-send-to-main=""
+      style={{ alignItems: "center", border: "0.5px solid #E2E2E2", borderRadius: 9999, display: "flex", flexShrink: 0, height: 28, justifyContent: "center", opacity: canSendToMain ? 1 : 0.4, width: 28 }}>
+      <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11" fill="none" stroke="#0D0D0D" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" /></svg>
+    </div>
+  ) : null;
   const send = (
     <div {...(btn(editing ? "Save queued message" : running ? "Send (queues behind the running turn)" : "Send", () => void submit(), { "aria-disabled": !canSend }) as object)} data-send=""
       style={{ alignItems: "center", backgroundColor: canSend ? "#0D0D0D" : "#0D0D0D33", borderRadius: 9999, display: "flex", height: 28, justifyContent: "center", width: 28, flexShrink: 0 }}>
@@ -300,8 +352,8 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   );
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = running && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{(draft.trim() !== "" || editing) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
-    : send;
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(draft.trim() !== "" || editing) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
+    : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflow: "clip", width: "100%" }}>
       {/* v1 ChatView's conversation area (ChatView.tsx:3458-3461) holds v1's MessagesTimeline, which scrolls, pins

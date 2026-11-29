@@ -19,6 +19,8 @@ import { ThreadSidebarList as SidebarList } from "./sidebar/ThreadSidebarList.ts
 import { V1ThreadComposer as ThreadComposer } from "./composer/V1ThreadComposer.tsx";
 import { InboxScreen, InboxSidebarRow, useInboxSummary } from "./inbox/InboxScreen.tsx";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
+import { V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
+import * as SideChat from "./sideChat/sideChatPort.ts";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
@@ -33,6 +35,9 @@ export const V1InboxSidebarRow: typeof Api.V1InboxSidebarRow = InboxSidebarRow;
 export const useV1InboxSummary: typeof Api.useV1InboxSummary = useInboxSummary;
 export const setGoat2InboxSource: typeof Api.setGoat2InboxSource = setInboxSource;
 export const installGoat2InboxPort: typeof Api.installGoat2InboxPort = installInboxPort;
+export const V1SideChatSurface: typeof Api.V1SideChatSurface = SideChatSurface;
+export const V1SideChatToggle: typeof Api.V1SideChatToggle = SideChatToggle;
+export const sideChat: typeof Api.sideChat = SideChat;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.
