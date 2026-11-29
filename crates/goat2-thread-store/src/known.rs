@@ -85,6 +85,12 @@ fn item(item: &TurnItem) -> Option<&'static str> {
 }
 fn request(r: &RequestOpened) -> Option<&'static str> {
     require_known!(r.kind, "kind");
+    // A hand-off target of a kind newer than this build is read-only: never written (3h-1).
+    if let Some(h) = &r.handoff
+        && matches!(h.target, HandoffTarget::Unknown(_))
+    {
+        return Some("handoff.target.kind");
+    }
     if let Some(i) = &r.item {
         return item(i);
     }
@@ -155,7 +161,12 @@ pub(crate) fn event(e: &LogEvent) -> Option<&'static str> {
         LogEvent::ItemCompleted(e) => return item(&e.item),
         LogEvent::RequestOpened(e) => return request(e),
         LogEvent::RequestResolved(e) => require_known!(e.outcome, "outcome"),
-        LogEvent::RunFinished(e) => require_known!(e.outcome, "outcome"),
+        LogEvent::RunFinished(e) => {
+            require_known!(e.outcome, "outcome");
+            if let Some(v) = &e.stopped_by {
+                require_known!(v, "stoppedBy");
+            }
+        }
         LogEvent::ChildReported(e) => require_known!(e.status, "status"),
         LogEvent::UserNotified(e) => {
             require_known!(e.kind, "kind");

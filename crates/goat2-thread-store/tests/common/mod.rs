@@ -132,6 +132,7 @@ pub fn request(id: &str, run: Option<&str>, kind: RequestKind) -> LogEvent {
         origin: None,
         expires_at: None,
         secret: None,
+        handoff: None,
     })
 }
 
@@ -147,6 +148,7 @@ pub fn resolved(id: &str, outcome: RequestOutcome) -> LogEvent {
 
 pub fn finished(run: &str, outcome: RunOutcome) -> LogEvent {
     LogEvent::RunFinished(RunFinished {
+        stopped_by: None,
         run_id: RunId::new(run),
         outcome,
         reason: None,

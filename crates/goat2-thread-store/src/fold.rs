@@ -49,6 +49,7 @@ pub fn initial(
         needs_you_at: None,
         last_activity_at: None,
         latest_run_completed_at: None,
+        latest_run_outcome: None,
         last_snooze_wake_at: None,
         updated_at: at.to_owned(),
         epoch: epoch.clone(),
@@ -97,6 +98,7 @@ fn ensure_resend(fold: &mut Fold, run: &RunId, at: &str) -> usize {
             origin: None,
             expires_at: None,
             secret: None,
+            handoff: None,
         });
     }
     if let Some(i) = fold.held_inputs.iter().position(|h| &h.run_id == run) {
@@ -142,6 +144,9 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::ThreadChanged(e) => {
+            if let Some(id) = &e.provider_instance_id {
+                card.engine.provider_instance_id = id.clone();
+            }
             if let Some(title) = &e.title {
                 card.title = clamp_chars(title, CARD_TITLE_MAX_CHARS);
             }
@@ -371,6 +376,17 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         LogEvent::RunFinished(e) => {
             record_activity(card, &line.at);
             card.latest_run_completed_at = Some(line.at.clone());
+            card.latest_run_outcome = Some(match (&e.outcome, &e.stopped_by) {
+                (RunOutcome::Interrupted, Some(StoppedBy::Person)) => {
+                    LatestRunOutcome::StoppedByPerson
+                }
+                (RunOutcome::Completed, _) => LatestRunOutcome::Completed,
+                (RunOutcome::Failed, _) => LatestRunOutcome::Failed,
+                (RunOutcome::Interrupted, _) => LatestRunOutcome::Interrupted,
+                (RunOutcome::KnownUnknown | RunOutcome::Unknown(_), _) => {
+                    LatestRunOutcome::KnownUnknown
+                }
+            });
             if is_active(fold, &e.run_id) {
                 if let Some(usage) = &e.token_usage {
                     card.context_usage = Some(usage.clone());

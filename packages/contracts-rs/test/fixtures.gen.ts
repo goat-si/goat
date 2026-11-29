@@ -395,6 +395,14 @@ export const client_frame__get_turn_item = {
   "type": "get_turn_item"
 } satisfies ClientFrame;
 
+export const client_frame__handoff_take_over = {
+  "clientRequestId": "c",
+  "reqId": "r",
+  "requestId": "handoff:1",
+  "threadId": "thread-1",
+  "type": "handoff_take_over"
+} satisfies ClientFrame;
+
 export const client_frame__handoff_worktree = {
   "baseRef": "main",
   "branch": "feature",
@@ -2540,6 +2548,44 @@ export const log_event__request_opened_future_origin = {
   "type": "request.opened"
 } satisfies LogEvent;
 
+export const log_event__request_opened_handoff = {
+  "expiresAt": "2026-11-28T10:30:00Z",
+  "handoff": {
+    "location": "The agent's browser tab on this environment. Open it from the agent screens, take control, finish the step, then hand it back.",
+    "target": {
+      "kind": "browser",
+      "tabId": "tab-1"
+    },
+    "title": "Finish a step in Sign in"
+  },
+  "itemId": null,
+  "kind": "handoff",
+  "origin": "agent",
+  "requestId": "example",
+  "runId": "run-1",
+  "summary": "Finish a step in Sign in",
+  "type": "request.opened"
+} satisfies LogEvent;
+
+export const log_event__request_opened_handoff_desktop = {
+  "expiresAt": "2026-11-28T10:30:00Z",
+  "handoff": {
+    "location": "The computer this environment runs on. The asking agent is paused; finish the step, then hand it back from its agent screen card.",
+    "target": {
+      "controlId": "control:1",
+      "kind": "desktop"
+    },
+    "title": "Finish a step on this computer"
+  },
+  "itemId": null,
+  "kind": "handoff",
+  "origin": "agent",
+  "requestId": "example",
+  "runId": "run-1",
+  "summary": "Finish a step in Sign in",
+  "type": "request.opened"
+} satisfies LogEvent;
+
 export const log_event__request_opened_runless_item = {
   "item": {
     "completedAt": null,
@@ -2652,6 +2698,13 @@ export const log_event__run_finished = {
   "type": "run.finished"
 } satisfies LogEvent;
 
+export const log_event__run_finished_person_stop = {
+  "outcome": "interrupted",
+  "runId": "example",
+  "stoppedBy": "person",
+  "type": "run.finished"
+} satisfies LogEvent;
+
 export const log_event__run_finished_usage = {
   "outcome": "completed",
   "runId": "example",
@@ -2704,6 +2757,11 @@ export const log_event__run_started_acp_registry = {
 } satisfies LogEvent;
 
 export const log_event__thread_changed = {
+  "modelSelection": {
+    "instanceId": "claude",
+    "model": "test"
+  },
+  "providerInstanceId": "claude",
   "type": "thread.changed"
 } satisfies LogEvent;
 
@@ -3662,6 +3720,50 @@ export const log_line__request_opened_future_origin = {
   "v": 1
 } satisfies LogLine;
 
+export const log_line__request_opened_handoff = {
+  "at": "2026-11-28T10:00:00Z",
+  "expiresAt": "2026-11-28T10:30:00Z",
+  "handoff": {
+    "location": "The agent's browser tab on this environment. Open it from the agent screens, take control, finish the step, then hand it back.",
+    "target": {
+      "kind": "browser",
+      "tabId": "tab-1"
+    },
+    "title": "Finish a step in Sign in"
+  },
+  "itemId": null,
+  "kind": "handoff",
+  "origin": "agent",
+  "requestId": "example",
+  "runId": "run-1",
+  "seq": 1,
+  "summary": "Finish a step in Sign in",
+  "type": "request.opened",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__request_opened_handoff_desktop = {
+  "at": "2026-11-28T10:00:00Z",
+  "expiresAt": "2026-11-28T10:30:00Z",
+  "handoff": {
+    "location": "The computer this environment runs on. The asking agent is paused; finish the step, then hand it back from its agent screen card.",
+    "target": {
+      "controlId": "control:1",
+      "kind": "desktop"
+    },
+    "title": "Finish a step on this computer"
+  },
+  "itemId": null,
+  "kind": "handoff",
+  "origin": "agent",
+  "requestId": "example",
+  "runId": "run-1",
+  "seq": 1,
+  "summary": "Finish a step in Sign in",
+  "type": "request.opened",
+  "v": 1
+} satisfies LogLine;
+
 export const log_line__request_opened_runless_item = {
   "at": "2026-11-28T10:00:00Z",
   "item": {
@@ -3801,6 +3903,16 @@ export const log_line__run_finished = {
   "v": 1
 } satisfies LogLine;
 
+export const log_line__run_finished_person_stop = {
+  "at": "2026-11-28T10:00:00Z",
+  "outcome": "interrupted",
+  "runId": "example",
+  "seq": 1,
+  "stoppedBy": "person",
+  "type": "run.finished",
+  "v": 1
+} satisfies LogLine;
+
 export const log_line__run_finished_usage = {
   "at": "2026-11-28T10:00:00Z",
   "outcome": "completed",
@@ -3863,6 +3975,11 @@ export const log_line__run_started_acp_registry = {
 
 export const log_line__thread_changed = {
   "at": "2026-11-28T10:00:00Z",
+  "modelSelection": {
+    "instanceId": "claude",
+    "model": "test"
+  },
+  "providerInstanceId": "claude",
   "seq": 1,
   "type": "thread.changed",
   "v": 1
@@ -5703,6 +5820,39 @@ export const thread_card__full_resend = {
     "kind": "resend",
     "summary": "Choose"
   },
+  "parent": null,
+  "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
+export const thread_card__latest_run_outcome = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "latestRunOutcome": "stopped_by_person",
+  "needsYou": null,
   "parent": null,
   "projectId": null,
   "status": "idle",

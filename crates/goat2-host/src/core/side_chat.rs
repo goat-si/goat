@@ -263,6 +263,7 @@ fn run_status(card: &ThreadCard, fold: &Fold, failure: Option<&str>) -> String {
         }
         Some(RequestKind::Decision) => "waiting for the user to make a decision",
         Some(RequestKind::Signin) => "waiting for the user to sign in",
+        Some(RequestKind::Handoff) => "waiting for the user to finish a step on the agent's screen",
         Some(RequestKind::Resend) => "waiting for the user to decide whether to resend an input",
         _ if fold.active_run_id.is_some() && fold.active_run_reached_engine => {
             "running a turn right now"

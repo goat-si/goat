@@ -398,6 +398,15 @@ fn item_is_finished(item: &TurnItem) -> bool {
         | TurnItemBody::ProposedPlan { streaming, .. } => *streaming,
         _ => false,
     };
+    // An approval or question card is final content while it waits for a person: its open or
+    // answered state lives in request.opened / request.resolved, not in the item's status.
+    let request_card = matches!(
+        item.body,
+        TurnItemBody::ApprovalRequest { .. } | TurnItemBody::UserInputRequest { .. }
+    );
+    if request_card && item.status == TurnItemStatus::Waiting {
+        return true;
+    }
     !streaming
         && !matches!(
             item.status,
@@ -641,6 +650,7 @@ impl Store {
                 })
                 .collect();
             events.push(LogEvent::RunFinished(RunFinished {
+                stopped_by: None,
                 run_id: run_id.clone(),
                 outcome: outcome.clone(),
                 reason: Some("The host restarted before the run finished.".into()),
@@ -1826,6 +1836,22 @@ impl Store {
                 }
             }
             LogEvent::ThreadChanged(e) => {
+                if e.provider_instance_id.is_some() {
+                    if fold.counters.inputs != 0
+                        || fold.counters.runs != 0
+                        || card.engine_ref.is_some()
+                    {
+                        return invalid("providerInstanceId: the engine instance can change only before the thread's first input".into());
+                    }
+                    if e.model_selection.is_none() {
+                        return invalid("providerInstanceId: requires modelSelection".into());
+                    }
+                    if e.model_selection.as_ref().is_some_and(|model| {
+                        Some(&model.instance_id) != e.provider_instance_id.as_ref()
+                    }) {
+                        return invalid("providerInstanceId: providerInstanceId and modelSelection.instanceId must name the same instance".into());
+                    }
+                }
                 if e.last_snooze_wake_at
                     .as_ref()
                     .and_then(|v| v.as_ref())
@@ -1913,6 +1939,11 @@ impl Store {
                     e.input_id
                 ));
             }
+            LogEvent::RunFinished(e)
+                if e.stopped_by.is_some() && e.outcome != RunOutcome::Interrupted =>
+            {
+                return invalid("stoppedBy requires interrupted outcome".into());
+            }
             LogEvent::RunFinished(e) if fold.active_run_id.as_ref() != Some(&e.run_id) => {
                 return invalid(format!("run {} is not the active run", e.run_id));
             }
@@ -1932,6 +1963,14 @@ impl Store {
                 if (e.kind == RequestKind::Secret) != e.secret.is_some() {
                     return invalid(format!(
                         "request {} of kind {} must carry secret exactly when its kind is secret",
+                        e.request_id,
+                        e.kind.as_str()
+                    ));
+                }
+                // A hand-off request says what it holds (and only it does).
+                if (e.kind == RequestKind::Handoff) != e.handoff.is_some() {
+                    return invalid(format!(
+                        "request {} of kind {} must carry handoff exactly when its kind is handoff",
                         e.request_id,
                         e.kind.as_str()
                     ));

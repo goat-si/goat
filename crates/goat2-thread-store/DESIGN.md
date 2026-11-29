@@ -63,7 +63,9 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
    reset. `run.started` is the send boundary: the host sends to the engine only after `append`
    returns. Only finished items are appended: `item.completed` with a non-terminal status (idle,
    pending, running, waiting) or a body still `streaming` is refused, so streaming deltas stay in
-   memory and never become per-token syncs. Durability is per thread (its own lock and file); on Apple
+   memory and never become per-token syncs. One exception: an `approval_request` or
+   `user_input_request` card with status `waiting` is accepted, because the card is final content
+   and its open or answered state lives in `request.opened` / `request.resolved`. Durability is per thread (its own lock and file); on Apple
    the drive cache flush is shared across threads by group commit (`src/syncgroup.rs`: plain `fsync`
    of the file, then one `F_FULLFSYNC` that started after it); elsewhere `sync_data`. Measured with
    `examples/append_bench.rs` on an M5 Max: 3.8 ms per append for one thread; 20 threads appending at
@@ -271,3 +273,11 @@ Max (18 cores, macOS, APFS), 41 lines per thread (19.2 MB of logs), 50 threads l
 | unclean (50 open runs settled: 25 interrupted, 25 unknown) | 236 ms | 50 |
 
 The unclean case is dominated by one F_FULLFSYNC per settled run (send-boundary durability).
+
+## Provider changes before start (G9)
+
+A `thread.changed` may carry `providerInstanceId` only with `modelSelection` and while
+`fold.counters.inputs == 0`, `fold.counters.runs == 0`, and `card.engine_ref` is absent.
+An accepted input counts even while queued. The fold applies the instance to the card;
+replay and checkpoints use the same rule. The host derives the driver from the instance.
+The instance must equal `modelSelection.instanceId` in the same event.

@@ -113,6 +113,10 @@ crate::open_enum! {
     /// A secret or one-time code the person types (Paper I3, v1 `SecretRequestCard`); the request
     /// carries [crate::RequestSecret]. Listed and counted in the inbox (owner O-3).
     Secret => "secret",
+    /// An agent asks a person to finish a step on its browser tab or desktop (lane P3-V stage 0,
+    /// v1 `PreviewHandoffs.ts`); the request carries [crate::RequestHandoff]. Counted, listed and
+    /// docked like `signin` (owner decision 2026-11-29: a separate kind, since it reads differently).
+    Handoff => "handoff",
     /// The engine hit a usage limit (v1 `ChannelTaskNeedsYouKind` `usage_limit`,
     /// channelWorkerObservation.ts:44-75). Shown only on the bot's needs-you strip: no attention
     /// event, no notification, not in `openAsks` (structure/71 section 1). Lane E opens it as a
@@ -242,6 +246,17 @@ pub struct ForkedFrom {
     pub run_id: Option<RunId>,
 }
 
+crate::open_enum! {
+    /// Latest finished run outcome, including an explicit person stop.
+    pub enum LatestRunOutcome {
+        Completed => "completed",
+        Failed => "failed",
+        Interrupted => "interrupted",
+        StoppedByPerson => "stopped_by_person",
+        KnownUnknown => "unknown",
+    }
+}
+
 /// One row per thread. Every text field is bounded.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -338,6 +353,10 @@ pub struct ThreadCard {
     #[ts(optional = nullable, as = "Option<String>")]
     #[schemars(with = "Option<String>")]
     pub latest_run_completed_at: Option<String>,
+    /// Absent on old cached cards or before a run finishes; absent means unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub latest_run_outcome: Option<LatestRunOutcome>,
     /// Last snooze wake time, host-written through thread.changed. The host stamps it on unsnooze,
     /// pinning a snoozed thread, mark-unread clearing an expired snooze, and when the snooze timer
     /// fires; a timer wake writes the expired snoozedUntil, keeping v1's inactivity math unchanged.

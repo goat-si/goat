@@ -1151,6 +1151,7 @@ async fn an_approval_landing_before_a_snooze_commits_refuses_the_snooze() {
                     origin: None,
                     expires_at: None,
                     secret: None,
+                    handoff: None,
                 })],
             )
             .unwrap();

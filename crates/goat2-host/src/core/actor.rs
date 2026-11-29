@@ -893,6 +893,7 @@ impl Actor {
                         origin: None,
                         expires_at: None,
                         secret: None,
+                        handoff: None,
                     }));
                 }
                 self.append(events);
@@ -1143,6 +1144,7 @@ impl Actor {
             origin: None,
             expires_at: None,
             secret: None,
+            handoff: None,
         };
         // The store refuses a request.opened over the line limit, and a refused write fences
         // the thread: a card that large is left out and the summary alone is filed.
@@ -1581,6 +1583,7 @@ impl Actor {
             }),
             start_failed_hold(&run_id),
             LogEvent::RunFinished(RunFinished {
+                stopped_by: None,
                 token_usage: None,
                 run_id,
                 outcome: RunOutcome::Failed,
@@ -1725,6 +1728,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Refused);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    stopped_by: None,
                     token_usage: None,
                     run_id,
                     outcome: RunOutcome::Failed,
@@ -1743,6 +1747,7 @@ impl Actor {
                 let run_id_for_report = run_id.clone();
                 let mut events = delivered(DeliveryOutcome::Declined);
                 events.push(LogEvent::RunFinished(RunFinished {
+                    stopped_by: None,
                     token_usage: None,
                     run_id,
                     outcome: RunOutcome::Failed,
@@ -1785,6 +1790,7 @@ impl Actor {
                         vec![start_failed_hold(&run_id)]
                     };
                     events.push(LogEvent::RunFinished(RunFinished {
+                        stopped_by: None,
                         token_usage: None,
                         run_id,
                         outcome: RunOutcome::Failed,
@@ -1968,6 +1974,7 @@ impl Actor {
                     origin: None,
                     expires_at: None,
                     secret: None,
+                    handoff: None,
                 }));
                 self.append(events);
             }
@@ -2326,6 +2333,7 @@ impl Actor {
                     origin: None,
                     expires_at: None,
                     secret: None,
+                    handoff: None,
                 })]);
                 if recorded.is_none() {
                     // Nobody can see or answer an unrecorded request: decline the engine's
@@ -2478,6 +2486,7 @@ impl Actor {
         self.retry_undeclined_signin_keys().await;
         events.extend(self.close_signins(&run.signins, "the run ended"));
         events.push(LogEvent::RunFinished(RunFinished {
+            stopped_by: None,
             run_id: run.run_id.clone(),
             outcome: outcome.clone(),
             reason,
@@ -2499,6 +2508,7 @@ impl Actor {
                 origin: None,
                 expires_at: None,
                 secret: None,
+                handoff: None,
             }));
         }
         self.append(events);
@@ -2697,6 +2707,11 @@ impl Actor {
                     | RequestOutcome::Decline
             ),
             RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
+            // A person hands the screen back (accept) or dismisses the ask (cancel); a Stop, the
+            // deadline and the asking turn ending are the host's own closes (lane P3-V stage 0).
+            RequestKind::Handoff => {
+                matches!(r.outcome, RequestOutcome::Accept | RequestOutcome::Cancel)
+            }
             // A secret is answered through answer_secret_request, and a usage limit is closed by
             // the host when it clears (step 3h-2); resolve_request takes neither.
             RequestKind::Secret | RequestKind::UsageLimit => false,
@@ -3337,6 +3352,7 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         origin: None,
         expires_at: None,
         secret: None,
+        handoff: None,
     })
 }
 

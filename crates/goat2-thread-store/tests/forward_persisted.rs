@@ -36,11 +36,12 @@ fn future_item_replays_and_survives_checkpoint_and_card_cache() {
             .create_thread(Some(t.clone()), created("s", "/w"))
             .unwrap();
     }
-    let body = serde_json::json!({"type":"future_item", "z":[1,null,{"nested":true}], "a":"value"});
+    let body = serde_json::json!({"type":"future_item", "z":[1,null,{"nested":true, "numbers":[9007199254740991_i64, -9007199254740991_i64, 0.1, 1e-7, 123.456]}], "a":"value"});
     let LogEvent::ItemCompleted(completed) = item("r", "future", body.clone()) else {
         panic!()
     };
     let expected = serde_json::to_value(&completed.item).unwrap();
+    assert_eq!(expected["z"], body["z"]);
     let mut request = match request("q", None, RequestKind::Unknown("future_request".into())) {
         LogEvent::RequestOpened(value) => value,
         _ => panic!(),

@@ -712,6 +712,11 @@ async fn thread(
     };
     let mut streams = Streams::default();
     streams.load(&full, &sub, &id, snapshot);
+    // The agent cursor (P3-K): after the snapshot and in the same burst, the latest snapshot of each
+    // live target; then the host's coalesced snapshots. Ephemeral: never part of the replayed log.
+    let (cursors, mut cursor_rx) = host.watch_cursor(&id);
+    send_cursors(&full, &sub, &id, cursors);
+    let mut cursor_open = true;
     tx.burst_done();
     let mut tick = tokio::time::interval(coalesce.every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -727,6 +732,17 @@ async fn thread(
         if reset.is_none() {
             tokio::select! {
                 _ = tick.tick(), if !streams.pending.is_empty() => streams.flush(&tx, &full, &sub, &id),
+                cursor = cursor_rx.recv(), if cursor_open => match cursor {
+                    Some(snapshot) => {
+                        streams.flush(&tx, &full, &sub, &id);
+                        send(&tx, HostFrame::AgentCursor {
+                            sub_id: sub.clone(),
+                            thread_id: id.clone(),
+                            snapshot,
+                        });
+                    }
+                    None => cursor_open = false,
+                },
                 requested = resync.recv() => {
                     streams.flush(&tx, &full, &sub, &id);
                     if let Some(item_id) = requested
@@ -796,8 +812,32 @@ async fn thread(
             };
             last = seq;
             streams.load(&full, &sub, &id, items);
+            // The client drops what it showed on thread_reset: resend the live cursors in the burst.
+            let (cursors, new_cursor_rx) = host.watch_cursor(&id);
+            cursor_rx = new_cursor_rx;
+            cursor_open = true;
+            send_cursors(&full, &sub, &id, cursors);
             tx.burst_done();
         }
+    }
+}
+
+/// The latest agent-cursor snapshot of each live target, as part of a replay burst.
+fn send_cursors(
+    tx: &Tx,
+    sub: &str,
+    id: &ThreadId,
+    cursors: Vec<goat2_contracts::AgentCursorSnapshot>,
+) {
+    for snapshot in cursors {
+        send(
+            tx,
+            HostFrame::AgentCursor {
+                sub_id: sub.into(),
+                thread_id: id.clone(),
+                snapshot,
+            },
+        );
     }
 }
 
@@ -1004,9 +1044,19 @@ mod tests {
         inject_line: std::sync::atomic::AtomicBool,
         stalled_ms: std::sync::atomic::AtomicU64,
         terminals: Option<Arc<crate::terminal::TerminalService>>,
+        cursor: Arc<crate::cursor::CursorHub>,
     }
     #[async_trait]
     impl WsHost for Fake {
+        fn watch_cursor(
+            &self,
+            thread_id: &ThreadId,
+        ) -> (
+            Vec<goat2_contracts::AgentCursorSnapshot>,
+            mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
+        ) {
+            self.cursor.subscribe(thread_id)
+        }
         fn ui_token(&self) -> String {
             "secret".into()
         }
@@ -1099,7 +1149,9 @@ mod tests {
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals,
+            cursor: crate::cursor::CursorHub::new(),
         });
+        tokio::spawn(host.cursor.clone().run());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = router(host.clone());
@@ -1319,6 +1371,95 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn agent_cursor_replays_after_caught_up_then_streams_coalesced_until_the_end() {
+        use crate::cursor::{CursorHideReason, ScreenTargetKind, ScreenTargetRef};
+        let (_dir, host, url) = setup().await;
+        let phases = host.cursor.phases();
+        let target = ScreenTargetRef {
+            thread_id: ThreadId::from("t"),
+            id: "tab".into(),
+            kind: ScreenTargetKind::Tab,
+            environment_id: "env".into(),
+            run_id: "run".into(),
+            turn_id: "turn".into(),
+            generation: 1,
+        };
+        let point = |fx| goat2_contracts::AgentCursorPoint { fx, fy: 0.5 };
+        let _call = phases.track(&target, 1.into());
+        phases.pointed(&target, point(0.25), false);
+        tokio::time::sleep(Duration::from_millis(100)).await; // the held move goes out
+        let mut ws = connect(&url).await;
+        write(
+            &mut ws,
+            json!({"type":"subscribe_thread","subId":"s","threadId":"t"}),
+        )
+        .await;
+        loop {
+            if read(&mut ws).await["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert_eq!(read(&mut ws).await["text"], "hello");
+        // The replay: the live target's latest snapshot, with its point.
+        let replay = read(&mut ws).await;
+        assert_eq!(replay["type"], "agent_cursor");
+        assert_eq!(
+            (replay["subId"].as_str(), replay["threadId"].as_str()),
+            (Some("s"), Some("t"))
+        );
+        assert_eq!(replay["snapshot"]["phase"], "moving");
+        assert_eq!(replay["snapshot"]["point"]["fx"], 0.25);
+        // Live: a burst of moves arrives coalesced, the last point last.
+        for i in 0..10 {
+            phases.pointed(&target, point(0.5 + i as f64 / 100.0), false);
+        }
+        let mut last = read(&mut ws).await;
+        while last["snapshot"]["point"]["fx"] != 0.59 {
+            last = read(&mut ws).await;
+        }
+        assert_eq!(last["type"], "agent_cursor");
+        // A thread reset replays the thread; the live cursor comes back in that burst.
+        let epoch = host.store.thread_epoch(&ThreadId::from("t")).unwrap();
+        host.lines
+            .send(ThreadLive::Reset {
+                epoch,
+                reason: ResetReason::TooFarBehind,
+            })
+            .unwrap();
+        assert_eq!(read(&mut ws).await["type"], "thread_reset");
+        loop {
+            if read(&mut ws).await["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert_eq!(read(&mut ws).await["text"], "hello");
+        let again_after_reset = read(&mut ws).await;
+        assert_eq!(again_after_reset["type"], "agent_cursor");
+        assert_eq!(again_after_reset["snapshot"]["point"]["fx"], 0.59);
+        // The end: a final hidden snapshot, so a reconnect draws nothing stale.
+        phases.ended(&target, CursorHideReason::Ended);
+        let end = read(&mut ws).await;
+        assert_eq!(end["snapshot"]["phase"], "hidden");
+        let mut again = connect(&url).await;
+        write(
+            &mut again,
+            json!({"type":"subscribe_thread","subId":"s2","threadId":"t"}),
+        )
+        .await;
+        loop {
+            if read(&mut again).await["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert_eq!(read(&mut again).await["text"], "hello");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), again.next())
+                .await
+                .is_err(),
+            "no stale cursor replayed"
+        );
+    }
+    #[tokio::test]
     async fn thread_replay_cursors_stream_resync_and_page() {
         let (_dir, host, url) = setup().await;
         let id = ThreadId::from("t");
@@ -1498,6 +1639,7 @@ mod tests {
             .append(
                 &id,
                 vec![LogEvent::RunFinished(goat2_contracts::RunFinished {
+                    stopped_by: None,
                     run_id: run,
                     outcome: goat2_contracts::RunOutcome::Completed,
                     reason: None,
@@ -1923,7 +2065,9 @@ mod tests {
             inject_line: std::sync::atomic::AtomicBool::new(false),
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals: None,
+            cursor: crate::cursor::CursorHub::new(),
         });
+        tokio::spawn(host.cursor.clone().run());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = router_with(host.clone(), options);
