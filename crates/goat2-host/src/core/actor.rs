@@ -166,6 +166,9 @@ struct ActiveRun {
 struct Session {
     pgen: u64,
     session: Arc<dyn EngineSession>,
+    /// The engine driver this session runs (from its EngineRef at start): recorded on each
+    /// run.accepted.
+    driver: goat2_contracts::EngineDriver,
 }
 
 struct Actor {
@@ -1025,7 +1028,11 @@ impl Actor {
                     .expect("sessions")
                     .insert(self.id.clone(), (pgen, session.clone()));
                 self.host.engine_groups_changed();
-                self.session = Some(Session { pgen, session });
+                self.session = Some(Session {
+                    pgen,
+                    session,
+                    driver: handle.engine_ref.driver.clone(),
+                });
                 let mut events = handle.events;
                 let tx = self.tx.clone();
                 tokio::spawn(async move {
@@ -1131,7 +1138,11 @@ impl Actor {
             self.phase = Phase::Idle;
             return;
         }
-        let Some(session) = self.session.as_ref().map(|s| s.session.clone()) else {
+        let Some((session, driver)) = self
+            .session
+            .as_ref()
+            .map(|s| (s.session.clone(), s.driver.clone()))
+        else {
             self.phase = Phase::Idle;
             return;
         };
@@ -1162,7 +1173,7 @@ impl Actor {
                 let mut events = vec![LogEvent::RunAccepted(RunAccepted {
                     run_id: run_id.clone(),
                     engine_turn_ref: EngineTurnRef {
-                        driver: goat2_contracts::EngineDriver::Codex,
+                        driver,
                         id: turn_id.clone(),
                     },
                 })];
