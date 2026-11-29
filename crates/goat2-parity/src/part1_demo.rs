@@ -1165,10 +1165,15 @@ fn c2(ctx: &Ctx) -> Result<Criterion, String> {
                 i.clone(),
                 host.cards
                     .get(i)
-                    .map(|c| c["status"].clone())
+                    .map(|c| json!({"status": c["status"], "appliedSeq": c["appliedSeq"], "cardSeq": c["cardSeq"]}))
                     .unwrap_or(Value::Null),
             )
         })
+        .collect();
+    // The log as the host streamed it at that moment (input.accepted / run.started per thread).
+    let logs_then: BTreeMap<String, Vec<Value>> = ids
+        .iter()
+        .map(|i| (i.clone(), host.events(i).iter().map(brief).collect()))
         .collect();
     let _ = host.pump(Duration::from_millis(500), |_| false);
     let still = running_queued(&host, &ids) == (2, 1);
@@ -1211,7 +1216,7 @@ fn c2(ctx: &Ctx) -> Result<Criterion, String> {
             if seen { "seen" } else { "NOT seen" },
             if still { ", held 500 ms" } else { "" }
         ),
-        evidence: json!({"cap": 2, "snapshotWhenTwoRunOneWaits": snapshot, "heldAfter500ms": still, "maxRunningAtOnce": max_running, "allCompleted": completed, "statusTrail": trail, "fakeMismatches": mm, "fakeReports": reports}),
+        evidence: json!({"cap": 2, "snapshotWhenTwoRunOneWaits": snapshot, "streamedLogAtSnapshot": logs_then, "heldAfter500ms": still, "maxRunningAtOnce": max_running, "allCompleted": completed, "statusTrail": trail, "fakeMismatches": mm, "fakeReports": reports}),
     })
 }
 
