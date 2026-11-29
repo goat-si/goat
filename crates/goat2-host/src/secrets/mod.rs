@@ -5,10 +5,11 @@
 //! the thread. Ported from GOAT v1 `apps/server/src/secrets/` and
 //! `apps/server/src/auth/ServerSecretStore.ts` @ 916b5ccc1b2 (see `docs/PROVENANCE.md`).
 //!
-//! Values never reach the model, `goat.jsonl`, logs, screenshots or a phone: the thread side
-//! ([requests::SecretRequestLedger]) only ever receives the value-free `SecretRequest`, value types
-//! redact their `Debug`, and error texts are fixed strings. `tests.rs` checks this with marker
-//! values.
+//! Values never reach the thread side ([requests::SecretRequestLedger] only ever receives the
+//! value-free `SecretRequest`, so nothing reaches `goat.jsonl`), logs, `Debug` output or error
+//! texts (fixed strings). `tests/secrets_canary.rs` checks exactly those with marker values
+//! (including a card security code). The model, screenshot and phone surfaces are not wired to
+//! this module yet; the canary covers each when it is.
 
 pub mod authenticator;
 pub mod one_password;

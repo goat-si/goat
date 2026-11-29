@@ -13,7 +13,7 @@
 //! [SecretValue], [LoginItem], [CardDetails] and [AuthenticatorSetup], whose `Debug` is redacted, and
 //! no log line or error text carries one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -762,6 +762,16 @@ impl SecretRequests {
             // value; a decline removes it, and is not recorded while it cannot (final review 7), so
             // the request stays open for another answer.
             let _guard = self.lock();
+            // Only a leftover no answer confirmed goes; a confirmed value belongs to a recorded
+            // answer (round 8 P2).
+            let confirmed = matches!(
+                self.store.get(&name),
+                Ok(Some(bytes)) if serde_json::from_slice::<StoredSecret>(&bytes)
+                    .is_ok_and(|stored| stored.unconfirmed.is_none())
+            );
+            if confirmed {
+                return Err(Reason::AlreadyAnswered.into());
+            }
             if !self.remove_logged(&name) {
                 return Err(Reason::StoreFailed.into());
             }
@@ -1118,6 +1128,12 @@ impl SecretRequests {
                 self.remove_logged(&name);
                 return Err(error.into());
             }
+            // Live from the moment it is written, under the same lock, so a sweep (which also
+            // holds it) never sees this reservation as abandoned (fix-forward review P2).
+            live_reservations()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(name.clone());
             (stored, item)
         };
         let mut reservation = Reservation {
@@ -1292,18 +1308,35 @@ impl SecretRequests {
                         continue;
                     }
                     let _guard = self.lock();
-                    let stored = self
-                        .store
-                        .get(&name)
-                        .ok()
-                        .flatten()
-                        .and_then(|bytes| serde_json::from_slice::<StoredSecret>(&bytes).ok());
-                    let live = stored.is_some_and(|stored| {
-                        match (stored.login_consumed, stored.code_expires_at) {
-                            (Some(true), Some(expires_at)) => now < expires_at,
-                            _ => now - stored.saved_at <= SECRET_REF_TTL_MS,
+                    // A read that fails is not proof the value expired: it stays for the next
+                    // sweep (stage 1 P2s, final review 6).
+                    let stored = match self.store.get(&name) {
+                        Ok(bytes) => bytes
+                            .and_then(|bytes| serde_json::from_slice::<StoredSecret>(&bytes).ok()),
+                        Err(error) => {
+                            tracing::warn!(
+                                error_tag = error.kind(),
+                                "Could not read a secret ref while sweeping"
+                            );
+                            continue;
                         }
-                    });
+                    };
+                    // A reservation no fill in this process holds was left by one that ended
+                    // mid-fill: the value may have been used, so it goes (fail closed).
+                    let abandoned = stored
+                        .as_ref()
+                        .is_some_and(|stored| stored.login_in_flight == Some(true))
+                        && !live_reservations()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .contains(&name);
+                    let live = !abandoned
+                        && stored.is_some_and(|stored| {
+                            match (stored.login_consumed, stored.code_expires_at) {
+                                (Some(true), Some(expires_at)) => now < expires_at,
+                                _ => now - stored.saved_at <= SECRET_REF_TTL_MS,
+                            }
+                        });
                     if !live && self.remove_logged(&name) {
                         removed += 1;
                     }
@@ -1363,7 +1396,19 @@ impl Reservation<'_> {
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         self.release_removing();
+        live_reservations()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(self.name);
     }
+}
+
+/// The names of reservations a fill in this process holds right now (one GOAT server per data
+/// dir, docs/DECISIONS.md). An in-flight envelope not in it was left by a process that ended
+/// mid-fill; the sweep removes it (stage 1 P2s, final review 6).
+fn live_reservations() -> &'static Mutex<HashSet<String>> {
+    static LIVE: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    LIVE.get_or_init(Default::default)
 }
 
 fn answer_type(answer: &SecretRequestAnswer) -> &'static str {

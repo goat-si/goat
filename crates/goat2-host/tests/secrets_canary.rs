@@ -173,6 +173,18 @@ const MARKERS: [&str; 9] = [
     "CANARY-code-9911",
 ];
 
+/// The card's security code. Only four digits, so it is checked where no unrelated digits can
+/// appear by chance (thread records, Debug and model-facing text, files at rest); in logs, which
+/// carry timestamps, the check is that no "cvc" field is written at all.
+const CVC: &str = "9862";
+
+fn assert_no_cvc(what: &str, text: &str) {
+    assert!(
+        !text.contains(CVC),
+        "{what} leaked the card security code: {text}"
+    );
+}
+
 fn assert_clean(what: &str, text: &str) {
     for marker in MARKERS {
         assert!(!text.contains(marker), "{what} leaked {marker}: {text}");
@@ -343,7 +355,7 @@ async fn canary_values_never_reach_the_thread_logs_errors_or_disk() {
         number: MARKERS[3].into(),
         expiry_month: "12".into(),
         expiry_year: "2031".into(),
-        cvc: "737".into(),
+        cvc: CVC.into(),
         name: MARKERS[4].into(),
     };
     seen.push(format!("{card:?}"));
@@ -413,14 +425,28 @@ async fn canary_values_never_reach_the_thread_logs_errors_or_disk() {
     assert!(recorded.len() >= 6, "every save was recorded: {recorded:?}");
     assert_clean("thread records", &serde_json::to_string(&recorded).unwrap());
     assert_clean("thread records (Debug)", &format!("{recorded:?}"));
+    assert_no_cvc("thread records", &serde_json::to_string(&recorded).unwrap());
     let logs = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(
         logs.contains("SecretRequests.answer"),
         "spans were captured: {logs}"
     );
     assert_clean("logs", &logs);
+    assert!(
+        !logs.to_lowercase().contains("cvc"),
+        "logs named the card security code: {logs}"
+    );
+    // The value itself, as a number of its own (timestamps carry longer digit runs).
+    let standalone = regex::Regex::new(&format!("(^|[^0-9]){CVC}([^0-9]|$)")).unwrap();
+    assert!(
+        !standalone.is_match(&logs),
+        "logs carried the card security code: {logs}"
+    );
     for text in &seen {
         assert_clean("model-facing or Debug text", text);
+    }
+    for text in &seen {
+        assert_no_cvc("model-facing or Debug text", text);
     }
     // Every value was used once, so nothing readable is left at rest.
     let mut files = Vec::new();
@@ -428,6 +454,10 @@ async fn canary_values_never_reach_the_thread_logs_errors_or_disk() {
     for path in files {
         let bytes = std::fs::read(&path).unwrap();
         assert_clean(
+            &path.display().to_string(),
+            &String::from_utf8_lossy(&bytes),
+        );
+        assert_no_cvc(
             &path.display().to_string(),
             &String::from_utf8_lossy(&bytes),
         );
