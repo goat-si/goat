@@ -599,11 +599,46 @@ fn floor_boundary(text: &str, mut i: usize) -> usize {
 
 /// v1 `redactLogText` (`:424-443`): credentials replaced, then the text cut to a bound.
 pub fn redact_log_text(text: &str) -> String {
-    redact_log_line(text, &mut Vec::new())
+    redact_log_line(text, &mut LineState::default())
 }
 
-/// [`redact_log_text`] for one line of a log, carrying open PEM blocks across lines.
-pub fn redact_log_line(text: &str, open_keys: &mut Vec<String>) -> String {
+/// What one line's redaction leaves for the next, so a log redacted line by line hides what v1's
+/// whole-text pass hides across lines: PEM blocks still open, a folded `Authorization` / `Cookie`
+/// header (`:381-412`, continuation lines start with a space or tab), and an authorization
+/// assignment whose value is on a later line (`LONE_SCHEME_WORD`, `:276-280`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LineState {
+    /// Labels of PEM blocks opened on an earlier line and not yet closed (bounded).
+    pub open_keys: Vec<String>,
+    /// The previous line was a credential header; an indented line continues it.
+    folded_header: bool,
+    /// An authorization assignment ended without its value; the next non-blank line holds it.
+    value_next: bool,
+}
+
+static CREDENTIAL_HEADER: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)\b(?:(?:set-)?cookie|authorization)\s*:"));
+static DANGLING_AUTHORIZATION: LazyLock<Regex> =
+    LazyLock::new(|| re(r"(?i)\bauthorization\s*[=:]\s*(?:[A-Za-z][\w+.~-]*)?[ \t]*$"));
+
+/// [`redact_log_text`] for one line of a log, carrying [`LineState`] across lines.
+pub fn redact_log_line(text: &str, state: &mut LineState) -> String {
+    if text.trim().is_empty() {
+        // A blank line ends a folded header; a dangling value may still follow it (v1 skips
+        // whitespace before the value).
+        state.folded_header = false;
+        return text.to_string();
+    }
+    let continues_header = state.folded_header && text.starts_with([' ', '\t']);
+    if continues_header || state.value_next {
+        state.value_next = false;
+        state.folded_header = continues_header;
+        let _ = mask_private_keys(text, &mut state.open_keys);
+        return MASK.to_string();
+    }
+    state.folded_header = CREDENTIAL_HEADER.is_match(text);
+    state.value_next = DANGLING_AUTHORIZATION.is_match(text);
+    let open_keys = &mut state.open_keys;
     let cut = text.len() > MAX_SCANNED;
     let scanned = if cut {
         mask_unfinished(&text[..floor_boundary(text, MAX_SCANNED)])

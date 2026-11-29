@@ -1467,3 +1467,98 @@ mod review_round_5 {
         assert!(!err.detail.contains("MIIEsecretbody"), "{}", err.detail);
     }
 }
+
+mod review_round_6 {
+    //! The finding of review round 6 on fbf76f9396: folded credential headers.
+    use super::*;
+    use crate::worktree::git::stderr_summary;
+    use std::os::unix::fs::PermissionsExt;
+
+    const FOLDED: &str = "remote: Authorization: Bearer\n\tfoldedsecretvalue\nremote: Cookie: a=1;\n b=sessionsecret\nafter\n";
+
+    #[test]
+    fn finding_1_folded_headers_stay_hidden_line_by_line() {
+        // the preparation log, fed line by line
+        let mut log = PreparationLog::new();
+        for l in FOLDED.lines() {
+            log.append(l);
+        }
+        let text = log.render().unwrap();
+        assert!(
+            !text.contains("foldedsecret") && !text.contains("sessionsecret"),
+            "{text}"
+        );
+        assert!(text.ends_with("after"), "{text}");
+        // failure summaries
+        let s = stderr_summary(FOLDED).unwrap();
+        assert!(
+            !s.contains("foldedsecret") && !s.contains("sessionsecret"),
+            "{s}"
+        );
+        // a dangling authorization assignment, value after a blank line
+        let mut log = PreparationLog::new();
+        for l in [
+            "export authorization=Bearer",
+            "",
+            "valuesecret0123456789",
+            "next",
+        ] {
+            log.append(l);
+        }
+        let text = log.render().unwrap();
+        assert!(!text.contains("valuesecret"), "{text}");
+        assert!(text.ends_with("next"), "{text}");
+        // a blank line ends a fold: the indented line after it is shown
+        let mut log = PreparationLog::new();
+        for l in ["Authorization: Bearer abc", "", "  indented and harmless"] {
+            log.append(l);
+        }
+        assert!(log.render().unwrap().ends_with("indented and harmless"));
+    }
+
+    #[tokio::test]
+    async fn finding_1_streamed_stderr_hides_folded_headers() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("git");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '{}' >&2\nexit 128\n",
+                FOLDED.replace('\t', "\\t").replace('\n', "\\n")
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                crate::worktree::git::GitOptions {
+                    allow_non_zero_exit: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(
+            !out.stderr.contains("foldedsecret") && !out.stderr.contains("sessionsecret"),
+            "{}",
+            out.stderr
+        );
+        let err = Git::new(&fake)
+            .run(
+                "t",
+                dir.path(),
+                &["fetch"],
+                crate::worktree::git::GitOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !err.detail.contains("foldedsecret") && !err.detail.contains("sessionsecret"),
+            "{}",
+            err.detail
+        );
+    }
+}

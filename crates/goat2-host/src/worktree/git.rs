@@ -565,7 +565,7 @@ struct Stream {
     lines: LineSplitter,
     /// PEM blocks open across stderr lines, so a key whose opening scrolls out of the kept tail
     /// still has its body masked.
-    open_keys: Vec<String>,
+    open_keys: super::redact::LineState,
 }
 
 impl Stream {
@@ -576,7 +576,7 @@ impl Stream {
             keep_tail,
             truncated: false,
             lines: LineSplitter::new(PARTIAL_LINE_CAP),
-            open_keys: Vec::new(),
+            open_keys: super::redact::LineState::default(),
         }
     }
     fn push(&mut self, chunk: &[u8], sink: Option<LineSink<'_>>) {
@@ -636,7 +636,7 @@ fn keep_redacted(
     buf: &mut Vec<u8>,
     cap: usize,
     truncated: &mut bool,
-    open_keys: &mut Vec<String>,
+    open_keys: &mut super::redact::LineState,
     line: &str,
 ) {
     let redacted = super::redact::redact_log_line(line, open_keys);
@@ -653,7 +653,7 @@ fn keep_redacted(
 pub(crate) fn stderr_summary(stderr: &str) -> Option<String> {
     // Error details reach threads and reports, so they are redacted like the preparation log:
     // line by line, carrying open PEM blocks, before the last lines are kept.
-    let mut open_keys = Vec::new();
+    let mut open_keys = super::redact::LineState::default();
     let redacted: Vec<String> = stderr
         .split(['\n', '\r'])
         .map(|l| super::redact::redact_log_line(l, &mut open_keys))

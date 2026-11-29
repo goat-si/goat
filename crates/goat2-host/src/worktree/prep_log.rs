@@ -19,7 +19,7 @@ pub const FAILURE_LOG_MAX_CHARS: usize = 6_000;
 pub struct PreparationLog {
     lines: Vec<String>,
     /// Labels of PEM private-key blocks opened on an earlier line and not yet closed.
-    open_keys: Vec<String>,
+    open_keys: super::redact::LineState,
 }
 
 impl PreparationLog {
@@ -33,7 +33,7 @@ impl PreparationLog {
 
     /// Open PEM blocks carried to the next line (bounded by `redact::MAX_OPEN_KEYS`).
     pub fn open_key_depth(&self) -> usize {
-        self.open_keys.len()
+        self.open_keys.open_keys.len()
     }
 
     /// `appendPreparationLine` (`preparationLog.ts:18-29`): blank lines are dropped, long lines
@@ -41,6 +41,8 @@ impl PreparationLog {
     pub fn append(&mut self, raw: &str) {
         let trimmed = raw.trim_end();
         if trimmed.trim().is_empty() {
+            // Not kept, but it still ends a folded header for the redaction state.
+            redact_log_line("", &mut self.open_keys);
             return;
         }
         let redacted = redact_log_line(trimmed, &mut self.open_keys);
