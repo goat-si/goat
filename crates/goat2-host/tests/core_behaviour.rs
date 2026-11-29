@@ -6454,3 +6454,61 @@ async fn an_mcp_call_right_after_the_engine_starts_its_turn_is_accepted() {
         bot
     );
 }
+
+#[tokio::test]
+async fn a_declined_start_stops_the_wait_children_an_agent_started_meanwhile() {
+    // The run is published for MCP before start_turn answers; if the engine then declines, a
+    // child the agent started in wait mode during that window must stop with the run.
+    let t = setup(FakeScript {
+        turn_start_ms: 500,
+        ..manual()
+    })
+    .await;
+    let bot = main_bot(&t);
+    t.fake.push_turn_result(
+        &bot,
+        goat2_host::engine::TurnStartResult::Declined {
+            reason: "busy".into(),
+        },
+    );
+    send(&t, &bot, "declined-window", "work", InputMode::Followup).await;
+    eventually("the engine process started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Start { thread_id, .. } if thread_id == &bot))
+    })
+    .await;
+    let me = caller(&t, &bot).await;
+    let host = t.host.clone();
+    tokio::spawn(async move {
+        host.thread_start(
+            &me,
+            ThreadStartArgs {
+                task: "waited".into(),
+                mode: Some(StartMode::Wait),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    let child = || {
+        t.host
+            .store()
+            .cards()
+            .into_iter()
+            .find(|c| c.parent.as_ref().is_some_and(|p| p.thread_id == bot))
+            .map(|c| c.id)
+    };
+    eventually("the child started", || child().is_some()).await;
+    let child = child().unwrap();
+    eventually("the child is running", || running(&t, &child)).await;
+    eventually("the bot's start was declined", || {
+        resend_open(&t, &bot).is_some()
+    })
+    .await;
+    eventually("the child stopped with the declined run", || {
+        !running(&t, &child)
+    })
+    .await;
+}

@@ -1229,7 +1229,11 @@ impl Actor {
             engine_inputs(&self.host.inner.store, card.side_chat_of.as_ref(), &batch).await;
         // The engine can call GOAT's MCP as soon as its turn starts, before start_turn answers:
         // publish this run (and the live session) for the MCP checks now, not only when this
-        // message is done. If the start fails, the sync after the message clears it again.
+        // message is done. A start that is not accepted ends the run through end_unstarted_run
+        // (or finish_run for Unknown), which settles any MCP work done in the window.
+        // Known gap: the MCP token belongs to the engine process, so a call from an older turn
+        // the driver is still waiting out at this point (Codex's start guard: a turn GOAT
+        // stopped, up to its stop grace, or a native turn) counts for this run.
         let (pgen, slot) = (self.pgen, permit.slot());
         self.host.runtime_update(&self.id, |rt| {
             if rt.active_run.as_ref() != Some(&run_id) {
@@ -1294,7 +1298,7 @@ impl Actor {
                     outcome: RunOutcome::Failed,
                     reason: Some(reason),
                 }));
-                self.append(events);
+                self.end_unstarted_run(&run_id_for_report, events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1321,7 +1325,7 @@ impl Actor {
                         position: None,
                     })
                 }));
-                self.append(events);
+                self.end_unstarted_run(&run_id_for_report, events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1335,7 +1339,7 @@ impl Actor {
                 // delivery takes the input off the run, and the store holds only the inputs still
                 // on the run when it finishes. The run's reason records the engine's answer.
                 let run_id_for_report = run_id.clone();
-                self.append(vec![
+                let events = vec![
                     start_failed_hold(&run_id),
                     LogEvent::RunFinished(RunFinished {
                         token_usage: None,
@@ -1343,7 +1347,8 @@ impl Actor {
                         outcome: RunOutcome::Failed,
                         reason: Some(reason),
                     }),
-                ]);
+                ];
+                self.end_unstarted_run(&run_id_for_report, events).await;
                 drop(permit);
                 self.phase = Phase::Idle;
                 self.after_run(Some(run_id_for_report), ChildResultStatus::Failed)
@@ -1931,6 +1936,25 @@ impl Actor {
     }
 
     /// End the active run: `run.finished`, engine requests closed, checkpoint, child report.
+    /// Ends a run whose turn never started (the engine declined or refused the start) the way
+    /// [Actor::finish_run] ends a running one. The run was published for MCP before the start
+    /// was answered, so an agent may have acted for it: a write in progress commits first under
+    /// the fence, later ones see the run ended, and wait-mode children it started stop.
+    async fn end_unstarted_run(&mut self, run_id: &RunId, events: Vec<LogEvent>) {
+        let fence = self.host.fence_lock(&self.id);
+        let fenced = fence.lock_owned().await;
+        self.append(events);
+        self.host.runtime_update(&self.id, |rt| {
+            if rt.active_run.as_ref() == Some(run_id) {
+                rt.active_run = None;
+                rt.run_slot = None;
+            }
+        });
+        drop(fenced);
+        self.stop_wait_children(run_id);
+        self.host.forget_wait_mode(run_id);
+    }
+
     async fn finish_run(&mut self, outcome: RunOutcome, reason: Option<String>) {
         if !matches!(self.phase, Phase::Running(_)) {
             return;

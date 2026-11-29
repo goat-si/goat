@@ -32,8 +32,8 @@ pub struct FakeScript {
     pub start_ms: u64,
     /// Fail every process start with this reason.
     pub fail_start: Option<String>,
-    /// Time `start_turn` takes to answer after the engine has started the turn (an agent can
-    /// call GOAT's MCP in that window).
+    /// Time `start_turn` takes to answer, whatever the answer (an agent can call GOAT's MCP in
+    /// that window; an accepted turn has already started).
     pub turn_start_ms: u64,
 }
 
@@ -669,7 +669,7 @@ impl EngineSession for FakeSession {
             }
             (result, shared.script.clone())
         };
-        if matches!(result, TurnStartResult::Accepted { .. }) && script.turn_start_ms > 0 {
+        if script.turn_start_ms > 0 {
             tokio::time::sleep(Duration::from_millis(script.turn_start_ms)).await;
         }
         if let (TurnStartResult::Accepted { turn_id }, true) = (&result, script.auto_finish) {
