@@ -109,19 +109,25 @@ fn main() {
         }
         {
             let tx = stop_tx.clone();
+            let lifecycle = running.lifecycle.clone();
             tokio::spawn(async move {
                 let _ = tokio::signal::ctrl_c().await;
+                // An explicit stop: marked under the lifecycle lock first, so a detach after this
+                // point is refused (409) instead of answering 200 for a host that is ending.
+                lifecycle.request_stop();
                 let _ = tx.send("interrupt");
             });
         }
         #[cfg(unix)]
         {
             let tx = stop_tx.clone();
+            let lifecycle = running.lifecycle.clone();
             tokio::spawn(async move {
                 if let Ok(mut term) =
                     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                 {
                     term.recv().await;
+                    lifecycle.request_stop();
                     let _ = tx.send("terminate");
                 }
             });

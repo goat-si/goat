@@ -16,6 +16,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// How long the host waits for all engine sessions together at shutdown before it kills the
+/// process groups of those that did not stop (the desktop's and `goat2-host stop`'s waits cover it).
+pub const ENGINE_SHUTDOWN_BUDGET: Duration = Duration::from_secs(3);
+
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
     ENGINE_IDLE_STOP_SECS, ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT,
@@ -181,6 +185,9 @@ pub(crate) struct Inner {
     /// a write either lands inside its run or is refused.
     fences: Mutex<HashMap<ThreadId, Arc<tokio::sync::Mutex<()>>>>,
     pub sessions: Mutex<HashMap<ThreadId, LiveSession>>,
+    /// Set (under the `sessions` lock) when the host shuts down: an engine that finishes starting
+    /// after that is shut down instead of registered.
+    pub shutting_down: std::sync::atomic::AtomicBool,
     pub bots: Mutex<Vec<BotProfile>>,
     pub dedupe: Mutex<HashMap<String, commands::DedupeEntry>>,
     /// Commands that run without the command lock and have not answered yet, by
@@ -298,6 +305,7 @@ impl Host {
                 child_reservations: Mutex::new(HashMap::new()),
                 fences: Mutex::new(HashMap::new()),
                 sessions: Mutex::new(HashMap::new()),
+                shutting_down: std::sync::atomic::AtomicBool::new(false),
                 bots: Mutex::new(Vec::new()),
                 dedupe: Mutex::new(HashMap::new()),
                 in_flight: Mutex::new(HashMap::new()),
@@ -423,15 +431,47 @@ impl Host {
 
     /// Stop every engine process (app quit).
     pub async fn shutdown(&self) {
-        let sessions: Vec<_> = self
-            .inner
-            .sessions
-            .lock()
-            .expect("sessions")
-            .drain()
-            .collect();
+        let sessions: Vec<_> = {
+            let mut sessions = self.inner.sessions.lock().expect("sessions");
+            self.inner
+                .shutting_down
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            sessions.drain().collect()
+        };
+        // All engines at once, within one budget; a group whose shutdown did not finish in time is
+        // killed (only those: a group that ended cleanly is never signalled again).
+        let mut set = tokio::task::JoinSet::new();
+        let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
         for (_, (_, session)) in sessions {
-            session.shutdown().await;
+            let group = session.process_group_id();
+            let task = set.spawn(async move { session.shutdown().await });
+            pending.insert(task.id(), group);
+        }
+        let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
+        while !pending.is_empty() {
+            match tokio::time::timeout_at(deadline, set.join_next_with_id()).await {
+                Ok(Some(Ok((id, ())))) => {
+                    pending.remove(&id);
+                }
+                Ok(Some(Err(err))) => {
+                    pending.remove(&err.id());
+                }
+                Ok(None) | Err(_) => break,
+            }
+        }
+        set.abort_all();
+        for group in pending.into_values().flatten() {
+            tracing::warn!(
+                group,
+                "engine did not stop in time; killing its process group"
+            );
+            #[cfg(unix)]
+            if group > 1 {
+                // SAFETY: a negative pid signals that process group; errors are ignored.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+            }
         }
         self.engine_groups_changed();
         for task in self.inner.tasks.lock().expect("tasks").drain(..) {

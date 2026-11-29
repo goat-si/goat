@@ -974,8 +974,19 @@ impl Drop for ProcessHandle {
 /// itself (pid + instance) before its token is sent, on the same connection, to stop it. A record
 /// whose server does not answer as itself is an error (exit 1) unless its process is gone.
 pub fn request_stop(data_dir: &Path) -> Result<serde_json::Value, String> {
-    let Some(record) = read_host_json(&data_dir.join("host.json")) else {
-        return Ok(json!({ "stopped": false, "reason": "no host.json for this data dir" }));
+    let path = data_dir.join("host.json");
+    let Some(record) = read_host_json(&path) else {
+        // Only a missing file is "nothing to stop"; one that exists but cannot be read or parsed
+        // may still name a running server.
+        return match std::fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok(json!({ "stopped": false, "reason": "no host.json for this data dir" }))
+            }
+            _ => Err(format!(
+                "{} exists but cannot be read as a host record; not stopping anything",
+                path.display()
+            )),
+        };
     };
     let not_answering = || {
         if process_gone(record.pid) == Some(true) {
@@ -1658,6 +1669,16 @@ mod tests {
         std::os::unix::fs::symlink(real.path(), &link).unwrap();
         assert!(write_host_json(&link.join("host.json"), &record).is_err());
         assert!(!real.path().join("host.json").exists());
+    }
+
+    // Final review cdfd3e8de3 finding 3: a host.json that cannot be read is an error, not "nothing to
+    // stop".
+    #[test]
+    fn stop_reports_an_unreadable_host_json() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(request_stop(dir.path()).unwrap()["stopped"], false);
+        std::fs::write(dir.path().join("host.json"), b"{").unwrap();
+        assert!(request_stop(dir.path()).is_err());
     }
 
     // Final review finding 4: macOS ACLs are not the mode. A data dir whose ACL makes new files

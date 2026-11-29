@@ -6163,3 +6163,50 @@ async fn a_lowered_mode_stays_and_children_never_start_above_it() {
     );
     drop(keep);
 }
+// Lane R-L, final review cdfd3e8de3 finding 2: host shutdown ends every engine within one budget;
+// an engine that does not stop has its process group killed, so none outlives the host.
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_kills_engines_that_do_not_stop_within_the_budget() {
+    use std::os::unix::process::CommandExt;
+    let t = setup_with(manual(), |_| {}).await;
+    let mut groups = Vec::new();
+    for n in 0..3 {
+        let id = start_user_thread(&t, &format!("stuck {n}"), Some("go")).await;
+        eventually("running", || running(&t, &id)).await;
+        let child = std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        t.fake.set_pgid(&id, child.id() as i32);
+        t.fake.hang_shutdown(&id);
+        groups.push((id, child.id()));
+        // Reaped below through waitpid on the pid.
+        std::mem::forget(child);
+    }
+    let started = std::time::Instant::now();
+    t.host.shutdown().await;
+    let took = started.elapsed();
+    assert!(
+        took < goat2_host::core::ENGINE_SHUTDOWN_BUDGET + Duration::from_secs(2),
+        "shutdown took {took:?}"
+    );
+    for (_, pid) in groups {
+        let mut status = 0;
+        // SAFETY: waits for our own child (the killed sleep) with a timeout loop below.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let rc = unsafe { libc::waitpid(pid as i32, &mut status, libc::WNOHANG) };
+            if rc == pid as i32 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine group {pid} still running"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(libc::WIFSIGNALED(status), "{pid} ended by a signal");
+    }
+}

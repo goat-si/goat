@@ -1035,12 +1035,22 @@ impl Actor {
         match result {
             Ok(handle) => {
                 let session: Arc<dyn EngineSession> = Arc::from(handle.session);
-                self.host
-                    .inner
-                    .sessions
-                    .lock()
-                    .expect("sessions")
-                    .insert(self.id.clone(), (pgen, session.clone()));
+                {
+                    let mut sessions = self.host.inner.sessions.lock().expect("sessions");
+                    if self
+                        .host
+                        .inner
+                        .shutting_down
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        // The host is shutting down: this engine is not registered, it stops.
+                        drop(sessions);
+                        session.shutdown().await;
+                        drop(permit);
+                        return;
+                    }
+                    sessions.insert(self.id.clone(), (pgen, session.clone()));
+                }
                 self.host.engine_groups_changed();
                 self.session = Some(Session {
                     pgen,
