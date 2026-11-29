@@ -233,13 +233,15 @@ export class ThreadTerminals {
 
   /** P3-T TUI hand-off: terminal_open_tui for the thread's native session, placed and reported like launch (one open at a
    * time, queued behind an in-flight list or open; the host's refusal becomes place's error). The TUI terminal is an
-   * ordinary terminal of the thread. */
+   * ordinary terminal of the thread. A grid function is read when the frame is sent (after any wait), so it measures the
+   * drawer as it is then. */
   async launchTui(
     place: TerminalPlace,
     placeTerminal: (terminal: TerminalSummary) => void,
-    grid: { cols: number; rows: number } = initialTerminalGrid,
+    grid: { cols: number; rows: number } | (() => { cols: number; rows: number }) = initialTerminalGrid,
   ): Promise<TerminalSummary | null> {
-    return this.openWith(place, placeTerminal, () => this.client.terminalOpenTui({ threadId: this.threadId, ...grid }), { queue: true });
+    const sized = () => (typeof grid === "function" ? grid() : grid);
+    return this.openWith(place, placeTerminal, () => this.client.terminalOpenTui({ threadId: this.threadId, ...sized() }), { queue: true });
   }
 
   private async openWith(

@@ -83,6 +83,31 @@ describe("openThreadTuiInDrawer", () => {
     }
   });
 
+  it("reads the TUI's grid when the frame is sent, after the list it waited for", async () => {
+    const { client, sent, reply, remove } = host();
+    const threadId = "t-tui-grid";
+    const registry = threadTerminals(client, threadId);
+    const drawer = registry.acquire();
+    try {
+      let grid = { cols: 25, rows: 10 };
+      const run = registry.launchTui("drawer", () => {}, () => grid);
+      await settle();
+      expect(sent.some((frame) => frame.type === "terminal_open_tui")).toBe(false);
+      // The drawer was laid out while the list was pending: the frame carries that grid.
+      grid = { cols: 131, rows: 17 };
+      reply("terminal_list", { ok: true, value: { terminals: [] } });
+      await settle();
+      expect(sent.filter((frame) => frame.type === "terminal_open_tui")).toEqual([
+        expect.objectContaining({ threadId, cols: 131, rows: 17 }),
+      ]);
+      reply("terminal_open_tui", { ok: true, value: { threadId, terminal: tui(threadId, "t3") } });
+      expect(await run).toEqual(tui(threadId, "t3"));
+    } finally {
+      drawer();
+      remove();
+    }
+  });
+
   it("reports the host's refusal as the drawer's error and places nothing", async () => {
     const { client, reply, remove } = host();
     const threadId = "t-tui-held";

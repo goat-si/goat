@@ -210,6 +210,17 @@ const handoffButton = (page: Page) => page.locator(drawer).locator("[data-tui-ha
 // The TUI terminal's tab: hc reports no title until the CLI sets one, so the drawer names it by its id (v1 label
 // fallback; the demo host's ids are t<n>), unlike the shell's "Demo Terminal".
 const closeTui = /^Close t\d+$/;
+// The TUI's terminal_open_tui grid, and the terminal_resize grids the drawer sent for the TUI terminal.
+const tuiOpenGrid = (page: Page) => page.evaluate(() => {
+  const frame = (window as TerminalTestWindow).__goat2Fake!.received.find((entry) => entry.type === "terminal_open_tui")!;
+  return frame.type === "terminal_open_tui" ? { cols: frame.cols, rows: frame.rows } : null;
+});
+const tuiResizes = (page: Page) => page.evaluate(() => {
+  const fake = (window as TerminalTestWindow).__goat2Fake!;
+  const tui = fake.terminals.list("t-copy").find((summary) => summary.argv.some((arg) => arg.includes("codex")));
+  return fake.received.flatMap((frame) => frame.type === "terminal_resize" && frame.terminalId === tui?.terminalId
+    ? [{ cols: frame.cols, rows: frame.rows }] : []);
+});
 const setEngineRef = (page: Page, threadId: string, engineRef: { driver: string; id: string }) => page.evaluate(
   ([threadId, engineRef]) => (window as TerminalTestWindow).__goat2Fake!.setEngineRef(threadId, engineRef as never),
   [threadId, engineRef] as const);
@@ -256,6 +267,11 @@ test("an idle Codex thread opens its session as a drawer terminal; sends are ref
   expect(await page.evaluate(() => (window as TerminalTestWindow).__goat2Fake!.received
     .filter((frame) => frame.type === "terminal_open_tui"))).toEqual([expect.objectContaining({ threadId: "t-copy" })]);
   expect(await countFrames(page, "terminal_open")).toBe(1);
+  // The TUI starts with the grid of a new drawer tab (Dev check: it got 25 columns): the one its surface then fits.
+  const opened = await tuiOpenGrid(page);
+  expect(opened).not.toEqual({ cols: 120, rows: 30 });
+  await expect.poll(() => tuiResizes(page)).toContainEqual(opened);
+  expect((await tuiResizes(page)).every((grid) => grid.cols === opened.cols && grid.rows === opened.rows)).toBe(true);
 
   // The session's TUI is open: a second hand-off is the host's refusal in the drawer, a send is refused with its message.
   await handoff.click();
@@ -274,6 +290,34 @@ test("an idle Codex thread opens its session as a drawer terminal; sends are ref
   await message.fill("after the TUI");
   await message.press("Enter");
   await expect.poll(() => accepted("after the TUI")).toBe(true);
+});
+
+test("a TUI that starts with a stale grid is resized to the drawer's grid once its surface mounts", async ({ page }) => {
+  await openThreadPage(page);
+  await setEngineRef(page, "t-copy", { driver: "codex", id: "019d-copy" });
+  await threadRow(page, "t-copy").click();
+  await page.keyboard.press("ControlOrMeta+j");
+  await expect.poll(() => painted(page, "GOAT demo terminal")).toBe(true);
+  // Another client's size (the Dev check's 25 columns) reaches the host instead of the drawer's.
+  await page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const send = fake.send;
+    fake.send = function (frame) {
+      send.call(this, frame.type === "terminal_open_tui" ? { ...frame, cols: 25, rows: 10 } : frame);
+    };
+  });
+  await handoffButton(page).click();
+  await expect.poll(() => painted(page, "GOAT demo terminal UI: /opt/homebrew/bin/codex resume 019d-copy")).toBe(true);
+  expect(await tuiOpenGrid(page)).toEqual({ cols: 25, rows: 10 });
+  const tuiGrid = () => page.evaluate(() => {
+    const fake = (window as TerminalTestWindow).__goat2Fake!;
+    const tui = fake.terminals.list("t-copy").find((summary) => summary.argv.some((arg) => arg.includes("codex")))!;
+    return { cols: tui.cols, rows: tui.rows };
+  });
+  await expect.poll(() => tuiResizes(page)).not.toEqual([]);
+  const measured = (await tuiResizes(page)).at(-1)!;
+  expect(measured.cols).toBeGreaterThan(25);
+  await expect.poll(tuiGrid).toEqual(measured);
 });
 
 test("a drawer shortcut pressed during a large paste reaches the shell after the paste", async ({ page }) => {

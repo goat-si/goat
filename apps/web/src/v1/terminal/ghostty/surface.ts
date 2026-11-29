@@ -302,6 +302,19 @@ export interface GhosttyTerminalSurfaceOptions {
   readonly onContextMenu?: (event: MouseEvent) => void;
 }
 
+// GOAT 2 adaptation (P3-T TUI hand-off grid, docs/PROVENANCE.md): each live surface by its mount, so the seam can size
+// a terminal it is about to open with the same cell metrics and padding a drawer surface fits with.
+const surfacesByMount = new WeakMap<Element, GhosttyTerminalSurface>();
+
+/** The grid a surface with mount's cell metrics fits into width x height (CSS px), or null without a live surface. */
+export function terminalGridForMount(
+  mount: Element,
+  width: number,
+  height: number,
+): { cols: number; rows: number } | null {
+  return surfacesByMount.get(mount)?.gridFor(width, height) ?? null;
+}
+
 export class GhosttyTerminalSurface {
   readonly canvas: HTMLCanvasElement;
   readonly input: HTMLTextAreaElement;
@@ -529,6 +542,7 @@ export class GhosttyTerminalSurface {
         stopObservingI18n,
       );
       surface.fit();
+      surfacesByMount.set(mount, surface);
       return surface;
     } catch (error) {
       stopObservingI18n();
@@ -649,6 +663,11 @@ export class GhosttyTerminalSurface {
   resendSize(): void {
     this.resizeNotified = false;
     this.fit();
+  }
+
+  /** GOAT 2 adaptation: the grid this surface's fit would measure for a width x height mount. */
+  gridFor(width: number, height: number): { cols: number; rows: number } {
+    return terminalGridSize(width, height, this.metrics, CONTENT_PADDING);
   }
 
   fit(): boolean {
@@ -932,6 +951,7 @@ export class GhosttyTerminalSurface {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (surfacesByMount.get(this.mount) === this) surfacesByMount.delete(this.mount);
     this.cancelPasteYield?.();
     this.clearHoveredLink();
     this.stopObservingResize();

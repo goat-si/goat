@@ -18,8 +18,10 @@ import type { ConnectionState } from "../../../../host/transport.ts";
 import type { ThreadCard } from "../../../../host/wire.ts";
 import { TerminalIcon } from "../../../components/solar";
 import { focusTerminal } from "../../../lib/terminalFocus";
-import { useTerminalUiStateStore } from "../../../terminalUiStateStore";
+import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
+import { initialTerminalGrid } from "../../state/terminal";
 import { threadTerminals, type ThreadTerminals } from "../../state/threadTerminals";
+import { measureDrawerTerminalGrid } from "./drawerGrid";
 import { threadRefOf } from "./projectScriptRun";
 import { drawerActionButton, useDrawerActionGroup } from "./terminalMove";
 
@@ -45,13 +47,21 @@ export function tuiHandoffBlocker(card: TuiCard | null | undefined, connection: 
 
 const opening = new WeakSet<ThreadTerminals>();
 
+/** Two frames: the drawer that just opened is committed and laid out. */
+const laidOut = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
 /**
  * terminal_open_tui through the thread's terminal registry; the TUI terminal opens as a new active drawer tab, the drawer
  * opens and the terminal takes the focus. One hand-off per thread at a time (a second click while one is pending sends
  * nothing). A click while the drawer lists or opens a terminal waits for it, then sends. Resolves the failure (also the
  * drawer's error line, also when the host never answered: not connected, the list failed), or null once placed.
+ * The TUI starts with the grid a new drawer tab has when the frame is sent (measureDrawerTerminalGrid in scope; a closed
+ * drawer with terminals is opened and laid out first), v1's 120x30 only when nothing can be measured; the drawer's
+ * surface sends its own grid once it mounts, as for every terminal, so a stale start corrects itself.
  */
-export async function openThreadTuiInDrawer(client: HostClient, threadId: string): Promise<string | null> {
+export async function openThreadTuiInDrawer(
+  client: HostClient, threadId: string, scope?: ParentNode | null,
+): Promise<string | null> {
   const registry = threadTerminals(client, threadId);
   if (opening.has(registry)) return null;
   opening.add(registry);
@@ -59,12 +69,22 @@ export async function openThreadTuiInDrawer(client: HostClient, threadId: string
   const release = registry.acquire();
   try {
     const threadRef = threadRefOf(threadId);
+    const store = useTerminalUiStateStore.getState();
+    const layout = selectThreadTerminalUiState(store.terminalUiStateByThreadKey, threadRef);
+    // A closed drawer with terminals opens first so its surfaces can be measured (an empty one has none, and v1's store
+    // would seed a placeholder id on open: it opens with the TUI below).
+    if (!layout.terminalOpen && layout.terminalIds.length > 0) {
+      store.setTerminalOpen(threadRef, true);
+      // Without a DOM (unit tests) there is nothing to lay out or measure.
+      if (typeof requestAnimationFrame === "function") await laidOut();
+    }
+    const grid = () => measureDrawerTerminalGrid(scope) ?? initialTerminalGrid;
     const terminal = await registry.launchTui("drawer", ({ terminalId }) => {
       const store = useTerminalUiStateStore.getState();
       store.newTerminal(threadRef, terminalId);
       store.setTerminalOpen(threadRef, true);
       focusTerminal(threadRef, terminalId);
-    });
+    }, grid);
     if (terminal) return null;
     const { errors, listError } = registry.getState();
     if (errors.drawer !== null) return errors.drawer;
@@ -79,8 +99,9 @@ export async function openThreadTuiInDrawer(client: HostClient, threadId: string
   }
 }
 
-/** The hand-off for a thread: why it is disabled (null: enabled) and the action. */
-export function useThreadTuiHandoff(threadId: string) {
+/** The hand-off for a thread: why it is disabled (null: enabled) and the action. scope: where the thread's drawer is
+ * (default: the shown drawer in the document). */
+export function useThreadTuiHandoff(threadId: string, scope?: ParentNode | null) {
   const client = useClient();
   const status = useHostSelector((snapshot) => snapshot.state.cards[threadId]?.status);
   const engineRef = useHostSelector((snapshot) => snapshot.state.cards[threadId]?.engineRef ?? null);
@@ -93,7 +114,7 @@ export function useThreadTuiHandoff(threadId: string) {
     open: () => {
       if (blocker !== null || pending) return;
       setPending(true);
-      void openThreadTuiInDrawer(client, threadId).finally(() => setPending(false));
+      void openThreadTuiInDrawer(client, threadId, scope).finally(() => setPending(false));
     },
   };
 }
@@ -101,7 +122,7 @@ export function useThreadTuiHandoff(threadId: string) {
 /** The hand-off button in the drawer's action group (see the header). */
 export function TuiHandoffAction({ root, sidebar, threadId }: { root: HTMLElement | null; sidebar: boolean; threadId: string }) {
   const group = useDrawerActionGroup(root);
-  const handoff = useThreadTuiHandoff(threadId);
+  const handoff = useThreadTuiHandoff(threadId, root);
   if (!group) return null;
   return createPortal(drawerActionButton(sidebar, {
     label: OPEN_TUI_LABEL, onClick: handoff.open, disabledReason: handoff.blocker, data: { "data-tui-handoff": "" },
