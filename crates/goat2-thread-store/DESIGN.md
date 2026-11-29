@@ -225,7 +225,8 @@ unknown; consumers use conservative fallbacks.
 
 Every thread read returns cursor (epoch, head). Subscriptions register their channel under the same
 lock as appends, so nothing falls between replay and live. A full channel (1024) drops the subscriber;
-the client resubscribes with its last cursor.
+the client resubscribes with its last cursor. A thread quarantined because its goat.jsonl was replaced
+outside the store also drops its subscribers; a resubscribe returns `CorruptLog`.
 
 ## Compaction (PRD perf finding 9)
 
