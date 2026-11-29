@@ -1,4 +1,4 @@
-// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/rightPanelStore.ts @916b5cc. No right file panel in GOAT 2's thread view: opening a file there does nothing.
+// Seam (lane F, wp7 / message markdown): replaces v1 apps/web/src/rightPanelStore.ts @916b5cc. No right file panel in GOAT 2's thread view: opening a file there does nothing, and (wp8) the sidebar's PR-list click opens no panel (GOAT 2 threads carry no PRs yet).
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { scopedThreadKey } from "@goat/client-runtime/environment";
 import type { ScopedThreadRef } from "@goat/contracts";
@@ -17,6 +17,8 @@ type ThreadRightPanelState = {
 type RightPanelState = {
   byThreadKey: Record<string, ThreadRightPanelState>;
   openFile: (threadRef: ScopedThreadRef, path: string, line?: number | null) => void;
+  /** The sidebar's PR-list click (v1 SidebarThreadRow): GOAT 2 threads carry no PRs yet, so no panel opens (wp8). */
+  open: (threadRef: ScopedThreadRef, surface: string) => void;
   activateTerminal: (ref: ScopedThreadRef, surfaceId: string, terminalId: string) => void;
   activateSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
 };
@@ -42,6 +44,7 @@ export const useRightPanelStore = createStore<RightPanelState>((set) => {
   return {
     byThreadKey: {},
     openFile: () => {},
+    open: () => {},
     activateTerminal: (ref, surfaceId, terminalId) => update(ref, (panel) => {
       const surface = panel.surfaces.find((entry) => entry.id === surfaceId);
       if (surface?.kind !== "terminal" || !surface.terminalIds.includes(terminalId)) return panel;

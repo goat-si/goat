@@ -39,3 +39,8 @@ export interface ComposerFileAttachment extends Omit<ChatFileAttachment, "previe
   uploadedAttachmentId?: string;
   uploadEnvironmentId?: EnvironmentId;
 }
+
+/** Lane F wp8 (thread sidebar): GOAT 2 keeps no v1 composer drafts per thread, so no row shows v1's unsent-draft pen. */
+export function useThreadHasUnsentDraft(_threadRef: unknown): boolean {
+  return false;
+}

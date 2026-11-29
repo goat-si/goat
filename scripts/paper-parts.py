@@ -386,14 +386,11 @@ P("TlRowRunning", T1, TL + ".9", "Running bun test", "text: ReactNode", texts={"
 # picker: the model chip node is a slot so the thread view can host v1's ProviderModelPicker (P2-M, board 1QM8-2);
 # ThreadModelChip draws the board's chip until it does.
 # drawer: the needs-you dock, the composer's top drawer inside the frame above the input (structure/70, board 2TLS-3).
-P("ThreadComposer", T1, TC, "Ask anything", "input: ReactNode; plus: object; access: object; spinner: ReactNode; picker: ReactNode; effort: object; send: ReactNode; banner: ReactNode; drawer: ReactNode",
-  slots={"0.0.0.0.0": "{input}", "0.0.0.1.1.2": "{spinner}", "0.0.0.1.1.3": "{picker}", "0.0.0.1.2": "{send}"},
-  attrs={"0.0.0.1.0": "{...plus}", "0.0.0.1.1.0": "{...access}", "0.0.0.1.1.4": "{...effort}"}, before={"0.0.0": "{banner}", "0.0.0.0": "{drawer}"})
+# ThreadComposer, ComposerSpinner: retired; the thread composer renders from v1 (seam goat2/composer/V1ThreadComposer.tsx, gap G5).
 # Icon slots: the boards draw Paper stand-in shapes (solid squares/circles) where v1 draws a real icon; the app passes the
 # v1 icon (ProviderGlyph for the provider mark, GoatWordmark for the GOAT mark). check_placeholders fails on any left.
 P("ThreadModelChip", T1, TC + ".0.0.0.1.1.3", "GPT-5.5", "icon: ReactNode; label: ReactNode; button: object", texts={"GPT-5.5": "{label}"}, slots={"0": "{icon}"}, attrs={"": "{...button}"})
 P("ComposerStop", T1, TC + ".0.0.0.1.2", "svg", "button: object", attrs={"0": "{...button}"})
-P("ComposerSpinner", T1, TC + ".0.0.0.1.1.2", "svg")
 P("ThreadHeader", T1, "0.0.2.0", "api-server", "icon: ReactNode; project: ReactNode; title: ReactNode", slots={"0.0.0.0.0": "{icon}"}, texts={"api-server": "{project}", "Refactor billing webhooks": "{title}"})
 P("ThreadSidebarCol", T1, TSB, "Priority (2)", "top: ReactNode; search: ReactNode; list: ReactNode", slots={"0": "{top}", "1": "{search}", "2": "{list}"})
 # ThreadSidebarTop: retired; the thread sidebar top bar renders from v1 (seam goat2/ThreadSidebarTopBar.tsx).
