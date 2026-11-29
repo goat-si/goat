@@ -216,6 +216,8 @@ pub enum Response {
         firing_id: String,
         dispatch: Dispatch,
     },
+    /// The occurrence is not a fixed-width RFC 3339 UTC time (`2026-12-01T09:00:00.000Z`).
+    BadOccurrence,
     /// The occurrence is at or before one whose receipt was already dropped from history.
     OccurrencePassed {
         through: String,
@@ -488,6 +490,10 @@ impl ControlState {
                 occurrence,
                 firing_id,
             } => {
+                // Text order must be time order for the dropped-history watermark below.
+                if !canonical_occurrence(occurrence) {
+                    return Response::BadOccurrence;
+                }
                 // A firing id names one firing (v1's primary key): a repeat gets that firing back.
                 let taken = self
                     .schedules
@@ -654,6 +660,10 @@ impl ControlState {
         }
     }
 
+    /// Renewal goes by token: while nobody else holds the lease, its holder may renew it even
+    /// after it lapsed or a fence check found it expired, and the same token is live again. Safe,
+    /// since no other holder was granted in between; a receiver must not remember "expired" per
+    /// token, only the highest token it has seen.
     fn lease_renew(
         &mut self,
         now: u64,
@@ -793,6 +803,28 @@ fn prune_firings(firings: &mut Vec<Firing>) -> Option<String> {
         keep
     });
     dropped
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ`: the one occurrence format, so text order is time order.
+fn canonical_occurrence(o: &str) -> bool {
+    let b = o.as_bytes();
+    b.len() == 24
+        && b.iter().enumerate().all(|(i, &c)| match i {
+            4 | 7 => c == b'-',
+            10 => c == b'T',
+            13 | 16 => c == b':',
+            19 => c == b'.',
+            23 => c == b'Z',
+            _ => c.is_ascii_digit(),
+        })
+        && {
+            let num = |r: std::ops::Range<usize>| o[r].parse::<u32>().unwrap_or(u32::MAX);
+            (1..=12).contains(&num(5..7))
+                && (1..=31).contains(&num(8..10))
+                && num(11..13) < 24
+                && num(14..16) < 60
+                && num(17..19) < 60
+        }
 }
 
 /// A snapshot file's bytes: `{"v":1,"state":{...}}`.

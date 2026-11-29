@@ -54,11 +54,14 @@ impl ControlTimings {
     /// Voters only reachable over a relay that can restart and drop every session (PRD
     /// part4/plan.md 4.5 "릴레이 위 openraft", proposal 10 s): a follower waits lease (6 s) plus
     /// 4-6 s, so at least 10 s without a heartbeat, before it campaigns; a relay reconnect inside
-    /// that starts no election. With 0.45-0.95 s one-way relay latency the PreVote and vote rounds
-    /// add about 4 s: a new leader took 14.7-17.5 s in turmoil (25 runs).
+    /// that starts no election. openraft gives each append (heartbeat included) the heartbeat
+    /// interval as its deadline and the transport three quarters of it (openraft 0.10.1
+    /// `replication/mod.rs:333`, `network/rpc_option.rs:45`), so the heartbeat must outlast a relay
+    /// round trip (0.9-1.9 s): 3 s gives 2.25 s. With 0.45-0.95 s one-way latency a new leader
+    /// took 12.4-15.6 s in turmoil (25 runs).
     pub const fn relay() -> Self {
         Self {
-            heartbeat_ms: 1000,
+            heartbeat_ms: 3_000,
             election_min_ms: 4_000,
             election_max_ms: 6_000,
         }
@@ -109,6 +112,11 @@ pub struct ControlNode {
     clock: Clock,
     /// The latest term whose [`Command::TermStart`] this node committed as leader.
     term_started: tokio::sync::watch::Receiver<u64>,
+    /// Writes TermStart while this node exists; aborted on drop so a dropped node lets go of its
+    /// `Raft` (the task holds a clone).
+    term_writer: tokio::task::AbortHandle,
+    /// Hands leadership back to Home (`crate::reclaim`); aborted on drop like `term_writer`.
+    reclaim: tokio::task::AbortHandle,
 }
 
 impl ControlNode {
@@ -135,21 +143,30 @@ impl ControlNode {
         };
         let raft = Raft::new(id, config, network, log, state.clone()).await?;
         let (started_tx, term_started) = tokio::sync::watch::channel(0);
-        let node = Self {
+        let term_writer = tokio::spawn(write_term_starts(
+            raft.clone(),
+            clock.clone(),
+            timings.leaderless_ms(),
+            started_tx,
+        ))
+        .abort_handle();
+        let reclaim = tokio::spawn(crate::reclaim::run_home_reclaim(
+            id,
+            raft.clone(),
+            state.clone(),
+            std::time::Duration::from_millis(timings.election_max_ms + 2 * timings.heartbeat_ms),
+            std::time::Duration::from_millis(timings.heartbeat_ms),
+        ))
+        .abort_handle();
+        Ok(Self {
             id,
             raft,
             state,
             clock,
             term_started,
-        };
-        let leaderless_ms = timings.leaderless_ms();
-        tokio::spawn(write_term_starts(
-            node.raft.clone(),
-            node.clock.clone(),
-            leaderless_ms,
-            started_tx,
-        ));
-        Ok(node)
+            term_writer,
+            reclaim,
+        })
     }
 
     /// Forms a new record with these voters (machine id as each node's addr). Only on the first
@@ -190,8 +207,9 @@ impl ControlNode {
     /// Whether `fence` is still the live token of lease `key`: commits a
     /// [`Command::FenceCheck`] through the leader and answers from its applied result, at that
     /// entry's time. Call it right before a hard-to-undo action; on a follower or a cut-off leader
-    /// it fails (within `election_max_ms`) instead of answering from a stale copy, and once it has
-    /// said "expired" no failover can make the lease live again.
+    /// it fails (within `election_max_ms`) instead of answering from a stale copy. Once it has said
+    /// "expired", no failover makes the lease live again; only its own holder renewing it with the
+    /// same token can, while nobody else has taken it (see `ControlState` lease renewal).
     pub async fn check_fence(&self, key: &str, fence: u64) -> Result<bool, FenceCheckError> {
         let limit = std::time::Duration::from_millis(self.raft.config().election_timeout_max);
         let cmd = Command::FenceCheck {
@@ -225,6 +243,13 @@ impl ControlNode {
 
     pub async fn shutdown(&self) {
         let _ = self.raft.shutdown().await;
+    }
+}
+
+impl Drop for ControlNode {
+    fn drop(&mut self) {
+        self.term_writer.abort();
+        self.reclaim.abort();
     }
 }
 

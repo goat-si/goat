@@ -1,5 +1,10 @@
 use super::*;
 
+/// The n-th minute of 2026-12-01 as a canonical occurrence.
+fn occ(n: u32) -> String {
+    format!("2026-12-01T{:02}:{:02}:00.000Z", n / 60, n % 60)
+}
+
 fn entry(at_ms: u64, cmd: Command) -> ControlEntry {
     ControlEntry::new(at_ms, &cmd)
 }
@@ -251,7 +256,7 @@ fn a_schedule_occurrence_fires_once_and_keeps_v1_receipt_rules() {
     let mut s = ControlState::default();
     let fire = |f: &str| Command::ScheduleFire {
         task_id: "t".into(),
-        occurrence: "2026-12-01T09:00".into(),
+        occurrence: "2026-12-01T09:00:00.000Z".into(),
         firing_id: f.into(),
     };
     assert_eq!(
@@ -314,7 +319,7 @@ fn a_schedule_occurrence_fires_once_and_keeps_v1_receipt_rules() {
     for i in 0..10u64 {
         let c = Command::ScheduleFire {
             task_id: "t".into(),
-            occurrence: format!("o{i}"),
+            occurrence: occ(600 + i as u32),
             firing_id: format!("g{i}"),
         };
         s.apply(20 + i, &entry(4, c));
@@ -583,7 +588,7 @@ fn unknown_firings_beyond_five_go() {
     for o in 0..20u32 {
         let f = Command::ScheduleFire {
             task_id: "t".into(),
-            occurrence: format!("o{o:03}"),
+            occurrence: occ(o),
             firing_id: format!("f{o}"),
         };
         s.apply(100 + u64::from(o) * 2, &entry(1, f));
@@ -740,15 +745,71 @@ fn a_firing_id_names_one_firing_across_tasks() {
         firing_id: "f1".into(),
     };
     assert_eq!(
-        s.apply(1, &entry(1, fire("a", "o1"))),
+        s.apply(1, &entry(1, fire("a", "2026-12-01T01:00:00.000Z"))),
         Response::Fired { fence: 1 }
     );
     assert_eq!(
-        s.apply(2, &entry(1, fire("b", "o1"))),
+        s.apply(2, &entry(1, fire("b", "2026-12-01T01:00:00.000Z"))),
         Response::AlreadyFired {
             firing_id: "f1".into(),
             dispatch: Dispatch::Dispatching
         }
     );
     assert!(s.schedules.get("b").is_none_or(|f| f.is_empty()));
+}
+
+#[test]
+fn only_canonical_utc_occurrences_fire() {
+    let mut s = ControlState::default();
+    let fire = |o: &str, f: &str| Command::ScheduleFire {
+        task_id: "t".into(),
+        occurrence: o.into(),
+        firing_id: f.into(),
+    };
+    for (i, bad) in [
+        "2026-12-01T09:00:00+09:00",
+        "2026-12-01T01:00:00Z",
+        "2026-12-01T01:00:00.5Z",
+        "o1",
+        "",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            s.apply(i as u64 + 1, &entry(1, fire(bad, &format!("b{i}")))),
+            Response::BadOccurrence,
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        s.apply(9, &entry(1, fire("2026-12-01T01:00:00.000Z", "g"))),
+        Response::Fired { .. }
+    ));
+}
+
+#[test]
+fn an_impossible_date_is_not_an_occurrence() {
+    let mut s = ControlState::default();
+    for (i, bad) in [
+        "9999-99-99T99:99:99.999Z",
+        "2026-13-01T00:00:00.000Z",
+        "2026-12-32T00:00:00.000Z",
+        "2026-12-01T24:00:00.000Z",
+        "2026-12-01T00:60:00.000Z",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let c = Command::ScheduleFire {
+            task_id: "t".into(),
+            occurrence: (*bad).into(),
+            firing_id: format!("b{i}"),
+        };
+        assert_eq!(
+            s.apply(i as u64 + 1, &entry(1, c)),
+            Response::BadOccurrence,
+            "{bad}"
+        );
+    }
 }

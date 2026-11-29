@@ -1,0 +1,317 @@
+//! Home takes leadership back (PRD home.md "원래 대장이 돌아옴"): once Home has been answering for
+//! 5 minutes, the leader hands over with openraft's `transfer_leader`. If Home dropped out again
+//! within the last 10 minutes, the leader waits (keepalived `preempt_delay` style, OKD default
+//! 300 s).
+//!
+//! The policy is pure ([`HomeReclaim`]); `run_home_reclaim`, started by every
+//! [`crate::ControlNode`], feeds it from the leader's metrics.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use openraft::async_runtime::WatchReceiver;
+use openraft::{Instant, ServerState};
+
+use crate::store::StateMachineStore;
+use crate::types::{NodeId, Raft};
+
+/// Home must be steady this long before it leads again (PRD home.md 시간 값 "Home 되찾기").
+pub const RECLAIM_STABLE: Duration = Duration::from_secs(5 * 60);
+/// A drop of Home within this window postpones the hand-over.
+pub const FLAP_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// How often the leader looks.
+pub const RECLAIM_CHECK: Duration = Duration::from_secs(1);
+/// After a hand-over attempt, a Home that is still ready is tried again within this window
+/// without another 5 minutes: openraft gives a transfer one election timeout to complete
+/// (openraft 0.10.1 `engine/handler/leader_handler/mod.rs:187`), and over a slow relay the
+/// TransferLeader broadcast plus the vote round can miss it, after which the stand-in may win again.
+pub const RETRY_WINDOW: Duration = Duration::from_secs(120);
+/// Least time between two hand-over attempts (a failed one redirects writes for up to an election
+/// timeout).
+pub const RETRY_GAP: Duration = Duration::from_secs(20);
+
+/// What the leader sees of Home at one look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HomeSeen {
+    /// The Home voter this look is about.
+    pub home: NodeId,
+    /// The leader's term: a new term (even on the same node) starts the count again.
+    pub term: u64,
+    /// Home acknowledged a heartbeat or append within the ack window: it answers.
+    pub answering: bool,
+    /// Home has every entry the leader has, and answered within the last two heartbeats: a
+    /// hand-over now cannot stall on it.
+    pub ready: bool,
+}
+
+/// Leader-side memory of how Home has been doing in this term.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct HomeReclaim {
+    about: Option<(NodeId, u64)>,
+    steady_since: Option<Duration>,
+    drops: VecDeque<Duration>,
+    /// The Home last handed to, when, and until when a still-ready Home is tried again.
+    retry: Option<(NodeId, Duration, Duration)>,
+}
+
+impl HomeReclaim {
+    /// One look at `now` (any monotonic clock). Returns true when the leader should hand over now.
+    ///
+    /// Only Home not answering counts as a drop; lagging behind while answering does not (it only
+    /// delays the hand-over until Home is `ready`). Home being off when this leader took over is
+    /// the outage that made it leader and does not count; a drop after Home came back does, and
+    /// holds the hand-over for [`FLAP_WINDOW`].
+    pub fn observe(&mut self, now: Duration, seen: HomeSeen) -> bool {
+        if self.about != Some((seen.home, seen.term)) {
+            let retry = self.retry.filter(|(home, _, _)| *home == seen.home);
+            *self = Self {
+                about: Some((seen.home, seen.term)),
+                retry,
+                ..Self::default()
+            };
+        }
+        if let Some((_, last, until)) = self.retry {
+            if now >= until {
+                self.retry = None;
+            } else if seen.ready && now.saturating_sub(last) >= RETRY_GAP {
+                return true;
+            }
+        }
+        while self
+            .drops
+            .front()
+            .is_some_and(|&d| now.saturating_sub(d) >= FLAP_WINDOW)
+        {
+            self.drops.pop_front();
+        }
+        match (seen.answering, self.steady_since) {
+            (false, Some(_)) => {
+                self.drops.push_back(now);
+                self.steady_since = None;
+            }
+            (true, None) => self.steady_since = Some(now),
+            _ => {}
+        }
+        let steady = self
+            .steady_since
+            .is_some_and(|s| now.saturating_sub(s) >= RECLAIM_STABLE);
+        steady && self.drops.is_empty() && seen.ready
+    }
+
+    /// The leader asked openraft to hand over to Home at `now`: start the retry window.
+    pub fn transferred(&mut self, now: Duration) {
+        let home = self.about.map(|(home, _)| home);
+        *self = Self::default();
+        self.retry = home.map(|home| (home, now, now + RETRY_WINDOW));
+    }
+
+    /// Not leading, or no Home to hand to, at this look: the steady count stops; a pending retry
+    /// stays (a failed hand-over passes through a moment without a leader).
+    pub fn reset(&mut self) {
+        let retry = self.retry;
+        *self = Self {
+            retry,
+            ..Self::default()
+        };
+    }
+}
+
+/// Runs for the life of a node; acts only while this node leads and Home is another voter.
+///
+/// `ack_within` decides "answering": the election timeout plus two heartbeats (an ack's age
+/// sawtooths up to one heartbeat plus a round trip, and over a relay plus the 1 s look, so a
+/// tighter bound counts ordinary jitter as a drop and holds the hand-over for 10 minutes).
+/// "ready" needs an ack within two heartbeats. openraft
+/// redirects writes while a transfer is pending and elects anew if it times out, so a Home that
+/// vanishes right after its last ack costs one election, not a stuck record.
+pub(crate) async fn run_home_reclaim(
+    id: NodeId,
+    raft: Raft,
+    state: StateMachineStore,
+    ack_within: Duration,
+    heartbeat: Duration,
+) {
+    let start = tokio::time::Instant::now();
+    let mut policy = HomeReclaim::default();
+    let mut tick = tokio::time::interval(RECLAIM_CHECK);
+    loop {
+        tick.tick().await;
+        let Some(seen) = look(id, &raft, &state, ack_within, heartbeat).await else {
+            policy.reset();
+            continue;
+        };
+        if policy.observe(start.elapsed(), seen) {
+            policy.transferred(start.elapsed());
+            let _ = raft.trigger().transfer_leader(seen.home).await;
+        }
+    }
+}
+
+async fn look(
+    id: NodeId,
+    raft: &Raft,
+    state: &StateMachineStore,
+    ack_within: Duration,
+    heartbeat: Duration,
+) -> Option<HomeSeen> {
+    let machine = state.read(|s| s.home.clone()).await?;
+    let home = voter_for(raft, &machine)?;
+    let m = raft.metrics().borrow_watched().clone();
+    if m.state != ServerState::Leader || home == id {
+        return None;
+    }
+    let matched = m
+        .replication
+        .as_ref()
+        .and_then(|r| r.get(&home).cloned().flatten())
+        .map(|id| id.index());
+    let ack_age = m
+        .heartbeat
+        .as_ref()
+        .and_then(|h| h.get(&home).cloned().flatten())
+        .map(|t| t.elapsed());
+    let answering = ack_age.is_some_and(|a| a < ack_within);
+    let fresh = ack_age.is_some_and(|a| a < heartbeat * 2);
+    let ready = fresh && matched.is_some() && matched >= m.last_log_index;
+    Some(HomeSeen {
+        home,
+        term: m.current_term,
+        answering,
+        ready,
+    })
+}
+
+/// A machine as a voter id (its `BasicNode.addr` is the machine id).
+fn voter_for(raft: &Raft, machine: &str) -> Option<NodeId> {
+    let m = raft.metrics().borrow_watched().clone();
+    let membership = m.membership_config.membership();
+    let id = membership
+        .nodes()
+        .find(|(_, n)| n.addr == machine)
+        .map(|(id, _)| *id)?;
+    membership.voter_ids().any(|v| v == id).then_some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: Duration = Duration::from_secs(1);
+
+    fn seen(home: NodeId, term: u64, answering: bool) -> HomeSeen {
+        HomeSeen {
+            home,
+            term,
+            answering,
+            ready: answering,
+        }
+    }
+
+    fn run(p: &mut HomeReclaim, from: u64, to: u64, s: HomeSeen) -> Option<u64> {
+        (from..to).find(|&t| p.observe(S * t as u32, s))
+    }
+
+    #[test]
+    fn home_leads_again_after_five_steady_minutes() {
+        let mut p = HomeReclaim::default();
+        assert_eq!(run(&mut p, 0, 60, seen(1, 2, false)), None, "home off");
+        assert_eq!(
+            run(&mut p, 60, 1000, seen(1, 2, true)),
+            Some(360),
+            "back at 60 s, steady 300 s"
+        );
+    }
+
+    #[test]
+    fn a_drop_after_coming_back_waits_out_the_flap_window() {
+        let mut p = HomeReclaim::default();
+        run(&mut p, 0, 10, seen(1, 2, false));
+        assert_eq!(run(&mut p, 10, 130, seen(1, 2, true)), None);
+        assert_eq!(
+            run(&mut p, 130, 140, seen(1, 2, false)),
+            None,
+            "drops again at 130 s"
+        );
+        // Steady again from 140 s: 5 minutes would be 440 s, but the drop holds until 730 s.
+        assert_eq!(run(&mut p, 140, 2000, seen(1, 2, true)), Some(730));
+    }
+
+    #[test]
+    fn lagging_while_answering_is_not_a_drop() {
+        let mut p = HomeReclaim::default();
+        let lagging = HomeSeen {
+            home: 1,
+            term: 2,
+            answering: true,
+            ready: false,
+        };
+        // Answering from 0 s but often behind: the clock keeps running, no flap hold.
+        for t in 0..400u32 {
+            let s = if t % 3 == 0 {
+                lagging
+            } else {
+                seen(1, 2, true)
+            };
+            if p.observe(S * t, s) {
+                assert!(t >= 300 && t % 3 != 0, "hands over at {t}");
+                return;
+            }
+        }
+        panic!("never handed over");
+    }
+
+    #[test]
+    fn another_home_or_a_new_term_starts_over() {
+        let mut p = HomeReclaim::default();
+        assert_eq!(run(&mut p, 0, 299, seen(1, 2, true)), None);
+        // Home changed to voter 3 a second before the deadline: its own 5 minutes start now.
+        assert_eq!(run(&mut p, 299, 2000, seen(3, 2, true)), Some(599));
+        let mut p = HomeReclaim::default();
+        assert_eq!(run(&mut p, 0, 299, seen(1, 2, true)), None);
+        assert_eq!(
+            run(&mut p, 299, 2000, seen(1, 3, true)),
+            Some(599),
+            "re-elected: new term"
+        );
+    }
+
+    #[test]
+    fn not_ready_at_the_deadline_waits_for_ready() {
+        let mut p = HomeReclaim::default();
+        let behind = HomeSeen {
+            home: 1,
+            term: 2,
+            answering: true,
+            ready: false,
+        };
+        assert_eq!(run(&mut p, 0, 320, behind), None);
+        assert!(p.observe(S * 320, seen(1, 2, true)));
+    }
+
+    #[test]
+    fn a_failed_hand_over_is_retried_soon_for_the_same_home() {
+        let mut p = HomeReclaim::default();
+        assert_eq!(run(&mut p, 0, 400, seen(1, 2, true)), Some(300));
+        p.transferred(S * 300);
+        // The transfer missed its deadline; this node won again in term 3 and Home is ready.
+        assert_eq!(
+            run(&mut p, 301, 400, seen(1, 3, true)),
+            Some(320),
+            "retried after the gap"
+        );
+        p.transferred(S * 320);
+        p.reset(); // a moment without a leader keeps the retry
+        assert_eq!(run(&mut p, 321, 400, seen(1, 4, true)), Some(340));
+        p.transferred(S * 340);
+        // Past the window (from the last attempt) a new term counts 5 minutes again.
+        assert_eq!(run(&mut p, 461, 2000, seen(1, 5, true)), Some(761));
+    }
+
+    #[test]
+    fn a_retry_does_not_carry_over_to_another_home() {
+        let mut p = HomeReclaim::default();
+        assert_eq!(run(&mut p, 0, 400, seen(1, 2, true)), Some(300));
+        p.transferred(S * 300);
+        assert_eq!(run(&mut p, 301, 2000, seen(3, 2, true)), Some(601));
+    }
+}

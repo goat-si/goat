@@ -429,3 +429,77 @@ fn a_fence_the_old_leader_found_expired_stays_expired_after_failover() {
         "{r:?}"
     );
 }
+
+fn term_of(c: &Cluster<'_>, id: NodeId) -> u64 {
+    c.node(id).raft().metrics().borrow_watched().current_term
+}
+
+#[test]
+fn home_back_leads_again_only_after_five_steady_minutes() {
+    reclaim_after_return(ControlTimings::direct(), sim(900));
+}
+
+/// Relay-only voters (0.45-0.95 s one way): heartbeats must still be acknowledged in time, or
+/// Home could never count as answering and would never lead again.
+#[test]
+fn relay_home_back_leads_again_after_five_steady_minutes() {
+    let sim = turmoil::Builder::new()
+        .simulation_duration(Duration::from_secs(1200))
+        .min_message_latency(Duration::from_millis(450))
+        .max_message_latency(Duration::from_millis(950))
+        .build();
+    reclaim_after_return(ControlTimings::relay(), sim);
+}
+
+fn reclaim_after_return(timings: ControlTimings, sim: turmoil::Sim<'static>) {
+    let mut c = Cluster::new(timings, sim);
+    let (first, _) = c.wait_leader(&ALL, Duration::from_secs(60));
+    assert_eq!(
+        c.propose(
+            "p-home",
+            first,
+            Command::SetHome {
+                machine: "home".into()
+            }
+        ),
+        Response::HomeSet
+    );
+    // Home leads (straight away, or after the reclaim's 5 steady minutes if another voter won).
+    c.step_until(Duration::from_secs(400), |c| {
+        c.agreed_leader(&ALL) == Some(1)
+    });
+
+    c.crash(1);
+    let (stand_in, _) = c.wait_leader(&[2, 3], Duration::from_secs(30));
+    let term = term_of(&c, stand_in);
+    c.advance(Duration::from_secs(30));
+
+    // Home comes back on its own log and state. PreVote: it rejoins without a new term.
+    c.sim.bounce("home");
+    let back = c.sim.elapsed();
+    c.step_until(Duration::from_secs(30), |c| {
+        c.agreed_leader(&ALL) == Some(stand_in)
+    });
+    while c.agreed_leader(&ALL) != Some(1) {
+        let since = c.sim.elapsed() - back;
+        assert!(since < Duration::from_secs(360), "Home never led again");
+        assert!(
+            since >= Duration::from_secs(300) || c.agreed_leader(&ALL) == Some(stand_in),
+            "stand-in keeps leading at {since:?}"
+        );
+        if since < Duration::from_secs(300) {
+            assert_eq!(
+                term_of(&c, stand_in),
+                term,
+                "no new term while Home catches up"
+            );
+        }
+        c.advance(Duration::from_millis(100));
+    }
+    let took = c.sim.elapsed() - back;
+    eprintln!("RECLAIM_MS {}", took.as_millis());
+    assert!(
+        took >= Duration::from_secs(300),
+        "Home led again after only {took:?}"
+    );
+}
