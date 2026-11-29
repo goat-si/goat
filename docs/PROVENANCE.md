@@ -1937,6 +1937,20 @@ PRD home.md: "이 기기를 새 Home으로: 사람 확인 + 새 계보 ID. 옛 H
 Slice 3 final-review notes fixed here: quick retries survive a first look without an ack in the new term; committed `null` reads back; snapshot folder errors propagate; a slice-3 `cluster.json` (lineage as a number) still reads.
 Perf: one fsync per append batch; a vote or commit write is an atomic replace (file fsync, rename, folder fsync); all off the async runtime; reads are in-memory under a lock held only for copying entries out.
 
+## goat2-control control line and slice-4 notes (lane R-I slice 5, 2026-11-30)
+
+R-D proposal (goat2_mesh thread, 2026-11-30): Pen service names allow no dot, so the PRD's `goat2.raft` registers as `goat2-raft`; one long-lived multiplexed stream per peer pair; goat2-mesh gives `listen_deliveries` (accept, with `rest` bytes) and `open_service` (dial), goat2-host wires them.
+
+| GOAT 2 path | Source | How |
+|---|---|---|
+| `crates/goat2-control/src/wire.rs` `StreamTransport`, `Dialer`, `serve_line`, `Prefixed` | (new; frames as the slice-1 turmoil harness: 4-byte length + JSON) | one line per peer, dialled on first use and after it breaks; requests carry an id, replies return in any order; a dial failure is `Unreachable`, a broken line fails its calls with `Network`; a line that leaves a request unanswered for 8 s with nothing heard is closed (a path that died without a reset). The server answers each request on its own task. `Prefixed` reads a delivery's handshake `rest` first. Frames are a plain struct: an internally tagged enum buffered the body and lost openraft's integer-keyed membership maps (every turmoil election failed until fixed) |
+| `crates/goat2-control/src/transport.rs` snapshot `data` | (new) | hex on the wire (2 bytes per byte) instead of a JSON number array (~3.6) |
+| `crates/goat2-control/src/state.rs` `ControlEntry.origin`, `Response::OtherLineage`; `node.rs` `propose_from` | (new) | slice-4 review P2: an entry names the lineage its tokens came from and a record of another lineage refuses it unapplied, so equal attempt numbers, generations or fences from a competing promotion never match. Also slice-4 P3s: `start_new_home` refuses a folder of another lineage, `raft()` / `read()` / serving-after-`cluster.json` rules documented |
+| `tests/failover.rs` | (changed) | the turmoil harness now runs over `StreamTransport` + `serve_line` (one line per peer) with the lost-vote-reply fault hook on top |
+
+Perf: one connection per peer instead of one per call (no Noise handshake per heartbeat over Pen); snapshot bytes halved against a number array.
+Review round 1 (NEAR-PASS on a6f334e9725) fixed: openraft's 200 ms snapshot deadline (`install_snapshot_timeout`) is 10 x election max (18 s direct, 60 s relay): at relay latency a joining member never caught up within 60 s, now one send (turmoil `over_a_relay_a_joining_member_gets_the_snapshot_in_one_send`); the stall clock skips time spent writing and new requests never restart it (`new_requests_on_a_dead_line_do_not_keep_it_open` fails if they do); `start_new_home` also refuses a folder with a log or vote and no snapshot; `serve_line` holds at most 64 requests and a panicking handler frees its place; `read_frame` grows its buffer as bytes arrive; `RaftRequest::sender` for the host's identity check.
+
 ## goat2-fleet placement attempts and admission (lane R-H slice 1, 2026-11-30), from goat-si/goat `916b5ccc1b2` (MIT)
 
 PRD part4/plan.md §1 fleet row ("시도마다 키와 대상 고정, unknown은 그 대상에 고정, 기기마다 최대 스레드 수로 거절") and the goat2-fleet crate row. The record side (resolve, started, not started, run again, prune) is R-I's goat2-control state machine (merged 92ba030d045); this slice is the placer and target logic on top of it, pure, so goat2-fleet stays on goat2-contracts only and the host wires both. The v1 files live under `apps/server/src/fleet/admission/` (the lane brief's `apps/server/src/fleet/PlacementAttempts.ts` path is one folder off).

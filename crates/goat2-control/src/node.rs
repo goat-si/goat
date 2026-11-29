@@ -102,6 +102,10 @@ impl ControlTimings {
             election_timeout_min: self.election_min_ms,
             election_timeout_max: self.election_max_ms,
             enable_pre_vote: Some(true),
+            // openraft's default (200 ms) is the deadline for a whole snapshot send: under a relay
+            // round trip every send timed out and was sent again, and a joining member never
+            // caught up. 10 x election max (18 s direct, 60 s relay) leaves room for a few MB.
+            install_snapshot_timeout: 10 * self.election_max_ms,
             ..Default::default()
         }
     }
@@ -288,6 +292,9 @@ impl ControlNode {
     /// folder) only after this returns, so a crash before that leaves the old record in charge and
     /// the half-made folder is discarded or retried. Old members refuse the new lineage and learn
     /// they are superseded; others join back with [`Self::add_learner`] and [`Self::set_voters`].
+    /// The host serves peers on the new lineage only after `cluster.json` is written: an old
+    /// member that reached a half-made record would mark itself superseded by a lineage that a
+    /// crash then discards.
     #[allow(clippy::too_many_arguments)]
     pub async fn start_new_home<T: ControlTransport, L: RaftLogStorage<TypeConfig>>(
         node: NodeConfig,
@@ -300,7 +307,32 @@ impl ControlNode {
         clock: Clock,
     ) -> Result<Self, NewHomeError> {
         let lineage = node.lineage.clone();
-        if state.read(|s| s.lineage != lineage).await {
+        // A retry finds its own seed; a blank folder gets one; a folder holding another lineage's
+        // record (one folder per lineage, see above) is refused instead of seeded over.
+        let (own, blank_state) = state
+            .read(|s| (s.lineage == lineage, *s == ControlState::default()))
+            .await;
+        // A record that never snapshotted has a blank state machine until its log is replayed:
+        // blank also means no log and no vote.
+        let mut log = log;
+        let failed = |e: std::io::Error| NewHomeError(e.to_string());
+        let blank = blank_state
+            && log
+                .get_log_state()
+                .await
+                .map_err(failed)?
+                .last_log_id
+                .is_none()
+            && openraft::storage::RaftLogReader::read_vote(&mut log.get_log_reader().await)
+                .await
+                .map_err(failed)?
+                .is_none();
+        if !own && !blank {
+            return Err(NewHomeError(format!(
+                "this control folder holds another record; start lineage {lineage:?} on an empty one"
+            )));
+        }
+        if !own {
             state
                 .seed_durable(old.into_new_lineage(old_applied, lineage))
                 .await
@@ -455,6 +487,18 @@ impl ControlNode {
     /// a new Home they differ from the log index (`ControlState::token`). On a new leader it first waits (up to
     /// `election_max_ms`) for that term's TermStart, so lease grace always starts from it.
     pub async fn propose(&self, cmd: Command) -> Result<(u64, Response), ProposeError> {
+        self.propose_from(self.lineage.clone(), cmd).await
+    }
+
+    /// [`Self::propose`] for a command naming tokens of lineage `origin`: the host keeps each
+    /// token with the lineage that issued it ([`Self::lineage`] of the node it came from) and
+    /// passes it here, so a token from a superseded record is refused
+    /// ([`Response::OtherLineage`]) instead of matching an equal token of this one.
+    pub async fn propose_from(
+        &self,
+        origin: LineageId,
+        cmd: Command,
+    ) -> Result<(u64, Response), ProposeError> {
         self.writable()?;
         let m = self.raft.metrics().borrow_watched().clone();
         if m.state == ServerState::Leader {
@@ -471,7 +515,7 @@ impl ControlNode {
         }
         let reply = self
             .raft
-            .client_write(ControlEntry::new((self.clock)(), &cmd))
+            .client_write(ControlEntry::new((self.clock)(), &cmd).from_lineage(origin))
             .await?;
         Ok((reply.log_id.index(), reply.data))
     }
@@ -516,6 +560,9 @@ impl ControlNode {
         RaftResponse::Reply(transport::serve(&self.raft, request.rpc).await)
     }
 
+    /// This replica's applied state, unconfirmed (see [`Self::check_fence`] for a confirmed
+    /// answer). Once [`Self::superseded`] is set the state is frozen at the old record: the host
+    /// checks that first and reads the newer record instead.
     pub async fn read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> R {
         self.state.read(f).await
     }
@@ -524,6 +571,9 @@ impl ControlNode {
         self.id
     }
 
+    /// The openraft handle, for metrics and triggers. Membership changes go through
+    /// [`Self::add_learner`] and [`Self::set_voters`] only: they refuse a superseded record,
+    /// seal a new lineage's carried state first and keep the voter count odd.
     pub fn raft(&self) -> &Raft {
         &self.raft
     }
