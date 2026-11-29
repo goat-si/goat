@@ -15,6 +15,7 @@ pub mod files;
 pub mod lifecycle;
 pub mod mcp;
 pub mod pressure;
+pub mod projects;
 pub mod providers;
 pub mod search;
 pub mod secrets;

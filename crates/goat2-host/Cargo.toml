@@ -54,6 +54,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 axum = { version = "0.8", features = ["ws"] }
 futures-util = "0.3"
 rmcp = { version = "3.12", features = ["server", "transport-streamable-http-server"] }
+unicode-segmentation = "1"
 # Thread search index (search.sqlite, lane P5-S): the same SQLite build as goat2-thread-store
 # (FTS5 trigram), and the Unicode tables v1's matcher relies on (NFKD folding, \p{L}/\p{N}/\p{So}).
 rusqlite = { version = "0.40", features = ["bundled"] }

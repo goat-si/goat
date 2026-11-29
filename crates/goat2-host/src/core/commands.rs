@@ -1831,6 +1831,15 @@ impl WsHost for Host {
         self.providers_subscribe()
     }
 
+    fn watch_projects(
+        &self,
+    ) -> Result<tokio::sync::watch::Receiver<Vec<goat2_contracts::Project>>, String> {
+        match &self.inner.projects {
+            Ok(projects) => Ok(projects.subscribe()),
+            Err(reason) => Err(reason.clone()),
+        }
+    }
+
     fn watch_settings(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<goat2_contracts::HostSettings>> {
