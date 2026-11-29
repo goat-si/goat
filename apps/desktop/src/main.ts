@@ -63,7 +63,12 @@ import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.
 import { createPreviewManager } from "./preview/Manager.ts";
 import { GOAT2_BROWSER_PARTITION } from "./preview/previewContracts.ts";
 import { installGuestContextMenu } from "./window/guestContextMenu.ts";
-import { inspectorAllowed, installInspectorGuard, publishInspectorDecision } from "./inspectorGuard.ts";
+import {
+  inspectorAllowed,
+  installInspectorGuard,
+  publishInspectorDecision,
+  stripInspectOptions,
+} from "./inspectorGuard.ts";
 
 /** Shown in the menu, About and the title bar. */
 const DISPLAY_NAME = "GOAT 2 (Dev)";
@@ -169,6 +174,8 @@ const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${li
   const inspectorOk = inspectorAllowed(process.env, build, app.isPackaged);
   installInspectorGuard(process, inspectorOk, log);
   publishInspectorDecision(process.env, inspectorOk);
+  if (stripInspectOptions(process.env, inspectorOk))
+    log("NODE_OPTIONS asked for a Node inspector: removed for the host and its helpers (no inspector)");
 }
 
 // Lane P3-B: the built-in browser (structure/10_processes.md proposal: main also runs the browser manager, and

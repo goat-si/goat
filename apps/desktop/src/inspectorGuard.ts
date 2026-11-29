@@ -22,6 +22,32 @@ export function publishInspectorDecision(env: NodeJS.ProcessEnv, allowed: boolea
   else delete env.GOAT2_DEV_INSPECT;
 }
 
+// Node options such as --inspect-brk / --inspect-wait open (and pause on) an inspector at startup, before any
+// code of the process runs, so a guard inside the process cannot stop them. The packaged helper is the app's
+// fuse-off Electron binary, which refuses them anyway; a stock Node (an unpackaged run, GOAT2_ENGINE_HELPER_NODE)
+// does not. Node unquotes and unescapes NODE_OPTIONS ("--in\spect" is --inspect) and accepts underscores for
+// dashes, so rewriting it safely would mean re-implementing its parser. Instead this fails closed: the check
+// first deletes every quote and backslash (all Node's quoting can do is join or unescape characters), then any
+// mention of an inspector option anywhere drops the whole variable, and the caller logs it. A NODE_OPTIONS that
+// mentions none is passed on byte for byte.
+const MENTIONS_INSPECTOR = /inspect|debug[-_]port/i;
+const QUOTING = /["'\\]/g;
+
+/** Whether NODE_OPTIONS could ask Node for an inspector (conservative: true for any mention). */
+export function mentionsInspector(nodeOptions: string): boolean {
+  return MENTIONS_INSPECTOR.test(nodeOptions.replace(QUOTING, ""));
+}
+
+/**
+ * When the inspector is refused, removes NODE_OPTIONS if it mentions an inspector option, for the processes this
+ * one starts. Returns whether it removed it.
+ */
+export function stripInspectOptions(env: NodeJS.ProcessEnv, allowed: boolean): boolean {
+  if (allowed || env.NODE_OPTIONS === undefined || !mentionsInspector(env.NODE_OPTIONS)) return false;
+  delete env.NODE_OPTIONS;
+  return true;
+}
+
 /** Ignores SIGUSR1 (logging it) unless the inspector is allowed. Returns whether it installed the handler. */
 export function installInspectorGuard(
   proc: Pick<NodeJS.Process, "on">,
