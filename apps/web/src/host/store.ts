@@ -346,13 +346,20 @@ export function deriveThread(view: ThreadView | undefined): DerivedThread {
     queue = [...fold.queuedInputs];
   }
   // Streaming text for unfinished items goes last, as a live bot entry.
-  for (const [itemId, text] of Object.entries(view.streaming)) {
-    // Only answer text is the bot speaking; reasoning, plans and command output are work.
-    if ((view.streamKinds[itemId] ?? "assistant_text") !== "assistant_text") continue;
-    out.entries.push({ kind: "bot", key: `stream-${itemId}`, text, at: "", streaming: true });
-  }
+  out.entries.push(...streamingEntries(view));
   out.openRequests = [...requests.values()];
   out.queued = queue.filter((q) => !delivered.has(q.inputId));
+  return out;
+}
+
+/** Live bot entries for unfinished answer text (deriveThread puts them last). Only answer text is the bot speaking;
+ * reasoning, plans and command output are work. */
+export function streamingEntries(view: Pick<ThreadView, "streaming" | "streamKinds">): TranscriptEntry[] {
+  const out: TranscriptEntry[] = [];
+  for (const [itemId, text] of Object.entries(view.streaming)) {
+    if ((view.streamKinds[itemId] ?? "assistant_text") !== "assistant_text") continue;
+    out.push({ kind: "bot", key: "stream-" + itemId, text, at: "", streaming: true });
+  }
   return out;
 }
 

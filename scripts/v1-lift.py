@@ -96,7 +96,9 @@ def resolve_local(base, spec):
         if cand + ext in FILES: return cand + ext
     return None
 
-IMPORT_RE = re.compile(r"""(?:^|\n)\s*(?:import|export)\s[^;=]*?from\s*["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|@import\s+["']([^"']+)["']""", re.S)
+# Side-effect imports (import "x";) count too: TypeScript does not resolve them, so only this scan catches a missing one.
+IMPORT_RE = re.compile(r"""(?:^|\n)\s*(?:import|export)\s[^;=]*?from\s*["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)|@import\s+["']([^"']+)["']|(?:^|
+)\s*import\s*["']([^"']+)["']""", re.S)
 
 # Pure modules lifted transitively when a lifted file imports them (logic only, no stores/runtime).
 AUTO_LIFT = [r"^packages/shared/src/[^/]+\.ts$", r"^packages/client-runtime/src/work-log/[^/]+\.ts$",
@@ -135,7 +137,7 @@ def expand(lifted):
             if not f.endswith((".ts", ".tsx")): continue
             text = show(f).decode(errors="replace")
             for m in IMPORT_RE.finditer(text):
-                spec = m.group(1) or m.group(2) or m.group(3)
+                spec = m.group(1) or m.group(2) or m.group(3) or m.group(4)
                 tgt = None
                 if spec.startswith("~/") or spec.startswith("."): tgt = resolve_local(f, spec)
                 elif spec.startswith("@goat/"): tgt = resolve_pkg(spec)
@@ -161,7 +163,7 @@ def main(check):
             open(dest, "wb").write(src)
         text = src.decode(errors="replace")
         for m in IMPORT_RE.finditer(text):
-            spec = m.group(1) or m.group(2) or m.group(3)
+            spec = m.group(1) or m.group(2) or m.group(3) or m.group(4)
             if spec.startswith("~/") or spec.startswith("."):
                 tgt = resolve_local(f, spec) if not spec.endswith(".css") else os.path.normpath(os.path.join(os.path.dirname(f), spec))
                 if tgt is None: problems.append(f"unresolved {spec} in {f}"); continue
