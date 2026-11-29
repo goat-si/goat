@@ -51,7 +51,11 @@ pub(crate) async fn settle_and_resume(host: &Host, settled: &[ThreadId]) -> Stor
     for parent in &recheck {
         rewake_lost_wait_results(host, parent).await;
     }
-    for parent in cards.iter().filter(|c| c.children.running > 0) {
+    // Parents are picked by having children at all, never by the card's running count: once the
+    // store derives that from the children's cards (children with an active run), a child this
+    // start just settled counts as not running. The unreported children are the parent fold's
+    // running_child_ids, walked below.
+    for parent in cards.iter().filter(|c| c.children.total > 0) {
         let Some(fold) = store.fold(&parent.id) else {
             continue;
         };
