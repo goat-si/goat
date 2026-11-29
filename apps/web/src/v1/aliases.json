@@ -1,4 +1,5 @@
 {
+  "@base-ui/react/autocomplete": "apps/web/src/v1/seam/base-ui/autocomplete.ts",
   "@base-ui/react/combobox": "apps/web/src/v1/seam/base-ui/combobox.ts",
   "@base-ui/react/context-menu": "apps/web/src/v1/seam/base-ui/context-menu.ts",
   "@base-ui/react/dialog": "apps/web/src/v1/seam/base-ui/dialog.ts",
@@ -130,6 +131,8 @@
   "@goat/shared/paletteSearch": "apps/web/src/v1/packages/shared/src/paletteSearch.ts",
   "@goat/shared/parseUrl": "apps/web/src/v1/packages/shared/src/parseUrl.ts",
   "@goat/shared/path": "apps/web/src/v1/packages/shared/src/path.ts",
+  "@goat/shared/preview": "apps/web/src/v1/packages/shared/src/preview.ts",
+  "@goat/shared/previewViewport": "apps/web/src/v1/packages/shared/src/previewViewport.ts",
   "@goat/shared/projectFavicon": "apps/web/src/v1/packages/shared/src/projectFavicon.ts",
   "@goat/shared/projectScripts": "apps/web/src/v1/packages/shared/src/projectScripts.ts",
   "@goat/shared/proposedPlanText": "apps/web/src/v1/packages/shared/src/proposedPlanText.ts",
