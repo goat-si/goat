@@ -1738,6 +1738,29 @@ pub enum HostFrame {
         sub_id: String,
         thread_id: ThreadId,
         cursor: ThreadCursor,
+        /// Snapshot/resync replaces native history in full; live updates use existing item and run frames.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            with = "crate::log::native_agent_fields::list"
+        )]
+        #[ts(optional, as = "Option<Vec<crate::NativeAgentSummary>>")]
+        #[schemars(with = "Vec<crate::NativeAgentSummary>", length(max = 256))]
+        native_agents: Vec<crate::NativeAgentSummary>,
+        #[serde(
+            default,
+            skip_serializing_if = "crate::log::native_agent_fields::is_zero"
+        )]
+        #[ts(optional, as = "Option<u32>")]
+        native_agents_truncated: u32,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "crate::log::native_agent_fields::seq_opt"
+        )]
+        #[ts(optional, as = "Option<u64>")]
+        #[schemars(with = "u64")]
+        native_agents_from: Option<u64>,
     },
     /// Ephemeral cursor state, never written to goat.jsonl or the card: latest only per
     /// (threadId, snapshot.identity.targetId). Delivered to connections subscribed with

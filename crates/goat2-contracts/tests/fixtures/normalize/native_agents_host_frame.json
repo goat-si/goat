@@ -1,0 +1,25 @@
+{
+  "root": "host_frame",
+  "input": {
+    "cursor": {
+      "epoch": "example",
+      "seq": 1
+    },
+    "nativeAgents": [],
+    "nativeAgentsFrom": 1,
+    "nativeAgentsTruncated": 0,
+    "subId": "example",
+    "threadId": "example",
+    "type": "thread_caught_up"
+  },
+  "output": {
+    "cursor": {
+      "epoch": "example",
+      "seq": 1
+    },
+    "nativeAgentsFrom": 1,
+    "subId": "example",
+    "threadId": "example",
+    "type": "thread_caught_up"
+  }
+}

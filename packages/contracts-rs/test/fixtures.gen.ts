@@ -116,6 +116,74 @@ export const card_file__example = {
   "v": 1
 } satisfies CardFile;
 
+export const card_file__native_agents = {
+  "card": {
+    "appliedSeq": 1,
+    "archivedAt": null,
+    "botId": null,
+    "cardSeq": 1,
+    "children": {
+      "running": 1,
+      "total": 1
+    },
+    "engine": {
+      "cwd": "example",
+      "modelSelection": {
+        "instanceId": "codex",
+        "model": "example"
+      },
+      "providerInstanceId": "codex",
+      "runtimeMode": "auto"
+    },
+    "engineRef": null,
+    "epoch": "example",
+    "followUpMode": "steer",
+    "id": "example",
+    "kind": "bot",
+    "latestAnswerExcerpt": "example",
+    "needsYou": null,
+    "parent": null,
+    "projectId": null,
+    "status": "idle",
+    "title": "example",
+    "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "fold": {
+    "activeRunId": null,
+    "activeRunInputIds": [],
+    "activeRunReachedEngine": true,
+    "counters": {
+      "inputs": 1,
+      "items": 1,
+      "runs": 1
+    },
+    "heldInputs": [],
+    "lastRunOutcome": null,
+    "nativeAgents": [
+      {
+        "childThreadId": "child",
+        "driver": "codex",
+        "firstAt": "2026-11-30T00:00:00Z",
+        "firstSeq": 1,
+        "lastAt": "2026-11-30T00:01:00Z",
+        "lastSeq": 2,
+        "model": "model",
+        "runId": "run-1",
+        "status": "running",
+        "subagentId": "agent-1",
+        "task": "Inspect",
+        "title": "Research"
+      }
+    ],
+    "nativeAgentsFrom": 1,
+    "nativeAgentsTruncated": 2,
+    "openRequests": [],
+    "queuedInputs": [],
+    "runningChildIds": []
+  },
+  "v": 1
+} satisfies CardFile;
+
 export const card_file__pending_steers = {
   "card": {
     "appliedSeq": 1,
@@ -2091,6 +2159,34 @@ export const host_frame__item_started = {
   "subId": "s",
   "threadId": "t",
   "type": "item_started"
+} satisfies HostFrame;
+
+export const host_frame__native_agents = {
+  "cursor": {
+    "epoch": "example",
+    "seq": 1
+  },
+  "nativeAgents": [
+    {
+      "childThreadId": "child",
+      "driver": "codex",
+      "firstAt": "2026-11-30T00:00:00Z",
+      "firstSeq": 1,
+      "lastAt": "2026-11-30T00:01:00Z",
+      "lastSeq": 2,
+      "model": "model",
+      "runId": "run-1",
+      "status": "running",
+      "subagentId": "agent-1",
+      "task": "Inspect",
+      "title": "Research"
+    }
+  ],
+  "nativeAgentsFrom": 1,
+  "nativeAgentsTruncated": 2,
+  "subId": "example",
+  "threadId": "example",
+  "type": "thread_caught_up"
 } satisfies HostFrame;
 
 export const host_frame__page = {

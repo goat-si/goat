@@ -818,6 +818,198 @@ pub struct Fold {
     /// Outcome of the last finished run, for the `failed` status after later events.
     pub last_run_outcome: Option<RunOutcome>,
     pub counters: FoldCounters,
+    /// Store contract (implemented by the thread-store fold; until then these fields stay absent):
+    /// native history, keyed by (driver, subagentId). Each item.completed, including late
+    /// items after run.finished, updates runId, status, title, task, model, childThreadId and last seq/at;
+    /// first seq/at stay fixed. On run.finished the run's non-terminal entries become interrupted.
+    /// Keep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.
+    /// This fold is carried in card.json and checkpoints, not the startup card index; the store
+    /// restores it on first touch. Old data reads empty with nativeAgentsFrom absent. Tracking
+    /// starts at the applied seq when first folded by the implementing store, or 1 for new threads. UI history
+    /// is partial if nativeAgentsFrom is absent or > 1, or nativeAgentsTruncated > 0.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        with = "native_agent_fields::list"
+    )]
+    #[ts(optional, as = "Option<Vec<NativeAgentSummary>>")]
+    #[schemars(with = "Vec<NativeAgentSummary>", length(max = 256))]
+    pub native_agents: Vec<NativeAgentSummary>,
+    #[serde(default, skip_serializing_if = "native_agent_fields::is_zero")]
+    #[ts(optional, as = "Option<u32>")]
+    pub native_agents_truncated: u32,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "native_agent_fields::seq_opt"
+    )]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "u64")]
+    pub native_agents_from: Option<u64>,
+}
+
+/// A bounded projection of a provider-native subagent. Status is the enclosing
+/// `TurnItem.status` (`turn_item.rs`, `TurnItemBody::Subagent`). Store contract: the thread-store
+/// fold clamps title and task to 200 characters and model to 64 before serialization; readers
+/// reject overlong values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeAgentSummary {
+    pub driver: EngineDriver,
+    #[serde(with = "native_agent_fields::id")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", length(min = 1, max = 256))]
+    pub subagent_id: String,
+    pub run_id: RunId,
+    pub status: crate::TurnItemStatus,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "native_agent_fields::text200"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(max = 200))]
+    pub title: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "native_agent_fields::text200"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(max = 200))]
+    pub task: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "native_agent_fields::text64"
+    )]
+    #[ts(optional, as = "Option<String>")]
+    #[schemars(with = "String", length(max = 64))]
+    pub model: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ThreadId")]
+    pub child_thread_id: Option<ThreadId>,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub first_seq: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub last_seq: u64,
+    #[serde(with = "native_agent_fields::timestamp")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", pattern(crate::serde_util::RFC3339_PATTERN))]
+    pub first_at: String,
+    #[serde(with = "native_agent_fields::timestamp")]
+    #[ts(as = "String")]
+    #[schemars(with = "String", pattern(crate::serde_util::RFC3339_PATTERN))]
+    pub last_at: String,
+}
+
+pub(crate) mod native_agent_fields {
+    use super::NativeAgentSummary;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+    pub mod id {
+        use super::*;
+        fn valid(v: &str) -> bool {
+            !v.is_empty() && v.encode_utf16().count() <= 256
+        }
+        pub fn serialize<S: Serializer>(v: &str, s: S) -> Result<S::Ok, S::Error> {
+            if !valid(v) {
+                return Err(ser::Error::custom("invalid subagent id"));
+            }
+            s.serialize_str(v)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+            let v = String::deserialize(d)?;
+            if !valid(&v) {
+                return Err(de::Error::custom("invalid subagent id"));
+            }
+            Ok(v)
+        }
+    }
+    macro_rules! text {
+        ($name:ident, $max:expr) => {
+            pub mod $name {
+                use super::*;
+                pub fn serialize<S: Serializer>(
+                    v: &Option<String>,
+                    s: S,
+                ) -> Result<S::Ok, S::Error> {
+                    if v.as_ref().is_some_and(|x| x.chars().count() > $max) {
+                        return Err(ser::Error::custom("text too long"));
+                    }
+                    v.serialize(s)
+                }
+                pub fn deserialize<'de, D: Deserializer<'de>>(
+                    d: D,
+                ) -> Result<Option<String>, D::Error> {
+                    let v = String::deserialize(d)?;
+                    if v.chars().count() > $max {
+                        return Err(de::Error::custom("text too long"));
+                    }
+                    Ok(Some(v))
+                }
+            }
+        };
+    }
+    text!(text200, 200);
+    text!(text64, 64);
+    pub mod timestamp {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &str, s: S) -> Result<S::Ok, S::Error> {
+            if !crate::serde_util::is_rfc3339(v) {
+                return Err(ser::Error::custom("invalid timestamp"));
+            }
+            s.serialize_str(v)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+            let v = String::deserialize(d)?;
+            if !crate::serde_util::is_rfc3339(&v) {
+                return Err(de::Error::custom("invalid timestamp"));
+            }
+            Ok(v)
+        }
+    }
+    pub mod list {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &[NativeAgentSummary], s: S) -> Result<S::Ok, S::Error> {
+            if v.len() > 256 {
+                return Err(ser::Error::custom("too many native agents"));
+            }
+            v.serialize(s)
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            d: D,
+        ) -> Result<Vec<NativeAgentSummary>, D::Error> {
+            let v = Vec::<NativeAgentSummary>::deserialize(d)?;
+            if v.len() > 256 {
+                return Err(de::Error::custom("too many native agents"));
+            }
+            Ok(v)
+        }
+    }
+    pub mod seq_opt {
+        use super::*;
+        pub fn serialize<S: Serializer>(v: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
+            match v {
+                Some(v) => crate::serde_util::safe_u64::serialize(v, s),
+                None => s.serialize_none(),
+            }
+        }
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+            crate::serde_util::safe_u64::deserialize(d).map(Some)
+        }
+    }
+    pub fn is_zero(v: &u32) -> bool {
+        *v == 0
+    }
 }
 
 /// One queued (or held) input as it stands after `input.changed` edits.

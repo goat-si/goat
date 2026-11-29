@@ -970,6 +970,9 @@ async fn do_replay(
                 epoch: replay.epoch,
                 seq: last,
             },
+            native_agents: Vec::new(),
+            native_agents_truncated: 0,
+            native_agents_from: None,
         },
     );
     Some(last)
