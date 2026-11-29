@@ -9,6 +9,9 @@ import { openUrl } from "./ProviderDetail.tsx";
 
 const FILTERS: Array<[CatalogFilter, string]> = [["all", "All"], ["ready", "Ready on this Mac"], ["cloud", "Cloud"]];
 
+/** Registry adds still running: agent id -> the instance id reserved for it (see perform). Module scope on purpose. */
+const PENDING_REGISTRY_IDS = new Map<string, string>();
+
 export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: ServerProviderEntry[]; keptOff: string[]; hidden: string[]; onAdded: (instanceId: string) => void }) {
   const call = useProviderCall();
   const act = useAction();
@@ -42,9 +45,17 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
       await call("providerInstall.start", { instanceId: a.instanceId });
       onAdded(a.instanceId);
     } else if (a.kind === "registry") {
-      await call("server.prepareAcpRegistryAgent", { agentId: a.agentId });
-      const instanceId = registryInstanceId(entries, a.agentId, a.name);
-      await call("goat2.setProviderInstance", { instanceId, driver: "acpRegistry", acpAgentId: a.agentId, enabled: true, displayName: a.name });
+      // The id is chosen and reserved before the (slow) install, and the reservation outlives this view, so an add
+      // started meanwhile (another click, or the catalog closed and reopened) never picks the same id: the host would
+      // treat the second add as an update of the first. It ends once the host answered; its providers frame comes first.
+      const instanceId = registryInstanceId(entries, a.agentId, a.name, PENDING_REGISTRY_IDS);
+      PENDING_REGISTRY_IDS.set(a.agentId, instanceId);
+      try {
+        await call("server.prepareAcpRegistryAgent", { agentId: a.agentId });
+        await call("goat2.setProviderInstance", { instanceId, driver: "acpRegistry", acpAgentId: a.agentId, enabled: true, displayName: a.name });
+      } finally {
+        if (PENDING_REGISTRY_IDS.get(a.agentId) === instanceId) PENDING_REGISTRY_IDS.delete(a.agentId);
+      }
       onAdded(instanceId);
     } else if (a.kind === "copy") {
       await navigator.clipboard?.writeText(a.text);
@@ -114,7 +125,7 @@ function ItemAction({ i, primary, busy, locked, copied, onAct }: { i: CatalogIte
   if (a.kind === "copy") return (
     <>
       <Button onClick={() => openUrl(a.docsUrl)}>Docs</Button>
-      <Button onClick={() => onAct(i)} disabled={busy}>{copied ? "Copied" : "Copy install command"}</Button>
+      <Button onClick={() => onAct(i)} disabled={locked}>{copied ? "Copied" : "Copy install command"}</Button>
     </>
   );
   const label = a.kind === "enable" ? "Add" : "Install and add";

@@ -131,3 +131,12 @@ describe("registry instance ids", () => {
     expect(registryInstanceId(taken, "kiro", "Kiro CLI")).toBe("acpRegistry_kiro_cli_2");
   });
 });
+
+describe("registry instance ids while adds are running", () => {
+  it("never hands a running add's id to another agent, and gives the same agent its id again", () => {
+    const pending = new Map([["kiro", "acpRegistry_kiro_cli"]]);
+    expect(registryInstanceId(demo(), "kiro.fork", "Kiro CLI", pending)).toBe("acpRegistry_kiro_cli_2");
+    expect(registryInstanceId(demo(), "kiro", "Kiro CLI", pending)).toBe("acpRegistry_kiro_cli");
+    expect(registryInstanceId(demo(), "kimi-code", "Kimi Code", pending)).toBe("acp-kimi-code"); // already listed wins
+  });
+});

@@ -241,10 +241,15 @@ export const installKnown = (e: ServerProviderEntry) => e.probe.status !== "disa
  * which the host's instance-id rule refuses, so the id is never built from the agent id. Taken is compared without
  * letter case, as the host refuses ids that differ only in case.
  */
-export function registryInstanceId(entries: ReadonlyArray<ServerProviderEntry>, agentId: string, name: string): string {
+export function registryInstanceId(entries: ReadonlyArray<ServerProviderEntry>, agentId: string, name: string,
+  pending: ReadonlyMap<string, string> = new Map()): string {
   const existing = entries.find((e) => e.driver === "acpRegistry" && e.acpAgentId === agentId);
   if (existing) return existing.instanceId;
-  const taken = new Set(entries.map((e) => e.instanceId.toLowerCase()));
+  // pending: agent id -> instance id of adds still running (not in the list yet). The same agent gets its id again;
+  // another agent never takes one of them.
+  const inFlight = pending.get(agentId);
+  if (inFlight) return inFlight;
+  const taken = new Set([...entries.map((e) => e.instanceId), ...pending.values()].map((id) => id.toLowerCase()));
   const caseless = { has: (id: string) => taken.has(id.toLowerCase()) } as ReadonlySet<string>;
   // A name with no latin letters or digits slugs to nothing: fall back to the agent id, then to "agent".
   const label = [name, agentId].find((l) => deriveInstanceId("acpRegistry", l) !== "") ?? "agent";
