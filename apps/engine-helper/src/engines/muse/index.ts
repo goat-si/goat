@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { EngineHost, EngineModule, EngineSession } from "../../engine.ts";
 import { errorItem, item } from "../../items.ts";
+import { failureCategory, safeFailure } from "../../failures.ts";
 import { HelperError, type EngineInput, type InitializeParams, type RequestAnswer, type TurnSettings, type TurnStartResult, type SteerResult, type ProbeParams, type ProbeResult } from "../../protocol.ts";
 import type { ThreadTokenUsageSnapshot } from "@goat2/contracts-rs";
 import { createMuseHost, museEnvironment } from "./sdk.ts";
@@ -9,7 +10,7 @@ import { projectMuseItem } from "./presentation.ts";
 
 type Native = Record<string, any>;
 type Host = Awaited<ReturnType<typeof createMuseHost>>;
-type Active = { id: string; interrupted: boolean; admitted: boolean; draining: boolean; queue: Array<[string, Native]>; items: Map<string, Native>; completed: Set<string>; joined: Set<string>; done: Promise<void>; finish: () => void; retries: Map<string, { attempt: number; maxAttempts: number | null; retryDelayMs: number | null }> };
+type Active = { id: string; native: string; interrupted: boolean; admitted: boolean; draining: boolean; queue: Array<[string, Native]>; items: Map<string, Native>; completed: Set<string>; joined: Set<string>; done: Promise<void>; finish: () => void; retries: Map<string, { attempt: number; maxAttempts: number | null; retryDelayMs: number | null }> };
 const environment = (params: InitializeParams | ProbeParams) => ({ ...process.env, ...params.launch?.env });
 const launchOptions = (params: InitializeParams | ProbeParams) => ({ binary: params.launch?.binary || "muse", ...(params.launch?.args ? { args: params.launch.args } : {}), ...(params.cwd ? { cwd: params.cwd } : {}), env: environment(params) });
 const textInput = (inputs: readonly EngineInput[]) => inputs.map((input) => input.text).join("\n");
@@ -31,10 +32,24 @@ class MuseSession implements EngineSession {
   readonly engineRef: string;
   private active: Active | undefined;
   private closed = false;
+  /**
+   * Workflow-child approvals under full access that Muse has not settled yet, each with the token
+   * of its latest accept: an accept a newer update replaced no longer owns the approval.
+   */
+  private readonly childAccepts = new Map<string, object>();
+  /**
+   * The handle each native request is shown under. Handles are opaque ("approval:<uuid>",
+   * "question:<uuid>") and carry no engine text, so redaction can never change a key and no
+   * native ID reaches a stored key, item ID or locator; the native ID goes back to Muse only in
+   * approval/decide and userInput/answer. Each new revision of a shown request gets a new handle
+   * and the old one is closed; an answer to an old or unknown handle decides nothing.
+   */
+  private readonly shownKeys = new Map<string, string>();
   private starting = false;
   private uncertain = false;
   private pending = new Map<string, Native>();
-  private wake: { id: string; events: Array<[string, Native]> } | undefined;
+  /** A held background turn, offered to the host under a GOAT handle (never Muse's turn ID). */
+  private wake: { id: string; offer: string; events: Array<[string, Native]> } | undefined;
   /** The thread's latest usage snapshot (v1 thread.contextUsage, merged as adapter.ts:1268-1289, 1461-1480 do). */
   private usage: ThreadTokenUsageSnapshot | undefined;
   private first: boolean;
@@ -55,7 +70,60 @@ class MuseSession implements EngineSession {
       if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, /^(?:api.?key|password|secret|access.?token|bearer.?token|authorization)$/i.test(name) ? "[redacted]" : clean(entry, name)]));
       return value;
     };
-    this.host = { ...host, emit: (event) => host.emit(clean(event)) };
+    // Values GOAT generates (request handles, request item IDs, question IDs, option values) carry
+    // no engine text and are matched when an answer comes back: they are kept as generated.
+    // Redaction covers every string of an event, whatever its field name, including everything
+    // inside Muse's payloads (tool input, args, text, nested objects). Afterwards only the helper's
+    // own envelope fields are put back, at their exact paths and only with values from their fixed
+    // vocabulary, plus the values GOAT generates (turn IDs, handles), which carry no engine text.
+    const vocab = (...values: string[]) => new Set(values);
+    const statuses = vocab("pending", "waiting", "running", "inProgress", "completed", "failed", "cancelled", "interrupted", "declined");
+    const itemTypes = vocab("assistant_message", "reasoning", "subagent", "compaction", "command_execution", "file_change", "web_search", "dynamic_tool", "approval_request", "user_input_request", "error", "todo_list", "user_message");
+    const restore = (from: any, to: any, field: string, allowed?: Set<string>) => {
+      if (!from || !to || typeof from[field] !== "string") return;
+      if (allowed === undefined || allowed.has(from[field])) to[field] = from[field];
+    };
+    const envelope = (event: any, cleaned: any) => {
+      cleaned.type = event.type;
+      restore(event, cleaned, "turnId");
+      restore(event, cleaned, "streamKind", vocab("assistant_text", "reasoning_text", "reasoning_summary_text", "plan_text", "command_output", "file_change_output", "unknown"));
+      restore(event, cleaned, "kind", vocab("approval", "question", "signin"));
+      if (typeof event.status === "string") restore(event, cleaned, "status", statuses);
+      else restore(event.status, cleaned.status, "type", vocab("completed", "cancelled"));
+      restore(event.outcome, cleaned.outcome, "type", vocab("done", "failed", "interrupted"));
+      restore(event.locator, cleaned.locator, "turnId");
+      const item = event.item, out = cleaned.item;
+      if (!item || !out) return;
+      restore(item, out, "type", itemTypes);
+      restore(item, out, "status", statuses);
+      restore(item, out, "providerTurnId");
+      restore(item.nativeItemRef, out.nativeItemRef, "driver", vocab("muse"));
+      restore(item.nativeItemRef, out.nativeItemRef, "strength", vocab("strong", "weak", "none"));
+      restore(item, out, "requestKind", vocab("command", "file-read", "file-change", "mcp-elicitation", "permission"));
+      restore(item, out, "origin", vocab("provider_native"));
+      restore(item, out, "driver", vocab("muse"));
+      restore(item.failure, out.failure, "class", vocab("usage_limit", "provider_error", "transport_error", "permission_error", "validation_error", "unknown"));
+      (item.steps ?? []).forEach((step: any, index: number) => restore(step, out.steps?.[index], "status", vocab("pending", "running", "completed")));
+    };
+    const keep = (event: any, cleaned: any): any => {
+      envelope(event, cleaned);
+      if (event.type === "request_closed" || event.type === "continuation_requested" || event.type === "continuation_withdrawn") cleaned.key = event.key;
+      // The continuation offer's text is GOAT's fixed sentence.
+      if (event.type === "continuation_requested") cleaned.text = event.text;
+      if (event.type !== "request_opened" && event.type !== "session_request_opened") return cleaned;
+      cleaned.key = event.key; cleaned.itemId = event.itemId;
+      // A question's summary is GOAT's fixed text, never Muse's.
+      if (event.kind === "question") cleaned.summary = event.summary;
+      if (event.item && cleaned.item) {
+        cleaned.item.id = event.item.id; cleaned.item.requestId = event.item.requestId;
+        (event.item.questions ?? []).forEach((question: any, index: number) => {
+          const target = cleaned.item.questions[index]; target.id = question.id;
+          (question.options ?? []).forEach((option: any, at: number) => { target.options[at].value = option.value; });
+        });
+      }
+      return cleaned;
+    };
+    this.host = { ...host, emit: (event) => host.emit(keep(event, clean(event))) };
     this.engineRef = id;
     this.first = params.resume === null;
     this.model = params.modelSelection.model;
@@ -101,14 +169,14 @@ class MuseSession implements EngineSession {
     const turn = this.active;
     this.active = undefined;
     turn?.finish();
-    for (const key of this.pending.keys()) { this.pending.delete(key); this.host.emit({ type: "request_closed", key }); }
+    for (const key of this.pending.keys()) { this.pending.delete(key); this.forgetShown(key); this.host.emit({ type: "request_closed", key }); }
     if (turn?.admitted) this.host.emit({ type: "turn_finished", turnId: turn.id, outcome: { type: "failed", reason } });
     this.host.fail(reason);
     void this.native.close().catch(() => {});
   }
   private withdrawWake() {
     if (!this.wake) return;
-    const key = this.wake.id;
+    const key = this.wake.offer;
     this.wake = undefined;
     this.host.emit({ type: "continuation_withdrawn", key });
   }
@@ -145,8 +213,20 @@ class MuseSession implements EngineSession {
     }
     // Workflow child approvals have their own native run and outlive GOAT turns.
     const requestKey = `${method.startsWith("approval") ? "approval" : "question"}:${method.startsWith("approval") ? p.approvalId : p.userInputId}`;
-    const foreignQuestion = method.startsWith("userInput/") && (!turn || (typeof p.turnId === "string" && p.turnId !== turn.id && !turn.joined.has(p.turnId)));
-    if ((p.subagentOrigin !== undefined && method.startsWith("approval/")) || foreignQuestion || (this.pending.get(requestKey)?.runless && (method === "approval/resolved" || method === "userInput/settled"))) {
+    const foreignQuestion = method.startsWith("userInput/") && (!turn || (typeof p.turnId === "string" && p.turnId !== turn.native && !turn.joined.has(p.turnId)));
+    // v1 adapter.ts:1183-1199: Muse does not pass allowAll to workflow children, so under full
+    // access GOAT accepts their approvals itself and shows one only if accepting fails.
+    // Muse settled it: an accept still in flight must not show it afterwards.
+    if (method === "approval/resolved") this.childAccepts.delete(requestKey);
+    if (p.subagentOrigin !== undefined && (method === "approval/requested" || method === "approval/updated") && this.params.runtimeMode === "full-access") {
+      // v1 republishes an update only for an approval it already holds.
+      if (method === "approval/updated" && !this.childAccepts.has(requestKey) && !this.shownKeys.has(requestKey)) return;
+      const token = {};
+      this.childAccepts.set(requestKey, token);
+      void this.acceptChildApproval(requestKey, token, p);
+      return;
+    }
+    if ((p.subagentOrigin !== undefined && method.startsWith("approval/")) || foreignQuestion || (this.pending.get(this.shownKeys.get(requestKey) ?? requestKey)?.runless && (method === "approval/resolved" || method === "userInput/settled"))) {
       if (method === "approval/requested" || method === "approval/updated" || method === "userInput/requested") this.openRequest(undefined, method, p);
       else if (method === "approval/resolved" || method === "userInput/settled") this.closeRequest(method, p);
       return;
@@ -160,14 +240,14 @@ class MuseSession implements EngineSession {
     if (!turn) {
       if (method === "approval/resolved" || method === "userInput/settled") this.closeRequest(method, p);
       if (method === "turn/started" && typeof p.turnId === "string" && !this.wake) {
-        this.wake = { id: p.turnId, events: [] };
-        this.host.emit({ type: "continuation_requested", key: p.turnId, text: "Background work completed" });
+        this.wake = { id: p.turnId, offer: `continuation:${globalThis.crypto.randomUUID()}`, events: [] };
+        this.host.emit({ type: "continuation_requested", key: this.wake.offer, text: "Background work completed" });
       }
       return;
     }
     const id = p.turnId ?? p.item?.turnId;
-    if (method === "turn/started" && typeof id === "string" && id !== turn.id) turn.joined.add(id);
-    if (typeof id === "string" && id !== turn.id && !turn.joined.has(id) && !(method.startsWith("approval/") && p.subagentOrigin !== undefined)) return;
+    if (method === "turn/started" && typeof id === "string" && id !== turn.native) turn.joined.add(id);
+    if (typeof id === "string" && id !== turn.native && !turn.joined.has(id) && !(method.startsWith("approval/") && p.subagentOrigin !== undefined)) return;
     if (method === "item/started" || method === "item/updated" || method === "item/completed") {
       const native = p.item;
       if (!native || typeof native.itemId !== "string") return;
@@ -191,7 +271,7 @@ class MuseSession implements EngineSession {
       if (native.kind === "agentMessage" && field === "text") this.delta(turn, native.itemId, p.delta);
       else if (native.kind === "reasoning" && (field === "text" || field.startsWith("summary."))) this.delta(turn, native.itemId, p.delta, false, "reasoning_text");
       else if ((native.kind === "userShell" || /shell|bash|exec_command/i.test(native.tool ?? "")) && (field === "output" || field === "visibleOutput" || field === "text")) this.delta(turn, native.itemId, p.delta, false, "command_output");
-    } else if (method === "turn/completed" && p.turnId === turn.id) {
+    } else if (method === "turn/completed" && p.turnId === turn.native) {
       this.active = undefined;
       turn.finish();
       for (const native of turn.items.values()) if (native.status === "inProgress") {
@@ -205,13 +285,16 @@ class MuseSession implements EngineSession {
       const outcome = p.terminal === "completed" ? { type: "done" as const } : p.terminal === "cancelled" && turn.interrupted ? { type: "interrupted" as const } : { type: "failed" as const, reason: "Muse turn failed" };
       if (outcome.type === "failed") {
         const detail = String(p.error?.message ?? p.reason ?? "");
-        const auth = /auth|login|sign.?in|unauthor/i.test(detail);
-        const limited = p.error?.quota !== undefined || /quota|usage.limit|rate.limit/i.test(detail);
-        if (auth) this.host.emit({ type: "auth_required", turnId: turn.id, url: null, message: "Muse requires sign-in" });
-        const failure = errorItem({ id: `${turn.id}:failure`, turnId: turn.id, driver: "muse", now: this.host.now(), status: "failed" }, "Muse turn failed", limited ? "usage_limit" : "provider_error");
+        // Muse's error text is classified only, never shown (failures.ts).
+        const category = p.error?.quota !== undefined ? "usage_limit" as const : failureCategory({ status: p.error?.status, code: p.error?.code, text: detail })
+          ?? (/auth|login|sign.?in|unauthor/i.test(detail) ? "auth" as const : /quota|usage.limit|rate.limit/i.test(detail) ? "usage_limit" as const : undefined);
+        const classified = category === undefined ? undefined : safeFailure("Muse", category);
+        if (classified?.auth) this.host.emit({ type: "auth_required", turnId: turn.id, url: null, message: "Muse requires sign-in" });
+        if (classified) outcome.reason = classified.message;
+        const failure = errorItem({ id: `${turn.id}:failure`, turnId: turn.id, driver: "muse", now: this.host.now(), status: "failed" }, classified?.message ?? "Muse turn failed", classified?.kind ?? "provider_error");
         this.host.emit({ type: "item_completed", turnId: turn.id, item: failure, locator: null });
       }
-      for (const [key, request] of this.pending) if (!request.runless) { this.pending.delete(key); this.host.emit({ type: "request_closed", key }); }
+      for (const [key, request] of this.pending) if (!request.runless) { this.pending.delete(key); this.forgetShown(key); this.host.emit({ type: "request_closed", key }); }
       this.host.emit({ type: "turn_finished", turnId: turn.id, outcome });
     } else if ((method === "turn/retryScheduled" || method === "turn/modelRetryScheduled") && typeof p.attempt === "number") {
       // retryRows.ts: Muse counts the first request as attempt one.
@@ -236,35 +319,77 @@ class MuseSession implements EngineSession {
       this.host.emit({ type: "item_completed", turnId: turn.id, item: value, locator: { turnId: turn.id, itemId: "todo" } });
     }
   }
+  /**
+   * Accept a workflow child's approval under full access (v1 adapter.ts:1183-1199) with v1's
+   * "accept" choice: an "approved" choice ranked once < session < any other scope
+   * (protocol.ts:235-249). If none exists or the decision fails, show it, but only while Muse has
+   * not settled it meanwhile (v1 shows it only if still pending).
+   */
+  private async acceptChildApproval(key: string, token: object, p: Native) {
+    const rank = (choice: Native) => (choice.scope === "once" ? 0 : choice.scope === "session" ? 2 : 4);
+    const choice = (p.availableChoices ?? []).filter((entry: Native) => entry.decision === "approved")
+      .sort((a: Native, b: Native) => rank(a) - rank(b))[0];
+    try {
+      if (!choice || typeof p.approvalId !== "string") throw new Error("no accept choice");
+      await this.command("approval/decide", { approvalId: p.approvalId, requirementId: p.currentRequirementId, choiceId: choice.choiceId });
+    } catch {
+      // v1 adapter.ts:1196-1199 shows it only while the pending entry is still this one: not when
+      // a newer update superseded this accept, Muse resolved it, or its resolution is still
+      // queued behind a turn being admitted.
+      if (this.closed || this.childAccepts.get(key) !== token) return;
+      // A queued resolution or a queued newer revision both supersede this accept.
+      const queued = this.active?.queue.some(([method, params]) => (method === "approval/resolved" || method === "approval/updated") && params?.approvalId === p.approvalId);
+      if (queued) return;
+      // Shown or not, (re)show it with this requirement: v1 re-shows a shown request on each
+      // update, so the visible item and an answer use the same requirement.
+      this.openRequest(undefined, "approval/requested", p);
+    }
+  }
   // Approval choices and question conversion follow adapter.ts:1026-1247, 2226-2290.
   private closeRequest(method: string, p: Native) {
-    const key = `${method.startsWith("approval") ? "approval" : "question"}:${method.startsWith("approval") ? p.approvalId : p.userInputId}`;
+    const nativeKey = `${method.startsWith("approval") ? "approval" : "question"}:${method.startsWith("approval") ? p.approvalId : p.userInputId}`;
+    const key = this.shownKeys.get(nativeKey) ?? nativeKey;
+    this.shownKeys.delete(nativeKey);
     if (this.pending.delete(key)) this.host.emit({ type: "request_closed", key });
+  }
+  /** Forget a shown key (the request closed without its native resolution). */
+  private forgetShown(key: string) {
+    for (const [nativeKey, shown] of this.shownKeys) if (shown === key) this.shownKeys.delete(nativeKey);
   }
   private openRequest(turn: Active | undefined, method: string, p: Native) {
     const approval = method.startsWith("approval");
     const id = approval ? p.approvalId : p.userInputId;
     if (typeof id !== "string") return;
-    const key = `${approval ? "approval" : "question"}:${id}`;
-    if (method === "approval/updated" && !this.pending.has(key)) return;
-    this.pending.set(key, { ...p, runless: !turn });
-    const base = { id: `${turn?.id ?? "session"}:request:${key}`, turnId: turn?.id ?? "session", driver: "muse", nativeId: id, status: "waiting" as const, completedAt: null, now: this.host.now() };
+    const nativeKey = `${approval ? "approval" : "question"}:${id}`;
+    const shown = this.shownKeys.get(nativeKey);
+    if (method === "approval/updated" && shown === undefined) return;
+    const key = `${approval ? "approval" : "question"}:${globalThis.crypto.randomUUID()}`;
+    // A new revision of a request already shown: close the old handle, open the new one.
+    if (shown !== undefined && this.pending.delete(shown)) this.host.emit({ type: "request_closed", key: shown });
+    this.shownKeys.set(nativeKey, key);
+    // Questions and options are shown under IDs GOAT makes; answers are mapped back to Muse's own
+    // question IDs and option labels, which go only to Muse in userInput/answer.
+    const shownQuestions = approval ? [] : (p.questions ?? []).map((q: Native) => ({ handle: globalThis.crypto.randomUUID(), native: q, options: (q.options ?? []).map((o: Native) => ({ handle: globalThis.crypto.randomUUID(), native: o })) }));
+    this.pending.set(key, { ...p, runless: !turn, shownQuestions });
+    // The request item ID holds only the handle: the turn ID can be Muse's own (a wake turn).
+    const base = { id: `request:${key}`, turnId: turn?.id ?? "session", driver: "muse", nativeId: id, status: "waiting" as const, completedAt: null, now: this.host.now() };
     const subject = p.subject ?? {};
     const prompt = subject.command ?? subject.path ?? subject.host ?? subject.target ?? p.toolName ?? "Muse requests permission";
     const kind = subject.kind === "shell" ? "command" : subject.kind === "fileAccess" ? subject.access === "read" ? "file-read" : "file-change" : "permission";
-    const value = approval ? item(base, "approval_request", { requestId: key, requestKind: kind, prompt }) : item(base, "user_input_request", { requestId: key, questions: (p.questions ?? []).map((q: Native) => ({ id: q.id, header: q.header || "Question", question: q.question, options: (q.options ?? []).map((o: Native) => ({ label: o.label, description: o.description || o.label })), multiSelect: q.selection?.mode === "multiple", allowCustomAnswer: true, required: true })) });
+    const value = approval ? item(base, "approval_request", { requestId: key, requestKind: kind, prompt }) : item(base, "user_input_request", { requestId: key, questions: shownQuestions.map(({ handle, native: q, options }: Native) => ({ id: handle, header: q.header || "Question", question: q.question, options: options.map(({ handle: value, native: o }: Native) => ({ label: o.label, description: o.description || o.label, value })), multiSelect: q.selection?.mode === "multiple", allowCustomAnswer: true, required: true })) });
     const request = { key, itemId: base.id, kind: approval ? "approval" as const : "question" as const, summary: approval ? prompt : "Muse asks a question", item: turn ? value : { ...value, providerTurnId: null } };
     if (turn) this.host.emit({ type: "request_opened", turnId: turn.id, ...request });
     else this.host.emit({ type: "session_request_opened", ...request });
   }
   async startContinuation(key: string, _inputs: readonly EngineInput[], settings: TurnSettings): Promise<TurnStartResult> {
     const wake = this.wake;
-    if (!wake || wake.id !== key || this.closed || this.active || this.starting || this.uncertain) return { status: "declined", reason: "Muse continuation is no longer available" };
+    if (!wake || wake.offer !== key || this.closed || this.active || this.starting || this.uncertain) return { status: "declined", reason: "Muse continuation is no longer available" };
     if (settings.modelSelection.instanceId !== this.params.modelSelection.instanceId || settings.runtimeMode !== this.params.runtimeMode) return { status: "declined", reason: "Muse continuation settings do not match" };
     this.wake = undefined;
     let finish: () => void = () => {};
     const done = new Promise<void>(resolve => { finish = resolve; });
-    const turn: Active = { id: wake.id, interrupted: false, admitted: true, draining: true, queue: wake.events, items: new Map(), completed: new Set(), joined: new Set(), done, finish, retries: new Map() };
+    // The host sees a GOAT turn ID; Muse's own wake turn ID is used only towards Muse.
+    const turn: Active = { id: globalThis.crypto.randomUUID(), native: wake.id, interrupted: false, admitted: true, draining: true, queue: wake.events, items: new Map(), completed: new Set(), joined: new Set(), done, finish, retries: new Map() };
     this.active = turn;
     setImmediate(() => { if (this.active !== turn) return; turn.draining = false; for (const [method, params] of turn.queue.splice(0)) this.notify(method, params); });
     return { status: "accepted", turnId: turn.id };
@@ -286,7 +411,7 @@ class MuseSession implements EngineSession {
       const id = this.native.host.connection.mintCommandId();
       let finish: () => void = () => {};
       const done = new Promise<void>((resolve) => { finish = resolve; });
-      const turn: Active = { id, interrupted: false, admitted: false, draining: true, queue: [], items: new Map(), completed: new Set(), joined: new Set(), done, finish, retries: new Map() };
+      const turn: Active = { id, native: id, interrupted: false, admitted: false, draining: true, queue: [], items: new Map(), completed: new Set(), joined: new Set(), done, finish, retries: new Map() };
       this.active = turn;
       const wake = this.wake;
       if (wake) { this.withdrawWake(); turn.joined.add(wake.id); turn.queue.push(...wake.events); }
@@ -314,8 +439,10 @@ class MuseSession implements EngineSession {
   async steer(turnId: string, inputs: readonly EngineInput[]): Promise<SteerResult> {
     if (!this.active || this.active.id !== turnId || unsupportedAttachments(inputs)) return { status: "declined", reason: "This Muse turn cannot be steered" };
     try {
-      const result = await this.command("turn/steer", { expectedTurnId: turnId, input: parts(inputs) });
-      if (result.turnId !== turnId) return { status: "unknown", reason: "Muse steering targeted a different turn" };
+      // Muse answers with its own turn ID; the host knows the turn by GOAT's ID.
+      const native = this.active.native;
+      const result = await this.command("turn/steer", { expectedTurnId: native, input: parts(inputs) });
+      if (result.turnId !== native) return { status: "unknown", reason: "Muse steering targeted a different turn" };
       // MSP turn/steer answers once the input is in the running turn, so it is read on acceptance;
       // the goat2 contract wants every accepted steer settled before that turn's turn_finished.
       this.host.emit({ type: "steer_updated", turnId, inputIds: inputs.map((input) => input.inputId), status: { type: "completed" } });
@@ -333,7 +460,7 @@ class MuseSession implements EngineSession {
     turn.interrupted = true;
     try {
       for (const id of turn.joined) await this.command("turn/interrupt", { turnId: id }).catch(() => {});
-      await this.command("turn/interrupt", { turnId });
+      await this.command("turn/interrupt", { turnId: turn.native });
       await deadline(turn.done, 30_000);
     } catch {
       this.fail("Muse did not confirm interruption");
@@ -342,7 +469,13 @@ class MuseSession implements EngineSession {
   }
   async answerRequest(key: string, answer: RequestAnswer): Promise<void> {
     const request = this.pending.get(key);
-    if (!request) throw new HelperError("bad_request", "Muse request is no longer pending");
+    if (!request) {
+      // An old revision's or unknown handle: it never decides the requirement shown now. Close it
+      // so the host does not keep an unanswerable request open.
+      this.host.log("info", `Muse request ${key} is no longer pending; answer ignored`);
+      this.host.emit({ type: "request_closed", key });
+      return;
+    }
     try {
       if (key.startsWith("approval:")) {
         const mapping: Record<string, string[]> = { accept: ["approved"], acceptForSession: ["approvedForSession", "approvedPolicyAmendment"], acceptAlways: ["approvedPolicyAmendment"], decline: ["denied", "deniedPolicyAmendment", "abort"], cancel: ["abort"] };
@@ -351,9 +484,12 @@ class MuseSession implements EngineSession {
         if (!choices.length) throw new HelperError("bad_request", "Muse did not offer this approval decision");
         await this.command("approval/decide", { approvalId: request.approvalId, requirementId: request.currentRequirementId, choiceId: choices[0].choiceId });
       } else {
-        const answers = (request.questions ?? []).map((q: Native) => {
-          const raw = answer.answers?.[q.id] ?? answer.text;
-          const values = typeof raw === "string" ? [raw] : Array.isArray(raw) ? [...new Set(raw)].filter((v): v is string => typeof v === "string") : [];
+        const answers = (request.shownQuestions ?? []).map(({ handle, native: q, options }: Native) => {
+          // The shown question ID and option values are GOAT's; Muse's own question ID and
+          // option labels are still accepted from clients that answer with them.
+          const raw = answer.answers?.[handle] ?? answer.answers?.[q.id] ?? answer.text;
+          const byHandle = new Map<string, string>(options.map(({ handle: value, native: o }: Native) => [value, o.label]));
+          const values = (typeof raw === "string" ? [raw] : Array.isArray(raw) ? [...new Set(raw)].filter((v): v is string => typeof v === "string") : []).map((v) => byHandle.get(v) ?? v);
           const selected = values.filter((v) => q.options?.some((o: Native) => o.label === v));
           const free = values.filter((v) => !selected.includes(v)).join("\n");
           if ((!selected.length && !free) || free.length > 500 || (q.selection?.mode === "single" && selected.length > 1) || (selected.length > 0 && (selected.length < (q.selection?.minSelections ?? 0) || selected.length > (q.selection?.maxSelections ?? Infinity)))) throw new HelperError("bad_request", "Muse question answer is invalid");
@@ -370,7 +506,7 @@ class MuseSession implements EngineSession {
     const turn = this.active;
     this.active = undefined;
     turn?.finish();
-    for (const key of this.pending.keys()) { this.pending.delete(key); this.host.emit({ type: "request_closed", key }); }
+    for (const key of this.pending.keys()) { this.pending.delete(key); this.forgetShown(key); this.host.emit({ type: "request_closed", key }); }
     if (turn?.admitted) this.host.emit({ type: "turn_finished", turnId: turn.id, outcome: { type: "interrupted" } });
     await this.native.close();
   }

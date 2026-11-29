@@ -522,3 +522,14 @@ test("Cursor streams reasoning and command output on completed item ids and reda
     }
   } finally { h.child.kill(); }
 });
+
+test("Cursor billing, model and key failures are classified without SDK text", async () => {
+  const { cursorFailure } = await import("../src/engines/cursor/errors.ts");
+  const billing = cursorFailure({ name: "CursorSdkError", status: 402, message: "Payment required for sk-SECRET123" });
+  assert.equal(billing.kind, "provider_error"); assert.match(billing.message, /billing or credits/);
+  const model = cursorFailure({ name: "CursorSdkError", message: "Model not found: SECRET123" });
+  assert.equal(model.kind, "provider_error"); assert.match(model.message, /model was not found/);
+  const key = cursorFailure({ name: "CursorSdkError", message: "Invalid API key sk-SECRET123" });
+  assert.equal(key.auth, true);
+  assert.doesNotMatch(JSON.stringify([billing, model, key]), /SECRET123/);
+});

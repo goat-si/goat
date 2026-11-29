@@ -5,9 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use goat2_contracts::{
     ContentStreamKind, EngineItemLocator, ItemId, MessageId, NativeItemRef, NativeRefStrength,
-    ProviderFailure, ProviderFailureClass, ProviderRequestKind, ProviderRetry, RequestId,
-    RequestKind, SubagentOrigin, ThreadId, TurnItem, TurnItemBody, TurnItemStatus, UserInputOption,
-    UserInputQuestion,
+    ProviderFailure, ProviderRequestKind, ProviderRetry, RequestId, RequestKind, SubagentOrigin,
+    ThreadId, TurnItem, TurnItemBody, TurnItemStatus, UserInputOption, UserInputQuestion,
 };
 use goat2_engine_api::{EngineEvent, TurnOutcome};
 use serde_json::Value;
@@ -270,6 +269,10 @@ impl Translator {
         let used = number(context, "tokens").or(self.compact_after)?;
         self.usage_event(turn, used, max)
     }
+    /// Ends the turn as failed with a reason GOAT wrote (fixed text, never Pi's).
+    pub(super) fn fail(&mut self, reason: &str) {
+        self.failure = Some(reason.to_owned());
+    }
     pub(super) fn interrupt(&mut self) {
         self.interrupted = true;
     }
@@ -493,11 +496,10 @@ impl Translator {
                 out.extend(self.finish_streams(turn_id));
                 let m = &record["message"];
                 if s(m, "stopReason") == Some("error") {
-                    self.failure = Some(
-                        s(m, "errorMessage")
-                            .unwrap_or("Pi reported a model error.")
-                            .into(),
-                    );
+                    self.failure = Some(super::failure::safe(
+                        s(m, "errorMessage"),
+                        "Pi reported a model error.",
+                    ));
                 }
                 if s(m, "stopReason") == Some("aborted") {
                     self.interrupted = true;
@@ -565,13 +567,13 @@ impl Translator {
                         }
                     }
                 }
-                if name == "subagent"
+                let subagent_tool = name == "subagent"
                     || (self.driver == "omo"
                         && matches!(
                             name.as_str(),
                             "task" | "team_create" | "workpool" | "workflow"
-                        ))
-                {
+                        ));
+                if subagent_tool {
                     self.subagents(&mut out, turn_id, id, result, phase == "tool_execution_end");
                 }
                 if phase != "tool_execution_end" {
@@ -625,7 +627,23 @@ impl Translator {
                         changes: None,
                     }
                 } else {
-                    let output = tool_output(result, &name);
+                    // A failed subagent tool's result is the child's error text, which can quote a
+                    // key: show a fixed sentence instead (v1 shows the raw result here).
+                    let output = if error && subagent_tool {
+                        let detail = format!(
+                            "{text}\n{}",
+                            result
+                                .get("structuredContent")
+                                .map(Value::to_string)
+                                .unwrap_or_default()
+                        );
+                        Some(Value::String(super::failure::safe(
+                            Some(&detail),
+                            "Pi subagent failed.",
+                        )))
+                    } else {
+                        tool_output(result, &name)
+                    };
                     TurnItemBody::DynamicTool {
                         tool_name: Some(name.clone()),
                         input: if args.is_null() {
@@ -663,9 +681,10 @@ impl Translator {
                 };
                 let summary = s(result, "summary").map(str::to_owned).or_else(|| {
                     (status == TurnItemStatus::Failed).then(|| {
-                        s(record, "errorMessage")
-                            .unwrap_or("Pi context compaction failed.")
-                            .to_owned()
+                        super::failure::safe(
+                            s(record, "errorMessage"),
+                            "Pi context compaction failed.",
+                        )
                     })
                 });
                 if !result.is_null() && record["willRetry"] == true {
@@ -707,31 +726,10 @@ impl Translator {
             }
             "extension_ui_request" => self.request(&mut out, record, turn_id),
             "extension_error" => {
-                let path = s(record, "extensionPath").unwrap_or("").replace('\\', "/");
-                let parts: Vec<_> = path.split('/').filter(|p| !p.is_empty()).collect();
-                let file = parts.last().copied().unwrap_or("");
-                let stem = file.rsplit_once('.').map(|(base, _)| base).unwrap_or(file);
-                let name = if stem == "index" && parts.len() > 1 {
-                    parts[parts.len() - 2]
-                } else if stem.is_empty() {
-                    "Pi extension"
-                } else {
-                    stem
-                };
-                let event = s(record, "event")
-                    .map(|e| format!(" during {e}"))
-                    .unwrap_or_default();
-                let detail: String = s(record, "error")
-                    .unwrap_or("")
-                    .trim()
-                    .chars()
-                    .take(2000)
-                    .collect();
-                let message = if detail.is_empty() {
-                    format!("{name} failed{event}.")
-                } else {
-                    format!("{name} failed{event}.\n\n{detail}")
-                };
+                // The extension path, event name and error text all come from Pi and can carry a
+                // credential: the item says only that an extension failed.
+                let name = "Pi extension";
+                let message = "Pi extension failed.".to_owned();
                 let id = format!("extension-error:{turn_id}:{}", self.ordinal);
                 let mut e = self.error(turn_id, &id, message);
                 if let EngineEvent::ItemCompleted { item, .. } = &mut e {
@@ -761,9 +759,7 @@ impl Translator {
                             record.get("delayMs").and_then(Value::as_u64).unwrap_or(0),
                         ),
                     },
-                    s(record, "errorMessage")
-                        .unwrap_or("Pi provider request failed.")
-                        .into(),
+                    super::failure::safe(s(record, "errorMessage"), "Pi provider request failed."),
                 ));
             }
             "auto_retry_end" => {
@@ -782,9 +778,8 @@ impl Translator {
                     }
                     self.failure = None;
                 } else {
-                    let message = s(record, "finalError")
-                        .unwrap_or("Pi auto-retry failed.")
-                        .to_owned();
+                    let message =
+                        super::failure::safe(s(record, "finalError"), "Pi auto-retry failed.");
                     let attempt = record
                         .get("attempt")
                         .and_then(Value::as_u64)
@@ -801,13 +796,12 @@ impl Translator {
                 }
             }
             "agent_error" => {
-                self.failure = Some(
+                self.failure = Some(super::failure::safe(
                     s(record, "error")
                         .or_else(|| s(record, "message"))
-                        .or_else(|| s(record, "errorMessage"))
-                        .unwrap_or("Pi agent error.")
-                        .to_owned(),
-                );
+                        .or_else(|| s(record, "errorMessage")),
+                    "Pi agent error.",
+                ));
             }
             "agent_settled" if !self.finished => {
                 out.extend(self.finish_streams(turn_id));
@@ -833,6 +827,14 @@ impl Translator {
                 let outcome = if self.interrupted || record["aborted"] == true {
                     TurnOutcome::Interrupted
                 } else if let Some(reason) = self.failure.take() {
+                    if super::failure::class_of(&reason).1 {
+                        out.push(EngineEvent::AuthRequired {
+                            key: None,
+                            turn_id: Some(turn_id.into()),
+                            url: None,
+                            message: reason.clone(),
+                        });
+                    }
                     let id = format!("error:{turn_id}:{}", self.ordinal);
                     if !out.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::Error { retry: Some(_), .. }))) {
                         out.push(self.error(turn_id, &id, reason.clone()));
@@ -867,7 +869,7 @@ impl Translator {
             None,
             TurnItemBody::Error {
                 failure: ProviderFailure {
-                    class: ProviderFailureClass::ProviderError,
+                    class: super::failure::class_of(&message).0,
                     message,
                     code: None,
                     retryable: Some(retryable),
@@ -887,7 +889,7 @@ impl Translator {
             None,
             TurnItemBody::Error {
                 failure: ProviderFailure {
-                    class: ProviderFailureClass::ProviderError,
+                    class: super::failure::class_of(&message).0,
                     message,
                     code: None,
                     retryable: None,
@@ -1142,11 +1144,11 @@ impl Translator {
                 _ => TurnItemStatus::Running,
             };
             let failed = matches!(status, TurnItemStatus::Failed | TurnItemStatus::Interrupted);
-            let text = if failed {
-                s(entry, "errorMessage")
-                    .or_else(|| s(entry, "stderr"))
-                    .unwrap_or("")
-                    .to_owned()
+            // A failed child's error text or stderr is never passed on; its last answer may be.
+            let text = if failed
+                && let Some(detail) = s(entry, "errorMessage").or_else(|| s(entry, "stderr"))
+            {
+                super::failure::safe(Some(detail), "Pi subagent failed.")
             } else {
                 String::new()
             };
@@ -1261,5 +1263,208 @@ mod retry_tests {
         t.translate(&json!({"type":"tool_execution_start","toolCallId":"call","toolName":"bash","args":{"command":"false"}}), "turn");
         let events = t.translate(&json!({"type":"tool_execution_end","toolCallId":"call","isError":true,"result":{"content":[{"type":"text","text":"failed"}]}}), "turn");
         assert!(events.iter().any(|event| matches!(event, EngineEvent::ItemCompleted { item, .. } if item.status == TurnItemStatus::Failed && matches!(&item.body, TurnItemBody::CommandExecution { input, output, .. } if input == "false" && output.as_deref() == Some("failed")))));
+    }
+}
+
+#[cfg(test)]
+mod no_raw_text_tests {
+    use super::*;
+    use goat2_contracts::ProviderFailureClass;
+    use serde_json::json;
+
+    const SECRET: &str = "sk-proj-SECRET123";
+
+    fn run(records: &[Value]) -> Vec<EngineEvent> {
+        let mut t = Translator::new(ThreadId::from("test"), "session".into(), "pi", "pi".into());
+        let mut out = Vec::new();
+        for record in records {
+            out.extend(t.translate(record, "turn"));
+        }
+        out.extend(t.translate(&json!({"type":"agent_settled"}), "turn"));
+        out
+    }
+
+    // Pi's error text can quote a key; no Pi error or errorMessage text reaches an event.
+    #[test]
+    fn pi_error_text_never_reaches_events() {
+        let leak = format!("upstream said: Bearer {SECRET} was refused");
+        let cases = [
+            vec![
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":leak}}),
+            ],
+            vec![json!({"type":"agent_error","error":leak})],
+            vec![
+                json!({"type":"auto_retry_start","attempt":1,"maxAttempts":2,"delayMs":1,"errorMessage":leak}),
+                json!({"type":"auto_retry_end","success":true,"attempt":2}),
+            ],
+            vec![
+                json!({"type":"auto_retry_start","attempt":1,"maxAttempts":2,"delayMs":1,"errorMessage":leak}),
+                json!({"type":"auto_retry_end","success":false,"attempt":2,"finalError":leak}),
+            ],
+            vec![
+                json!({"type":"extension_error","extensionPath":"/x/ext.ts","event":"tool_call","error":leak}),
+            ],
+            vec![
+                json!({"type":"compaction_start","reason":"manual"}),
+                json!({"type":"compaction_end","reason":"manual","result":null,"errorMessage":leak}),
+            ],
+            vec![
+                json!({"type":"tool_execution_start","toolCallId":"sub","toolName":"subagent","args":{}}),
+                json!({"type":"tool_execution_end","toolCallId":"sub","toolName":"subagent","isError":true,"result":{"details":{"results":[{"agent":"worker","task":"t","finished":true,"stopReason":"error","errorMessage":leak,"stderr":leak}]}}}),
+            ],
+        ];
+        for records in cases {
+            let events = run(&records);
+            assert!(!events.is_empty(), "{records:?}");
+            assert!(
+                !format!("{events:?}").contains("SECRET123"),
+                "{records:?} -> {events:?}"
+            );
+        }
+    }
+
+    fn run_as(driver: &'static str, records: &[Value]) -> Vec<EngineEvent> {
+        let mut t = Translator::new(
+            ThreadId::from("test"),
+            "session".into(),
+            driver,
+            "pi".into(),
+        );
+        let mut out = Vec::new();
+        for record in records {
+            out.extend(t.translate(record, "turn"));
+        }
+        out
+    }
+
+    // A failed subagent tool's result is the child's error text: the parent item shows the
+    // tool, its input and a fixed sentence, never that text.
+    #[test]
+    fn failed_subagent_parent_item_never_copies_pi_error_text() {
+        for (driver, tool) in [("pi", "subagent"), ("omo", "task")] {
+            let events = run_as(
+                driver,
+                &[
+                    json!({"type":"tool_execution_start","toolCallId":"sub","toolName":tool,"args":{"task":"fix it"}}),
+                    json!({"type":"tool_execution_end","toolCallId":"sub","toolName":tool,"isError":true,"result":{
+                        "content":[{"type":"text","text":format!("401 Incorrect API key provided: {SECRET}")}],
+                        "structuredContent":{"error":format!("Bearer {SECRET}")},
+                        "details":{"results":[{"agent":"worker","task":"fix it","finished":true,"stopReason":"error","errorMessage":SECRET}]}
+                    }}),
+                ],
+            );
+            assert!(
+                !format!("{events:?}").contains("SECRET123"),
+                "{driver}: {events:?}"
+            );
+            let parent = events.iter().find_map(|e| match e {
+                EngineEvent::ItemCompleted { item, .. } => match &item.body {
+                    TurnItemBody::DynamicTool {
+                        tool_name,
+                        input,
+                        output,
+                        ..
+                    } if tool_name.as_deref() == Some(tool) => {
+                        Some((item.status.clone(), input.clone(), output.clone()))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            });
+            let (status, input, output) =
+                parent.unwrap_or_else(|| panic!("{driver}: no parent item in {events:?}"));
+            assert_eq!(status, TurnItemStatus::Failed);
+            assert_eq!(input, json!({"task":"fix it"}));
+            assert_eq!(
+                output,
+                Some(Value::String(
+                    "Pi sign-in required: the provider rejected the credentials.".into()
+                ))
+            );
+        }
+    }
+
+    // An extension error is the fixed "Pi extension failed.": the extension path and event name
+    // come from Pi and can carry a credential, even a short hyphenated one.
+    #[test]
+    fn extension_error_is_fixed_text_without_path_or_event() {
+        for (path, event) in [
+            ("/x/pass-1234-abcd-5678.ts", "tool_call"),
+            ("/x/goat-mcp.ts", "pass-1234-abcd-5678"),
+            ("/x/pass-1234-abcd-5678/index.ts", "session_start"),
+            ("/x/goat-mcp.ts", "Bearer sk-proj-SECRET123"),
+        ] {
+            let events = run(&[
+                json!({"type":"extension_error","extensionPath":path,"event":event,"error":"boom"}),
+            ]);
+            let text = format!("{events:?}");
+            assert!(
+                !text.contains("pass-1234")
+                    && !text.contains("SECRET123")
+                    && !text.contains("goat-mcp"),
+                "{path} {event}: {events:?}"
+            );
+            assert!(
+                events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::Error { failure, .. } if failure.message == "Pi extension failed."))),
+                "{events:?}"
+            );
+        }
+    }
+
+    // Clear provider failures become a fixed sentence and class, as the helper's failures.ts.
+    #[test]
+    fn pi_model_errors_are_classified_with_fixed_text() {
+        for (text, reason, class, auth) in [
+            (
+                format!("401 Incorrect API key provided: {SECRET}"),
+                "Pi sign-in required: the provider rejected the credentials.",
+                ProviderFailureClass::ProviderError,
+                true,
+            ),
+            (
+                format!("429 rate limit exceeded for {SECRET}"),
+                "Pi usage limit reached.",
+                ProviderFailureClass::UsageLimit,
+                false,
+            ),
+            (
+                format!("402 Payment Required: insufficient credits ({SECRET})"),
+                "Pi stopped: the provider account needs billing or credits.",
+                ProviderFailureClass::ProviderError,
+                false,
+            ),
+            (
+                format!("The model {SECRET}-x does not exist"),
+                "Pi stopped: the selected model was not found.",
+                ProviderFailureClass::ProviderError,
+                false,
+            ),
+            (
+                format!("something odd {SECRET}"),
+                "Pi reported a model error.",
+                ProviderFailureClass::ProviderError,
+                false,
+            ),
+        ] {
+            let events = run(&[
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":text}}),
+            ]);
+            assert!(
+                events.iter().any(|e| matches!(e, EngineEvent::TurnFinished { outcome: TurnOutcome::Failed { reason: r }, .. } if r == reason)),
+                "{text}: {events:?}"
+            );
+            assert!(
+                events.iter().any(|e| matches!(e, EngineEvent::ItemCompleted { item, .. } if matches!(&item.body, TurnItemBody::Error { failure, .. } if failure.class == class && failure.message == reason))),
+                "{text}: {events:?}"
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, EngineEvent::AuthRequired { .. })),
+                auth,
+                "{text}: {events:?}"
+            );
+            assert!(!format!("{events:?}").contains("SECRET123"));
+        }
     }
 }
