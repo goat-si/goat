@@ -135,6 +135,8 @@ type Daemon struct {
 	addrsMu     sync.Mutex
 	addrsSigned *signedAddrs
 	addrsOnFile bool
+	// addrsUnsaved marks addrsSigned as a record mesh.json did not save: kept off addrs.json.
+	addrsUnsaved bool
 
 	meshMu  sync.RWMutex
 	store   *mesh.Store

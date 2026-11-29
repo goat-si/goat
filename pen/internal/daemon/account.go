@@ -464,8 +464,16 @@ func syncWith(ctx context.Context, relays []string, id *ident.Identity, s *mesh.
 			defer cancel()
 			sec, used, err := openMemberPathsVia(pctx, directURLs(m), relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"})
 			if err == nil {
-				defer sec.Close(wire.CodeNormal)
 				err = directClose(used, mesh.SyncInitiate(pctx, sec, s, nil, nil))
+				sec.Close(wire.CodeNormal)
+				if err != nil && used == relay.DirectLabel {
+					// The direct path won the handshake but the sync failed there: the relays may still sync, or carry
+					// the member's own refusal.
+					if sec, _, err = openMemberPathsVia(pctx, nil, relays, id, m.NodeID, noise, session.Payload{V: 1, Stream: "mesh"}); err == nil {
+						err = mesh.SyncInitiate(pctx, sec, s, nil, nil)
+						sec.Close(wire.CodeNormal)
+					}
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()

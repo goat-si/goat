@@ -762,3 +762,16 @@ func TestAddrsNullOnAnAddrsRecordIsRefused(t *testing.T) {
 		t.Fatal("addrs:null was accepted on an addrs record")
 	}
 }
+
+func TestViewTellsAnEmptyAddrsRecordFromNone(t *testing.T) {
+	f := detID(1)
+	b, found := newMesh(t, f)
+	if m := b.view().Members[pub(f)]; m.AddrsN != 0 {
+		t.Fatalf("no addrs record yet, view says n %d", m.AddrsN)
+	}
+	a1 := b.sign(f, TypeAddrs, []*Record{found}, Fields{Addrs: []string{"100.64.1.2:47021"}})
+	b.sign(f, TypeAddrs, []*Record{a1}, Fields{Addrs: []string{}})
+	if m := b.view().Members[pub(f)]; len(m.Addrs) != 0 || m.AddrsN != 3 {
+		t.Fatalf("after a withdrawal the view shows %v (n %d), want none (n 3)", m.Addrs, m.AddrsN)
+	}
+}

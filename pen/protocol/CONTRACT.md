@@ -435,9 +435,11 @@ learns which path it took.
   Tailscale's MTU of 1280 that also holds a Tailscale IPv6 address) and
   the addresses in `GOAT2_PEN_DIRECT_ADDRS` (comma separated), each with the listener's port; a listener bound to one
   IP publishes that IP only. It checks at start, after joining a mesh and hourly, and signs only when the list differs
-  from what it published in this mesh: its latest record in the view, or, when the view shows none (a lineage's share
-  evicted it), the list it recorded as signed in this mesh (memory and the state folder, with the mesh id; recorded
-  only once `mesh.json` saved the record, and a failed recording is retried at the next check).
+  from what it published in this mesh: its newest `addrs` record by signer counter, the view's or the one it recorded
+  as signed in this mesh when that is newer (a lineage's share evicted the newest record, or all of them). An empty
+  record is a published withdrawal, distinct from none. The recorded record (memory and the state folder, with the
+  mesh id and the record's counter) is written only once `mesh.json` saved it, and a failed write is retried at the
+  next check.
 - Running it: `GOAT2_PEN_DIRECT` (Dev: `GOAT2_DEV_PEN_DIRECT`) names the listen address, for example `:47021`; unset, no
   listener runs and the node publishes no addresses. A listener that cannot start is logged
   and the node runs on its relays.

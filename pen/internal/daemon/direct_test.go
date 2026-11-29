@@ -490,7 +490,8 @@ func TestAddrsAreNotSignedAgainAfterTheShareEvictedTheRecord(t *testing.T) {
 	listen := free.Addr().String()
 	free.Close()
 	// Signed before, then evicted: the record is gone from the set, the recorded list stays.
-	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{listen}}, 0o600); err != nil {
+	// Its record had counter 2 (the found is 1); the view shows no addrs record at all.
+	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{listen}, N: 2}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	before := 0
@@ -676,7 +677,7 @@ func TestAddrsAreNotSignedAgainWhenTheirFileKeepsAnOlderList(t *testing.T) {
 	}
 	// What a failed write leaves, then a restart: the file still holds the list signed before this one, and nothing is
 	// in memory; the view's record is what shows the list was signed.
-	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"127.0.0.1:1"}}, 0o600); err != nil {
+	if err := st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"127.0.0.1:1"}, N: 1}, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	a.d.addrsMu.Lock()
@@ -816,7 +817,7 @@ func TestAddrsFollowTheViewWhenTheSavedListIsStale(t *testing.T) {
 	// A restart after the recording of Y failed: the file still says X and nothing is in memory.
 	a.d.addrsMu.Lock()
 	a.d.addrsSigned, a.d.addrsOnFile = nil, false
-	err = st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"100.64.0.7:" + port}}, 0o600)
+	err = st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"100.64.0.7:" + port}, N: 2}, 0o600)
 	a.d.addrsMu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -824,4 +825,82 @@ func TestAddrsFollowTheViewWhenTheSavedListIsStale(t *testing.T) {
 	tsAddr.Store(&x)
 	a.d.checkAddrs(ctx)
 	waitFor("100.64.0.7:" + port)
+}
+
+// What a node published is its newest addrs record, by signer counter: the view's, or the recorded one when the share
+// evicted newer ones from the view; an empty record (a withdrawal) counts as published.
+func TestAddrsPublishedIsTheNewestRecord(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		view  mesh.Member
+		rec   signedAddrs
+		ok    bool
+		addrs []string
+		n     uint64
+	}{
+		{"none anywhere", mesh.Member{}, signedAddrs{}, false, nil, 0},
+		{"view only", mesh.Member{Addrs: []string{"x"}, AddrsN: 3}, signedAddrs{}, false, []string{"x"}, 3},
+		{"newest evicted, an older one kept", mesh.Member{Addrs: []string{"x"}, AddrsN: 3}, signedAddrs{Addrs: []string{"y"}, N: 5}, true, []string{"y"}, 5},
+		{"all evicted", mesh.Member{}, signedAddrs{Addrs: []string{"y"}, N: 5}, true, []string{"y"}, 5},
+		{"saved list older than the view", mesh.Member{Addrs: []string{"x"}, AddrsN: 6}, signedAddrs{Addrs: []string{"y"}, N: 5}, true, []string{"x"}, 6},
+		{"withdrawal newer than the saved list", mesh.Member{AddrsN: 6}, signedAddrs{Addrs: []string{"y"}, N: 5}, true, nil, 6},
+	} {
+		addrs, n := addrsPublished(c.view, c.rec, c.ok)
+		if !slices.Equal(addrs, c.addrs) || n != c.n {
+			t.Errorf("%s: published %v (n %d), want %v (n %d)", c.name, addrs, n, c.addrs, c.n)
+		}
+	}
+}
+
+// A node that withdrew its addresses and restarted with an older saved list publishes again when the address returns:
+// the withdrawal is the newer record.
+func TestAddrsArePublishedAgainAfterAWithdrawal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rs := relaytest.New()
+	defer rs.Close()
+	st := shortDir(t)
+	id := identity(t, st, rs.URL, "a")
+	found, err := mesh.Found(st, id, "a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := netip.MustParseAddr("100.64.0.7")
+	var up atomic.Bool
+	up.Store(true)
+	a := startWith(t, ctx, rs, st, func(o *Options) {
+		o.DirectListen = "[::]:0"
+		o.InterfaceAddrs = func() []IfaceAddr {
+			if !up.Load() {
+				return nil
+			}
+			return []IfaceAddr{{Name: "tailscale0", MTU: 1280, Addr: x}}
+		}
+	})
+	_, port, _ := net.SplitHostPort(a.d.DirectAddr())
+	self := func() mesh.Member { return memberNamed(t, a, "a") }
+	for deadline := time.Now().Add(5 * time.Second); len(self().Addrs) == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("never published")
+		}
+	}
+	first := self().AddrsN
+	up.Store(false)
+	a.d.checkAddrs(ctx)
+	if m := self(); len(m.Addrs) != 0 || m.AddrsN <= first {
+		t.Fatalf("after the withdrawal the view shows %v (n %d), want an empty record newer than %d", m.Addrs, m.AddrsN, first)
+	}
+	// A restart after the withdrawal's recording failed: the file still holds the first record.
+	a.d.addrsMu.Lock()
+	a.d.addrsSigned, a.d.addrsOnFile = nil, false
+	err = st.WriteJSON(addrsFile, signedAddrs{Mesh: found.MeshID, Addrs: []string{"100.64.0.7:" + port}, N: first}, 0o600)
+	a.d.addrsMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	up.Store(true)
+	a.d.checkAddrs(ctx)
+	if m := self(); !slices.Equal(m.Addrs, []string{"100.64.0.7:" + port}) {
+		t.Fatalf("after the address returned the view shows %v, want it published again", m.Addrs)
+	}
 }

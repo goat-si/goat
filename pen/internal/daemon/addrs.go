@@ -127,6 +127,8 @@ const addrsFile = "addrs.json"
 type signedAddrs struct {
 	Mesh  string   `json:"mesh"`
 	Addrs []string `json:"addrs"`
+	// N is the signer counter of the record that carried Addrs.
+	N uint64 `json:"n"`
 }
 
 func (d *Daemon) addrsLoop(ctx context.Context) {
@@ -136,22 +138,22 @@ func (d *Daemon) addrsLoop(ctx context.Context) {
 
 // recordedAddrs is the list this node recorded as signed in mesh meshID (memory, else addrs.json), and whether that
 // record is on file.
-func (d *Daemon) recordedAddrs(meshID string) (addrs []string, ok, onFile bool) {
+func (d *Daemon) recordedAddrs(meshID string) (rec signedAddrs, ok, onFile bool) {
 	if m := d.addrsSigned; m != nil && m.Mesh == meshID {
-		return m.Addrs, true, d.addrsOnFile
+		return *m, true, d.addrsOnFile
 	}
 	var f signedAddrs
 	if found, err := d.st.ReadJSON(addrsFile, &f); err == nil && found && f.Mesh == meshID {
 		d.addrsSigned, d.addrsOnFile = &f, true
-		return f.Addrs, true, true
+		return f, true, true
 	}
-	return nil, false, false
+	return signedAddrs{}, false, false
 }
 
 // noteSignedAddrs remembers addrs as signed in meshID, in memory first, so a failed write cannot make a later check sign
 // the same list again; a failed write is retried at the next check.
-func (d *Daemon) noteSignedAddrs(meshID string, addrs []string) {
-	d.addrsSigned = &signedAddrs{Mesh: meshID, Addrs: append([]string{}, addrs...)}
+func (d *Daemon) noteSignedAddrs(meshID string, addrs []string, n uint64) {
+	d.addrsSigned = &signedAddrs{Mesh: meshID, Addrs: append([]string{}, addrs...), N: n}
 	d.addrsOnFile = d.st.WriteJSON(addrsFile, *d.addrsSigned, 0o600) == nil
 	if !d.addrsOnFile {
 		d.opt.Logf("addrs: could not record the signed list; retrying at the next check")
@@ -160,11 +162,22 @@ func (d *Daemon) noteSignedAddrs(meshID string, addrs []string) {
 
 func sameAddrs(a, b []string) bool { return slices.Equal(a, b) || len(a) == 0 && len(b) == 0 }
 
+// addrsPublished is the addrs record a node published, as its list and signer counter (counter 0: none): the view's
+// latest, unless the record it recorded as signed (ok) is newer, which happens when the lineage's share evicted the
+// newest record or all of them.
+func addrsPublished(self mesh.Member, rec signedAddrs, ok bool) ([]string, uint64) {
+	if ok && rec.N > self.AddrsN {
+		return rec.Addrs, rec.N
+	}
+	return self.Addrs, self.AddrsN
+}
+
 // checkAddrs signs an addrs record when this node's stable addresses differ from what it published in this mesh, and
-// pushes it. What it published is its latest addrs record in the view; when the view shows none (the lineage's share
-// evicted it, or there never was one), the list recorded as signed in this mesh stands for it, so an evicted record is
-// not signed again. A list is recorded only once mesh.json saved it (a record lost with an unsaved set is signed
-// again after a restart), and a recording that failed is retried here. An empty record withdraws the addresses.
+// pushes it. What it published is its latest addrs record: the view's, or the one it recorded as signed in this mesh
+// when that is newer than the view's (the lineage's share evicted it, all of them or only the newest). Records are
+// compared by their signer counter, so an empty record (a withdrawal) is told apart from none. A record is recorded
+// on file only once mesh.json saved it, so one lost with an unsaved set is signed again after a restart; a recording
+// whose write failed is retried here.
 func (d *Daemon) checkAddrs(ctx context.Context) {
 	if d.signAddrs() {
 		d.viewChanged()
@@ -183,15 +196,12 @@ func (d *Daemon) signAddrs() bool {
 	}
 	meshID := st.MeshID
 	want := d.stableAddrs()
-	recorded, ok, onFile := d.recordedAddrs(meshID)
-	if ok && !onFile {
-		d.noteSignedAddrs(meshID, recorded) // retry the recording that failed
+	rec, ok, onFile := d.recordedAddrs(meshID)
+	if ok && !onFile && !d.addrsUnsaved {
+		d.noteSignedAddrs(meshID, rec.Addrs, rec.N) // retry the recording that failed
 	}
-	published := self.Addrs
-	if len(published) == 0 && ok {
-		published = recorded
-	}
-	if sameAddrs(want, published) {
+	published, publishedN := addrsPublished(self, rec, ok)
+	if publishedN > 0 && sameAddrs(want, published) || publishedN == 0 && len(want) == 0 {
 		return false
 	}
 	r, err := st.Append(d.id, mesh.TypeAddrs, d.now().UnixMilli(), mesh.Fields{Addrs: want})
@@ -200,11 +210,14 @@ func (d *Daemon) signAddrs() bool {
 		return false
 	}
 	if err != nil {
-		// Signed and in the view, but mesh.json did not save it: not recorded, so a restart that lost it signs again.
+		// Signed and in the view, but mesh.json did not save it: remembered for this run only, never on file, so a
+		// restart that lost it signs again.
 		d.opt.Logf("addrs: %v", err)
+		d.addrsSigned, d.addrsOnFile, d.addrsUnsaved = &signedAddrs{Mesh: meshID, Addrs: append([]string{}, want...), N: r.B.N}, false, true
 		return true
 	}
-	d.noteSignedAddrs(meshID, want)
+	d.addrsUnsaved = false
+	d.noteSignedAddrs(meshID, want, r.B.N)
 	return true
 }
 
