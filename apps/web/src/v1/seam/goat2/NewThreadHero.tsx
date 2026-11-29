@@ -2,18 +2,26 @@
 // (components/chat/DraftHeroHeadline.tsx, lifted verbatim; DraftHeroHeadline.tsx:360-415 draws "What should we build in
 // <project>?" with the project picker, "What should we work on?" without a project, and "or start without a project"),
 // for GOAT 2's one new-thread draft (newThreadDraft.ts). Thread mode reads the chosen project's folder for start_thread.
+// v1's "Add project" opens its command palette (commandPaletteBus); GOAT 2 mounts no palette and has no client
+// add-project command yet (lane P5-P), so the hero answers that request with the reason, in v1's muted text.
 import { scopeProjectRef } from "@goat/client-runtime/environment";
 import type { ModelSelection } from "@goat/contracts";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { Project as WireProject } from "@goat2/contracts-rs";
+import { onOpenCommandPalette } from "../../commandPaletteBus";
 import { DraftHeroHeadline } from "../../components/chat/DraftHeroHeadline";
 import type { DraftId } from "../composerDraftStore";
 import { V1Boundary } from "../V1Boundary";
-import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadCwd, newThreadProject, setGoat2HostProjects, useNewThreadDraft } from "./newThreadDraft";
+import { GOAT2_NEW_THREAD_DRAFT_ID, newThreadCwd, newThreadDefaultModel, newThreadProject, setGoat2HostProjects, useNewThreadDraft } from "./newThreadDraft";
 
 export function NewThreadHero() {
   const draft = useNewThreadDraft();
   const project = newThreadProject(draft);
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => onOpenCommandPalette((detail) => {
+    if (detail.open !== "add-project") return;
+    setNotice(draft.projectsUnavailable !== null ? `Projects are not available yet: ${draft.projectsUnavailable}` : "Adding a project from the app is not available yet.");
+  }), [draft.projectsUnavailable]);
   return (
     <V1Boundary data-new-thread-hero="">
       <DraftHeroHeadline
@@ -21,17 +29,18 @@ export function NewThreadHero() {
         activeProjectRef={scopeProjectRef(project.environmentId, project.id)}
         activeProjectTitle={project.title}
       />
+      {notice !== null ? <p role="status" data-new-thread-notice="" className="mt-2 text-center text-muted-foreground text-xs">{notice}</p> : null}
     </V1Boundary>
   );
 }
 
-/** Thread mode publishes the host's projects (subscribe_projects) for v1's project lists. */
-export function usePublishHostProjects(projects: ReadonlyArray<WireProject>) {
-  useEffect(() => { setGoat2HostProjects(projects); }, [projects]);
+/** Thread mode publishes the host's projects (subscribe_projects) and its refusal, for v1's project lists. */
+export function usePublishHostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
+  useEffect(() => { setGoat2HostProjects(projects, unavailable); }, [projects, unavailable]);
 }
 
-/** The new thread's start: the chosen project's folder (none without a project) and its default model. */
+/** The new thread's start: the chosen project's folder (none without a project), its title and its default model. */
 export function useNewThreadTarget(): { readonly cwd: string | undefined; readonly projectTitle: string; readonly modelSelection: ModelSelection | null } {
   const draft = useNewThreadDraft();
-  return { cwd: newThreadCwd(draft), projectTitle: newThreadProject(draft).title, modelSelection: draft.modelSelection };
+  return { cwd: newThreadCwd(draft), projectTitle: newThreadProject(draft).title, modelSelection: newThreadDefaultModel(draft) };
 }

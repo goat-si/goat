@@ -141,7 +141,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const providers = useProviderEntries();
   const hostProjects = useHostProjects();
   // v1's project lists (the new thread's project picker) read the host's projects.
-  usePublishHostProjects(hostProjects.projects);
+  usePublishHostProjects(hostProjects.projects, hostProjects.unavailable);
   // P3-W: v1's right panel for the open thread (tab list per thread, kept on this device by v1's rightPanelStore).
   const rightPanel = useThreadRightPanel(ui.threadId);
   const [workspaceRow, setWorkspaceRow] = useState<HTMLDivElement | null>(null);
@@ -437,9 +437,12 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
             ))}</div> : null} />
           </div>
         </V1Boundary>
+      ) : card ? (
+        // An open thread whose view is not made yet (first frame): its timeline follows, never the new-thread hero.
+        <div style={{ flex: 1, minHeight: 0 }} />
       ) : (
-        // A new thread: v1's draft hero above the composer, the pair centred in the pane (v1 draft view).
-        <div data-new-thread="" style={{ display: "flex", flex: 1, flexDirection: "column", justifyContent: "flex-end", minHeight: 0, paddingBottom: 24 }}>
+        // A new thread: v1's draft hero above the composer, the pair centred in the pane (v1 draft view; pb-4 under it).
+        <div data-new-thread="" style={{ display: "flex", flex: 1, flexDirection: "column", justifyContent: "flex-end", minHeight: 0, paddingBottom: 16 }}>
           <NewThreadHero />
         </div>
       )}

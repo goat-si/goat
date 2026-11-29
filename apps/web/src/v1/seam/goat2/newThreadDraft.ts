@@ -29,11 +29,11 @@ interface NewThreadDraftState {
   readonly projectId: ProjectId | null;
   /** v1's logical project key for the chosen project (draft session). */
   readonly logicalProjectKey: string | null;
-  /** The project's default model, applied to the new thread's model control when chosen (v1 applies project defaults). */
-  readonly modelSelection: ModelSelection | null;
   readonly hostProjects: ReadonlyArray<WireProject>;
+  /** The host's refusal of subscribe_projects while its projects module is a lane (P5-P); null once projects are served. */
+  readonly projectsUnavailable: string | null;
 }
-let state: NewThreadDraftState = { projectId: null, logicalProjectKey: null, modelSelection: null, hostProjects: [] };
+let state: NewThreadDraftState = { projectId: null, logicalProjectKey: null, hostProjects: [], projectsUnavailable: null };
 const listeners = new Set<() => void>();
 function set(next: NewThreadDraftState) { state = next; for (const l of listeners) l(); }
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
@@ -50,17 +50,18 @@ export function useListedProjects(): ReadonlyArray<EnvironmentProject> {
   useSyncExternalStore(subscribe, readNewThreadDraft, readNewThreadDraft);
   return listedProjects();
 }
-export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>) {
-  if (projects !== state.hostProjects) set({ ...state, hostProjects: projects });
+export function setGoat2HostProjects(projects: ReadonlyArray<WireProject>, unavailable: string | null = null) {
+  if (projects !== state.hostProjects || unavailable !== state.projectsUnavailable) set({ ...state, hostProjects: projects, projectsUnavailable: unavailable });
 }
 
 /** Targets the new thread at a project (v1 useNewThreadHandler / setLogicalProjectDraftThreadId). */
 export function targetNewThread(projectRef: ScopedProjectRef, logicalProjectKey: string | null = null) {
-  const project = listedProjects().find((p) => p.id === projectRef.projectId) ?? null;
-  set({ ...state, projectId: projectRef.projectId, logicalProjectKey, modelSelection: project?.defaultModelSelection ?? null });
+  set({ ...state, projectId: projectRef.projectId, logicalProjectKey });
 }
 
-/** The project the new thread starts in: the chosen one, else the newest host project, else no project. */
+/** The project the new thread starts in: the chosen one, else the newest host project, else no project. GOAT 2
+ * difference: v1 defaults to the last-used project (localStorage goat:last-used-project:v1), else the first in list
+ * order (useHandleNewThread.ts:538-567); GOAT 2 keeps the choice for the app session and defaults to the newest. */
 export function newThreadProject(s: NewThreadDraftState = state): EnvironmentProject {
   const projects = listedProjects();
   const chosen = s.projectId === null ? null : projects.find((p) => p.id === s.projectId);
@@ -78,4 +79,8 @@ export function newThreadDraftSession() {
   const project = newThreadProject();
   // No thread exists yet: the draft's own id stands in for v1's draft thread id (toast.tsx routes a draft by it).
   return { environmentId: GOAT2_ENVIRONMENT_ID, threadId: GOAT2_NEW_THREAD_DRAFT_ID as ThreadId, projectId: project.id, logicalProjectKey: state.logicalProjectKey ?? project.id, promotedTo: null };
+}
+/** The new thread's project default model (v1 applies a project's default to a fresh draft, useHandleNewThread.ts:507-513). */
+export function newThreadDefaultModel(s: NewThreadDraftState = state): ModelSelection | null {
+  return newThreadProject(s).defaultModelSelection ?? null;
 }

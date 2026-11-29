@@ -1113,11 +1113,13 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
     const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
     const at = "2026-11-29T00:00:00Z";
     const p = (id: string, updatedAt: string, defaultModelSelection: unknown) => ({ id, title: id, workspaceRoot: "/Users/you/" + id, defaultModelSelection, scripts: [], createdAt: at, updatedAt, deletedAt: null });
-    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "2026-11-29T01:00:00Z", null), p("web-dashboard", "2026-11-29T00:30:00Z", { instanceId: "codex", model: "gpt-6-luna" })] });
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [p("api-server", "2026-11-29T01:00:00Z", { instanceId: "codex", model: "gpt-6.1-terra" }), p("web-dashboard", "2026-11-29T00:30:00Z", { instanceId: "codex", model: "gpt-6-luna" })] });
   });
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await expect(hero.getByRole("heading")).toContainText("What should we build in");
   await expect(hero.locator("[data-draft-project-trigger]")).toContainText("api-server");
+  // The default project's own default model applies to the fresh draft (v1 useHandleNewThread.ts:507-513).
+  await expect(page.getByRole("button", { name: "New thread model: gpt-6.1-terra" })).toBeVisible();
   await hero.locator("[data-draft-project-trigger]").click();
   await page.getByRole("option", { name: "web-dashboard" }).click();
   await expect(hero.locator("[data-draft-project-trigger]")).toContainText("web-dashboard");
@@ -1126,6 +1128,11 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await page.getByLabel("Message", { exact: true }).press("Enter");
   await expect.poll(() => received(page, "start_thread")).toHaveLength(2);
   expect((await received(page, "start_thread"))[1]).toMatchObject({ cwd: "/Users/you/web-dashboard", modelSelection: { instanceId: "codex", model: "gpt-6-luna" } });
+  // "Add project" (v1 opens its command palette) answers with the reason: GOAT 2 has no client add-project command yet.
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  await hero.locator("[data-draft-project-trigger]").click();
+  await page.getByRole("option", { name: "Add project" }).click();
+  await expect(hero.locator("[data-new-thread-notice]")).toHaveText("Adding a project from the app is not available yet.");
   // "or start without a project" returns to the no-project draft: no cwd.
   await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
   await hero.getByRole("button", { name: "or start without a project" }).click();
