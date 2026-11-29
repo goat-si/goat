@@ -5,7 +5,8 @@
 
 use crate::contract::*;
 
-/// Request id of the resend request for an unknown run.
+/// Request id of a run's resend request: an unknown run, an unknown or pending steer, or a run
+/// the engine could not start.
 pub fn resend_request_id(run: &RunId) -> RequestId {
     RequestId::new(format!("resend:{}", run.as_str()))
 }
@@ -258,7 +259,11 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::RequestOpened(e) => {
-            if e.run_id.as_ref().is_some_and(|run| is_active(fold, run)) {
+            // An engine request is evidence the run reached the engine; the host's own resend
+            // request (start failure, unknown steer) is not.
+            if e.kind != RequestKind::Resend
+                && e.run_id.as_ref().is_some_and(|run| is_active(fold, run))
+            {
                 fold.active_run_reached_engine = true;
             }
             if !fold
@@ -290,11 +295,20 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     card.context_usage = Some(usage.clone());
                 }
                 let run_inputs = std::mem::take(&mut fold.active_run_input_ids);
+                // The host opens resend:<runId> just before run.finished when the engine could not
+                // start the run (start failure or a declined start): nothing reached the engine, so
+                // the inputs wait for the person's resend or drop instead of staying queued forever.
+                let resend_open = fold
+                    .open_requests
+                    .iter()
+                    .any(|r| r.request_id == resend_request_id(&e.run_id));
                 if fold.active_run_reached_engine {
                     for id in &run_inputs {
                         take_queued(fold, id);
                     }
-                } else if matches!(e.outcome, RunOutcome::KnownUnknown | RunOutcome::Unknown(_)) {
+                } else if matches!(e.outcome, RunOutcome::KnownUnknown | RunOutcome::Unknown(_))
+                    || resend_open
+                {
                     let held: Vec<QueuedInput> = run_inputs
                         .iter()
                         .filter_map(|id| take_queued(fold, id))
