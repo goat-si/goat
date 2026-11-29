@@ -113,12 +113,34 @@ pub fn widest_mode(choices: &[(String, String)]) -> Option<(&str, &str, ModeReac
     best
 }
 
-/// The mode write for a registry agent. Full access writes the widest mode. A runtime mode this
-/// build does not know (`RuntimeMode::Unknown`) gets the most restrictive mode that still works:
-/// any session mode that acts without asking is left for the first offered mode that asks and is
-/// not a plan mode (a plan mode never carries out the turn). Any other runtime mode leaves only a
-/// full-access mode the session is in (a resumed or loaded session can report one) for that same
-/// mode; otherwise the agent's mode stays.
+/// The widest offered mode within `allowed` that is not a plan mode (a plan mode never carries out
+/// the turn), the first one on a tie.
+fn widest_mode_within(choices: &[(String, String)], allowed: ModeReach) -> Option<&str> {
+    let mut best: Option<(&str, ModeReach)> = None;
+    for (id, name) in choices {
+        let reach = mode_reach(id, name);
+        let plan = key(id).contains("plan") || key(name).contains("plan");
+        if reach <= allowed && !plan && best.is_none_or(|(_, b)| reach > b) {
+            best = Some((id, reach));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+/// The mode write for a registry agent. Full access writes the widest mode.
+///
+/// Leaving full access while the session is still in the mode GOAT wrote for it
+/// ([ModeContext::before_full_access]) goes back to the mode the session was in before, or, when
+/// that mode reaches past what the runtime mode allows, to the widest offered mode it allows
+/// (asking for approval-required, at most edits for auto-accept-edits, at most auto for auto);
+/// with no such mode the earlier mode is restored, as if full access never ran.
+///
+/// A runtime mode this build does not know (`RuntimeMode::Unknown`) gets the most restrictive
+/// mode that still works: any session mode that acts without asking is left for the first offered
+/// mode that asks and is not a plan mode; with none, the turn fails ([ModeWrite::Unavailable]),
+/// since an unknown mode must never grant or approve on its own. Any other runtime mode leaves only
+/// a full-access mode the session is in (a resumed or loaded session can report one) for the widest
+/// mode it allows; otherwise the agent's mode stays.
 pub fn registry_mode_write(mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
     let (choices, current) = mode_choices(context.modes, context.config_options);
     if mode == RuntimeMode::FullAccess {
@@ -127,13 +149,28 @@ pub fn registry_mode_write(mode: RuntimeMode, context: &ModeContext<'_>) -> Mode
             None => ModeWrite::Keep,
         };
     }
-    let current_reach = current.as_deref().map(|current| {
+    let reach_of = |mode_id: &str| {
         let name = choices
             .iter()
-            .find(|(id, _)| id == current)
-            .map_or(current, |(_, name)| name.as_str());
-        mode_reach(current, name)
-    });
+            .find(|(id, _)| id == mode_id)
+            .map_or(mode_id, |(_, name)| name.as_str());
+        mode_reach(mode_id, name)
+    };
+    // The widest reach the runtime mode allows.
+    let allowed = match mode {
+        RuntimeMode::Auto => ModeReach::Auto,
+        RuntimeMode::AutoAcceptEdits => ModeReach::Edits,
+        _ => ModeReach::Asks,
+    };
+    if let Some(before) = context.before_full_access {
+        let target = if reach_of(before) <= allowed {
+            before
+        } else {
+            widest_mode_within(&choices, allowed).unwrap_or(before)
+        };
+        return runtime_set_mode(target, context);
+    }
+    let current_reach = current.as_deref().map(reach_of);
     // The reach a current mode must have to be left.
     let leave_from = match mode {
         RuntimeMode::Unknown(_) => ModeReach::Edits,
@@ -142,12 +179,13 @@ pub fn registry_mode_write(mode: RuntimeMode, context: &ModeContext<'_>) -> Mode
     if current_reach.is_none_or(|reach| reach < leave_from) {
         return ModeWrite::Keep;
     }
-    match choices
-        .iter()
-        .find(|(id, name)| mode_reach(id, name) == ModeReach::Asks && !key(id).contains("plan"))
-    {
-        Some((id, _)) => runtime_set_mode(id, context),
-        None => ModeWrite::Keep,
+    match (widest_mode_within(&choices, allowed), &mode) {
+        (Some(id), _) => runtime_set_mode(id, context),
+        (None, RuntimeMode::Unknown(name)) => ModeWrite::Unavailable(format!(
+            "GOAT does not know the runtime mode \"{name}\", and this agent's \"{}\" mode acts without asking while it offers no mode that asks other than planning; the turn does not run.",
+            current.unwrap_or_default()
+        )),
+        (None, _) => ModeWrite::Keep,
     }
 }
 
@@ -193,6 +231,7 @@ mod tests {
             modes,
             config_options: options,
             first_write: true,
+            before_full_access: None,
         }
     }
 
@@ -346,6 +385,67 @@ mod tests {
         assert_eq!(
             registry_mode_write(unknown(), &context(Some(&asks), &[])),
             ModeWrite::Keep
+        );
+    }
+
+    #[test]
+    fn an_unknown_runtime_mode_never_keeps_acting_without_asking() {
+        let unknown = || RuntimeMode::Unknown("future-mode".into());
+        for (current, name) in [("yolo", "YOLO"), ("auto", "Auto")] {
+            let state = modes(current, &[(current, name), ("plan", "Plan")]);
+            let ModeWrite::Unavailable(message) =
+                registry_mode_write(unknown(), &context(Some(&state), &[]))
+            else {
+                panic!("{current} with plan must fail the turn");
+            };
+            assert!(message.contains("future-mode"), "{message}");
+        }
+    }
+
+    #[test]
+    fn leaving_full_access_goes_back_or_to_the_widest_allowed_mode() {
+        let state = modes(
+            "yolo",
+            &[
+                ("auto", "Auto"),
+                ("plan", "Plan"),
+                ("default", "Default"),
+                ("acceptEdits", "Accept Edits"),
+                ("yolo", "YOLO"),
+            ],
+        );
+        let write = |mode: RuntimeMode, before: &str| {
+            registry_mode_write(
+                mode,
+                &ModeContext {
+                    before_full_access: Some(before),
+                    ..context(Some(&state), &[])
+                },
+            )
+        };
+        let set = |id: &str| ModeWrite::SetMode(id.into());
+        assert_eq!(write(RuntimeMode::ApprovalRequired, "plan"), set("plan"));
+        assert_eq!(write(RuntimeMode::ApprovalRequired, "auto"), set("default"));
+        assert_eq!(
+            write(RuntimeMode::AutoAcceptEdits, "auto"),
+            set("acceptEdits")
+        );
+        assert_eq!(write(RuntimeMode::Auto, "auto"), set("auto"));
+        assert_eq!(write(RuntimeMode::Auto, "default"), set("default"));
+        // Nothing the runtime mode allows besides plan: back to the agent's own mode.
+        let only = modes(
+            "yolo",
+            &[("auto", "Auto"), ("plan", "Plan"), ("yolo", "YOLO")],
+        );
+        assert_eq!(
+            registry_mode_write(
+                RuntimeMode::ApprovalRequired,
+                &ModeContext {
+                    before_full_access: Some("auto"),
+                    ..context(Some(&only), &[])
+                },
+            ),
+            set("auto")
         );
     }
 }

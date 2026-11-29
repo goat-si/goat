@@ -314,6 +314,52 @@ async fn full_access_without_the_mode_runs_ask() {
     run.handle.session.shutdown().await;
 }
 
+/// Approval-required after a full-access turn runs fx in `ask`, with and without fx's own
+/// full-access mode (fx maps every runtime mode to its mode, `fxSessionModeForPolicy`).
+#[tokio::test]
+async fn approval_required_after_full_access_runs_ask() {
+    let model = fx_model("fx-default");
+    for env in [
+        &[][..],
+        &[("GOAT_ACP_FX_MODES", "ask,code,full-access")][..],
+    ] {
+        let mut run = start(Fx::default(), RuntimeMode::FullAccess, &model, env)
+            .await
+            .unwrap();
+        let (_, outcome) = turn(
+            &mut run,
+            input("go"),
+            RuntimeMode::FullAccess,
+            &model,
+            |_| None,
+        )
+        .await;
+        assert_eq!(outcome, TurnOutcome::Done);
+        let (_, outcome) = turn(
+            &mut run,
+            input("go"),
+            RuntimeMode::ApprovalRequired,
+            &model,
+            |_| None,
+        )
+        .await;
+        assert_eq!(outcome, TurnOutcome::Done);
+        let log = read_log(&run.log);
+        let last_mode = log
+            .iter()
+            .filter_map(|m| match m["method"].as_str()? {
+                "session/set_mode" => m["params"]["modeId"].as_str(),
+                "session/set_config_option" if m["params"]["configId"] == "mode" => {
+                    m["params"]["value"].as_str()
+                }
+                _ => None,
+            })
+            .last();
+        assert_eq!(last_mode, Some("ask"), "{env:?}");
+        run.handle.session.shutdown().await;
+    }
+}
+
 /// v1 applyFxModelSelection + applyFxEffortDefault (acpSupport.ts:159-206): a picked model is sent
 /// even unlisted; a thread without an effort starts at medium; a stored effort is written by the
 /// option loop and the owned `mode` option never is.

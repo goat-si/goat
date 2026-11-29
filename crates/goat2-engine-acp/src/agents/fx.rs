@@ -367,6 +367,7 @@ mod tests {
             modes: Some(&state),
             config_options: &[],
             first_write: true,
+            before_full_access: None,
         };
         assert_eq!(
             fx.mode_write(RuntimeMode::ApprovalRequired, &first),
@@ -392,6 +393,7 @@ mod tests {
             modes: None,
             config_options: &[],
             first_write: true,
+            before_full_access: None,
         };
         assert_eq!(
             fx.mode_write(RuntimeMode::Auto, &none),
@@ -411,6 +413,7 @@ mod tests {
             modes: Some(&state),
             config_options: &[],
             first_write: true,
+            before_full_access: None,
         };
         assert_eq!(
             fx.mode_write(RuntimeMode::FullAccess, &first),
@@ -460,6 +463,7 @@ mod tests {
             modes: Some(&state),
             config_options: &[],
             first_write: true,
+            before_full_access: None,
         };
         assert_eq!(
             fx.mode_write(RuntimeMode::Unknown("future-mode".into()), &first),

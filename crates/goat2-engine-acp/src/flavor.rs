@@ -220,6 +220,9 @@ pub struct ModeContext<'a> {
     pub config_options: &'a [Value],
     /// The first mode write since the session was opened, loaded or resumed.
     pub first_write: bool,
+    /// The mode the session reported before GOAT's full-access write, while the session is still
+    /// in the mode that write set; None otherwise (no such write, or the agent changed mode since).
+    pub before_full_access: Option<&'a str>,
 }
 
 /// v1 `AcpSessionRuntime.setMode` (AcpSessionRuntime.ts:2068-2098): nothing when the mode is
