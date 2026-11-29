@@ -11,6 +11,7 @@
 //! values.
 
 pub mod authenticator;
+pub mod redact;
 pub mod requests;
 pub mod store;
 

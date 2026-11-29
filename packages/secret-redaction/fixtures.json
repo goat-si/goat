@@ -1,0 +1,170 @@
+{
+  "$comment": "Shared fixtures for packages/secret-redaction/rules.json. Both engines (src/index.ts via vitest, crates/goat2-host secrets::redact via cargo test) must produce exactly these outputs.",
+  "fields": [
+    {
+      "field": {
+        "type": "password"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {
+        "type": "PASSWORD"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {
+        "type": "text",
+        "autocomplete": "username"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "text",
+        "autocomplete": "one-time-code"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {
+        "type": "text",
+        "autocomplete": "section-pay billing CC-NUMBER"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {
+        "type": "text",
+        "autocomplete": "cc-name"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "email",
+        "name": "email"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "text",
+        "name": "api_key"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {
+        "type": "text",
+        "id": "otpInput"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {
+        "type": "text",
+        "name": "author"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "text",
+        "name": "auth"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {},
+      "sensitive": false
+    }
+  ],
+  "texts": [
+    {
+      "input": "plain prose stays",
+      "output": "plain prose stays"
+    },
+    {
+      "input": "Authorization: Bearer abc.def.ghi\nAccept: */*",
+      "output": "Authorization: [REDACTED]\nAccept: */*"
+    },
+    {
+      "input": "  cookie: a=1; b=2",
+      "output": "  cookie: [REDACTED]"
+    },
+    {
+      "input": "{\"access_token\": \"tok-123\", \"name\": \"Jun\"}",
+      "output": "{\"access_token\": \"[REDACTED]\", \"name\": \"Jun\"}"
+    },
+    {
+      "input": "{\"password\":\"p\\\"q\"}",
+      "output": "{\"password\":\"[REDACTED]\"}"
+    },
+    {
+      "input": "GET /cb?code=1&access_token=abc123&state=x",
+      "output": "GET /cb?code=1&access_token=[REDACTED]&state=x"
+    },
+    {
+      "input": "See Basic usage and Bearer of bad news",
+      "output": "See Basic usage and Bearer of bad news"
+    },
+    {
+      "input": "curl -H 'x: Bearer abcdefgh12345678'",
+      "output": "curl -H 'x: Bearer [REDACTED]'"
+    },
+    {
+      "input": "id eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl end",
+      "output": "id [REDACTED] end"
+    },
+    {
+      "input": "key=sk-proj-ABCDEFGHIJKLMNOP1234",
+      "output": "key=[REDACTED]"
+    },
+    {
+      "input": "risk-assessment-for-everyone",
+      "output": "risk-assessment-for-everyone"
+    },
+    {
+      "input": "token ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345 ok",
+      "output": "token [REDACTED] ok"
+    },
+    {
+      "input": "xoxb-1234567890-abcdef",
+      "output": "[REDACTED]"
+    },
+    {
+      "input": "AKIAABCDEFGHIJKLMNOP",
+      "output": "[REDACTED]"
+    },
+    {
+      "input": "card 4111 1111 1111 1111 exp",
+      "output": "card [REDACTED] exp"
+    },
+    {
+      "input": "card 4111-1111-1111-1112 is not valid",
+      "output": "card 4111-1111-1111-1112 is not valid"
+    },
+    {
+      "input": "order 1234567890 and phone 010-1234-5678",
+      "output": "order 1234567890 and phone 010-1234-5678"
+    },
+    {
+      "input": "two 4012888888881881,5555555555554444.",
+      "output": "two [REDACTED],[REDACTED]."
+    },
+    {
+      "input": "한글 사이 4111111111111111 카드",
+      "output": "한글 사이 [REDACTED] 카드"
+    },
+    {
+      "input": "Accept: x\r\nCookie: a=1\r\nHost: y",
+      "output": "Accept: x\r\nCookie: [REDACTED]\r\nHost: y"
+    },
+    {
+      "input": "url?session=abc def",
+      "output": "url?session=[REDACTED] def"
+    }
+  ]
+}

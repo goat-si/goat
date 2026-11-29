@@ -1,0 +1,142 @@
+{
+  "$comment": "The single secret redaction ruleset (lane P3-V, owner decision 2026-11-29). Data only: two thin engines read it, packages/secret-redaction/src/index.ts (TypeScript, P3-B applies it at capture to snapshots, logs and mirrors) and crates/goat2-host/src/secrets/redact.rs (host logs, via include_str). Both must pass packages/secret-redaction/fixtures.json unchanged: any edit here needs a fixture there, and both test suites run it. Patterns use the syntax JavaScript RegExp and the Rust regex crate share (no lookaround, no backreferences, no \\s, \\w, \\b or '.', only explicit ASCII classes, so both engines match the same characters; '^' with flag m is used only after LF); flags are given separately. Sources: GOAT v1 916b5ccc1b2 apps/server/src/preview/PreviewPrivateMode.ts:20-29 (secret fields), apps/server/src/preview/inPageFetch.ts:236-256 (SECRET_NAME, header lines, JSON pairs, Bearer/Basic).",
+  "version": 1,
+  "replacement": "[REDACTED]",
+  "fields": {
+    "types": [
+      "password"
+    ],
+    "autocomplete": [
+      "current-password",
+      "new-password",
+      "one-time-code",
+      "cc-number",
+      "cc-csc",
+      "cc-exp",
+      "cc-exp-month",
+      "cc-exp-year"
+    ],
+    "nameOrIdMatchesSecretName": true
+  },
+  "secretName": {
+    "pattern": "token|secret|passw|session|cookie|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|cvc|cvv",
+    "flags": "i"
+  },
+  "text": [
+    {
+      "id": "header-line",
+      "kind": "regex",
+      "pattern": "^([ \\t]*(?:proxy-)?(?:authorization|cookie|set-cookie)[ \\t]*:)[^\\r\\n]*",
+      "flags": "im",
+      "keep": [
+        1
+      ],
+      "separator": " "
+    },
+    {
+      "id": "json-secret-pair",
+      "kind": "named",
+      "pattern": "(\"((?:[^\"\\\\]|\\\\.)*)\"[ \\t]*:[ \\t]*)\"(?:[^\"\\\\]|\\\\.)*\"",
+      "flags": "",
+      "nameGroup": 2,
+      "keep": [
+        1
+      ],
+      "wrap": "\""
+    },
+    {
+      "id": "query-secret-param",
+      "kind": "named",
+      "pattern": "([?&;]([^=&#\\t\\n\\f\\r ]+)=)[^&#\\t\\n\\f\\r ]+",
+      "flags": "",
+      "nameGroup": 2,
+      "keep": [
+        1
+      ],
+      "wrap": ""
+    },
+    {
+      "id": "bearer-basic",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])(Bearer|Basic)[ \\t]+[A-Za-z0-9_.~+/-]{8,}=*",
+      "flags": "",
+      "keep": [
+        1,
+        2
+      ],
+      "separator": " "
+    },
+    {
+      "id": "jwt",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "openai-style-key",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "github-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "github-pat",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])github_pat_[A-Za-z0-9_]{20,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "slack-token",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9_])xox[abprs]-[A-Za-z0-9-]{10,}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "aws-access-key",
+      "kind": "regex",
+      "pattern": "(^|[^A-Za-z0-9])AKIA[0-9A-Z]{16}",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "separator": ""
+    },
+    {
+      "id": "card-number",
+      "kind": "luhn",
+      "pattern": "(^|[^0-9])((?:[0-9][ -]?){11,18}[0-9])",
+      "flags": "",
+      "keep": [
+        1
+      ],
+      "digitsGroup": 2,
+      "minDigits": 12,
+      "maxDigits": 19
+    }
+  ]
+}
