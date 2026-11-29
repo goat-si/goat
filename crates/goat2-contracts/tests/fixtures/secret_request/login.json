@@ -1,0 +1,10 @@
+{
+  "requestId": "req-1",
+  "kind": "login",
+  "label": "Example sign-in",
+  "reason": "Sign in to continue the task",
+  "status": "pending",
+  "siteOrigin": "https://example.com",
+  "requestedBy": "thread-1",
+  "device": "juns-macbook-pro"
+}

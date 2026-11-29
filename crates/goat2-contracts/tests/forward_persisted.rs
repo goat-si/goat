@@ -48,6 +48,25 @@ fn persisted_string_enums_preserve_future_values() {
         ApprovalDecision,
         NoticeSeverity,
         ProviderFailureClass,
-        SubagentOrigin
+        SubagentOrigin,
+        RightPanelKind,
+        AgentCursorPhase,
+        ScreenRunStatus,
+        ScreenSurfaceKind,
+        ScreenSurfaceUnavailableReason,
+        ScreenRunErrorCode,
+        BrowserEngine,
+        EngineDiagnosisState,
+        SecretRequestKind,
+        SecretRequestStatus,
+        SecretDelivery,
+        SecretRequestFailureReason,
+        UsageWindowKind,
+        DiffScope,
+        PullRequestState,
+        PullRequestReviewDecision,
+        PullRequestChecksState,
+        PullRequestMergeability,
+        PullRequestDetailTab
     );
 }

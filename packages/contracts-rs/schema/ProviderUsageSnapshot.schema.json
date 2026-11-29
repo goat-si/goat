@@ -1,0 +1,120 @@
+{
+  "$defs": {
+    "ProviderInstanceId": {
+      "description": "A configured provider instance (v1 `ProviderInstanceId`), e.g. `codex`.",
+      "type": "string"
+    },
+    "ProviderUsageWindow": {
+      "description": "v1 `ServerProviderUsageWindow` (subset): one rate-limit window of an account, e.g. \"Weekly\".",
+      "properties": {
+        "exhausted": {
+          "description": "The engine's own verdict; `false` wins over a full percentage.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Stable per provider, so a sparse update merges with a full probe.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/UsageWindowKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "modelIds": {
+          "description": "When present, this limit applies only to these provider model ids.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "observedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "resetsAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usedPercent": {
+          "description": "0 to 100.",
+          "format": "double",
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "windowDurationMins": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "label",
+        "usedPercent"
+      ],
+      "type": "object"
+    },
+    "UsageWindowKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "session",
+            "weekly",
+            "monthly",
+            "other"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The latest rate limits the host saw for one provider instance (and account), from engine\nevents only (v1 `account.rate-limits.updated`, `ServerProviderUsageLimits` subset). Feeds the\ncomposer usage ring; nothing is fetched when a menu opens.",
+  "properties": {
+    "accountId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "checkedAt": {
+      "type": "string"
+    },
+    "providerInstanceId": {
+      "$ref": "#/$defs/ProviderInstanceId"
+    },
+    "windows": {
+      "items": {
+        "$ref": "#/$defs/ProviderUsageWindow"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "providerInstanceId",
+    "checkedAt",
+    "windows"
+  ],
+  "title": "ProviderUsageSnapshot",
+  "type": "object"
+}

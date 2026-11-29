@@ -1,0 +1,7 @@
+{
+  "threadId": "thread-1",
+  "requestId": "req-1",
+  "answer": {
+    "type": "decline"
+  }
+}

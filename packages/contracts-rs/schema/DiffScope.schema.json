@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "enum": [
+        "turn",
+        "thread",
+        "uncommitted",
+        "staged",
+        "unstaged",
+        "branch",
+        "tool-call",
+        "pr"
+      ],
+      "type": "string"
+    },
+    {
+      "type": "string"
+    }
+  ],
+  "title": "DiffScope"
+}

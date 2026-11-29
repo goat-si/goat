@@ -1,0 +1,26 @@
+{
+  "providerInstanceId": "codex",
+  "accountId": "acct-1",
+  "checkedAt": "2026-11-29T01:00:00Z",
+  "windows": [
+    {
+      "id": "weekly",
+      "kind": "weekly",
+      "label": "Weekly",
+      "usedPercent": 22.5,
+      "resetsAt": "2026-12-01T00:00:00Z",
+      "windowDurationMins": 10080,
+      "observedAt": "2026-11-29T01:00:00Z"
+    },
+    {
+      "id": "session",
+      "kind": "session",
+      "label": "5-hour",
+      "usedPercent": 0.5,
+      "exhausted": false,
+      "modelIds": [
+        "gpt-5"
+      ]
+    }
+  ]
+}
