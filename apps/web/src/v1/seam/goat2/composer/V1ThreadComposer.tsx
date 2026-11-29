@@ -6,7 +6,8 @@
 // ModelChip (owner board 1QM8-2, P2-M; one model control and one effort control), passed in as `picker`, in the place
 // v1's ComposerControlsBar gives ComposerModelPicker + traits (ComposerControlsBar.tsx:306-312); the controls row drops
 // v1's overflow-x-auto scroller (the ModelChip popover is positioned inside the row and would be clipped); the editor is
-// a textarea until the tiptap lift (owner 2026-11-29); the request dock (structure/70) is the drawer inside the frame;
+// a textarea until the tiptap lift (owner 2026-11-29), which sends on Enter, so v1's <form> is a div (the dock brings its
+// own form around v1's submit buttons, seam dock/useRequestDock.tsx); the request dock (structure/70) is the drawer inside the frame;
 // attachments are a Planned shell (v1's button, inert).
 import type { ReactNode } from "react";
 import type { RuntimeMode } from "@goat/contracts";
@@ -37,7 +38,7 @@ export function V1ThreadComposer(props: {
         <ComposerSurface.Shell>
           <ComposerSurface.Host>
             <div className="relative z-10">
-              <form className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)" data-chat-composer-form="true" onSubmit={(e) => e.preventDefault()}>
+              <div className="mx-auto w-full min-w-0 max-w-(--chat-content-max-width)" data-chat-composer-form="true">
                 {props.banner}
                 <div className="relative">
                   <ComposerSurface.Main>
@@ -67,7 +68,7 @@ export function V1ThreadComposer(props: {
                     </div>
                   </ComposerSurface.Main>
                 </div>
-              </form>
+              </div>
             </div>
           </ComposerSurface.Host>
         </ComposerSurface.Shell>
