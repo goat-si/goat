@@ -1,0 +1,68 @@
+{
+  "$defs": {
+    "SourceControlRepositoryInfo": {
+      "description": "v1 `SourceControlRepositoryInfo` (sourceControl.ts:54-59).",
+      "properties": {
+        "nameWithOwner": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "provider": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^\\s*(?:[a-z][a-z0-9-]*)\\s*$",
+          "type": "string"
+        },
+        "sshUrl": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "url": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider",
+        "nameWithOwner",
+        "url",
+        "sshUrl"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`project.clone` success (v1 `SourceControlCloneRepositoryResult`, sourceControl.ts:78-82).",
+  "properties": {
+    "cwd": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "remoteUrl": {
+      "minLength": 1,
+      "pattern": "\\S",
+      "type": "string"
+    },
+    "repository": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SourceControlRepositoryInfo"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "cwd",
+    "remoteUrl",
+    "repository"
+  ],
+  "title": "ProjectCloneResult",
+  "type": "object"
+}

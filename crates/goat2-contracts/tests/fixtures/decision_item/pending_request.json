@@ -30,5 +30,12 @@
       "kind": "command",
       "prompt": "cargo test --workspace"
     }
+  },
+  "counted": true,
+  "kind": "approval",
+  "botId": "bot-1",
+  "dock": {
+    "threadId": "thr-worker-1",
+    "requestId": "req-7"
   }
 }

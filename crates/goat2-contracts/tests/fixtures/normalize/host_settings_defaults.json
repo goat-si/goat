@@ -1,0 +1,13 @@
+{
+  "root": "host_settings_file",
+  "input": {
+    "version": 1,
+    "settings": {}
+  },
+  "output": {
+    "version": 1,
+    "settings": {
+      "goatBotAlerts": "needs_you"
+    }
+  }
+}

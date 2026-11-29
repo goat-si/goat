@@ -1,0 +1,19 @@
+{
+  "title": "goat",
+  "workspaceRoot": "/Users/me/Developer/goat",
+  "createWorkspaceRootIfMissing": true,
+  "defaultModelSelection": {
+    "instanceId": "codex",
+    "model": "gpt-6.1-terra"
+  },
+  "scripts": [
+    {
+      "id": "dev",
+      "name": "Dev",
+      "command": "pnpm dev",
+      "icon": "play",
+      "runOnWorktreeCreate": false
+    }
+  ],
+  "clientRequestId": "create-goat-1"
+}

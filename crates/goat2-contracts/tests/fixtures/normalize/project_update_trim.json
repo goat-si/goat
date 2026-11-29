@@ -1,0 +1,11 @@
+{
+  "root": "project_update_input",
+  "input": {
+    "projectId": "prj_goat",
+    "title": "  GOAT  "
+  },
+  "output": {
+    "projectId": "prj_goat",
+    "title": "GOAT"
+  }
+}

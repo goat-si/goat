@@ -624,6 +624,7 @@ impl Actor {
                 let mut events = vec![delivered(DeliveryOutcome::KnownUnknown)];
                 if !self.is_open(&request_id) {
                     events.push(LogEvent::RequestOpened(RequestOpened {
+                        opened_at: None,
                         request_id,
                         run_id: Some(run_id.clone()),
                         item_id: None,
@@ -634,6 +635,9 @@ impl Actor {
                         options: None,
                         recommended: None,
                         item: None,
+                        origin: None,
+                        expires_at: None,
+                        secret: None,
                     }));
                 }
                 self.append(events);
@@ -868,6 +872,7 @@ impl Actor {
             item
         });
         let mut opened = RequestOpened {
+            opened_at: None,
             request_id: request_id.clone(),
             run_id: None,
             item_id: Some(item_id),
@@ -880,6 +885,9 @@ impl Actor {
             options: None,
             recommended: None,
             item,
+            origin: None,
+            expires_at: None,
+            secret: None,
         };
         // The store refuses a request.opened over the line limit, and a refused write fences
         // the thread: a card that large is left out and the summary alone is filed.
@@ -1487,6 +1495,7 @@ impl Actor {
                     })));
                 }
                 events.push(LogEvent::RequestOpened(RequestOpened {
+                    opened_at: None,
                     request_id,
                     run_id: Some(run_id),
                     item_id: Some(item_id),
@@ -1499,6 +1508,9 @@ impl Actor {
                     options: None,
                     recommended: None,
                     item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
                 }));
                 self.append(events);
             }
@@ -1841,6 +1853,7 @@ impl Actor {
             None => {
                 let request_id = RequestId::new(new_id("req"));
                 let recorded = self.append(vec![LogEvent::RequestOpened(RequestOpened {
+                    opened_at: None,
                     request_id: request_id.clone(),
                     run_id: run_id.clone(),
                     item_id: Some(goat2_contracts::ItemId::new(format!("signin:{request_id}"))),
@@ -1850,6 +1863,9 @@ impl Actor {
                     options: None,
                     recommended: None,
                     item: None,
+                    origin: None,
+                    expires_at: None,
+                    secret: None,
                 })]);
                 if recorded.is_none() {
                     // Nobody can see or answer an unrecorded request: decline the engine's
@@ -1956,6 +1972,7 @@ impl Actor {
         }));
         if outcome == RunOutcome::KnownUnknown {
             events.push(LogEvent::RequestOpened(RequestOpened {
+                opened_at: None,
                 request_id: crate::store::resend_request_id(&run.run_id),
                 run_id: Some(run.run_id.clone()),
                 item_id: None,
@@ -1966,6 +1983,9 @@ impl Actor {
                 options: None,
                 recommended: None,
                 item: None,
+                origin: None,
+                expires_at: None,
+                secret: None,
             }));
         }
         self.append(events);
@@ -2163,6 +2183,9 @@ impl Actor {
                     | RequestOutcome::Decline
             ),
             RequestKind::Unknown(_) => matches!(r.outcome, RequestOutcome::Cancel),
+            // A secret is answered through answer_secret_request, and a usage limit is closed by
+            // the host when it clears (step 3h-2); resolve_request takes neither.
+            RequestKind::Secret | RequestKind::UsageLimit => false,
             RequestKind::Question => {
                 matches!(
                     r.outcome,
@@ -2629,6 +2652,7 @@ fn start_failure(error: &crate::engine::EngineError) -> String {
 /// chooses resend (safe, nothing was sent) or drop.
 fn start_failed_hold(run_id: &RunId) -> LogEvent {
     LogEvent::RequestOpened(RequestOpened {
+        opened_at: None,
         request_id: crate::store::resend_request_id(run_id),
         run_id: Some(run_id.clone()),
         item_id: None,
@@ -2638,6 +2662,9 @@ fn start_failed_hold(run_id: &RunId) -> LogEvent {
         options: None,
         recommended: None,
         item: None,
+        origin: None,
+        expires_at: None,
+        secret: None,
     })
 }
 

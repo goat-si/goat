@@ -1,0 +1,65 @@
+{
+  "$defs": {
+    "WorktreesDirectoryUnavailable": {
+      "properties": {
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/WorktreesDirectoryUnavailableReason"
+        }
+      },
+      "required": [
+        "reason",
+        "path"
+      ],
+      "type": "object"
+    },
+    "WorktreesDirectoryUnavailableReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "invalid",
+            "unmounted",
+            "missing",
+            "not-a-directory",
+            "not-writable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "configured": {
+      "type": "string"
+    },
+    "directory": {
+      "type": "string"
+    },
+    "unavailable": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WorktreesDirectoryUnavailable"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "configured",
+    "directory",
+    "unavailable"
+  ],
+  "title": "WorktreesDirectoryStatus",
+  "type": "object"
+}

@@ -4,6 +4,7 @@ import type { BotId } from "./BotId.ts";
 import type { CardCursor } from "./CardCursor.ts";
 import type { ChatAttachmentInput } from "./ChatAttachmentInput.ts";
 import type { FollowUpModeKnown } from "./FollowUpModeKnown.ts";
+import type { GoatBotAlertsKnown } from "./GoatBotAlertsKnown.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputModeKnown } from "./InputModeKnown.ts";
 import type { ItemId } from "./ItemId.ts";
@@ -14,7 +15,9 @@ import type { ProviderEnvironmentPatch } from "./ProviderEnvironmentPatch.ts";
 import type { ProviderInstanceId } from "./ProviderInstanceId.ts";
 import type { RequestId } from "./RequestId.ts";
 import type { RequestOutcomeKnown } from "./RequestOutcomeKnown.ts";
+import type { RunId } from "./RunId.ts";
 import type { RuntimeModeKnown } from "./RuntimeModeKnown.ts";
+import type { SecretRequestAnswer } from "./SecretRequestAnswer.ts";
 import type { StartMode } from "./StartMode.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
@@ -27,7 +30,7 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
  * its result).
  */
-export type ClientFrame = { "type": "subscribe_providers", subId: string, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+export type ClientFrame = { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */
@@ -48,4 +51,4 @@ modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, cwd?: string, t
 /**
  * Kind `decision`: the chosen option id (with outcome `decided`).
  */
-optionId?: string, } | { "type": "pin_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey?: string, } | { "type": "unpin_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "reorder_pinned_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey: string, } | { "type": "archive_thread", reqId: string, clientRequestId: string, threadId: ThreadId, archived: boolean, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId, title: string, } | { "type": "change_thread", reqId: string, clientRequestId: string, threadId: ThreadId, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "edit_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, text: string, } | { "type": "cancel_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "reorder_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputIds: Array<InputId>, } | { "type": "promote_to_steer", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "create_bot", reqId: string, clientRequestId: string, name: string, purpose: string, face: BotFace, modelSelection: ModelSelection, };
+optionId?: string, } | { "type": "settle_thread", reqId: string, clientRequestId: string, threadId: ThreadId, expectedLatestRunId?: RunId, } | { "type": "unsettle_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "snooze_thread", reqId: string, clientRequestId: string, threadId: ThreadId, snoozedUntil: string, } | { "type": "unsnooze_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "set_auto_settle", reqId: string, clientRequestId: string, threadId: ThreadId, enabled: boolean, } | { "type": "pin_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey?: string, } | { "type": "unpin_thread", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "reorder_pinned_thread", reqId: string, clientRequestId: string, threadId: ThreadId, orderKey: string, } | { "type": "archive_thread", reqId: string, clientRequestId: string, threadId: ThreadId, archived: boolean, } | { "type": "rename_thread", reqId: string, clientRequestId: string, threadId: ThreadId, title: string, } | { "type": "change_thread", reqId: string, clientRequestId: string, threadId: ThreadId, modelSelection?: ModelSelection, runtimeMode?: RuntimeModeKnown, followUpMode?: FollowUpModeKnown, } | { "type": "edit_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, text: string, } | { "type": "cancel_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "reorder_queued", reqId: string, clientRequestId: string, threadId: ThreadId, inputIds: Array<InputId>, } | { "type": "promote_to_steer", reqId: string, clientRequestId: string, threadId: ThreadId, inputId: InputId, } | { "type": "create_bot", reqId: string, clientRequestId: string, name: string, purpose: string, face: BotFace, modelSelection: ModelSelection, };

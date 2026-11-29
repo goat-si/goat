@@ -1,0 +1,109 @@
+{
+  "$defs": {
+    "WorktreeContinuationDelivery": {
+      "anyOf": [
+        {
+          "enum": [
+            "started",
+            "queued",
+            "steered",
+            "restarted"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorktreeMcpContinuationStatusKnown": {
+      "oneOf": [
+        {
+          "properties": {
+            "delivery": {
+              "$ref": "#/$defs/WorktreeContinuationDelivery"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "scheduled",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "delivery"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delivery": {
+              "$ref": "#/$defs/WorktreeContinuationDelivery"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "skipped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "delivery": {
+              "$ref": "#/$defs/WorktreeContinuationDelivery"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "detail"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WorktreeMcpContinuationStatusUnknown": {
+      "additionalProperties": true,
+      "properties": {
+        "status": {
+          "not": {
+            "enum": [
+              "scheduled",
+              "skipped",
+              "failed"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/WorktreeMcpContinuationStatusKnown"
+    },
+    {
+      "$ref": "#/$defs/WorktreeMcpContinuationStatusUnknown"
+    }
+  ],
+  "title": "WorktreeMcpContinuationStatus"
+}

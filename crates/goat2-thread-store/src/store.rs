@@ -720,6 +720,10 @@ impl Store {
     }
 
     fn insert_slot(&self, slot: Slot) {
+        let mut slot = slot;
+        // A card cached by an older build can lack a count the fold now derives (step 3h-2
+        // `openResends`): correct it before installing the card in memory.
+        fold::refresh_counts(&mut slot.card, &slot.fold);
         let id = slot.id.clone();
         let mut card = slot.card.clone();
         {
@@ -732,7 +736,6 @@ impl Store {
             }
             shared.next_card_seq = shared.next_card_seq.max(card.card_seq + 1);
         }
-        let mut slot = slot;
         slot.card.card_seq = card.card_seq;
         self.slots
             .write()
@@ -1056,7 +1059,10 @@ impl Store {
             match (parsed, &mut state) {
                 (Parsed::Event(line), None) => match &line.event {
                     LogEvent::Checkpoint(cp) if line::checkpoint_is_complete(bytes) => {
-                        state = Some((cp.card.clone(), cp.fold.clone()));
+                        // A checkpoint from an older build can lack a derived count.
+                        let (mut card, fold) = (cp.card.clone(), cp.fold.clone());
+                        fold::refresh_counts(&mut card, &fold);
+                        state = Some((card, fold));
                         Ok(true)
                     }
                     LogEvent::ThreadCreated(created) if line.seq == 1 => {
@@ -1168,6 +1174,7 @@ impl Store {
                 Some(file) => {
                     let mut slot =
                         self.new_slot(id.clone(), file.card, file.fold, Health::Unverified);
+                    fold::refresh_counts(&mut slot.card, &slot.fold);
                     match self.apply_tail(&mut slot, &tail) {
                         Ok(()) => slot,
                         Err(StoreError::CorruptLog { detail, .. }) => {
@@ -1256,10 +1263,12 @@ impl Store {
             && file.card.epoch == slot.card.epoch
             && file.card.applied_seq > slot.card.applied_seq
         {
+            let slot = &mut *slot;
             let card_seq = slot.card.card_seq;
             slot.card = file.card;
             slot.card.card_seq = card_seq;
             slot.fold = file.fold;
+            fold::refresh_counts(&mut slot.card, &slot.fold);
         }
         let before = slot.card.applied_seq;
         match self.verify_and_refold(&mut slot, report) {
@@ -1400,6 +1409,7 @@ impl Store {
                 slot.card = cp.card.clone();
                 slot.card.card_seq = card_seq;
                 slot.fold = cp.fold.clone();
+                fold::refresh_counts(&mut slot.card, &slot.fold);
                 after = line.seq;
                 lines.remove(0);
             }
@@ -1816,6 +1826,13 @@ impl Store {
                 }
             }
             LogEvent::ThreadChanged(e) => {
+                if e.last_snooze_wake_at
+                    .as_ref()
+                    .and_then(|v| v.as_ref())
+                    .is_some_and(|v| !goat2_contracts::serde_util::is_rfc3339(v))
+                {
+                    return invalid("lastSnoozeWakeAt is not an RFC 3339 timestamp".into());
+                }
                 if let Some(title) = &mut e.title {
                     *title = clamp_chars(title, CARD_TITLE_MAX_CHARS);
                 }
@@ -1903,7 +1920,22 @@ impl Store {
                 return invalid(format!("run {} is not the active run", e.run_id));
             }
             LogEvent::RequestOpened(e) => {
+                e.opened_at = None;
                 e.summary = clamp_chars(&e.summary, NEEDS_YOU_SUMMARY_MAX_CHARS);
+                if let Some(at) = e.expires_at.as_deref()
+                    && !goat2_contracts::serde_util::is_rfc3339(at)
+                {
+                    return invalid(format!("request {} has an invalid expiresAt", e.request_id));
+                }
+                // A secret request says what to ask for (and only it does): the person's answer
+                // never comes back through the log.
+                if (e.kind == RequestKind::Secret) != e.secret.is_some() {
+                    return invalid(format!(
+                        "request {} of kind {} must carry secret exactly when its kind is secret",
+                        e.request_id,
+                        e.kind.as_str()
+                    ));
+                }
                 // A resend request holds a run's inputs: under its run's id, and opened while that run
                 // is active (the store's own unknown-run request may also be repeated afterwards, as
                 // the host does right after run.finished {unknown}: a no-op).
@@ -2405,11 +2437,16 @@ impl Store {
             return Ok((Some(Self::current_snapshot(slot)), Vec::new()));
         }
         collected.reverse();
-        let snapshot = checkpoint.map(|(seq, cp)| Snapshot {
-            seq,
-            card: cp.card,
-            fold: cp.fold,
-            from_checkpoint: true,
+        let snapshot = checkpoint.map(|(seq, cp)| {
+            // A checkpoint from an older build can lack a derived count (step 3h-2 openResends).
+            let mut card = cp.card;
+            fold::refresh_counts(&mut card, &cp.fold);
+            Snapshot {
+                seq,
+                card,
+                fold: cp.fold,
+                from_checkpoint: true,
+            }
         });
         Ok((snapshot, collected))
     }

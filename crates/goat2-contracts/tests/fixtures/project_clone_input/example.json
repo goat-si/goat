@@ -1,0 +1,6 @@
+{
+  "provider": "github",
+  "repository": "goat-si/goat",
+  "destinationPath": "/Users/me/Developer/goat",
+  "protocol": "ssh"
+}

@@ -2,12 +2,16 @@
 import type { BotId } from "./BotId.ts";
 import type { BotProfile } from "./BotProfile.ts";
 import type { CardCursor } from "./CardCursor.ts";
+import type { ChannelAttentionEvent } from "./ChannelAttentionEvent.ts";
 import type { CommandError } from "./CommandError.ts";
 import type { CommandValue } from "./CommandValue.ts";
 import type { ContentStreamKind } from "./ContentStreamKind.ts";
+import type { DecisionItem } from "./DecisionItem.ts";
 import type { Epoch } from "./Epoch.ts";
+import type { HostSettings } from "./HostSettings.ts";
 import type { ItemId } from "./ItemId.ts";
 import type { LogLine } from "./LogLine.ts";
+import type { Project } from "./Project.ts";
 import type { ResetReason } from "./ResetReason.ts";
 import type { ServerProviderEntry } from "./ServerProviderEntry.ts";
 import type { TerminalCursor } from "./TerminalCursor.ts";
@@ -20,7 +24,7 @@ import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 /**
  * Frames the host sends.
  */
-export type HostFrame = { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed", subId: string, threadId: ThreadId, cardSeq: number, } | { "type": "cards_caught_up", subId: string, cursor: CardCursor, } | { "type": "thread_reset", subId: string, threadId: ThreadId, reason: ResetReason, epoch: Epoch, } | { "type": "thread_event", subId: string, threadId: ThreadId, line: LogLine, } | { "type": "thread_usage", subId: string, threadId: ThreadId, usage: ThreadTokenUsageSnapshot, updatedAt: string, } | { "type": "thread_caught_up", subId: string, threadId: ThreadId, cursor: ThreadCursor, } | { "type": "text_append", subId: string, threadId: ThreadId, itemId: ItemId, offset: number,
+export type HostFrame = { "type": "projects", subId: string, projects: Array<Project>, } | { "type": "providers", subId: string, providers: Array<ServerProviderEntry>, } | { "type": "inbox", subId: string, items: Array<DecisionItem>, } | { "type": "attention", subId: string, events: Array<ChannelAttentionEvent>, } | { "type": "settings", subId: string, settings: HostSettings, } | { "type": "cards_reset", subId: string, reason: ResetReason, epoch: Epoch, } | { "type": "card_changed", subId: string, card: ThreadCard, } | { "type": "card_removed", subId: string, threadId: ThreadId, cardSeq: number, } | { "type": "cards_caught_up", subId: string, cursor: CardCursor, } | { "type": "thread_reset", subId: string, threadId: ThreadId, reason: ResetReason, epoch: Epoch, } | { "type": "thread_event", subId: string, threadId: ThreadId, line: LogLine, } | { "type": "thread_usage", subId: string, threadId: ThreadId, usage: ThreadTokenUsageSnapshot, updatedAt: string, } | { "type": "thread_caught_up", subId: string, threadId: ThreadId, cursor: ThreadCursor, } | { "type": "text_append", subId: string, threadId: ThreadId, itemId: ItemId, offset: number,
 /**
  * Omitted for assistant_text, which is the default.
  */

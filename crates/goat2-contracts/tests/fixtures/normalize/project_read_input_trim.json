@@ -1,0 +1,11 @@
+{
+  "root": "project_read_input",
+  "input": {
+    "projectId": "prj_goat",
+    "host": "  mac-studio  "
+  },
+  "output": {
+    "projectId": "prj_goat",
+    "host": "mac-studio"
+  }
+}

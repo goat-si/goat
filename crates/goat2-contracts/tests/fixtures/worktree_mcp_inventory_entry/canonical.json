@@ -1,0 +1,11 @@
+{
+  "path": "/w",
+  "repository": "/repo",
+  "branch": null,
+  "main": false,
+  "missing": false,
+  "managed": true,
+  "threads": [],
+  "dirtyCount": 0,
+  "aheadCount": null
+}
