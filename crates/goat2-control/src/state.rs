@@ -17,6 +17,11 @@ pub type MachineId = String;
 /// answered `Unsupported` and change nothing, and their command is not even decoded (its fields
 /// may have changed). Updates go leader last (PRD part4/plan.md 4.5 "기기 사이 버전 차이"), so a
 /// follower is never older than the entries the leader writes.
+///
+/// Freeze rule: version 1's apply semantics are frozen from the first goat2-host build that runs
+/// the record (host wiring, Part 4 stage D). Until then no record exists anywhere, so apply rules
+/// may still change under version 1; after it, any change to how an entry is applied needs a new
+/// version, with the old version's rules kept for replay.
 pub const ENTRY_VERSION: u16 = 1;
 
 /// Snapshot format written by this build; a node reads snapshots up to this version and refuses
@@ -819,8 +824,16 @@ fn canonical_occurrence(o: &str) -> bool {
         })
         && {
             let num = |r: std::ops::Range<usize>| o[r].parse::<u32>().unwrap_or(u32::MAX);
-            (1..=12).contains(&num(5..7))
-                && (1..=31).contains(&num(8..10))
+            let (year, month) = (num(0..4), num(5..7));
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+            let days = match month {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                2 if leap => 29,
+                2 => 28,
+                _ => 0,
+            };
+            (1..=days).contains(&num(8..10))
                 && num(11..13) < 24
                 && num(14..16) < 60
                 && num(17..19) < 60

@@ -961,9 +961,12 @@ dependencies = [
  "openraft",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "turmoil",
+ "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]

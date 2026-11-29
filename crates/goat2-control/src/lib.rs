@@ -8,6 +8,7 @@
 //! The crate knows no network: peers are reached through [`transport::ControlTransport`], which
 //! the host backs with goat2-mesh (Pen service stream `goat2.raft`) and tests back with turmoil.
 
+pub mod disk;
 pub mod node;
 pub mod reclaim;
 pub mod state;

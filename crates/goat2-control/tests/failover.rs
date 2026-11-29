@@ -4,9 +4,11 @@
 //! control folder would.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use goat2_control::disk::{ControlDir, DiskLogStore};
 use goat2_control::node::FenceCheckError;
 use goat2_control::state::{Command, Response};
 use goat2_control::store::{MemLogStore, StateMachineStore};
@@ -78,24 +80,49 @@ struct Cluster<'a> {
 
 impl Cluster<'_> {
     fn new(timings: ControlTimings, sim: turmoil::Sim<'static>) -> Cluster<'static> {
+        Self::with_disk(timings, sim, None)
+    }
+
+    /// Each voter keeps its log and state machine in memory (shared across its restarts), or,
+    /// with \`disk\`, in \`<disk>/<name>/control\` through the stores the host uses, reopened from
+    /// the folder alone on every restart.
+    fn with_disk(
+        timings: ControlTimings,
+        sim: turmoil::Sim<'static>,
+        disk: Option<PathBuf>,
+    ) -> Cluster<'static> {
         let mut c = Cluster {
             sim,
             registry: Arc::default(),
         };
         for id in ALL {
+            let name = NAMES[id as usize - 1];
             let (log, state, registry) = (
                 MemLogStore::default(),
                 StateMachineStore::default(),
                 c.registry.clone(),
             );
-            c.sim.host(NAMES[id as usize - 1], move || {
+            let folder = disk.as_ref().map(|d| d.join(name));
+            c.sim.host(name, move || {
                 let (log, state, registry) = (log.clone(), state.clone(), registry.clone());
+                let folder = folder.clone();
                 async move {
                     let listener = TcpListener::bind(("0.0.0.0", PORT)).await?;
                     let transport = Arc::new(SimTransport);
-                    let node = Arc::new(
-                        ControlNode::start(id, timings, transport, log, state, sim_clock()).await?,
-                    );
+                    let node = match folder {
+                        None => {
+                            ControlNode::start(id, timings, transport, log, state, sim_clock())
+                                .await?
+                        }
+                        Some(folder) => {
+                            let dir = ControlDir::open(&folder)?;
+                            let log = DiskLogStore::open(&dir)?;
+                            let state = StateMachineStore::open(&dir)?;
+                            ControlNode::start(id, timings, transport, log, state, sim_clock())
+                                .await?
+                        }
+                    };
+                    let node = Arc::new(node);
                     if id == 1 && !node.raft().is_initialized().await? {
                         node.initialize(voters()).await?;
                     }
@@ -334,7 +361,28 @@ fn a_cut_off_leader_cannot_confirm_a_stale_fence() {
 
 #[test]
 fn a_voter_restarts_after_its_log_was_purged_behind_a_snapshot() {
-    let mut c = Cluster::new(ControlTimings::direct(), sim(120));
+    restart_after_purge(Cluster::new(ControlTimings::direct(), sim(120)));
+}
+
+/// The host's path: voters on DiskLogStore + StateMachineStore::open, each restart reading only
+/// its control folder (snapshot file, purged log, vote).
+#[test]
+fn a_voter_restarts_from_its_control_folder_after_a_purge() {
+    let tmp = tempfile::TempDir::new().expect("tmp");
+    let c = Cluster::with_disk(
+        ControlTimings::direct(),
+        sim(120),
+        Some(tmp.path().to_owned()),
+    );
+    restart_after_purge(c);
+    for name in NAMES {
+        let snaps = std::fs::read_dir(tmp.path().join(name).join("control/raft/snapshots"))
+            .expect("folder");
+        assert!(snaps.count() >= 1, "{name} wrote a snapshot");
+    }
+}
+
+fn restart_after_purge(mut c: Cluster<'static>) {
     let (leader, _) = c.wait_leader(&ALL, Duration::from_secs(10));
     assert_eq!(
         c.propose(

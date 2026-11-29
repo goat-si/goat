@@ -50,6 +50,8 @@ pub struct HomeReclaim {
     about: Option<(NodeId, u64)>,
     steady_since: Option<Duration>,
     drops: VecDeque<Duration>,
+    /// Home answered at the previous look (a drop is answering -> not answering, caught up or not).
+    answering: bool,
     /// The Home last handed to, when, and until when a still-ready Home is tried again.
     retry: Option<(NodeId, Duration, Duration)>,
 }
@@ -70,13 +72,6 @@ impl HomeReclaim {
                 ..Self::default()
             };
         }
-        if let Some((_, last, until)) = self.retry {
-            if now >= until {
-                self.retry = None;
-            } else if seen.ready && now.saturating_sub(last) >= RETRY_GAP {
-                return true;
-            }
-        }
         while self
             .drops
             .front()
@@ -84,13 +79,30 @@ impl HomeReclaim {
         {
             self.drops.pop_front();
         }
-        match (seen.answering, self.steady_since) {
-            (false, Some(_)) => {
+        if let Some((_, last, until)) = self.retry {
+            if now >= until {
+                self.retry = None;
+            } else if !seen.answering {
+                // Home dropped out after the attempt: no more quick retries, the flap hold applies.
+                self.retry = None;
                 self.drops.push_back(now);
                 self.steady_since = None;
+                self.answering = false;
+                return false;
+            } else if seen.ready && self.drops.is_empty() && now.saturating_sub(last) >= RETRY_GAP {
+                return true;
             }
-            (true, None) => self.steady_since = Some(now),
-            _ => {}
+        }
+        if self.answering && !seen.answering {
+            self.drops.push_back(now);
+        }
+        self.answering = seen.answering;
+        if !seen.answering {
+            self.steady_since = None;
+        } else if self.steady_since.is_none() && seen.ready {
+            // The 5 minutes start once Home has caught up (PRD home.md: catch up, then 5 minutes
+            // stable) and keep running through ordinary lag while it answers.
+            self.steady_since = Some(now);
         }
         let steady = self
             .steady_since
@@ -98,11 +110,17 @@ impl HomeReclaim {
         steady && self.drops.is_empty() && seen.ready
     }
 
-    /// The leader asked openraft to hand over to Home at `now`: start the retry window.
+    /// The leader asked openraft to hand over to Home at `now`: start the retry window, or keep
+    /// the deadline of the one already running, so retries end within [`RETRY_WINDOW`] of the
+    /// first attempt.
     pub fn transferred(&mut self, now: Duration) {
         let home = self.about.map(|(home, _)| home);
+        let until = match self.retry {
+            Some((h, _, until)) if Some(h) == home => until,
+            _ => now + RETRY_WINDOW,
+        };
         *self = Self::default();
-        self.retry = home.map(|home| (home, now, now + RETRY_WINDOW));
+        self.retry = home.map(|home| (home, now, until));
     }
 
     /// Not leading, or no Home to hand to, at this look: the steady count stops; a pending retry
@@ -284,27 +302,62 @@ mod tests {
             answering: true,
             ready: false,
         };
-        assert_eq!(run(&mut p, 0, 320, behind), None);
+        assert_eq!(run(&mut p, 0, 10, seen(1, 2, true)), None, "caught up at 0");
+        assert_eq!(
+            run(&mut p, 10, 320, behind),
+            None,
+            "lagging again: the clock runs"
+        );
         assert!(p.observe(S * 320, seen(1, 2, true)));
     }
 
     #[test]
-    fn a_failed_hand_over_is_retried_soon_for_the_same_home() {
+    fn failed_hand_overs_are_retried_for_two_minutes_after_the_first() {
+        let mut p = HomeReclaim::default();
+        let mut attempts = Vec::new();
+        let mut term = 2;
+        for t in 0..1000u32 {
+            if p.observe(S * t, seen(1, term, true)) {
+                attempts.push(t);
+                p.transferred(S * t);
+                p.reset(); // a moment without a leader keeps the retry
+                term += 1; // each failed transfer ends in a new election this node wins again
+            }
+        }
+        // First at 300, then every 20 s until 2 minutes after the first; then a fresh 5 minutes
+        // (from the next term's first ready look at 401) and a new 2-minute retry window.
+        assert_eq!(
+            attempts,
+            vec![300, 320, 340, 360, 380, 400, 701, 721, 741, 761, 781, 801]
+        );
+    }
+
+    #[test]
+    fn home_dropping_after_an_attempt_gets_the_flap_hold() {
         let mut p = HomeReclaim::default();
         assert_eq!(run(&mut p, 0, 400, seen(1, 2, true)), Some(300));
         p.transferred(S * 300);
-        // The transfer missed its deadline; this node won again in term 3 and Home is ready.
+        assert_eq!(run(&mut p, 301, 310, seen(1, 3, true)), None);
         assert_eq!(
-            run(&mut p, 301, 400, seen(1, 3, true)),
-            Some(320),
-            "retried after the gap"
+            run(&mut p, 310, 335, seen(1, 3, false)),
+            None,
+            "drops at 310"
         );
-        p.transferred(S * 320);
-        p.reset(); // a moment without a leader keeps the retry
-        assert_eq!(run(&mut p, 321, 400, seen(1, 4, true)), Some(340));
-        p.transferred(S * 340);
-        // Past the window (from the last attempt) a new term counts 5 minutes again.
-        assert_eq!(run(&mut p, 461, 2000, seen(1, 5, true)), Some(761));
+        // Back at 335: no quick retry; 5 minutes would be 635, the drop holds until 910.
+        assert_eq!(run(&mut p, 335, 2000, seen(1, 3, true)), Some(910));
+    }
+
+    #[test]
+    fn the_five_minutes_start_once_home_has_caught_up() {
+        let mut p = HomeReclaim::default();
+        let behind = HomeSeen {
+            home: 1,
+            term: 2,
+            answering: true,
+            ready: false,
+        };
+        assert_eq!(run(&mut p, 0, 400, behind), None);
+        assert_eq!(run(&mut p, 400, 2000, seen(1, 2, true)), Some(700));
     }
 
     #[test]
@@ -313,5 +366,24 @@ mod tests {
         assert_eq!(run(&mut p, 0, 400, seen(1, 2, true)), Some(300));
         p.transferred(S * 300);
         assert_eq!(run(&mut p, 301, 2000, seen(3, 2, true)), Some(601));
+    }
+
+    #[test]
+    fn drops_before_the_first_catch_up_still_hold_the_hand_over() {
+        let mut p = HomeReclaim::default();
+        let behind = HomeSeen {
+            home: 1,
+            term: 2,
+            answering: true,
+            ready: false,
+        };
+        assert_eq!(run(&mut p, 0, 80, behind), None);
+        assert_eq!(
+            run(&mut p, 80, 100, seen(1, 2, false)),
+            None,
+            "drops at 80 while behind"
+        );
+        // Ready from 100: 5 minutes would be 400, the drop holds until 680.
+        assert_eq!(run(&mut p, 100, 2000, seen(1, 2, true)), Some(680));
     }
 }

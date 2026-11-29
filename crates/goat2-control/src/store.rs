@@ -1,15 +1,16 @@
 //! In-memory log store and the state-machine store.
 //!
 //! Shapes adapted from openraft 0.10.1 `examples/log-mem/src/log_store.rs` and
-//! `examples/sm-mem/src/lib.rs` (MIT/Apache-2.0). The on-disk store under `~/.goat2/control/`
-//! (PRD home.md "저장") replaces [`MemLogStore`] in a later slice; the state machine stays in
-//! memory and is rebuilt from the snapshot plus the log.
+//! `examples/sm-mem/src/lib.rs` (MIT/Apache-2.0). [`MemLogStore`] serves tests; the host uses
+//! [`crate::disk::DiskLogStore`]. The state machine stays in memory; opened on a control folder
+//! it writes each snapshot there and starts from the newest one, then openraft replays the log.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::io;
 use std::io::Cursor;
 use std::ops::RangeBounds;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures_util::{Stream, TryStreamExt};
@@ -21,6 +22,7 @@ use openraft::type_config::alias::{
 use openraft::{EntryPayload, LogState, OptionalSend, RaftLogReader, RaftSnapshotBuilder};
 use tokio::sync::Mutex;
 
+use crate::disk::{ControlDir, load_snapshot, save_snapshot};
 use crate::state::{ControlState, Response, decode_snapshot, encode_snapshot};
 use crate::types::{SnapshotData, TypeConfig};
 
@@ -119,31 +121,83 @@ struct SmInner {
     membership: StoredMembershipOf<C>,
     state: ControlState,
     snapshot: Option<(SnapshotMetaOf<C>, Vec<u8>)>,
+    /// Where snapshots are written; None keeps them in memory only.
+    folder: Option<PathBuf>,
 }
 
 /// The applied [`ControlState`]. Clones share it; [`Self::read`] is how the host looks at it.
 #[derive(Debug, Clone, Default)]
 pub struct StateMachineStore {
     inner: Arc<Mutex<SmInner>>,
+    /// Serializes snapshot publication (file, retention, current snapshot): openraft runs builds
+    /// in their own task while its worker may install a newer snapshot (openraft 0.10.1
+    /// core/sm/worker.rs:137,244).
+    publish: Arc<Mutex<()>>,
 }
 
 impl StateMachineStore {
+    /// A state machine that keeps its snapshots in `dir` and starts from the newest one.
+    pub fn open(dir: &ControlDir) -> io::Result<Self> {
+        let folder = dir.snapshots();
+        let mut inner = SmInner {
+            folder: Some(folder.clone()),
+            ..SmInner::default()
+        };
+        if let Some((meta, data)) = load_snapshot(&folder)? {
+            inner.state = decode_snapshot(&data)?;
+            inner.last_applied = meta.last_log_id;
+            inner.membership = meta.last_membership.clone();
+            inner.snapshot = Some((meta, data));
+        }
+        Ok(Self {
+            inner: Arc::new(Mutex::new(inner)),
+            publish: Arc::default(),
+        })
+    }
+
     pub async fn read<R>(&self, f: impl FnOnce(&ControlState) -> R) -> R {
         f(&self.inner.lock().await.state)
     }
+}
+
+/// Writes the snapshot to the control folder, if there is one, on the blocking pool.
+async fn persist(
+    folder: Option<PathBuf>,
+    meta: SnapshotMetaOf<C>,
+    data: Vec<u8>,
+) -> Result<(), io::Error> {
+    let Some(folder) = folder else { return Ok(()) };
+    tokio::task::spawn_blocking(move || save_snapshot(&folder, &meta, &data))
+        .await
+        .map_err(io::Error::other)?
 }
 
 impl RaftSnapshotBuilder<C> for StateMachineStore {
     type SnapshotData = SnapshotData;
 
     async fn build_snapshot(&mut self) -> Result<SnapshotOf<C, SnapshotData>, io::Error> {
-        let mut inner = self.inner.lock().await;
-        let data = encode_snapshot(&inner.state);
-        let meta = SnapshotMetaOf::<C> {
-            last_log_id: inner.last_applied,
-            last_membership: inner.membership.clone(),
+        let _publishing = self.publish.lock().await;
+        let (meta, data, folder) = {
+            let inner = self.inner.lock().await;
+            let meta = SnapshotMetaOf::<C> {
+                last_log_id: inner.last_applied,
+                last_membership: inner.membership.clone(),
+            };
+            (meta, encode_snapshot(&inner.state), inner.folder.clone())
         };
-        inner.snapshot = Some((meta.clone(), data.clone()));
+        // An install may have published a newer snapshot already: never go back to an older one.
+        let newer_exists = self
+            .inner
+            .lock()
+            .await
+            .snapshot
+            .as_ref()
+            .is_some_and(|(cur, _)| cur.last_log_id > meta.last_log_id);
+        if !newer_exists {
+            persist(folder, meta.clone(), data.clone()).await?;
+            let mut inner = self.inner.lock().await;
+            inner.snapshot = Some((meta.clone(), data.clone()));
+        }
         Ok(SnapshotOf::<C, SnapshotData> {
             meta,
             snapshot: Cursor::new(data),
@@ -195,6 +249,9 @@ impl RaftStateMachine<C> for StateMachineStore {
     ) -> Result<(), io::Error> {
         let data = snapshot.into_inner();
         let state = decode_snapshot(&data)?;
+        let _publishing = self.publish.lock().await;
+        let folder = self.inner.lock().await.folder.clone();
+        persist(folder, meta.clone(), data.clone()).await?;
         let mut inner = self.inner.lock().await;
         inner.last_applied = meta.last_log_id;
         inner.membership = meta.last_membership.clone();

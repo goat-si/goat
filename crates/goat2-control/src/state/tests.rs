@@ -813,3 +813,36 @@ fn an_impossible_date_is_not_an_occurrence() {
         );
     }
 }
+
+#[test]
+fn days_must_exist_in_their_month() {
+    let mut s = ControlState::default();
+    let fire = |o: &str, f: &str| Command::ScheduleFire {
+        task_id: "t".into(),
+        occurrence: o.into(),
+        firing_id: f.into(),
+    };
+    for (i, bad) in [
+        "9999-02-31T00:00:00.000Z",
+        "2026-02-29T00:00:00.000Z",
+        "2026-04-31T00:00:00.000Z",
+        "2100-02-29T00:00:00.000Z",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(
+            s.apply(i as u64 + 1, &entry(1, fire(bad, &format!("b{i}")))),
+            Response::BadOccurrence,
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        s.apply(9, &entry(1, fire("2028-02-29T00:00:00.000Z", "leap"))),
+        Response::Fired { .. }
+    ));
+    assert!(matches!(
+        s.apply(10, &entry(1, fire("2000-02-29T00:00:00.000Z", "leap400"))),
+        Response::AlreadyFired { .. } | Response::OccurrencePassed { .. } | Response::Fired { .. }
+    ));
+}
