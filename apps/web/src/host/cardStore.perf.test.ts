@@ -71,16 +71,27 @@ describe("hidden streaming fold (owner 2026-11-30)", () => {
       const { transport, client, subId } = connected();
       reset(transport, subId, Array.from({ length: N }, (_, i) => card(i, i + 1)));
       const stop = client.watchCards(() => { void client.getSnapshot().state.cards["t40"]; });
+      // A second reader on the same interval (the dock badge beside the notifications), registered later.
+      await vi.advanceTimersByTimeAsync(100);
+      const stopBadge = client.watchCards(() => { void client.getSnapshot().state.cards["t40"]; });
+      // The streaming thread is subscribed, so its text really folds into its view (review P2 on c647dd7).
+      const stopThread = client.watchThread("t40");
+      const threadSub = transport.sent.findLast((f) => f.type === "subscribe_thread");
+      if (!threadSub || threadSub.type !== "subscribe_thread") throw new Error("no subscribe_thread");
+      let offset = 0;
       let fold = 0;
       for (let i = 0; i < 20 * 50; i++) {
         const t0 = performance.now();
         transport.emit({ type: "card_changed", subId, card: card(40, N + 1 + i, "t" + i) });
         // A thread streams beside the cards (review P1 on c35b7fb): its frames must not publish the cards early.
-        for (let k = 0; k < 4; k++) transport.emit({ type: "text_append", subId: "stream", threadId: "t40", itemId: "x", offset: 0, text: "…" } as HostFrame);
+        for (let k = 0; k < 4; k++) { transport.emit({ type: "text_append", subId: threadSub.subId, threadId: "t40", itemId: "x", offset, text: "…" } as HostFrame); offset += 1; }
         fold += performance.now() - t0;
         await vi.advanceTimersByTimeAsync(20);
       }
       stop();
+      stopBadge();
+      stopThread();
+      expect(client.getSnapshot().state.threads["t40"]?.streaming["x"]?.length).toBe(20 * 50 * 4);
       console.info("hidden streaming, 10,000 cards, 20 s at 50 card changes/s: client store fold " + fold.toFixed(0) + " ms");
       expect(client.getSnapshot().state.cards["t40"]!.title).toBe("t999");
       expect(fold).toBeLessThanOrEqual(500);
