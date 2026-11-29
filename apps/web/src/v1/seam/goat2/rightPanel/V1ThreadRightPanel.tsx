@@ -52,7 +52,7 @@ import { Planned } from "../../../../planned/Planned.tsx";
 import { PLANNED, type PlannedId } from "../../../../planned/registry.ts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { PersistentThreadTerminalPanel } from "../../components/PersistentThreadTerminals";
-import { useThreadTerminals } from "../../state/threadTerminals";
+import { terminalLabelsOf, useThreadTerminals } from "../../state/threadTerminals";
 import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { useThreadTerminalDrawer } from "../V1ThreadTerminal";
 import { terminalSurfaceCloses } from "../terminal/terminalSurfaceClose";
@@ -66,7 +66,6 @@ const NO_PENDING: ReadonlySet<string> = new Set();
 /** Every v1 launcher surface except the pull request pair (see the header). */
 const OFFERED_SURFACES: ReadonlySet<RightPanelLauncherSurface> = new Set(["browser", "terminal", "files", "diff", "device"]);
 const NO_SESSIONS = {} as const;
-const NO_TERMINAL_LABELS: ReadonlyMap<string, string> = new Map();
 
 const PLANNED_BY_KIND: Record<Exclude<RightPanelSurface["kind"], "side-chat" | "terminal">, PlannedId> = {
   preview: "panel-browser",
@@ -170,7 +169,9 @@ function PresentRightPanel(
   const hasWorkspace = props.cwd !== null && props.cwd !== "";
   const client = useOptionalHostClient();
   // The thread's terminal registry, for "+" -> Terminal: a new tab gets a host terminal, never a made-up id.
-  const { registry: terminals } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
+  // Its summaries also name the terminal tabs, as the drawer names its rows (v1 ChatView.tsx:902-910, 4138).
+  const { registry: terminals, state: terminalState } = useThreadTerminals(client, hasWorkspace ? props.threadId : null);
+  const terminalLabels = useMemo(() => terminalLabelsOf(terminalState.summaries), [terminalState.summaries]);
   const terminalDrawer = useThreadTerminalDrawer(props.threadId, props.cwd);
   const activeSurface = state.surfaces.find((surface) => surface.id === state.activeSurfaceId) ?? null;
   const getShortcutContext = useStableCallback(
@@ -265,7 +266,7 @@ function PresentRightPanel(
       pendingSurfaceIds={NO_PENDING}
       previewSessions={NO_SESSIONS}
       desktopByTabId={NO_SESSIONS}
-      terminalLabelsById={NO_TERMINAL_LABELS}
+      terminalLabelsById={terminalLabels}
       onActivate={(surface) => store().activateSurface(ref, surface.id)}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
       onCloseSurface={(surface) => closeSurfaces([surface], () => closes.closeSurface(surface))}

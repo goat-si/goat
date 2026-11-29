@@ -15,7 +15,7 @@ import { PanelBottomIcon, PanelRightIcon } from "../../../components/solar";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import { focusTerminal } from "../../../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
-import { useTerminalUiStateStore } from "../../../terminalUiStateStore";
+import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
 
 const NO_IDS: readonly string[] = [];
 
@@ -44,9 +44,13 @@ export function useReconcilePanelTerminals(threadRef: ScopedThreadRef, summaries
 }
 
 /** Drawer -> right-panel tab: the drawer lets the terminal go (suppressed, so a host list does not adopt it back) and
- * v1's openTerminal opens a terminal tab for the same id and shows the panel. */
+ * v1's openTerminal opens a terminal tab for the same id and shows the panel. v1's closeTerminal resets the drawer's
+ * layout when its last terminal goes (terminalUiStateStore.ts:411-412), height included; a move keeps the height. */
 export function moveDrawerTerminalToPanel(threadRef: ScopedThreadRef, terminalId: string): void {
-  useTerminalUiStateStore.getState().closeTerminal(threadRef, terminalId);
+  const drawer = useTerminalUiStateStore.getState();
+  const { terminalHeight } = selectThreadTerminalUiState(drawer.terminalUiStateByThreadKey, threadRef);
+  drawer.closeTerminal(threadRef, terminalId);
+  drawer.setTerminalHeight(threadRef, terminalHeight);
   useRightPanelStore.getState().openTerminal(threadRef, terminalId);
   focusTerminal(threadRef, terminalId);
 }
