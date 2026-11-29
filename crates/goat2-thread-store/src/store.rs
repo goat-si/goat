@@ -1936,6 +1936,14 @@ impl Store {
                         e.kind.as_str()
                     ));
                 }
+                // A hand-off request says what it holds (and only it does).
+                if (e.kind == RequestKind::Handoff) != e.handoff.is_some() {
+                    return invalid(format!(
+                        "request {} of kind {} must carry handoff exactly when its kind is handoff",
+                        e.request_id,
+                        e.kind.as_str()
+                    ));
+                }
                 // A resend request holds a run's inputs: under its run's id, and opened while that run
                 // is active (the store's own unknown-run request may also be repeated afterwards, as
                 // the host does right after run.finished {unknown}: a no-op).

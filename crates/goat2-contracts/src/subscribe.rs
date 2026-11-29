@@ -501,6 +501,20 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
     },
+    /// A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,
+    /// v1 `PreviewHandoffs.ts` `taken`, :381-384). Repeatable; writes no log line and changes no
+    /// state. The host routes it to the lane that owns the target; handing the screen back is
+    /// `resolve_request {outcome: accept}`. Answered by `command_result`: ok, or
+    /// `thread_not_found`, `request_not_found` (not open), `invalid_request` (not a handoff
+    /// request) or `not_available` (no screen owner in this host build yet).
+    #[serde(deserialize_with = "closed_handoff_take_over")]
+    #[schemars(extend("additionalProperties" = false))]
+    HandoffTakeOver {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        request_id: crate::ids::RequestId,
+    },
     #[serde(deserialize_with = "closed_snooze_thread")]
     #[schemars(extend("additionalProperties" = false))]
     SnoozeThread {
@@ -675,6 +689,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::UnsettleThread {
+                client_request_id, ..
+            }
+            | Self::HandoffTakeOver {
                 client_request_id, ..
             }
             | Self::SnoozeThread {
@@ -1087,6 +1104,9 @@ closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<RunId>), {
 closed_frame!(closed_unsettle_thread, (String, String, ThreadId), {
     req_id: String, client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_handoff_take_over, (String, String, ThreadId, crate::ids::RequestId), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, request_id: crate::ids::RequestId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.request_id));
 closed_frame!(closed_snooze_thread, (String, String, ThreadId, String), {
     req_id: String, client_request_id: String, thread_id: ThreadId,
     #[serde(deserialize_with = "valid_snooze_timestamp")]

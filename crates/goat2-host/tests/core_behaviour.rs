@@ -6672,3 +6672,71 @@ async fn an_agent_ask_in_the_start_window_then_a_crash_keeps_the_input() {
         "the agent's question is still open"
     );
 }
+
+/// Lane P3-V stage 0: handoff_take_over is checked against the open request, then refused as
+/// not available until a screen owner (P3-B tab, P3-U desktop) is in the host.
+#[tokio::test]
+async fn handoff_take_over_checks_the_request_and_is_not_available_yet() {
+    let t = setup(manual()).await;
+    let id = start_user_thread(&t, "handoff", None).await;
+    let open =
+        |request_id: &str, kind: RequestKind, handoff: Option<goat2_contracts::RequestHandoff>| {
+            LogEvent::RequestOpened(goat2_contracts::RequestOpened {
+                opened_at: None,
+                request_id: request_id.into(),
+                run_id: None,
+                item_id: None,
+                kind,
+                summary: "Finish a step in Sign in".into(),
+                context: None,
+                options: None,
+                recommended: None,
+                item: None,
+                origin: Some(goat2_contracts::RequestOrigin::Agent),
+                expires_at: None,
+                secret: None,
+                handoff,
+            })
+        };
+    let card: goat2_contracts::RequestHandoff = serde_json::from_value(serde_json::json!({
+        "target": {"kind": "browser", "tabId": "tab-1"},
+        "title": "Finish a step in Sign in",
+        "location": "The agent's browser tab on this environment.",
+    }))
+    .unwrap();
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![
+                open("handoff:1", RequestKind::Handoff, Some(card)),
+                open("question:1", RequestKind::Question, None),
+            ],
+        )
+        .unwrap();
+    let take = |thread_id: ThreadId, request_id: &str, key: &str| ClientFrame::HandoffTakeOver {
+        req_id: "r".into(),
+        client_request_id: key.into(),
+        thread_id,
+        request_id: request_id.into(),
+    };
+    let reason = |frame| async { t.host.command(frame).await.unwrap_err().reason };
+    assert_eq!(
+        reason(take("missing".into(), "handoff:1", "k1")).await,
+        "thread_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:9", "k2")).await,
+        "request_not_found"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "question:1", "k3")).await,
+        "invalid_request"
+    );
+    assert_eq!(
+        reason(take(id.clone(), "handoff:1", "k4")).await,
+        "not_available"
+    );
+    // Nothing was written for any of them.
+    assert_eq!(count(&t, &id, "request.resolved"), 0);
+}

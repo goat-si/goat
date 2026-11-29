@@ -888,6 +888,35 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             accepted: Some(accept_url_auth(host, &instance_id, &elicitation_id).await),
             ..Default::default()
         }),
+        // Lane P3-V stage 0: checked here; the take over itself goes to the lane that owns the
+        // tab (P3-B) or desktop (P3-U), which this host build does not have yet.
+        Command::HandoffTakeOver {
+            thread_id,
+            request_id,
+            ..
+        } => {
+            let fold = host.inner.store.fold(&thread_id).ok_or_else(|| {
+                command_error(
+                    Reason::ThreadNotFound,
+                    format!("thread {thread_id} not found"),
+                )
+            })?;
+            let request = fold
+                .open_requests
+                .iter()
+                .find(|q| q.request_id == request_id)
+                .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
+            if request.kind != goat2_contracts::RequestKind::Handoff {
+                return Err(command_error(
+                    Reason::InvalidRequest,
+                    "only a handoff request can be taken over",
+                ));
+            }
+            Err(command_error(
+                Reason::NotAvailable,
+                "taking over an agent's screen is not available in this host build yet",
+            ))
+        }
         Command::UpdateBot { .. }
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }

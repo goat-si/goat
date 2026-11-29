@@ -673,6 +673,84 @@
       ],
       "type": "object"
     },
+    "HandoffTarget": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HandoffTargetKnown"
+        },
+        {
+          "$ref": "#/$defs/HandoffTargetUnknown"
+        }
+      ],
+      "description": "What the request holds (v1 `Target`, `PreviewHandoffs.ts:54-56`). Persisted, so open: a\ntarget kind from a newer build round-trips as [HandoffTarget::Unknown] and is shown generically."
+    },
+    "HandoffTargetKnown": {
+      "description": "The target kinds this build knows.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The agent's browser tab.",
+          "properties": {
+            "kind": {
+              "const": "browser",
+              "type": "string"
+            },
+            "tabId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^\\s*(?:\\S(?:[^\\r\\n]*\\S)?)\\s*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "tabId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The asking thread's computer use control on this machine.",
+          "properties": {
+            "controlId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^\\s*(?:\\S(?:[^\\r\\n]*\\S)?)\\s*$",
+              "type": "string"
+            },
+            "kind": {
+              "const": "desktop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "controlId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HandoffTargetUnknown": {
+      "additionalProperties": true,
+      "description": "A target kind from a newer build, kept as written.",
+      "properties": {
+        "kind": {
+          "minLength": 1,
+          "not": {
+            "enum": [
+              "browser",
+              "desktop"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "HeldInputs": {
       "description": "Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the\nfront of `queuedInputs`; `dropped` discards them.",
       "properties": {
@@ -1126,6 +1204,32 @@
       ],
       "type": "object"
     },
+    "RequestHandoff": {
+      "description": "The value-free card of a `handoff` request: what to do, where, and what is held.",
+      "properties": {
+        "location": {
+          "maxLength": 300,
+          "minLength": 1,
+          "pattern": "^\\s*(?:\\S(?:[^\\r\\n]*\\S)?)\\s*$",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/HandoffTarget"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "pattern": "^\\s*(?:\\S(?:[^\\r\\n]*\\S)?)\\s*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "title",
+        "location"
+      ],
+      "type": "object"
+    },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
@@ -1140,6 +1244,7 @@
             "resend",
             "decision",
             "secret",
+            "handoff",
             "usage_limit"
           ],
           "type": "string"
@@ -1167,6 +1272,17 @@
             "string",
             "null"
           ]
+        },
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestHandoff"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Kind `handoff` only, and required there (the store refuses a mismatch): the tab or desktop\nheld and what the person does there. Resolution outcomes: see [crate::handoff_request]."
         },
         "item": {
           "anyOf": [

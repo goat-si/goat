@@ -1922,6 +1922,36 @@
     },
     {
       "additionalProperties": false,
+      "description": "A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,\nv1 `PreviewHandoffs.ts` `taken`, :381-384). Repeatable; writes no log line and changes no\nstate. The host routes it to the lane that owns the target; handing the screen back is\n`resolve_request {outcome: accept}`. Answered by `command_result`: ok, or\n`thread_not_found`, `request_not_found` (not open), `invalid_request` (not a handoff\nrequest) or `not_available` (no screen owner in this host build yet).",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "handoff_take_over",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "type": "string"
