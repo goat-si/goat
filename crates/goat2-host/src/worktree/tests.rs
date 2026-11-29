@@ -1378,3 +1378,273 @@ mod parallel_worktrees {
         assert!(!same_real_path(&real, &dir.path().join("other")));
     }
 }
+
+mod inventory_tests {
+    use super::*;
+    use crate::worktree::inventory::*;
+
+    struct Host {
+        threads: Mutex<Vec<BoundThread>>,
+        project_roots: Vec<PathBuf>,
+        managed: Vec<PathBuf>,
+        handles: OpenHandles,
+    }
+
+    impl CleanupHost for Host {
+        fn context(&self) -> InventoryContext {
+            InventoryContext {
+                threads: self.threads.lock().unwrap().clone(),
+                project_roots: self.project_roots.clone(),
+                managed_roots: self.managed.clone(),
+                scratch_root: self
+                    .managed
+                    .first()
+                    .map(|m| m.parent().unwrap().join("scratch")),
+            }
+        }
+        async fn open_handles(&self) -> OpenHandles {
+            self.handles.clone()
+        }
+    }
+
+    fn thread(id: &str, path: &Path, status: &str, busy: bool) -> BoundThread {
+        BoundThread {
+            thread_id: id.into(),
+            title: format!("Thread {id}"),
+            status: status.into(),
+            worktree_path: path.to_path_buf(),
+            branch: None,
+            archived: false,
+            busy,
+        }
+    }
+
+    async fn make(git: &Git, root: &Path, data: &Path, branch: &str) -> PathBuf {
+        let (_l, sink) = collect();
+        let c = create_worktree(git, &input(root, data, branch), &sink)
+            .await
+            .unwrap();
+        release_worktree(git, root, &c).await;
+        c.path
+    }
+
+    #[tokio::test]
+    async fn cleanup_previews_then_removes_only_what_is_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let root = repo(dir.path(), "project");
+        let git = Git::default();
+        let clean = make(&git, &root, &data, "w/clean").await;
+        let dirty = make(&git, &root, &data, "w/dirty").await;
+        let unpushed = make(&git, &root, &data, "w/unpushed").await;
+        let busy = make(&git, &root, &data, "w/busy").await;
+        let idle = make(&git, &root, &data, "w/idle").await;
+        let held = make(&git, &root, &data, "w/held").await;
+        let finished = make(&git, &root, &data, "w/finished").await;
+        std::fs::write(dirty.join("notes.txt"), "draft").unwrap();
+        std::fs::write(unpushed.join("README.md"), "changed\n").unwrap();
+        sh(&unpushed, &["commit", "-q", "-am", "local only"]);
+        let mut done = thread("t-done", &finished, "completed", false);
+        done.archived = true;
+        let host = Host {
+            threads: Mutex::new(vec![
+                thread("t-busy", &busy, "running", true),
+                thread("t-idle", &idle, "idle", false),
+                done,
+            ]),
+            project_roots: vec![root.clone()],
+            managed: vec![data.join("worktrees")],
+            handles: OpenHandles {
+                complete: true,
+                holders: vec![(
+                    4242,
+                    std::fs::canonicalize(&held).unwrap().join("server.log"),
+                )],
+            },
+        };
+        let rounds = SweepRounds::default();
+        let repos = vec![root.clone()];
+        let reason_of = |r: &CleanupResult, p: &Path| -> (bool, String) {
+            let real = std::fs::canonicalize(p).unwrap_or(p.to_path_buf());
+            let same = |e: &&CleanupEntry| {
+                std::fs::canonicalize(&e.path).unwrap_or(e.path.clone()) == real
+            };
+            if let Some(e) = r.removed.iter().find(same) {
+                (true, e.reason.clone())
+            } else {
+                (
+                    false,
+                    r.kept.iter().find(same).expect("listed").reason.clone(),
+                )
+            }
+        };
+
+        let preview = cleanup(&git, &host, &rounds, &repos, &CleanupInput::default())
+            .await
+            .unwrap();
+        assert!(preview.dry_run);
+        assert_eq!(
+            reason_of(&preview, &clean),
+            (true, "its commits are on branch main".into())
+        );
+        assert_eq!(
+            reason_of(&preview, &finished),
+            (true, "its commits are on branch main".into())
+        );
+        assert_eq!(
+            reason_of(&preview, &dirty),
+            (false, "it has 1 file with uncommitted changes".into())
+        );
+        assert_eq!(
+            reason_of(&preview, &unpushed),
+            (
+                false,
+                "it has 2 commits on no remote and no branch or merged pull request holds them"
+                    .into()
+            )
+        );
+        assert!(
+            reason_of(&preview, &busy)
+                .1
+                .contains("is running or has pending work")
+        );
+        assert_eq!(
+            reason_of(&preview, &idle),
+            (
+                false,
+                "thread t-idle (Thread t-idle) has not finished a run".into()
+            )
+        );
+        // the preview does not run lsof, so the held folder is listed as removable there
+        assert!(reason_of(&preview, &held).0);
+        assert_eq!(preview.remaining, 0);
+        assert!(clean.exists() && held.exists(), "a preview deletes nothing");
+        // the main checkout is never listed
+        assert_eq!(preview.removed.len() + preview.kept.len(), 7);
+
+        let clean_scratch = crate::worktree::directory::scratch_dir(&data.join("scratch"), &clean);
+        assert!(clean_scratch.is_dir(), "create made the scratch folder");
+        let swept = cleanup(
+            &git,
+            &host,
+            &rounds,
+            &repos,
+            &CleanupInput {
+                repo: None,
+                dry_run: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!swept.dry_run);
+        assert!(!clean.exists() && !finished.exists());
+        assert!(
+            !clean_scratch.exists(),
+            "the scratch folder went with its worktree"
+        );
+        for kept in [&dirty, &unpushed, &busy, &idle, &held] {
+            assert!(kept.exists(), "{} kept", kept.display());
+        }
+        assert_eq!(
+            reason_of(&swept, &held).1,
+            format!(
+                "Refused to remove {}: a process is using this worktree (pid 4242).",
+                std::fs::canonicalize(&held).unwrap().display()
+            )
+        );
+        assert_eq!(swept.remaining, 0);
+        // branches stay
+        assert_eq!(sh(&root, &["branch", "--list", "w/clean"]), "w/clean");
+
+        // a checkout in use (its workspace lease held) is never removed
+        let facts = scan(&git, &repos, &host.context(), None).await.unwrap();
+        let idle_facts = facts
+            .iter()
+            .find(|f| f.entry.branch.as_deref() == Some("w/unpushed"))
+            .unwrap();
+        let lease = crate::worktree::lease::try_lease(&idle_facts.entry.path).unwrap();
+        let in_use = remove_checked(
+            &git,
+            &host,
+            idle_facts,
+            RemoveOptions {
+                force: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(in_use.to_string().contains("it is in use"), "{in_use}");
+        drop(lease);
+        // a single removal refuses unsaved work unless forced
+        let facts = scan(&git, &repos, &host.context(), None).await.unwrap();
+        let dirty_facts = facts
+            .iter()
+            .find(|f| f.entry.branch.as_deref() == Some("w/dirty"))
+            .unwrap();
+        let refused = remove_checked(&git, &host, dirty_facts, RemoveOptions::default(), None)
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("Pass force:true"), "{refused}");
+        let notes = remove_checked(
+            &git,
+            &host,
+            dirty_facts,
+            RemoveOptions {
+                force: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            notes,
+            ["Forced past: it has 1 file with uncommitted changes."]
+        );
+        assert!(!dirty.exists());
+        let busy_facts = facts
+            .iter()
+            .find(|f| f.entry.branch.as_deref() == Some("w/busy"))
+            .unwrap();
+        let refused = remove_checked(
+            &git,
+            &host,
+            busy_facts,
+            RemoveOptions {
+                force: true,
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.to_string().contains("t-busy"), "{refused}");
+        // inventory of a folder outside GOAT's projects is refused
+        let stranger = repo(dir.path(), "stranger");
+        let e = scan(&git, &repos, &host.context(), Some(&stranger))
+            .await
+            .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("is not a repository of a GOAT project"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn lsof_and_status_parsing() {
+        let h = parse_lsof("p12\nn/a/b\nfcwd\np13\nnpipe\nn/c\n", "", Some(0));
+        assert!(h.complete);
+        assert_eq!(
+            h.holders,
+            vec![(12, PathBuf::from("/a/b")), (13, PathBuf::from("/c"))]
+        );
+        assert!(!parse_lsof("", "lsof: WARNING", Some(1)).complete);
+        assert!(parse_lsof("", "", Some(1)).complete);
+        let t = vec![thread("x", Path::new("/tmp/goat-x/wt/sub"), "idle", false)];
+        assert_eq!(threads_within(&t, Path::new("/tmp/goat-x/wt")).len(), 1);
+        assert_eq!(threads_within(&t, Path::new("/tmp/goat-x/w")).len(), 0);
+    }
+}
