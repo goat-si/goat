@@ -43,6 +43,9 @@ export function v1Aliases(webRoot: string): Plugin {
           "@base-ui/react/field",
           "@base-ui/react/switch",
           "@base-ui/react/toggle-group",
+          // P3-D line comments: the legacy context parser pulls these into the browser tests on a cold cache.
+          "remark-parse",
+          "unified",
         ],
       },
     }),

@@ -8,6 +8,7 @@ import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 
 import { reviewCommentContextLabel, reviewCommentContextRecord } from "../../../lib/composerContextRecords";
 import { serializeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacySend";
+import { upgradeLegacyContextMessage } from "../../../packages/shared/src/composerContextLegacy";
 import type { ReviewCommentContext } from "../../../reviewCommentContext";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
@@ -69,4 +70,28 @@ export function ReviewCommentChips({ threadId, comments }: { threadId: string; c
       ))}
     </div>
   );
+}
+
+/** A sent message split into its typed text and the trailing comment blocks messageWithReviewComments added (v1's legacy
+ * parser counts them, so text that only looks like a block is left whole): for the queue row and the outbox line,
+ * which show the text and a count, and for editing a queued message, which keeps the blocks and puts them back. */
+export function splitReviewComments(message: string): { readonly text: string; readonly blocks: string; readonly count: number } {
+  const count = upgradeLegacyContextMessage(message).records.filter((record) => record.kind === "review-comment").length;
+  const start = count === 0 ? -1 : message.startsWith("<review_comment") ? 0 : message.indexOf("\n\n<review_comment");
+  if (start < 0) return { text: message, blocks: "", count: 0 };
+  return { text: message.slice(0, start).trimEnd(), blocks: message.slice(start).replace(/^\n+/, ""), count };
+}
+
+/** The typed text with its blocks after it again (an edited queued message keeps its comments). */
+export function joinReviewComments(text: string, blocks: string): string {
+  if (blocks === "") return text;
+  return text.trim() === "" ? blocks : text.trimEnd() + "\n\n" + blocks;
+}
+
+/** What a queue row or an outbox line shows for a sent message: its text and how many line comments ride with it. */
+export function reviewCommentsSummary(message: string): string {
+  const { text, count } = splitReviewComments(message);
+  if (count === 0) return message;
+  const comments = count === 1 ? "1 line comment" : String(count) + " line comments";
+  return text === "" ? comments : text + " · " + comments;
 }

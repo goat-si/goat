@@ -26,7 +26,7 @@ import { InboxScreen, useInboxSummary } from "./inbox/InboxScreen.tsx";
 import { setGoat2InboxSource as setInboxSource, installGoat2InboxPort as installInboxPort } from "./inbox/source.ts";
 import { V1SideChatCloseConfirm as SideChatCloseConfirm, V1SideChatSurface as SideChatSurface, V1SideChatToggle as SideChatToggle } from "./sideChat/V1SideChatSurface.tsx";
 import * as SideChat from "./sideChat/sideChatPort.ts";
-import { messageWithReviewComments, removeReviewComments, ReviewCommentChips, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
+import { joinReviewComments, messageWithReviewComments, removeReviewComments, ReviewCommentChips, reviewCommentsSummary, splitReviewComments, useThreadReviewComments } from "./changes/threadReviewComments.tsx";
 import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { v1Notifications as notificationKit } from "./notifications.ts";
@@ -61,6 +61,9 @@ export const reviewComments: typeof Api.reviewComments = {
   messageWith: (text, comments) => messageWithReviewComments(text, comments as ReadonlyArray<ReviewCommentContext>),
   remove: removeReviewComments,
   Chips: ReviewCommentChips as unknown as typeof Api.reviewComments.Chips,
+  split: splitReviewComments,
+  join: joinReviewComments,
+  summary: reviewCommentsSummary,
 };
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
 export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;

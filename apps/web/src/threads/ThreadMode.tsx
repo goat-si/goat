@@ -324,6 +324,8 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   }, [sideChatOf, cardId]);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
+  // P3-D: the line comment blocks of the queued message being edited (put back after its text on save).
+  const [editingBlocks, setEditingBlocks] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
   const running = thread.activeRunId !== null;
   useTicker(running);
@@ -402,8 +404,9 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   };
   const submitText = async (text: string) => {
     if (editing && card) {
-      const r = await run({ type: "edit_queued", threadId: card.id, inputId: editing, text });
-      if (r.ok) { setEditing(null); setDraft(""); }
+      // P3-D: a queued message's line comments stay with it (they were set aside while its text was edited).
+      const r = await run({ type: "edit_queued", threadId: card.id, inputId: editing, text: lineComments.join(text, editingBlocks) });
+      if (r.ok) { setEditing(null); setEditingBlocks(""); setDraft(""); }
       return;
     }
     if (card) {
@@ -424,7 +427,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   const banner = queued.length > 0 ? (
     <P.QueueBanner count={queued.length} header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
       rows={queueOpen ? queued.map((q, i) => (
-        <P.QueueRow key={q.inputId} text={q.text} steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
+        <P.QueueRow key={q.inputId} text={lineComments.summary(q.text)} steerLabel={running ? "Steer" : i === 0 ? "Send now" : null}
           grip={{ "aria-label": "Reorder queued message (arrow keys)", tabIndex: 0, role: "button", onKeyDown: (e) => {
             const ids = queued.map((x) => x.inputId);
             const j = e.key === "ArrowUp" ? i - 1 : e.key === "ArrowDown" ? i + 1 : -1;
@@ -432,7 +435,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
             e.preventDefault(); [ids[i], ids[j]] = [ids[j]!, ids[i]!];
             void run({ type: "reorder_queued", threadId: card.id, inputIds: ids });
           } }}
-          edit={btn("Edit queued message", () => { setEditing(q.inputId); setDraft(q.text); })}
+          edit={btn("Edit queued message", () => { const parts = lineComments.split(q.text); setEditing(q.inputId); setEditingBlocks(parts.blocks); setDraft(parts.text); })}
           steer={running || i === 0
             ? btn(running ? "Steer now" : "Send now (the queue resumes from the first message)", () => card && void run(running ? { type: "promote_to_steer", threadId: card.id, inputId: q.inputId } : { type: "resume_queue", threadId: card.id }))
             : { "aria-hidden": true, "data-hidden": true }}
@@ -510,7 +513,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   );
   // While a turn runs, Stop stays; a draft (or a queued edit) also gets its own send/save button.
   const sendButton = runningPrimary && card
-    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(draft.trim() !== "" || editing) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
+    ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{(draft.trim() !== "" || editing || reviewComments.length > 0) && send}<P.ComposerStop button={btn("Stop", () => void run({ type: "stop_thread", threadId: card.id }))} /></div>
     : toMain ? <div style={{ display: "flex", gap: 6, alignItems: "center" }}>{toMain}{send}</div> : send;
   return (
     <div data-thread-main="" style={{ boxSizing: "border-box", display: "flex", flex: 1, flexDirection: "column", minHeight: 0, overflow: "clip", width: "100%" }}>
@@ -528,7 +531,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
             // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
             footer={outbox.length > 0 ? <div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
               <div key={o.clientRequestId} data-outbox={o.status} className="flex justify-end gap-2 text-muted-foreground text-xs">
-                <span className="max-w-60 truncate">{o.text}</span>
+                <span className="max-w-60 truncate">{lineComments.summary(o.text)}</span>
                 <span>{o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? "Not sent · " + (o.error ?? "") : snap.connection === "open" ? "Sent" : "Sent · starts when the host connects"}</span>
                 {(o.status === "unconfirmed" || o.status === "failed") && <>
                   <button type="button" className="underline" onClick={() => client.resend(o.clientRequestId)}>Resend</button>
@@ -553,7 +556,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
         </div>}
         {dock.error && <div role="alert" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
-          {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
+          {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setEditingBlocks(""); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
         <V1ThreadComposer banner={banner} drawer={dock.drawer}
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}<textarea ref={inputRef} className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}

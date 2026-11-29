@@ -461,4 +461,10 @@ export declare const reviewComments: {
   readonly remove: (threadId: string, commentIds: ReadonlyArray<string>) => void;
   /** The comments as chips above the input, each removable. */
   readonly Chips: ComponentType<{ readonly threadId: string; readonly comments: ReadonlyArray<V1ReviewComment> }>;
+  /** A sent message's typed text and its trailing comment blocks (none: the message, "" and 0). */
+  readonly split: (message: string) => { readonly text: string; readonly blocks: string; readonly count: number };
+  /** The typed text with its blocks after it again. */
+  readonly join: (text: string, blocks: string) => string;
+  /** A queue row's or outbox line's text: the typed text and "N line comments". */
+  readonly summary: (message: string) => string;
 };
