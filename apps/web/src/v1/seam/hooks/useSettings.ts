@@ -49,7 +49,7 @@ function getClientSettingsSnapshot(): ClientSettings {
   clientSettings ??= readStoredClientSettings();
   return clientSettings;
 }
-function subscribeClientSettings(listener: () => void): () => void {
+export function subscribeClientSettings(listener: () => void): () => void {
   clientListeners.add(listener);
   return () => clientListeners.delete(listener);
 }
