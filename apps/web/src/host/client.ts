@@ -1,5 +1,5 @@
 // HostClient: owns the transport, the folded state (store.ts) and the outbox; React reads it via HostProvider.
-import { apply, botRows, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
+import { apply, botRows, presentFenced, dropToolOutput, emptyState, emptyThread, isToolOutputFrame, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
@@ -369,7 +369,9 @@ export class HostClient {
       if (full) full.cards.add(frame.card.id);
       // A no-cursor catch-up replaces cached cards whatever their cardSeq (see fullSync); otherwise an older seq loses.
       else if (prev && prev.cardSeq > frame.card.cardSeq) return;
-      this.writeCard(frame.card.id, frame.card);
+      // A fenced card (lane C C5-3) is stored as stopped, so the inbox, rail, badge, notifications, bot home and faces
+      // all read it as stopped.
+      this.writeCard(frame.card.id, presentFenced(frame.card));
       return;
     }
     // Every other frame sees the cards before it, except a thread's own stream (its lines, live text, token usage): those
@@ -542,9 +544,16 @@ export class HostClient {
     return null;
   };
 
+  /** Where an outbox entry can go now: its thread, or null while that thread is fenced (lane C C5-3: the host takes
+   * nothing for it until GOAT restarts, so the message waits in the outbox). */
+  private sendTarget = (t: OutboxTarget): string | null => {
+    const threadId = this.resolveTarget(t);
+    return threadId !== null && this.snapshot.state.cards[threadId]?.fenced ? null : threadId;
+  };
+
   private flushOutbox() {
     if (this.snapshot.connection !== "open" || !this.snapshot.state.cardsCaughtUp) return;
-    this.outbox.flush(this.resolveTarget, (f) => this.send(f));
+    this.outbox.flush(this.sendTarget, (f) => this.send(f));
   }
 
   /** Send a message: shows at once (outbox), goes out once the socket is up. */
@@ -553,8 +562,13 @@ export class HostClient {
     this.flushOutbox();
   }
   resend(clientRequestId: string) {
+    // A fenced thread takes nothing until GOAT restarts: the message keeps its state (and its Delete), never "Sent"
+    // (fenced review round 2).
+    const entry = this.outbox.list().find((e) => e.clientRequestId === clientRequestId);
+    const threadId = entry ? this.resolveTarget(entry.target) : null;
+    if (threadId !== null && this.snapshot.state.cards[threadId]?.fenced) return;
     const open = this.snapshot.connection === "open" && this.snapshot.state.cardsCaughtUp;
-    this.outbox.resend(clientRequestId, open, this.resolveTarget, (f) => this.send(f));
+    this.outbox.resend(clientRequestId, open, this.sendTarget, (f) => this.send(f));
   }
   discard(clientRequestId: string) { this.outbox.remove(clientRequestId); }
 

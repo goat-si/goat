@@ -1,14 +1,14 @@
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
-import { createContext, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport } from "./transport.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
 import { DEMO_NOW, demoWorld, withExploredReads, withInterruptedRun, withMinimapTurns, withPlanAndCompaction, withQueue } from "./demoWorld.ts";
-import { deriveThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
+import { deriveThread, stoppedThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
 export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
@@ -134,7 +134,10 @@ export function useThread(threadId: string | null): DerivedThread & { caughtUp: 
   const { client } = useHostContext();
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
   const view = useThreadView(threadId);
-  const derived = deriveThreadCached(view);
+  // Lane C C5-3: a fenced thread's transcript stops where its log stops (no live run, queue, starting rows or asks).
+  const fencedAt = useHostSelector((s) => (threadId ? s.state.cards[threadId]?.fenced?.at ?? null : null), Object.is);
+  const cached = deriveThreadCached(view);
+  const derived = useMemo(() => (fencedAt === null ? cached : stoppedThread(cached, fencedAt)), [cached, fencedAt]);
   return { ...derived, caughtUp: view?.caughtUp ?? false, hasOlder: view?.hasOlder ?? false };
 }
 

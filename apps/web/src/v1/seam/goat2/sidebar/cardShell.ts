@@ -13,6 +13,8 @@
 // - side chat: card.sideChatOf -> sideChatOf (P3-T wp5b), so v1's isSideChatThread keeps side chats out of the list
 //   (Sidebar.logic.ts:926, launchFold.ts:414) and the side chat tab reads v1's shell (sideChat.logic.ts).
 // - The card carries no run start or creation time: both are the card's updatedAt.
+// - fenced (lane C C5-3: the host stopped writing this thread after a failed log write): a failed run with no pending
+//   request and nothing live, whatever the (possibly stale) status says; the host cannot take an answer for it.
 import * as Schema from "effect/Schema";
 import { OrchestrationV2ThreadShell, ThreadId } from "@goat/contracts";
 import { presentThreadShell, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
@@ -23,6 +25,7 @@ export interface Goat2SidebarCard {
   readonly id: string;
   readonly kind: string;
   readonly title: string;
+  readonly fenced?: unknown;
   readonly projectId: string | null;
   readonly parent: { readonly threadId: string } | null;
   readonly sideChatOf?: string | undefined;
@@ -56,12 +59,14 @@ function rootOf(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2Side
 
 /** The v1 wire shell for a card (exported for tests). */
 export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): Record<string, unknown> {
-  const runStatus = RUN_STATUS[card.status];
+  const fenced = card.fenced !== undefined && card.fenced !== null;
+  const status = fenced ? "failed" : card.status;
+  const runStatus = RUN_STATUS[status];
   // A thread that answered, or that the person has not read, has a completed latest run (v1 unseen completions need one).
   const answered = card.latestAnswerExcerpt.length > 0 || card.unread === true;
   const latestRunId = runStatus !== undefined || answered ? `goat2-run:${card.id}` : null;
-  const live = card.status === "queued" || card.status === "running" || card.status === "needs_you";
-  const kind = card.needsYou?.kind;
+  const live = status === "queued" || status === "running" || status === "needs_you";
+  const kind = fenced ? undefined : card.needsYou?.kind;
   const request =
     kind === undefined
       ? null
@@ -93,7 +98,7 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     ...(live || latestRunId === null ? {} : { latestRunCompletedAt: card.updatedAt }),
     activeRunId: live ? latestRunId : null,
     activityRunStartedAt: live ? card.updatedAt : null,
-    activityRunStatus: card.status === "running" ? "running" : card.status === "needs_you" ? "waiting" : null,
+    activityRunStatus: status === "running" ? "running" : status === "needs_you" ? "waiting" : null,
     status: runStatus ?? (answered ? "completed" : "idle"),
     pendingRuntimeRequest: request,
     latestVisibleMessage: null,

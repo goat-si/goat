@@ -291,6 +291,8 @@ export declare const V1ThreadTimeline: ComponentType<{
   pending?: ReadonlyArray<{ readonly id: string; readonly text: string; readonly createdAt: string }>;
   /** The host admitted an input to start the next run that no run carries yet: show the Working row. */
   starting?: boolean;
+  /** The host stopped writing this thread (card.fenced): no live run, no Working row. */
+  stopped?: boolean;
   /** P5-W: Retry on a failed workspace preparation (sends retry_thread). */
   onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
 }>;

@@ -12,7 +12,7 @@ import type { RuntimeModeKnown } from "@goat2/contracts-rs";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import type { ThreadCard } from "../host/wire.ts";
-import type { TranscriptEntry, WorkStep } from "../host/store.ts";
+import { FENCED_TEXT, type TranscriptEntry, type WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import { plannedTooltip } from "../planned/registry.ts";
 import type { UiState } from "../ui-state/uiState.ts";
@@ -302,6 +302,9 @@ export function WorkFold({ e, nowIso }: { e: Extract<TranscriptEntry, { kind: "w
   </>;
 }
 
+/** A fenced thread streams nothing (one object, so the timeline memo holds). */
+const NO_STREAMING: Readonly<Record<string, string>> = {};
+
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -333,7 +336,10 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   // P3-D: the line comment blocks of the queued message being edited (put back after its text on save).
   const [editingBlocks, setEditingBlocks] = useState("");
   const [queueOpen, setQueueOpen] = useState(true);
-  const running = thread.activeRunId !== null;
+  // Lane C C5-3: the host stopped writing this thread after a failed log write. Its card may be stale; the thread shows
+  // stopped, with no live run, queue or starting rows, until GOAT restarts.
+  const fenced = card?.fenced !== undefined && card?.fenced !== null;
+  const running = !fenced && thread.activeRunId !== null;
   useTicker(running);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -342,9 +348,9 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   // Unlogged messages (outbox) and messages the host admitted to start the next run render as v1's optimistic user
   // message; only inputs the host reports waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
   const pending = useMemo(() => [
-    ...thread.starting.map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
+    ...(fenced ? [] : thread.starting).map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
     ...outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })),
-  ], [outbox, thread.starting]);
+  ], [outbox, thread.starting, fenced]);
   const run = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
     const r = await client.command(body);
@@ -399,6 +405,8 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   // is pending the text stays where it is (sending would race the change); an open approval is declined only when the
   // message really goes out (the dock first), then the text goes out under the thread's follow-up rule.
   const followUp = async (target: ThreadCard, text: string): Promise<boolean> => {
+    // Lane C C5-3: the host takes nothing for a fenced thread; the text stays in the composer.
+    if (target.fenced !== undefined && target.fenced !== null) { setError(FENCED_TEXT); return false; }
     if (modelChangePending(target.id)) return false;
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
@@ -444,7 +452,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
     if (r.ok && r.value?.threadId) resetNewThreadWorkspace();
     if (r.ok && r.value?.threadId && mounted.current) { setDraft(""); replaceNextPlace(); onStarted(r.value.threadId); }
   };
-  const queued = card ? thread.queued : [];
+  const queued = card && !fenced ? thread.queued : [];
   const banner = queued.length > 0 ? (
     <P.QueueBanner count={queued.length} header={btn(queueOpen ? "Collapse queued messages" : "Expand queued messages", () => setQueueOpen((v) => !v), { "aria-expanded": queueOpen })}
       rows={queueOpen ? queued.map((q, i) => (
@@ -545,11 +553,11 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0 }}>
           <div className="relative flex min-h-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={view.streaming} streamKinds={view.streamKinds} onOpenThread={onStarted}
+          <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} onOpenThread={onStarted}
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(card.id) }}
             pending={pending}
-            starting={thread.starting.length > 0}
+            starting={!fenced && thread.starting.length > 0}
             // P5-W: a failed workspace preparation's Retry re-prepares the run without a new message (retry_thread).
             onRetryWorkspacePreparation={retryPreparation}
             // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
@@ -580,6 +588,9 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
         </div>
       )}
       <>
+        {fenced && <div role="alert" data-thread-fenced="" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
+          {FENCED_TEXT}
+        </div>}
         {notice && <div role="alert" data-side-chat-notice="" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <span {...(btn("Dismiss", notice.dismiss) as object)} style={{ textDecoration: "underline" }}>Dismiss</span>
         </div>}

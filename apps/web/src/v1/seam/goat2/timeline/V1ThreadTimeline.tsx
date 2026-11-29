@@ -32,6 +32,8 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput {
   /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
    * (ChatView.tsx isWorking counts phase "connecting"). */
   readonly starting?: boolean;
+  /** The host stopped writing this thread (card.fenced, lane C C5-3): no run is live, whatever the log says. */
+  readonly stopped?: boolean;
   /** P5-W: retry a failed workspace preparation (retry_thread; v1 retryWorkspacePreparation, useWorktreeSetup.ts:141-148). */
   readonly onRetryWorkspacePreparation?: ((runId: string) => void) | undefined;
 }
@@ -60,7 +62,7 @@ const NO_OPTIMISTIC_MESSAGES: ReadonlyArray<ChatMessage> = [];
 const reportedUndecodable = new Set<string>();
 
 export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
-  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false, onRetryWorkspacePreparation } = props;
+  const { threadId, lines, streaming, streamKinds, onOpenThread, footer, history, cwd, awaitingUser = null, pending, starting = false, stopped = false, onRetryWorkspacePreparation } = props;
   const listRef = useRef<LegendListRef | null>(null);
   // Lines project once per new line; a streamed delta only decodes the streaming items (perf budget: 5k tokens at
   // 60fps, no task over 50 ms).
@@ -90,7 +92,7 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     optimisticMessages,
   });
   const latestRun = latestRunOf(projected.runs);
-  const isWorking = projected.activeRunId !== null || starting;
+  const isWorking = !stopped && (projected.activeRunId !== null || starting);
   const historyControls: MessagesTimelineHistoryControls | undefined = history
     ? { hasMoreHistory: history.hasOlder, loading: history.loading, error: null, onLoadEarlier: () => history.onLoadOlder() }
     : undefined;
@@ -99,12 +101,12 @@ export function V1ThreadTimeline(props: V1ThreadTimelineProps) {
     <MessagesTimeline
       isWorking={isWorking}
       activeTurnInProgress={isWorking}
-      activeTurnStartedAt={projected.activeRunStartedAt}
+      activeTurnStartedAt={stopped ? null : projected.activeRunStartedAt}
       awaitingUser={awaitingUser}
       listRef={listRef}
       timelineEntries={entries}
       latestRun={latestRun}
-      runningRunId={projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
+      runningRunId={stopped || projected.activeRunId === null ? null : RunId.make(projected.activeRunId)}
       turnDiffSummaries={[]}
       runs={[]}
       retryableWorkspacePreparationRunIds={projected.retryablePreparationRunIds as ReadonlySet<RunId>}

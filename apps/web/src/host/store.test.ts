@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apply, deriveThread, emptyState, emptyThread, isToolOutputFrame, mergeLines, type HostState } from "./store.ts";
+import { apply, deriveThread, emptyState, emptyThread, isToolOutputFrame, mergeLines, presentFenced, stoppedThread, type HostState } from "./store.ts";
 import { line, item } from "./fakeHost.ts";
 import type { HostFrame, LogLine, ThreadCard } from "./wire.ts";
 import { blankCard } from "./fakeHost.ts";
@@ -211,5 +211,34 @@ describe("send when idle never queues (lane SQ)", () => {
     const d = deriveThread(s.threads.t);
     expect(d.queued.map((q) => q.inputId)).toEqual(["w"]);
     expect(d.starting.map((q) => q.inputId)).toEqual(["s"]);
+  });
+});
+
+describe("fenced threads (lane C C5-3)", () => {
+  it("a fenced card reads as stopped: failed, nothing waiting on the person, fenced kept; others unchanged", () => {
+    const fence = { at: "2026-11-30T00:00:00Z", reason: "log_write_failed" };
+    const stale = card("a", 5, { status: "needs_you", needsYou: { kind: "approval", summary: "run" } as ThreadCard["needsYou"], openAsks: 2, openResends: 1, fenced: fence } as Partial<ThreadCard>);
+    const s = run(withSub(), { type: "card_changed", subId: "c1", card: stale });
+    expect(s.cards.a).toMatchObject({ status: "failed", needsYou: null, fenced: fence });
+    expect(s.cards.a!.openAsks).toBeUndefined();
+    expect(s.cards.a!.openResends).toBeUndefined();
+    const plain = card("b", 6, { status: "running" });
+    expect(presentFenced(plain)).toBe(plain);
+  });
+  it("a fenced thread's transcript ends its open run and drops queue, starting rows, asks and live text", () => {
+    let s = run(withSub(),
+      ev(line(1, "2026-11-30T00:00:00Z", { type: "run.started", runId: "r1", inputIds: [], generation: 1, engineRef: null })),
+      ev(line(2, "2026-11-30T00:00:01Z", { type: "input.accepted", inputId: "q1", from: { kind: "user" }, mode: "followup", text: "later", clientRequestId: "c-q1" })),
+      ev(line(3, "2026-11-30T00:00:02Z", { type: "request.opened", requestId: "rq", runId: "r1", itemId: null, kind: "approval", summary: "OK?" })));
+    s = run(s, { type: "text_append", subId: "s1", threadId: "t", itemId: "a", offset: 0, text: "half" });
+    const live = deriveThread(s.threads.t);
+    expect(live.activeRunId).toBe("r1");
+    expect(live.queued).toHaveLength(1);
+    const d = stoppedThread(live, "2026-11-30T00:01:00Z");
+    expect(d.activeRunId).toBeNull();
+    expect(d.queued).toEqual([]);
+    expect(d.openRequests).toEqual([]);
+    expect(d.entries.some((e) => e.kind === "bot" && e.streaming)).toBe(false);
+    expect(d.entries.filter((e) => e.kind === "work").every((e) => e.kind === "work" && e.finishedAt !== null)).toBe(true);
   });
 });

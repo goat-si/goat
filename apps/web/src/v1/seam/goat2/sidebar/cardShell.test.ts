@@ -32,6 +32,13 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const read = { ...unread, id: "x-read", unread: false };
     expect(hasUnseenCompletion(cardShell(read, all)! as never)).toBe(false);
   });
+  it("shows a fenced thread (the host stopped writing it) as failed with nothing live and no request (lane C C5-3)", () => {
+    const all = cards();
+    const base = Object.values(all)[0]!;
+    const stale = { ...base, id: "x-fenced", status: "needs_you", needsYou: { kind: "approval", summary: "run" }, fenced: { at: base.updatedAt, reason: "log_write_failed" } };
+    const shell = cardShell(stale, { ...all, [stale.id]: stale })!;
+    expect(resolveThreadListStatus(shell)).toBe("failed");
+  });
   it("marks a side chat, so v1's isSideChatThread keeps it out of the thread list (P3-T wp5b)", () => {
     const all = cards();
     const main = Object.values(all)[0]!;

@@ -110,7 +110,8 @@ describe("copy on write and the hidden publish (owner 2026-11-30, P5-N hidden-wi
     const fenced = { ...card(1, 1), fenced: { at: AT, reason: "log_write_failed" } } as ThreadCard;
     transport.emit({ type: "card_changed", subId, card: fenced });
     const s = client.getSnapshot().state;
-    expect(s.cards["t1"]).toBe(fenced);
+    // Stored as stopped (presentFenced): the fence and the seq are kept.
+    expect(s.cards["t1"]).toMatchObject({ fenced: { reason: "log_write_failed" }, status: "failed", cardSeq: 1 });
     expect(s.cardCursor).toEqual({ epoch: "e2", cardSeq: 1 });
   });
 

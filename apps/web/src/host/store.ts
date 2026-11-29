@@ -112,7 +112,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
       if (frame.subId !== state.cardsSubId) return none(state);
       const prev = state.cards[frame.card.id];
       if (prev && prev.cardSeq > frame.card.cardSeq) return none(state);
-      return none({ ...state, cards: { ...state.cards, [frame.card.id]: frame.card } });
+      return none({ ...state, cards: { ...state.cards, [frame.card.id]: presentFenced(frame.card) } });
     }
     case "card_removed": {
       if (frame.subId !== state.cardsSubId) return none(state);
@@ -279,6 +279,36 @@ function toolStep(item: TurnItem): WorkStep | null {
     default:
       return null;
   }
+}
+
+/** What a fenced thread's notice says (lane C C5-3: the host stopped writing it after a failed log write). */
+export const FENCED_TEXT = "This thread stopped writing. Restart GOAT to continue.";
+
+/** A fenced card as every surface should read it (lane C C5-3): stopped (failed) with nothing waiting on the person,
+ * whatever its possibly stale fields say; fenced stays on it. Other cards are returned as they are. */
+export function presentFenced(card: ThreadCard): ThreadCard {
+  if (card.fenced === undefined || card.fenced === null) return card;
+  if (card.status === "failed" && card.needsYou === null && !card.openAsks && !card.openResends) return card;
+  const { openAsks: _asks, openResends: _resends, ...rest } = card;
+  return { ...rest, status: "failed", needsYou: null };
+}
+
+/** A fenced thread's transcript (lane C C5-3): its open run ends where the log stops, nothing is queued, starting or
+ * waiting on the person, and no text streams. */
+export function stoppedThread(d: DerivedThread, at: string): DerivedThread {
+  return {
+    ...d,
+    entries: d.entries
+      .filter((e) => !(e.kind === "bot" && e.streaming))
+      .map((e) => (e.kind === "work" && e.finishedAt === null ? { ...e, finishedAt: at, outcome: "unknown" }
+        : e.kind === "ask" && e.answer === null ? { ...e, answer: "not answered" } : e)),
+    openRequests: [],
+    queued: [],
+    starting: [],
+    activeRunId: null,
+    activeRunStartedAt: null,
+    requestItems: {},
+  };
 }
 
 export function deriveThread(view: ThreadView | undefined): DerivedThread {
