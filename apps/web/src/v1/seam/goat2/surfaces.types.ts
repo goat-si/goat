@@ -34,6 +34,17 @@ export declare const ThreadSidebarList: ComponentType<{
   /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;
+  /** The host's projects (subscribe_projects) for the header's project scope; empty until the host serves them. */
+  readonly projects?: ReadonlyArray<import("@goat2/contracts-rs").Project>;
+}>;
+/** The thread sidebar's top row from v1 (SidebarThreadHeader + SidebarProjectScope): search, project filter, new thread.
+ * Its search text and project scope are shared with ThreadSidebarList, which lists the results and applies the scope. */
+export declare const ThreadSidebarHeader: ComponentType<{
+  readonly projects: ReadonlyArray<import("@goat2/contracts-rs").Project>;
+  /** The host's refusal of subscribe_projects; the project filter then shows disabled with it. */
+  readonly projectsUnavailable?: string | null;
+  readonly onNewThread: () => void;
+  readonly onOpenThread: (threadId: string) => void;
 }>;
 /** The thread sidebar's width by v1's threadSidebarWidth.ts rule (default 256, never narrower than the open title-bar
  * row). Render `probe` (invisible) inside a V1Boundary. */
@@ -257,7 +268,6 @@ export declare const V1ThreadComposer: ComponentType<{
 export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
 /** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
 export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
-export declare const V1InboxSidebarRow: ComponentType;
 export declare function useV1InboxSummary(): { readonly count: number; readonly total: number };
 /** What the inbox reads from the host (seam goat2/inbox/source.ts); the workspace's InboxBridge publishes it. */
 export declare function setGoat2InboxSource(source: {
