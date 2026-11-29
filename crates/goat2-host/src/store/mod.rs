@@ -63,6 +63,24 @@ pub trait ThreadStore: Send + Sync + 'static {
         }
         self.append(id, events).map(Some)
     }
+    /// Read the thread's card, build the events from it and append them as one step, so the
+    /// events are decided on the card they commit on; `Ok(None)` when `build` returns nothing.
+    /// [LaneAStore] holds its per-thread write lock across the read and the append.
+    fn append_decided(
+        &self,
+        id: &ThreadId,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        // Not atomic: stores used in tests only. [LaneAStore] overrides it atomically.
+        let card = self
+            .card(id)
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let events = build(&card);
+        if events.is_empty() {
+            return Ok(None);
+        }
+        self.append(id, events).map(Some)
+    }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard>;
     fn fold(&self, id: &ThreadId) -> Option<Fold>;
     /// Every card, ordered by `cardSeq`.
@@ -166,6 +184,24 @@ impl ThreadStore for LaneAStore {
         let _write = lock.lock().expect("write");
         // A store error (a failed first-touch read) is returned, not taken for a change.
         if self.store.card(id)?.map(|c| card_cursor(&c)).as_ref() != Some(expected) {
+            return Ok(None);
+        }
+        self.append_locked(id, events).map(Some)
+    }
+
+    fn append_decided(
+        &self,
+        id: &ThreadId,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let lock = self.write_lock(id);
+        let _write = lock.lock().expect("write");
+        let card = self
+            .store
+            .card(id)?
+            .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
+        let events = build(&card);
+        if events.is_empty() {
             return Ok(None);
         }
         self.append_locked(id, events).map(Some)

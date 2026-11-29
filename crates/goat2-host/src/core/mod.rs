@@ -742,6 +742,22 @@ impl Host {
         Ok(appended)
     }
 
+    /// Append events built from the thread's current card, as one step with the read (no other
+    /// write lands between), then broadcast. `Ok(None)` when `build` returns nothing.
+    pub(crate) fn append_decided(
+        &self,
+        id: &ThreadId,
+        mut build: impl FnMut(&goat2_contracts::ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        let order = self.publish_order(id);
+        let _ordered = order.lock().expect("publish order");
+        let appended = self.inner.store.append_decided(id, &mut build)?;
+        if let Some(appended) = &appended {
+            self.publish(id, appended);
+        }
+        Ok(appended)
+    }
+
     pub(crate) fn publish(&self, id: &ThreadId, appended: &Appended) {
         if let Some(live) = self.inner.live.lock().expect("live").get(id) {
             for line in &appended.lines {

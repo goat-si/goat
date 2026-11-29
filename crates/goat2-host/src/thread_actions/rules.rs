@@ -83,8 +83,11 @@ pub fn is_snoozed(card: &ThreadCard, times: &CardTimes, now_ms: i64) -> bool {
         let woke = match needs.kind {
             // Snoozing an open question means "ask me later": only a newer question wakes it.
             // Missing timestamps keep the request visible (threadSettled.ts:98-99).
+            // `needsYouAt` is the *oldest* open ask, so with more than one open the newest
+            // question's time is unknown: kept visible too (a question asked after the snooze
+            // must never stay hidden behind an older one).
             RequestKind::Question => match (snoozed_at, times.needs_you_at) {
-                (Some(at), Some(opened)) => opened > at,
+                (Some(at), Some(opened)) if card.open_asks <= 1 => opened > at,
                 _ => true,
             },
             _ => true,

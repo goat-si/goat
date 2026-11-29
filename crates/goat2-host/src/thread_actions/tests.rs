@@ -625,3 +625,18 @@ fn a_queued_parent_message_blocks_a_snooze_and_a_child_result_does_not() {
     };
     assert!(decide(&snooze, &c, &f, &child, NOW).is_ok());
 }
+#[test]
+fn a_second_open_question_keeps_the_thread_visible() {
+    let mut c = card();
+    snoozed(&mut c, NOW + 60_000, NOW - 1_000);
+    needs(&mut c, RequestKind::Question);
+    let oldest_before = CardTimes {
+        needs_you_at: Some(NOW - 2_000),
+        ..CardTimes::default()
+    };
+    c.open_asks = 1;
+    assert!(rules::is_snoozed(&c, &oldest_before, NOW));
+    // needsYouAt is the oldest open ask: with two open, the newest may be after the snooze.
+    c.open_asks = 2;
+    assert!(!rules::is_snoozed(&c, &oldest_before, NOW));
+}

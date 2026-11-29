@@ -95,6 +95,19 @@ impl ThreadStore for CountingStore {
         }
         out
     }
+    fn append_decided(
+        &self,
+        id: &ThreadId,
+        build: &mut dyn FnMut(&ThreadCard) -> Vec<LogEvent>,
+    ) -> StoreResult<Option<Appended>> {
+        // The same "write lands just before the commit" hook as append_if: here it lands before
+        // the locked read, so the decision must see it.
+        let hook = self.before_append_if.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(&self.inner, id);
+        }
+        self.inner.append_decided(id, build)
+    }
     fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
         self.inner.card(id)
     }
@@ -992,4 +1005,48 @@ async fn the_host_s_snooze_wake_follows_the_card_s_own_times() {
     })
     .await;
     assert!(!effective_snoozed(&card(&t, &id), now_ms()));
+}
+#[tokio::test]
+async fn a_question_asked_after_the_snooze_wakes_it_even_with_an_older_one_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "two-questions", Some("go")).await;
+    eventually("running", || running(&t, &id)).await;
+    let ask = |key: &str| {
+        t.fake.emit(
+            &id,
+            EngineEvent::RequestOpened {
+                turn_id: t.fake.active_turn(&id).unwrap(),
+                key: key.into(),
+                item_id: None,
+                kind: RequestKind::Question,
+                summary: format!("Question {key}?"),
+                item: None,
+            },
+        );
+    };
+    ask("a");
+    eventually("question A", || card(&t, &id).open_asks == 1).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let snoozed = t
+        .host
+        .organize(
+            &id,
+            OrganizeOp::Snooze {
+                snoozed_until: format_ms(now_ms() + 3_600_000),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        effective_snoozed(&snoozed, now_ms()),
+        "A was asked before the snooze"
+    );
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    ask("b");
+    eventually("question B", || card(&t, &id).open_asks == 2).await;
+    assert!(
+        !effective_snoozed(&card(&t, &id), now_ms()),
+        "B was asked after the snooze"
+    );
 }

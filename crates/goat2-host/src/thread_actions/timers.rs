@@ -3,10 +3,10 @@
 //! minute, ThreadSettlementService.ts:949-954, and re-swept on events).
 //!
 //! The snooze wake timer (PRD section 4: one timer on the nearest `snoozedUntil` that tells the
-//! screens) comes with lane C's C5-2c: a wake must change a card field to give the card a new
-//! `cardSeq` (the store publishes only real card changes), and `lastSnoozeWakeAt` is that field.
-//! Until then the screens see a snooze run out from `snoozedUntil` and their own clock, as v1's
-//! client did.
+//! screens) is the next P5-T slice: a wake must change a card field to give the card a new
+//! `cardSeq` (the store publishes only real card changes), and lane C's C5-2c supplied that field,
+//! `lastSnoozeWakeAt`. Until then the screens see a snooze run out from `snoozedUntil` and their
+//! own clock, as v1's client did.
 
 use std::sync::{Arc, Weak};
 use std::time::Instant;

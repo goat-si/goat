@@ -997,33 +997,24 @@ fn change_on_card(
     thread_id: &ThreadId,
     decide: impl Fn(&ThreadCard) -> Result<Option<ThreadChanged>, String>,
 ) -> CommandReply {
-    for _ in 0..8 {
-        let card = host
-            .inner
-            .store
-            .card(thread_id)
-            .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-        let Some(changed) =
-            decide(&card).map_err(|refusal| command_error(Reason::NotAllowed, refusal))?
-        else {
-            return Ok(thread_value(thread_id));
-        };
-        if host
-            .append_if(
-                thread_id,
-                &crate::store::card_cursor(&card),
-                vec![LogEvent::ThreadChanged(Box::new(changed))],
-            )
-            .map_err(store_error)?
-            .is_some()
-        {
-            return Ok(thread_value(thread_id));
-        }
+    if host.inner.store.card(thread_id).is_none() {
+        return Err(command_error(Reason::ThreadNotFound, "thread not found"));
     }
-    Err(command_error(
-        Reason::Internal,
-        "the thread kept changing; try again",
-    ))
+    // Decided and appended as one step with the card read (no other write lands between).
+    let mut refused = None;
+    host.append_decided(thread_id, |card| match decide(card) {
+        Ok(Some(changed)) => vec![LogEvent::ThreadChanged(Box::new(changed))],
+        Ok(None) => Vec::new(),
+        Err(refusal) => {
+            refused = Some(refusal);
+            Vec::new()
+        }
+    })
+    .map_err(store_error)?;
+    match refused {
+        Some(refusal) => Err(command_error(Reason::NotAllowed, refusal)),
+        None => Ok(thread_value(thread_id)),
+    }
 }
 
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified into the
