@@ -196,7 +196,8 @@ describe("login shell probe, for real", () => {
   });
 
   for (const shell of ["/bin/zsh", "/bin/bash"]) {
-    it(`${shell} -ilc answers with its PATH through the v1 capture command`, async () => {
+    // Linux machines often have no zsh (lane P5-N on lidge): the probe is only real where the shell exists.
+    it(`${shell} -ilc answers with its PATH through the v1 capture command`, { skip: existsSync(shell) ? false : `${shell} is not installed` }, async () => {
       const out = await runCommandOutput(shell, ["-ilc", buildEnvironmentCaptureCommand(shell, ["PATH", "HOME"])], {
         env: { PATH: "/usr/bin:/bin", HOME: process.env.HOME ?? "/" },
         timeoutMs: 15_000,
