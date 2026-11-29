@@ -1,0 +1,592 @@
+//! Host tests for the projects module. Cases lifted from v1 @ 916b5ccc1b2 cite their v1 test.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+
+use chrono::{Duration, Utc};
+use goat2_contracts::{
+    KnownProjectIcon, ProjectId, ProjectScript, ProjectText, ProjectsFile, ThreadEnvMode,
+    ThreadEnvModeKnown, ThreadId,
+};
+use serde_json::json;
+
+use super::*;
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    data: PathBuf,
+    repos: PathBuf,
+}
+
+fn env() -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let repos = tmp.path().join("repos");
+    std::fs::create_dir_all(&repos).unwrap();
+    Env {
+        data,
+        repos,
+        _tmp: tmp,
+    }
+}
+
+impl Env {
+    fn options(&self) -> ProjectsOptions {
+        ProjectsOptions {
+            path: self.data.join(PROJECTS_FILE_NAME),
+            home: Some(self.repos.clone()),
+            fsync: false,
+        }
+    }
+    fn open(&self) -> Projects {
+        Projects::open(self.options()).unwrap()
+    }
+    fn repo(&self, name: &str) -> PathBuf {
+        let dir = self.repos.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+}
+
+fn pid(id: &str) -> ProjectId {
+    ProjectId::new(id)
+}
+
+fn text(s: &str) -> ProjectText {
+    ProjectText::parse(s).unwrap()
+}
+
+fn create(id: &str, root: &Path) -> ProjectCreate {
+    ProjectCreate {
+        project_id: pid(id),
+        title: text(id),
+        workspace_root: root.display().to_string(),
+        create_workspace_root_if_missing: false,
+        scripts: None,
+    }
+}
+
+fn script(id: &str) -> ProjectScript {
+    serde_json::from_value(json!({
+        "id": id, "name": "Test", "command": "pnpm test", "icon": "test", "runOnWorktreeCreate": false
+    }))
+    .unwrap()
+}
+
+fn real(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[derive(Default)]
+struct FakeThreads {
+    ids: Vec<ThreadId>,
+    deleted: RefCell<Vec<ThreadId>>,
+    fail_on: Option<ThreadId>,
+}
+
+impl ProjectThreads for FakeThreads {
+    fn thread_ids(&self, _: &ProjectId) -> Result<Vec<ThreadId>, String> {
+        Ok(self
+            .ids
+            .iter()
+            .filter(|id| !self.deleted.borrow().contains(id))
+            .cloned()
+            .collect())
+    }
+    fn delete_thread(&self, id: &ThreadId) -> Result<(), String> {
+        if self.fail_on.as_ref() == Some(id) {
+            return Err("thread is running".into());
+        }
+        self.deleted.borrow_mut().push(id.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_project_is_written_atomically_and_survives_a_restart() {
+    let env = env();
+    let root = env.repo("opencodex");
+    let projects = env.open();
+    let created = projects.create(create("p1", &root)).unwrap();
+    assert_eq!(created.workspace_root.as_str(), real(&root));
+    assert_eq!(created.created_at, created.updated_at);
+    assert!(created.deleted_at.is_none() && created.scripts.is_empty());
+
+    // The file is a version 1 ProjectsFile, and no temporary file is left beside it.
+    let bytes = std::fs::read(env.data.join(PROJECTS_FILE_NAME)).unwrap();
+    let file: ProjectsFile = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(file.version, 1);
+    assert_eq!(file.projects, vec![created.clone()]);
+    let names: Vec<_> = std::fs::read_dir(&env.data)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, vec![PROJECTS_FILE_NAME.to_string()]);
+
+    // "Restart": a new instance reads the same rows.
+    drop(projects);
+    let reopened = env.open();
+    assert_eq!(reopened.list(false), vec![created.clone()]);
+    assert_eq!(reopened.get(&pid("p1"), false), Some(created));
+}
+
+#[test]
+fn no_file_means_no_projects() {
+    let env = env();
+    let projects = env.open();
+    assert!(projects.list(true).is_empty());
+    assert!(!env.data.join(PROJECTS_FILE_NAME).exists());
+}
+
+#[test]
+fn an_unreadable_or_newer_file_is_refused_and_left_alone() {
+    let env = env();
+    std::fs::create_dir_all(&env.data).unwrap();
+    let path = env.data.join(PROJECTS_FILE_NAME);
+    for body in [r#"{"version":2,"projects":[]}"#, "{not json"] {
+        std::fs::write(&path, body).unwrap();
+        let err = Projects::open(env.options()).err().unwrap();
+        assert!(matches!(err, ProjectsError::Unreadable { .. }), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+    }
+}
+
+// v1 ProjectCommands.test.ts "rejects a workspace root held by another active project" and
+// ProjectService.test.ts "rejects a workspace another active project holds".
+#[test]
+fn the_same_folder_is_refused_under_any_spelling() {
+    let env = env();
+    let root = env.repo("app");
+    let projects = env.open();
+    projects.create(create("p1", &root)).unwrap();
+
+    let link = env.repos.join("app-link");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    let spellings = vec![
+        root.display().to_string(),
+        format!("  {}/  ", root.display()),
+        format!("{}/../app", root.display()),
+        link.display().to_string(),
+        "~/app".to_string(),
+    ];
+    for spelling in spellings {
+        let mut input = create("p2", &root);
+        input.workspace_root = spelling.clone();
+        match projects.create(input) {
+            Err(ProjectsError::Conflict {
+                conflicting_project_id,
+                ..
+            }) => assert_eq!(conflicting_project_id, pid("p1"), "{spelling}"),
+            other => panic!("{spelling}: {other:?}"),
+        }
+    }
+    assert_eq!(projects.list(true).len(), 1);
+}
+
+#[test]
+fn a_different_letter_case_is_the_same_folder_only_on_a_case_insensitive_volume() {
+    let env = env();
+    let root = env.repo("Dev");
+    let projects = env.open();
+    projects.create(create("p1", &root)).unwrap();
+    let other_case = env.repos.join("dev");
+    let case_insensitive = other_case.exists();
+    if !case_insensitive {
+        std::fs::create_dir_all(&other_case).unwrap();
+    }
+    let result = projects.create(create("p2", &other_case));
+    if case_insensitive {
+        assert!(
+            matches!(result, Err(ProjectsError::Conflict { .. })),
+            "{result:?}"
+        );
+    } else {
+        assert!(result.is_ok(), "{result:?}");
+    }
+}
+
+#[test]
+fn workspace_roots_follow_v1_normalization() {
+    let env = env();
+    let projects = env.open();
+    let missing = env.repos.join("missing");
+    assert!(matches!(
+        projects.create(create("p1", &missing)),
+        Err(ProjectsError::Workspace(
+            WorkspaceRootError::NotExists { .. }
+        ))
+    ));
+    let file = env.repos.join("file.txt");
+    std::fs::write(&file, "x").unwrap();
+    assert!(matches!(
+        projects.create(create("p1", &file)),
+        Err(ProjectsError::Workspace(
+            WorkspaceRootError::NotDirectory { .. }
+        ))
+    ));
+    let mut blank = create("p1", &missing);
+    blank.workspace_root = "   ".into();
+    assert!(matches!(
+        projects.create(blank),
+        Err(ProjectsError::Invalid { .. })
+    ));
+    // createWorkspaceRootIfMissing makes the folder (a new project by name).
+    let mut input = create("p1", &missing);
+    input.create_workspace_root_if_missing = true;
+    let created = projects.create(input).unwrap();
+    assert!(missing.is_dir());
+    assert_eq!(created.workspace_root.as_str(), real(&missing));
+    assert!(projects.list(true).len() == 1);
+}
+
+// v1 ProjectCommands.test.ts "requires the project to exist, and to be absent on create".
+#[test]
+fn a_project_id_is_created_once_and_must_exist_to_change() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    assert!(matches!(
+        projects.create(create("p1", &env.repo("b"))),
+        Err(ProjectsError::Invalid { .. })
+    ));
+    let patch = ProjectPatch {
+        project_id: pid("nope"),
+        title: Some(text("x")),
+        ..ProjectPatch::new(pid("unused"))
+    };
+    assert!(matches!(
+        projects.update(patch),
+        Err(ProjectsError::NotFound { .. })
+    ));
+}
+
+// v1 ProjectCommands.test.ts "keeps the first pin and archive time, and clears both on undo".
+#[test]
+fn pin_and_archive_keep_the_first_time_and_clear_on_undo() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let flags = |pinned, archived| ProjectPatch {
+        project_id: pid("p1"),
+        pinned: Some(pinned),
+        archived: Some(archived),
+        ..ProjectPatch::new(pid("unused"))
+    };
+    let first = projects.update(flags(true, true)).unwrap();
+    let pinned_at = first.pinned_at.clone().unwrap();
+    let archived_at = first.archived_at.clone().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let again = projects.update(flags(true, true)).unwrap();
+    assert_eq!(again.pinned_at.as_deref(), Some(pinned_at.as_str()));
+    assert_eq!(again.archived_at.as_deref(), Some(archived_at.as_str()));
+    assert!(again.updated_at > first.updated_at);
+    let undone = projects.update(flags(false, false)).unwrap();
+    assert!(undone.pinned_at.is_none() && undone.archived_at.is_none());
+    // Archived projects stay listed (the picker hides them); threads and files are kept.
+    assert_eq!(env.open().get(&pid("p1"), false), Some(undone));
+}
+
+#[test]
+fn settings_change_and_persist() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let selection =
+        serde_json::from_value(json!({"instanceId": "codex", "model": "gpt-6.1-terra"})).unwrap();
+    let icon: KnownProjectIcon =
+        serde_json::from_value(json!({"kind": "lucide", "name": "rocket", "color": "blue"}))
+            .unwrap();
+    let updated = projects
+        .update(ProjectPatch {
+            project_id: pid("p1"),
+            title: Some(text("Renamed")),
+            default_model_selection: Some(Some(selection)),
+            default_thread_env_mode: Some(Some(ThreadEnvMode::from(ThreadEnvModeKnown::Worktree))),
+            auto_pull: Some(true),
+            project_icon: Some(Some(icon)),
+            scripts: Some(vec![script("test")]),
+            ..ProjectPatch::new(pid("unused"))
+        })
+        .unwrap();
+    assert_eq!(updated.title.as_str(), "Renamed");
+    assert_eq!(updated.auto_pull, Some(true));
+    assert_eq!(updated.scripts.len(), 1);
+    assert_eq!(env.open().get(&pid("p1"), false), Some(updated.clone()));
+    // Clearing the nullable defaults.
+    let cleared = projects
+        .update(ProjectPatch {
+            project_id: pid("p1"),
+            default_model_selection: Some(None),
+            default_thread_env_mode: Some(None),
+            project_icon: Some(None),
+            ..ProjectPatch::new(pid("unused"))
+        })
+        .unwrap();
+    assert!(cleared.default_model_selection.is_none());
+    assert!(cleared.default_thread_env_mode.is_none() && cleared.project_icon.is_none());
+}
+
+// v1 ProjectCommands.test.ts "keeps legacy scripts editable and removable while rejecting new invalid ones".
+#[test]
+fn stored_invalid_script_ids_stay_editable_while_new_ones_are_refused() {
+    let env = env();
+    let projects = env.open();
+    let mut input = create("p1", &env.repo("a"));
+    input.scripts = Some(vec![script("Legacy_ID")]);
+    projects.create(input).unwrap();
+    let set = |scripts| ProjectPatch {
+        project_id: pid("p1"),
+        scripts: Some(scripts),
+        ..ProjectPatch::new(pid("unused"))
+    };
+    projects
+        .update(set(vec![script("Legacy_ID"), script("lint")]))
+        .unwrap();
+    for bad in ["Bad", "-lead", "a.b", "abcdefghijklmnopqrstuvwxy"] {
+        match projects.update(set(vec![script(bad)])) {
+            Err(ProjectsError::Invalid { detail, .. }) => {
+                assert!(detail.starts_with("Script IDs must be 1-24"), "{detail}")
+            }
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    assert!(projects.update(set(vec![])).unwrap().scripts.is_empty());
+}
+
+#[test]
+fn a_monogram_has_at_most_two_characters() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let icon = |t: &str| ProjectPatch {
+        project_id: pid("p1"),
+        project_icon: Some(Some(
+            serde_json::from_value(json!({"kind": "monogram", "text": t, "color": "red"})).unwrap(),
+        )),
+        ..ProjectPatch::new(pid("unused"))
+    };
+    projects.update(icon("GO")).unwrap();
+    projects.update(icon("한글")).unwrap();
+    assert!(matches!(
+        projects.update(icon("GOA")),
+        Err(ProjectsError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn moving_a_project_onto_another_projects_folder_is_refused() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    projects.create(create("p2", &env.repo("b"))).unwrap();
+    let mv = |root: &Path| ProjectPatch {
+        project_id: pid("p2"),
+        workspace_root: Some(root.display().to_string()),
+        ..ProjectPatch::new(pid("unused"))
+    };
+    assert!(matches!(
+        projects.update(mv(&env.repos.join("a"))),
+        Err(ProjectsError::Conflict { .. })
+    ));
+    let moved = projects.update(mv(&env.repo("c"))).unwrap();
+    assert_eq!(moved.workspace_root.as_str(), real(&env.repos.join("c")));
+}
+
+// v1 ProjectService.test.ts "treats a deleted project as missing for updates and new deletes".
+#[test]
+fn delete_needs_force_with_threads_then_hides_the_project() {
+    let env = env();
+    let root = env.repo("a");
+    let projects = env.open();
+    projects.create(create("p1", &root)).unwrap();
+    let threads = FakeThreads {
+        ids: vec![ThreadId::new("t-new"), ThreadId::new("t-old")],
+        ..Default::default()
+    };
+    assert!(matches!(
+        projects.delete(&pid("p1"), false, &threads),
+        Err(ProjectsError::NotEmpty { .. })
+    ));
+    assert!(threads.deleted.borrow().is_empty());
+    let deleted = projects.delete(&pid("p1"), true, &threads).unwrap();
+    assert_eq!(*threads.deleted.borrow(), threads.ids);
+    assert!(deleted.deleted_at.is_some());
+    assert!(root.is_dir(), "the folder stays on disk");
+    assert!(projects.get(&pid("p1"), false).is_none());
+    assert!(projects.list(false).is_empty());
+    assert_eq!(projects.list(true), vec![deleted.clone()]);
+    assert!(matches!(
+        projects.delete(&pid("p1"), true, &threads),
+        Err(ProjectsError::NotFound { .. })
+    ));
+    let patch = ProjectPatch {
+        project_id: pid("p1"),
+        title: Some(text("x")),
+        ..ProjectPatch::new(pid("unused"))
+    };
+    assert!(matches!(
+        projects.update(patch),
+        Err(ProjectsError::NotFound { .. })
+    ));
+    // The folder is free again for a new project.
+    projects.create(create("p2", &root)).unwrap();
+    assert_eq!(env.open().get(&pid("p1"), true), Some(deleted));
+}
+
+#[test]
+fn a_failed_thread_delete_keeps_the_project_for_a_retry() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("p1", &env.repo("a"))).unwrap();
+    let mut threads = FakeThreads {
+        ids: vec![ThreadId::new("t1"), ThreadId::new("t2")],
+        fail_on: Some(ThreadId::new("t2")),
+        ..Default::default()
+    };
+    assert!(matches!(
+        projects.delete(&pid("p1"), true, &threads),
+        Err(ProjectsError::Operation {
+            operation: "delete-thread",
+            ..
+        })
+    ));
+    assert!(projects.get(&pid("p1"), false).is_some());
+    threads.fail_on = None;
+    projects.delete(&pid("p1"), true, &threads).unwrap();
+    assert_eq!(*threads.deleted.borrow(), threads.ids);
+}
+
+#[test]
+fn deleted_rows_are_dropped_thirty_days_after_deletion() {
+    let env = env();
+    let projects = env.open();
+    projects.create(create("old", &env.repo("a"))).unwrap();
+    projects.create(create("recent", &env.repo("b"))).unwrap();
+    projects.create(create("live", &env.repo("c"))).unwrap();
+    projects
+        .delete(&pid("old"), false, &FakeThreads::default())
+        .unwrap();
+    projects
+        .delete(&pid("recent"), false, &FakeThreads::default())
+        .unwrap();
+    drop(projects);
+    // Backdate "old" to 31 days and "recent" to 29 days ago.
+    let path = env.data.join(PROJECTS_FILE_NAME);
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for row in file["projects"].as_array_mut().unwrap() {
+        let days = match row["id"].as_str().unwrap() {
+            "old" => 31,
+            "recent" => 29,
+            _ => continue,
+        };
+        row["deletedAt"] = json!((Utc::now() - Duration::days(days)).to_rfc3339());
+    }
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+
+    let reopened = env.open();
+    let ids: Vec<_> = reopened.list(true).into_iter().map(|p| p.id).collect();
+    assert_eq!(ids, vec![pid("recent"), pid("live")]);
+    let on_disk: ProjectsFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(on_disk.projects.len(), 2);
+}
+
+#[test]
+fn bootstrap_creates_a_workspace_project_exactly_once() {
+    // v1 ProjectService.test.ts "auto-bootstraps a workspace exactly once".
+    let env = env();
+    let root = env.repo("a");
+    let projects = env.open();
+    let (first, created) = projects.bootstrap(create("p1", &root)).unwrap();
+    assert!(created);
+    let (second, created) = projects.bootstrap(create("p2", &root)).unwrap();
+    assert!(!created);
+    assert_eq!(first, second);
+    assert_eq!(
+        projects.get_by_workspace_root("~/a", false).unwrap(),
+        Some(first)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_write_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = env();
+    let projects = env.open();
+    let before = projects.create(create("p1", &env.repo("a"))).unwrap();
+    std::fs::set_permissions(&env.data, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let result = projects.update(ProjectPatch {
+        project_id: pid("p1"),
+        title: Some(text("x")),
+        ..ProjectPatch::new(pid("unused"))
+    });
+    std::fs::set_permissions(&env.data, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(result, Err(ProjectsError::Operation { .. })),
+        "{result:?}"
+    );
+    assert_eq!(projects.get(&pid("p1"), false), Some(before.clone()));
+    assert_eq!(env.open().list(true), vec![before]);
+}
+
+// goat.json: v1 GoatProjectFileLoader.test.ts cases.
+#[test]
+fn goat_json_is_read_with_v1_rules() {
+    let env = env();
+    let root = env.repo("a");
+    // "returns none when both project files are missing"
+    assert!(load_goat_project_file(&root).is_none());
+    // "falls back to the legacy project file"
+    std::fs::write(
+        root.join("t3.json"),
+        r#"{"defaultThreadEnvMode":"worktree"}"#,
+    )
+    .unwrap();
+    let legacy = load_goat_project_file(&root).unwrap();
+    assert_eq!(
+        legacy.default_thread_env_mode,
+        Some(ThreadEnvMode::from(ThreadEnvModeKnown::Worktree))
+    );
+    // "prefers goat.json over a legacy file", with comments and trailing commas (v1 lenient JSON).
+    std::fs::write(
+        root.join("goat.json"),
+        r#"{
+          // checked in by the team
+          "$schema": "https://goat-si.github.io/goat/schema/goat.json", /* a URL keeps its // */
+          "scripts": [
+            {"name": "Test", "command": "pnpm test // not a comment", "runOnWorktreeCreate": true,},
+          ],
+        }"#,
+    )
+    .unwrap();
+    let file = load_goat_project_file(&root).unwrap();
+    assert_eq!(
+        file.schema.as_deref(),
+        Some("https://goat-si.github.io/goat/schema/goat.json")
+    );
+    let scripts = file.scripts.unwrap();
+    assert_eq!(scripts[0].command.as_str(), "pnpm test // not a comment");
+    assert_eq!(scripts[0].run_on_worktree_create, Some(true));
+    assert!(file.default_thread_env_mode.is_none());
+    // "reports invalid goat.json without falling back"
+    std::fs::write(root.join("goat.json"), r#"{"scripts":[{"name":"x"}]}"#).unwrap();
+    assert!(load_goat_project_file(&root).is_none());
+    // "returns none for malformed JSON without failing"
+    std::fs::write(root.join("goat.json"), "{").unwrap();
+    assert!(load_goat_project_file(&root).is_none());
+}
+
+#[test]
+fn the_contract_fixture_goat_json_loads() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../goat2-contracts/tests/fixtures/goat_project_file/example.json");
+    let env = env();
+    let root = env.repo("a");
+    std::fs::copy(fixture, root.join("goat.json")).unwrap();
+    let file = load_goat_project_file(&root).unwrap();
+    assert!(!file.scripts.unwrap_or_default().is_empty());
+}
