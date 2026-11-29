@@ -8,8 +8,9 @@
 //! one `thread.changed` with only the card fields that change, and nothing when none does
 //! (PRD part5/thread-actions.md section 6). The auto-settle sweep reads cards only.
 //!
-//! The UI command frames and the `thread.organize` MCP argument types are lane C's
-//! (`goat2-contracts`); until they land, [Host::organize] is the entry point.
+//! The sidebar's command frames (lane C C5-2c: `settle_thread`, `unsettle_thread`,
+//! `snooze_thread`, `unsnooze_thread`, `set_auto_settle`) reach [Host::organize] through
+//! `core/commands.rs`; the agent surface `thread.organize` is the next slice.
 
 pub mod rules;
 pub(crate) mod timers;
@@ -29,8 +30,12 @@ pub use rules::{CardTimes, format_ms, now_ms, parse_ms};
 /// A thread action, named after its v1 command (orchestrationV2.ts:2955-2993).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrganizeOp {
-    /// `thread.settle`: optional `settledAt` (RFC 3339; default now).
-    Settle { settled_at: Option<String> },
+    /// `thread.settle`: optional `settledAt` (RFC 3339; default now) and v1's
+    /// `expectedLatestRunId` (refused with `stale_run` when the thread ran again since).
+    Settle {
+        settled_at: Option<String>,
+        expected_latest_run_id: Option<goat2_contracts::RunId>,
+    },
     /// `thread.unsettle`.
     Unsettle,
     /// `thread.snooze`: wake time, RFC 3339, in the future.
@@ -50,6 +55,9 @@ pub struct ActorFacts {
     pub pending: Vec<QueuedInput>,
     /// Which queued inputs are engine continuations (automatic, like a child's result).
     pub automatic: Vec<goat2_contracts::InputId>,
+    /// The thread's latest run (the active one, else the last started); filled only when an
+    /// action asks for it (`Settle.expected_latest_run_id`).
+    pub latest_run_id: Option<goat2_contracts::RunId>,
 }
 
 /// What an admitted action does, in order.
@@ -87,15 +95,30 @@ pub fn decide(
     let mut change = ThreadChanged::default();
     let mut plan = Plan::default();
     match op {
-        OrganizeOp::Settle { settled_at } => settle(
-            card,
-            fold,
-            facts,
-            settled_at.as_deref(),
-            &now,
-            &mut plan,
-            &mut change,
-        )?,
+        OrganizeOp::Settle {
+            settled_at,
+            expected_latest_run_id,
+        } => {
+            // v1 settlementAdmission `stale` (goat/ThreadSettlementAdmission.ts:27) and its
+            // refusal (Orchestrator.ts:2801-2806).
+            if let Some(expected) = expected_latest_run_id
+                && facts.latest_run_id.as_ref() != Some(expected)
+            {
+                return Err(Refusal::new(
+                    Reason::StaleRun,
+                    "The thread received another run before settlement.",
+                ));
+            }
+            settle(
+                card,
+                fold,
+                facts,
+                settled_at.as_deref(),
+                &now,
+                &mut plan,
+                &mut change,
+            )?
+        }
         OrganizeOp::Unsettle => {
             // v1 :3088-3097.
             let already_active = card.settled_override == Some(SettledOverride::Active);

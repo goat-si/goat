@@ -2533,6 +2533,15 @@ impl Actor {
         let id = self.id.clone();
         let running = !matches!(self.phase, Phase::Idle);
         let automatic: Vec<InputId> = self.continuations.iter().map(|(i, _)| i.clone()).collect();
+        // Only a settle that names the run it expects needs the latest run (a log read on an
+        // idle thread, never in a sweep).
+        let latest_run_id = match &op {
+            crate::thread_actions::OrganizeOp::Settle {
+                expected_latest_run_id: Some(_),
+                ..
+            } => self.latest_run_id(),
+            _ => None,
+        };
         let mut outcome: Option<Result<crate::thread_actions::Plan, Refusal>> = None;
         let written = self.host.append_decided(&self.id, |card| {
             let Some(fold) = store.fold(&id) else {
@@ -2552,6 +2561,7 @@ impl Actor {
                 running,
                 pending,
                 automatic: automatic.clone(),
+                latest_run_id: latest_run_id.clone(),
             };
             match crate::thread_actions::decide(
                 &op,
@@ -2639,6 +2649,30 @@ impl Actor {
             None => store
                 .card(&self.id)
                 .ok_or_else(|| Refusal::new(Reason::ThreadNotFound, "thread not found")),
+        }
+    }
+
+    /// The thread's latest run: the active one, else the last `run.started` in the log (read
+    /// backwards a page at a time; only for a settle that names its expected run).
+    fn latest_run_id(&self) -> Option<RunId> {
+        if let Phase::Running(run) = &self.phase {
+            return Some(run.run_id.clone());
+        }
+        let store = &self.host.inner.store;
+        let mut before = store.last_seq(&self.id)? + 1;
+        loop {
+            let (lines, more) = store.read_page(&self.id, before, 512).ok()?;
+            if let Some(run) = lines.iter().rev().find_map(|line| match &line.event {
+                LogEvent::RunStarted(started) => Some(started.run_id.clone()),
+                _ => None,
+            }) {
+                return Some(run);
+            }
+            let first = lines.first()?.seq;
+            if !more {
+                return None;
+            }
+            before = first;
         }
     }
 

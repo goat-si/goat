@@ -289,7 +289,10 @@ fn settle_clears_pin_and_snooze_and_keeps_an_earlier_settle_time() {
     c.pin_order_key = Some("a0".into());
     snoozed(&mut c, NOW + 60_000, NOW - 10);
     let plan = decide(
-        &OrganizeOp::Settle { settled_at: None },
+        &OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        },
         &c,
         &f,
         &facts(),
@@ -313,6 +316,7 @@ fn settle_clears_pin_and_snooze_and_keeps_an_earlier_settle_time() {
     let again = decide(
         &OrganizeOp::Settle {
             settled_at: Some(at(NOW - 50)),
+            expected_latest_run_id: None,
         },
         &settled,
         &f,
@@ -332,7 +336,10 @@ fn actions_are_refused_as_v1_refuses_them() {
     let mut archived = c.clone();
     archived.archived_at = Some(at(NOW));
     for op in [
-        OrganizeOp::Settle { settled_at: None },
+        OrganizeOp::Settle {
+            settled_at: None,
+            expected_latest_run_id: None,
+        },
         OrganizeOp::Unsettle,
         OrganizeOp::Snooze {
             snoozed_until: at(NOW + 1_000),
@@ -375,6 +382,7 @@ fn actions_are_refused_as_v1_refuses_them() {
         running: false,
         pending: vec![queued("u", InputSource::User)],
         automatic: Vec::new(),
+        latest_run_id: None,
     };
     assert_eq!(
         msg(
@@ -391,9 +399,18 @@ fn actions_are_refused_as_v1_refuses_them() {
         running: true,
         pending: Vec::new(),
         automatic: Vec::new(),
+        latest_run_id: None,
     };
     assert_eq!(
-        msg(OrganizeOp::Settle { settled_at: None }, &c, &f, &running),
+        msg(
+            OrganizeOp::Settle {
+                settled_at: None,
+                expected_latest_run_id: None,
+            },
+            &c,
+            &f,
+            &running
+        ),
         "Thread t1 is still running. Stop it before settling."
     );
     // A snooze while running is allowed (v1 has no running check for snooze).
@@ -603,6 +620,7 @@ fn a_queued_parent_message_blocks_a_snooze_and_a_child_result_does_not() {
         running: false,
         pending: vec![queued("p", InputSource::System)],
         automatic: Vec::new(),
+        latest_run_id: None,
     };
     assert_eq!(
         decide(&snooze, &c, &f, &parent, NOW).unwrap_err().message,
@@ -622,6 +640,7 @@ fn a_queued_parent_message_blocks_a_snooze_and_a_child_result_does_not() {
             },
         )],
         automatic: Vec::new(),
+        latest_run_id: None,
     };
     assert!(decide(&snooze, &c, &f, &child, NOW).is_ok());
 }
