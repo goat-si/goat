@@ -282,7 +282,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                     st.event_streams.push((out.clone(), channel));
                     json!({"jsonrpc": "2.0", "id": id, "result": {"channel": channel, "seq": 1, "terminals": []}})
                 }
-                "terminal.get" | "terminal.attach" | "terminal.kill" => {
+                "terminal.get" | "terminal.attach" | "terminal.kill" | "terminal.rm" => {
                     let a = params["terminal"].as_str().unwrap_or_default().to_string();
                     match find(&st, &a) {
                         None => error(&id, "not_found", format!("no terminal {a}")),
@@ -290,6 +290,16 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                             match method {
                                 "terminal.get" => {
                                     json!({"jsonrpc": "2.0", "id": id, "result": st.terminals[i]})
+                                }
+                                // hc 0.1.22 `terminal.rm`: "Remove a finished terminal", refused while live.
+                                "terminal.rm" if st.terminals[i]["state"] == "live" => {
+                                    st.log.push(format!("rm refused {a}"));
+                                    error(&id, "live", format!("{a} is live"))
+                                }
+                                "terminal.rm" => {
+                                    st.log.push(format!("rm {a}"));
+                                    st.terminals.remove(i);
+                                    json!({"jsonrpc": "2.0", "id": id, "result": {"removed": a}})
                                 }
                                 "terminal.attach" if st.refuse_attach => {
                                     st.log.push(format!("attach refused {a}"));

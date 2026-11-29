@@ -106,22 +106,22 @@ async fn opens_streams_writes_resizes_and_closes_a_thread_terminal() {
     assert_eq!(until_exited(&mut sub.events).await["reason"], "killed");
     assert_eq!(
         terminals.write(&a, b"x").await,
-        Err(TerminalError::Ended(a.clone()))
+        Err(TerminalError::NotAttached(a.clone()))
     );
 
-    // The ended terminal's output stays readable, also for a new view.
-    let tail = terminals.read(&a, Some(cursor), 1 << 20).unwrap();
-    assert!(tail.read.eof && !tail.reset);
-    let late = terminals
-        .subscribe(&a, None, 1 << 20, 100, 30)
-        .await
-        .unwrap();
-    assert_eq!(late.exited.unwrap()["reason"], "killed");
-    assert!(
-        String::from_utf8(late.read.read.data)
-            .unwrap()
-            .ends_with("echo:git status\r")
-    );
+    // A person's close clears its history (the lifted close dialog's promise): gone from the core's
+    // records and from this host's buffer, for every later view. The open stream ended with the kill.
+    assert!(terminals.list("thr_1").await.unwrap().is_empty());
+    assert!(matches!(
+        terminals.read(&a, Some(cursor), 1 << 20),
+        Err(TerminalError::NotAttached(_))
+    ));
+    assert!(matches!(
+        terminals.subscribe(&a, None, 1 << 20, 100, 30).await,
+        Err(TerminalError::Core(HcError::Rpc { kind, .. })) if kind == "not_found"
+    ));
+    // A resent close (the client's outbox retries) finds nothing left and still succeeds.
+    terminals.close(&a).await.unwrap();
 
     let log = core.log();
     assert_eq!(
@@ -138,7 +138,56 @@ async fn opens_streams_writes_resizes_and_closes_a_thread_terminal() {
         1,
         "{log:?}"
     );
-    assert!(log.contains(&format!("kill {a}")));
+    let kill = log.iter().position(|l| *l == format!("kill {a}"));
+    let rm = log.iter().position(|l| *l == format!("rm {a}"));
+    assert!(kill.is_some() && rm > kill, "kill, then rm: {log:?}");
+}
+
+/// Only a person's close clears: a terminal that ended on its own stays listed and readable until then.
+#[tokio::test]
+async fn a_terminal_that_ended_on_its_own_stays_readable_until_a_person_closes_it() {
+    let core = FakeCore::start(vec![]).await;
+    let terminals = TerminalService::new(config(&core));
+    let a = terminals
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap()
+        .address;
+    let mut sub = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    terminals.write(&a, b"exit\r").await.unwrap();
+    shown_until(&mut sub, "echo:exit").await;
+    core.finish(&a, "exited", Some(0));
+    core.close_streams(&a, json!({"reason": "exited", "exit_code": 0}));
+    assert_eq!(until_exited(&mut sub.events).await["reason"], "exited");
+
+    let listed = terminals.list("thr_1").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].live);
+    let late = terminals
+        .subscribe(&a, None, 1 << 20, 80, 24)
+        .await
+        .unwrap();
+    assert_eq!(late.exited.unwrap()["reason"], "exited");
+    assert!(
+        String::from_utf8(late.read.read.data)
+            .unwrap()
+            .ends_with("echo:exit\r")
+    );
+    assert!(!core.log().iter().any(|l| l.starts_with("rm")));
+
+    // The person closes it: nothing to kill, the record and history go.
+    terminals.close(&a).await.unwrap();
+    assert!(terminals.list("thr_1").await.unwrap().is_empty());
+    assert!(matches!(
+        terminals.read(&a, None, 64),
+        Err(TerminalError::NotAttached(_))
+    ));
+    let log = core.log();
+    assert!(!log.contains(&format!("kill {a}")), "{log:?}");
+    assert!(log.contains(&format!("rm {a}")), "{log:?}");
 }
 
 #[tokio::test]
@@ -524,6 +573,20 @@ async fn real_hc_keeps_history_across_a_host_restart_and_never_touches_foreign_t
     assert!(
         after.contains("jun-own"),
         "the person's terminal must survive: {after}"
+    );
+    // Closing cleared it from the core: no finished record left to list or read.
+    let gone = std::process::Command::new(&hc)
+        .args(["get", &address])
+        .env("XDG_STATE_HOME", root.path().join("state"))
+        .env("XDG_CONFIG_HOME", root.path().join("config"))
+        .env("HC_SOCKET", &socket)
+        .env("HC_SESSION", "s")
+        .output()
+        .unwrap();
+    assert!(
+        !gone.status.success(),
+        "closed terminal still in the core: {}",
+        String::from_utf8_lossy(&gone.stdout)
     );
     run(&["kill", "jun-own"]);
     run(&["server", "stop"]);
