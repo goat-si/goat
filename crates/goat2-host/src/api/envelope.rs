@@ -66,6 +66,8 @@ pub struct NextCall {
 pub enum SurfaceResult {
     Ok {
         value: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meta: Option<Value>,
     },
     Error {
         error: SurfaceError,
@@ -82,6 +84,7 @@ impl SurfaceResult {
     pub fn ok(value: impl Serialize) -> Self {
         Self::Ok {
             value: serde_json::to_value(value).unwrap_or(Value::Null),
+            meta: None,
         }
     }
 

@@ -1,5 +1,6 @@
 use super::*;
 
+mod operation;
 mod registry_contract;
 use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
@@ -15,6 +16,7 @@ struct Fake {
     keys: std::sync::Mutex<Option<keys::KeysHandle>>,
     /// thread.start settles its own key (as a P5-M operation producer would).
     settles_own: bool,
+    gate: tokio::sync::Notify,
 }
 #[async_trait]
 impl McpHost for Fake {
@@ -67,6 +69,9 @@ impl McpHost for Fake {
         let count = self.calls.fetch_add(1, Ordering::SeqCst);
         if a.task == "parallel" {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        if a.task == "blocked" {
+            self.gate.notified().await;
         }
         if a.task == "uncertain" {
             return SurfaceResult::err(ErrorCode::Internal, "append_failed", "Partly done", false);
@@ -324,6 +329,11 @@ fn registry_examples_decode() {
                 "request.ask" => serde_json::from_value::<api::RequestAskArgs>(a).map(|_| ()),
                 "html.render" => serde_json::from_value::<api::HtmlRenderArgs>(a)
                     .map(|a| assert_eq!(a.check(), Ok(()))),
+                "operation.read" => serde_json::from_value::<operations::ReadArgs>(a).map(|_| ()),
+                "operation.wait" => serde_json::from_value::<operations::WaitArgs>(a).map(|_| ()),
+                "operation.cancel" => {
+                    serde_json::from_value::<operations::CancelArgs>(a).map(|_| ())
+                }
                 // These meta tools use JSON values directly instead of dedicated serde types.
                 "surface.describe" | "surface.call" => {
                     let validator = jsonschema::validator_for(&e["inputSchema"]).unwrap();
@@ -393,6 +403,9 @@ fn registry_schema_fields_match_structs() {
             "user.send" => fields::<api::UserSendArgs>(e),
             "request.ask" => fields::<api::RequestAskArgs>(e),
             "html.render" => fields::<api::HtmlRenderArgs>(e),
+            "operation.read" => fields::<operations::ReadArgs>(e),
+            "operation.wait" => fields::<operations::WaitArgs>(e),
+            "operation.cancel" => fields::<operations::CancelArgs>(e),
             // The meta tools have no dedicated serde input structs.
             "surface.describe" | "surface.call" => (),
             path => panic!("no schema comparison for {path}"),
@@ -423,19 +436,25 @@ async fn every_canonical_example_reaches_a_handler() {
                 json!({"path": path, "args": example["args"]}),
             )
             .await;
-            assert_eq!(result["status"], "ok", "{path}: {result}");
             let recorded = host.routes.lock().unwrap();
             match path {
+                "operation.read" | "operation.wait" | "operation.cancel" => {
+                    assert_eq!(result["error"]["reason"], "not_found", "{path}: {result}");
+                    assert_eq!(&recorded[before..], &[] as &[&str]);
+                }
                 "surface.describe" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"]["depth"], "surface", "{result}");
                     assert_eq!(&recorded[before..], &[] as &[&str]);
                 }
                 "surface.call" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(example["args"]["path"], "thread.list");
                     assert_eq!(result["value"], json!({}));
                     assert_eq!(&recorded[before..], &["thread.list"]);
                 }
                 "thread.start" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(
                         result["value"],
                         json!({"threadId":"parent", "task":example["args"]["task"]})
@@ -450,6 +469,7 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "thread.report_result"
                 | "user.send"
                 | "request.ask" => {
+                    assert_eq!(result["status"], "ok", "{path}: {result}");
                     assert_eq!(result["value"], json!({}), "{path}: {result}");
                     assert_eq!(&recorded[before..], &[path]);
                 }
