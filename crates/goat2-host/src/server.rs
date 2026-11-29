@@ -673,6 +673,39 @@ fn kill_leftovers(_previous: &HostJson) -> serde_json::Value {
     serde_json::Value::Null
 }
 
+/// Create the data dir private to this user, or make an existing one of this user's safe to
+/// hold host.json (P5-N on lidge: under Ubuntu's default umask 0002, create_dir_all gave 0775 and
+/// the host.json check refused a first start).
+///
+/// Unix: a missing data dir is created with mode 0700, and so is every missing folder above it
+/// (DirBuilder applies the mode to each folder it creates). An existing data dir owned by this
+/// user loses only its group/other write bits; read bits stay as the person set them. Nothing
+/// is changed on a data dir owned by another account, nor on any folder above the data dir:
+/// the host.json check then refuses as before.
+fn prepare_data_dir(data_dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(data_dir)?;
+        let meta = std::fs::metadata(data_dir)?;
+        // SAFETY: geteuid has no preconditions.
+        let me = unsafe { libc::geteuid() };
+        if meta.uid() == me && meta.mode() & 0o022 != 0 {
+            tracing::warn!("the data dir was writable by other users; that access was removed");
+            std::fs::set_permissions(
+                data_dir,
+                std::fs::Permissions::from_mode(meta.mode() & 0o7777 & !0o022),
+            )?;
+        }
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(data_dir)?;
+    Ok(())
+}
+
 /// Start the host: settle, serve, write `host.json`. The caller prints [Running::ready].
 pub async fn start(cfg: HostConfig) -> Result<Running, StartError> {
     start_with_engine(cfg, None).await
@@ -684,8 +717,7 @@ pub async fn start_with_engine(
     engine: Option<Arc<dyn EngineFactory>>,
 ) -> Result<Running, StartError> {
     let data_dir = cfg.data_dir.clone();
-    std::fs::create_dir_all(&data_dir)
-        .map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
+    prepare_data_dir(&data_dir).map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
     let host_json = data_dir.join("host.json");
     let ui_token = cfg.ui_token.clone().unwrap_or_else(crate::util::new_token);
 
@@ -1376,7 +1408,7 @@ mod tests {
     /// groups that host recorded meanwhile are still cleaned up (host.json is read after the lock).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_host_that_waited_for_the_store_lock_kills_the_leftovers_recorded_meanwhile() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let (held, _) = LaneAStore::open(dir.path()).unwrap();
         let mut codex = group_named(dir.path(), "codex");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -1410,7 +1442,7 @@ mod tests {
 
     #[test]
     fn leftover_groups_are_killed_only_when_the_leader_identity_matches() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let mut codex = group_named(dir.path(), "codex");
         let mut other = group_named(dir.path(), "sleepy");
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1439,7 +1471,7 @@ mod tests {
 
     #[test]
     fn a_late_older_snapshot_never_replaces_a_newer_one() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let path = dir.path().join("host.json");
         let snapshots = HostJsonSnapshots::new(path.clone(), HostJson::default());
         let group = |pgid| GroupRecord {
@@ -1457,7 +1489,7 @@ mod tests {
 
     #[test]
     fn a_failed_write_does_not_count_as_written() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let data = dir.path().join("data");
         let path = data.join("host.json");
         let snapshots = HostJsonSnapshots::new(path.clone(), HostJson::default());
@@ -1468,7 +1500,7 @@ mod tests {
         // The data dir is missing: snapshot 2 cannot be written.
         assert!(!snapshots.write(2, vec![group(10), group(11)]));
         // Snapshot 1 is still newer than anything on disk, so it is written once it can be.
-        std::fs::create_dir(&data).unwrap();
+        prepare_data_dir(&data).unwrap();
         assert!(snapshots.write(1, vec![group(10)]));
         assert_eq!(
             read_host_json(&path).unwrap().engine_groups,
@@ -1478,7 +1510,7 @@ mod tests {
 
     #[test]
     fn the_real_engine_registers_codex_claude_and_the_acp_drivers() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let cfg = |engine| HostConfig {
             data_dir: dir.path().to_path_buf(),
             port: 0,
@@ -1539,7 +1571,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_host_is_refused_before_it_signals_anything() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let cfg = |owner| HostConfig {
             data_dir: dir.path().to_path_buf(),
             port: 0,
@@ -1598,7 +1630,7 @@ mod tests {
     #[test]
     fn a_trimmed_owner_log_stays_private_and_bounded() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let entry = |generation| OwnerGeneration {
             generation,
             owner: "app:install-a".into(),
@@ -1629,7 +1661,7 @@ mod tests {
     // and the app install that started it; a second start appends its own line.
     #[tokio::test]
     async fn owner_log_host_json_and_health_name_the_app_that_started_the_host() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let mut cfg = fake_cfg(dir.path(), 0);
         cfg.owner_id = Some("install-1".into());
         let first = start(cfg).await.unwrap();
@@ -1671,7 +1703,7 @@ mod tests {
 
     #[tokio::test]
     async fn status_is_running_only_when_the_host_json_server_answers_as_itself() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         assert_eq!(status(dir.path())["running"], false);
         let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
         let st = tokio::task::spawn_blocking({
@@ -1686,7 +1718,7 @@ mod tests {
         assert_eq!(record.token.as_deref(), Some(running.ui_token.as_str()));
         assert_eq!(record.version, version());
         // A record whose port is answered by a different server (another data dir's host).
-        let other_dir = tempfile::tempdir().unwrap();
+        let other_dir = super::test_support::private_tempdir();
         let other = start(fake_cfg(other_dir.path(), 0)).await.unwrap();
         let stale = HostJson {
             port: other.ready.port,
@@ -1707,7 +1739,7 @@ mod tests {
 
     #[tokio::test]
     async fn lifecycle_needs_the_token_detach_becomes_service_and_stop_is_signalled() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
         let base = format!("http://127.0.0.1:{}", running.ready.port);
         let client = reqwest::Client::new();
@@ -1775,7 +1807,7 @@ mod tests {
     #[test]
     fn host_json_is_private_even_over_a_planted_temp_file() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let path = dir.path().join("host.json");
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, b"planted").unwrap();
@@ -1797,10 +1829,10 @@ mod tests {
     // after it answered as that record, and waits for that same instance.
     #[tokio::test]
     async fn stop_sends_its_token_only_to_the_recorded_instance() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         // (The success path runs the real binary: tests/stop_cli.rs.)
         // A record whose port is answered by another server: nothing is sent, it keeps running.
-        let other_dir = tempfile::tempdir().unwrap();
+        let other_dir = super::test_support::private_tempdir();
         let other = start(fake_cfg(other_dir.path(), 0)).await.unwrap();
         let stale = HostJson {
             pid: std::process::id(),
@@ -1831,7 +1863,7 @@ mod tests {
     #[test]
     fn host_json_is_staged_in_a_fresh_private_folder() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = dir.path().join("host.json");
         let record = HostJson {
@@ -1877,7 +1909,7 @@ mod tests {
             }
         };
         // Detached first: the app's stop is refused and nothing stops.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
         let base = format!("http://127.0.0.1:{}", running.ready.port);
         let token = running.ui_token.clone();
@@ -1908,7 +1940,7 @@ mod tests {
         .unwrap();
         running.shutdown().await;
         // The app's stop first: a late detach is refused.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
         let base = format!("http://127.0.0.1:{}", running.ready.port);
         let token = running.ui_token.clone();
@@ -1926,7 +1958,7 @@ mod tests {
     #[test]
     fn host_json_is_refused_in_a_data_dir_others_can_change() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let path = dir.path().join("host.json");
         let record = HostJson {
             token: Some("secret".into()),
@@ -1939,12 +1971,52 @@ mod tests {
         write_host_json(&path, &record).unwrap();
     }
 
+    // P5-N (lidge, umask 0002): an existing data dir of this user's that others may write to is
+    // tightened at start (write bits only), and host.json is then written.
+    #[test]
+    fn an_existing_group_writable_data_dir_of_mine_is_tightened_then_holds_host_json() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = super::test_support::private_tempdir();
+        let data = top.path().join("data");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o775)).unwrap();
+        prepare_data_dir(&data).unwrap();
+        let mode = std::fs::metadata(&data).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755, "only the group/other write bits go");
+        let record = HostJson {
+            token: Some("secret".into()),
+            ..HostJson::default()
+        };
+        write_host_json(&data.join("host.json"), &record).unwrap();
+    }
+
+    // A missing data dir (and the missing folders above it) is created 0700, whatever the umask.
+    #[test]
+    fn a_new_data_dir_is_created_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let top = super::test_support::private_tempdir();
+        let data = top.path().join("above").join("data");
+        prepare_data_dir(&data).unwrap();
+        for dir in [top.path().join("above"), data.clone()] {
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{}", dir.display());
+        }
+        write_host_json(
+            &data.join("host.json"),
+            &HostJson {
+                token: Some("secret".into()),
+                ..HostJson::default()
+            },
+        )
+        .unwrap();
+    }
+
     // Final review 317a85e9ec finding 2: a data dir whose ACL lets others add or delete entries is
     // refused like a group-writable one.
     #[cfg(target_os = "macos")]
     #[test]
     fn host_json_is_refused_where_an_acl_lets_others_change_the_data_dir() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let ok = std::process::Command::new("/bin/chmod")
             .args(["+a", "group:everyone allow add_file,delete_child"])
             .arg(dir.path())
@@ -1975,7 +2047,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn inherited_acls_and_symlinked_data_dirs_are_checked_at_the_real_folder() {
-        let top = tempfile::tempdir().unwrap();
+        let top = super::test_support::private_tempdir();
         let ok = std::process::Command::new("/bin/chmod")
             .args([
                 "+a",
@@ -2002,14 +2074,14 @@ mod tests {
         };
         assert!(write_host_json(&data.join("host.json"), &record).is_err());
         // A symlink to a folder with a direct write ACL: refused like the folder itself.
-        let real = tempfile::tempdir().unwrap();
+        let real = super::test_support::private_tempdir();
         let ok = std::process::Command::new("/bin/chmod")
             .args(["+a", "group:everyone allow add_file,delete_child"])
             .arg(real.path())
             .status()
             .unwrap();
         assert!(ok.success());
-        let links = tempfile::tempdir().unwrap();
+        let links = super::test_support::private_tempdir();
         let link = links.path().join("data");
         std::os::unix::fs::symlink(real.path(), &link).unwrap();
         assert!(write_host_json(&link.join("host.json"), &record).is_err());
@@ -2020,7 +2092,7 @@ mod tests {
     // stop".
     #[test]
     fn stop_reports_an_unreadable_host_json() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         assert_eq!(request_stop(dir.path()).unwrap()["stopped"], false);
         std::fs::write(dir.path().join("host.json"), b"{").unwrap();
         assert!(request_stop(dir.path()).is_err());
@@ -2031,7 +2103,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn host_json_drops_inherited_acl_entries_on_macos() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let ok = std::process::Command::new("/bin/chmod")
             .args(["+a", "group:everyone allow read,file_inherit"])
             .arg(dir.path())
@@ -2086,7 +2158,7 @@ mod tests {
     // host.json.
     #[test]
     fn no_snapshot_is_written_after_close() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let path = dir.path().join("host.json");
         let base = HostJson {
             instance: "me".into(),
@@ -2102,8 +2174,23 @@ mod tests {
 }
 
 #[cfg(test)]
-mod test_support {
+pub(crate) mod test_support {
     use super::*;
+
+    /// A temp folder only this user can change, whatever the umask: tempfile's folders follow
+    /// it (0775 under Ubuntu's default 0002), and host.json refuses a group-writable data dir.
+    pub(crate) fn private_tempdir() -> tempfile::TempDir {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap()
+        }
+        #[cfg(not(unix))]
+        tempfile::tempdir().unwrap()
+    }
 
     pub(super) fn fake_cfg(dir: &Path, port: u16) -> HostConfig {
         HostConfig {
@@ -2155,7 +2242,7 @@ mod port_tests {
                 continue; // no IPv6 here
             };
             let port = other.local_addr().unwrap().port();
-            let dir = tempfile::tempdir().unwrap();
+            let dir = super::test_support::private_tempdir();
             match start(fake_cfg(dir.path(), port)).await {
                 Err(StartError::Failed(e)) => assert!(e.contains("already used"), "{e}"),
                 Err(e) => panic!("{wildcard}: {e}"),
@@ -2176,7 +2263,7 @@ mod port_tests {
     // and [::] in beside bound-only guards), 127.0.0.1 clients keep reaching this host.
     #[tokio::test]
     async fn while_the_host_runs_no_other_server_listens_on_its_port() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
         let port = running.ready.port;
         // Loopback everywhere; the wildcard on unix only (Windows lets a wildcard bind in beside
@@ -2230,7 +2317,7 @@ mod port_tests {
     #[tokio::test]
     async fn a_server_on_a_lan_address_at_the_port_never_gets_loopback_clients() {
         let Some(ip) = lan_ip() else { return };
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::test_support::private_tempdir();
         let running = start(fake_cfg(dir.path(), 0)).await.unwrap();
         let port = running.ready.port;
         let other = reuse_listen(SocketAddr::new(ip, port));
