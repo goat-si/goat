@@ -103,6 +103,7 @@ Host module owners: `screen` P3-S, `cua` P3-U, `files` P3-F, `checkpoint` P3-D, 
   login / card fill, `apps/server/src/secrets/onePassword.ts`.
 - Done: values never in model / log / screenshot / phone (test asserts it). Dev S6 (login code answered in the dock).
 - Gate: P3-C first merge.
+- Shared redaction & fallback rules (proposed 2026-11-29): `P3-V` owns the single secret-field/pattern redaction ruleset applied by `P3-B` at capture time (no duplicate ruleset). External vault delegation calls enforce a 60 s timeout and fall back automatically to Stage 0 (direct human sign-in) on timeout or failure.
 
 ### P3-W right panel (Part 3 additions)
 - Branch `goat2_sidebar`, worktree `~/Developer/goat2_sidebar`, machine **mac-studio**.
@@ -160,6 +161,7 @@ Host module owners: `screen` P3-S, `cua` P3-U, `files` P3-F, `checkpoint` P3-D, 
   `apps/web/src/browser/*`, `apps/server/src/preview/ServerBrowser*.ts`, `serverBrowserLimits.ts`.
 - Done: Dev S22 (browser half). Lane G bundles `browser-helper`.
 - Gate: P3-W tab frame + P3-K.
+- Additional built-in browser quality gates (proposed 2026-11-29): compact accessibility snapshot (~70% token reduction vs raw accessibility dump, 16 KiB cap, diff-first), multi-rectangle occlusion check (`RectUnion`), cross-origin iframe stitching, capture-time DOM redaction consuming `P3-V`'s single secret-classification ruleset (no duplicate ruleset in `P3-B`), and non-intrusive `1440x900` fixed viewport override (`Emulation.setDeviceMetricsOverride`) on hidden/background tabs with zero focus steals and full teardown restore.
 
 ### P3-S `screen_run` + engines
 - Branch `goat2_screen_run`, worktree `~/Developer/goat2_screen_run`, machine **macbookpro2**.
@@ -172,6 +174,7 @@ Host module owners: `screen` P3-S, `cua` P3-U, `files` P3-F, `checkpoint` P3-D, 
   `screenTargetApi.ts`, `orchestration-v2/ScreenSkills.ts`; omowright `src/engines.ts` behaviour (MIT).
 - Done: Dev S22 (agent half: a Codex thread opens localhost, clicks, verifies).
 - Gate: P3-B + P3-V.
+- Runtime & scope alignment (2026-11-29): `crates/goat2-screen-cell` runs as a per-thread lightweight Rust child process (`rquickjs`) with memory/time caps and OS sandbox isolation (not in-process inside `goat2-host`). Raw background CDP attach to external Chrome is excluded from Part 3 (`BrowserEngine` remains unchanged; a dedicated Chrome MV3 extension is deferred to the post-Part 3 roadmap). `site.note` adds a 1-line domain-matched auto-injection on `tab.goto(url)` with source attribution and an opt-out toggle (proposed 2026-11-29).
 
 ### P3-U computer use
 - Branch `goat2_computer_use`, worktree `~/Developer/goat2_computer_use`, machine **macbookpro2** (final check on
@@ -184,6 +187,7 @@ Host module owners: `screen` P3-S, `cua` P3-U, `files` P3-F, `checkpoint` P3-D, 
   `packages/shared/src/cuaDriverManifest.ts`, helper app.
 - Done: Dev S23.
 - Gate: P3-S + P3-K.
+- Driver pin & acceptance criteria (proposed 2026-11-29): pin `goat-cu` at `>= 262e10b` (must not regress past `#319-#321` merged by `P3-K`). Acceptance gates: 3-OS Save/Open dialog and OS security-prompt guards (macOS SecurityAgent, Windows UAC/LockApp, Linux polkit); macOS `#158` key hand-back race fix and `AlreadyKey` focus skip (`>= 95%` background pass-rate regression gate) plus a 2 ms screen-lock precheck; 3-OS crash-safe held-input journal and stray background popup cleanup; Windows background-first actuation with foreground-fallback disclosure, UIPI pre-refusal, capture-exclusion affinity (`WDA_EXCLUDEFROMCAPTURE`), and synthetic input swallow detection (`windows-harness` MIT may be referenced with a `docs/PROVENANCE.md` entry).
 
 ### P3-A agents list
 - Branch `goat2_agents_view`, worktree `~/Developer/goat2_agents_view`, machine **mac-studio**.

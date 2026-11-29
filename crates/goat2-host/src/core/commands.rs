@@ -28,6 +28,10 @@ use crate::util::new_id;
 pub struct DedupeEntry {
     pub args: Option<Value>,
     pub reply: CommandReply,
+    /// A state-free command (`handoff_take_over`): the key is reserved with its arguments, so
+    /// another command reusing it is a conflict, but an identical repeat runs again instead of
+    /// replaying `reply`.
+    pub rerun: bool,
 }
 
 /// A command running without the command lock: its arguments and, once it answered, its reply.
@@ -216,17 +220,20 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     }
     let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
-    if let Some(entry) = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned() {
+    let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+    if let Some(entry) = cached {
         if entry.args.as_ref().is_some_and(|a| a != &args) {
             return Err(command_error(
                 Reason::IdempotencyConflict,
                 "clientRequestId was already used with different arguments",
             ));
         }
-        return entry.reply.map(|mut v| {
-            v.deduped = Some(true);
-            v
-        });
+        if !entry.rerun {
+            return entry.reply.map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
     }
     // The same key still running without the lock: its reply, once it has one (it is recorded
     // before the lock was let go, so a repeat never runs the command again).
@@ -257,11 +264,42 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             v
         });
     }
-    // A registry search or install can take minutes (index fetch, npm, a download): it runs
-    // without the lock, so other commands are not held behind it.
+    // A take over is state-free and repeatable (lane P3-V stage 0): the key is reserved with its
+    // arguments for conflict checks, but the reply is never replayed, so each call checks the
+    // request again (a repeat after it closed says so).
+    if let Command::HandoffTakeOver {
+        thread_id,
+        request_id,
+        ..
+    } = &frame
+    {
+        let reply = handoff_take_over(host, thread_id, request_id);
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        // Only a new reservation may evict: an identical repeat never clears the cache, so an
+        // unrelated command's retry still gets its cached reply.
+        if !dedupe.contains_key(&key) {
+            if dedupe.len() >= DEDUPE_KEEP {
+                dedupe.clear();
+            }
+            dedupe.insert(
+                key,
+                DedupeEntry {
+                    args: Some(args),
+                    reply: reply.clone(),
+                    rerun: true,
+                },
+            );
+        }
+        drop(dedupe);
+        drop(guard);
+        return reply;
+    }
+    // External work runs outside the lock so other commands can proceed.
     let unlocked = matches!(
         frame,
-        Command::SearchAcpRegistry { .. } | Command::PrepareAcpRegistryAgent { .. }
+        Command::SearchAcpRegistry { .. }
+            | Command::PrepareAcpRegistryAgent { .. }
+            | Command::TerminalOpenTui { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -298,6 +336,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             DedupeEntry {
                 args: Some(args),
                 reply: reply.clone(),
+                rerun: false,
             },
         );
     }
@@ -363,6 +402,24 @@ fn thread_value(id: &ThreadId) -> CommandValue {
 async fn execute(host: &Host, frame: Command) -> CommandReply {
     let store = host.inner.store.clone();
     match frame {
+        Command::TerminalOpenTui {
+            thread_id,
+            cols,
+            rows,
+            ..
+        } => {
+            if let Some(problem) = crate::terminal::ws::grid_problem(cols, rows) {
+                return Err(command_error(Reason::InvalidRequest, problem));
+            }
+            let info = ask(host, &thread_id, |reply| Msg::OpenTui((cols, rows), reply))
+                .await
+                .map_err(refusal)?;
+            Ok(CommandValue {
+                thread_id: Some(thread_id),
+                terminal: Some(crate::terminal::ws::summary(info)),
+                ..Default::default()
+            })
+        }
         Command::SendInput {
             client_request_id,
             thread_id,
@@ -1268,6 +1325,7 @@ pub(crate) async fn rebuild_dedupe(host: &Host) {
     for (key, thread_id, input_id) in found {
         dedupe.entry(key).or_insert(DedupeEntry {
             args: None,
+            rerun: false,
             reply: Ok(CommandValue {
                 thread_id: Some(thread_id),
                 input_id: Some(input_id),
@@ -1317,6 +1375,48 @@ impl WsHost for Host {
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         Some(self.inner.terminals.clone())
     }
+
+    fn watch_cursor(
+        &self,
+        thread_id: &ThreadId,
+    ) -> (
+        Vec<goat2_contracts::AgentCursorSnapshot>,
+        tokio::sync::mpsc::UnboundedReceiver<goat2_contracts::AgentCursorSnapshot>,
+    ) {
+        self.inner.cursor.subscribe(thread_id)
+    }
+}
+
+/// `handoff_take_over`: the thread, an open request and its kind are checked here; the take over
+/// itself goes to the lane that owns the tab (P3-B) or desktop (P3-U), which this host build does
+/// not have yet.
+#[allow(clippy::result_large_err)]
+fn handoff_take_over(
+    host: &Host,
+    thread_id: &goat2_contracts::ThreadId,
+    request_id: &goat2_contracts::RequestId,
+) -> CommandReply {
+    let fold = host.inner.store.fold(thread_id).ok_or_else(|| {
+        command_error(
+            Reason::ThreadNotFound,
+            format!("thread {thread_id} not found"),
+        )
+    })?;
+    let request = fold
+        .open_requests
+        .iter()
+        .find(|q| q.request_id == *request_id)
+        .ok_or_else(|| command_error(Reason::RequestNotFound, "request is not open"))?;
+    if request.kind != goat2_contracts::RequestKind::Handoff {
+        return Err(command_error(
+            Reason::InvalidRequest,
+            "only a handoff request can be taken over",
+        ));
+    }
+    Err(command_error(
+        Reason::NotAvailable,
+        "taking over an agent's screen is not available in this host build yet",
+    ))
 }
 
 #[cfg(test)]

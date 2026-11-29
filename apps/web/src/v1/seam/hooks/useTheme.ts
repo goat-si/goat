@@ -3,3 +3,8 @@
 export function useRenderedAppearance(): "light" | "dark" {
   return "light";
 }
+
+// P3-W (lifted RightPanelTabs.tsx reads resolvedTheme for file tab icons): light only, as above.
+export function useTheme(): { readonly theme: "light"; readonly resolvedTheme: "light" | "dark" } {
+  return { theme: "light", resolvedTheme: "light" };
+}

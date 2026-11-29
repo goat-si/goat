@@ -348,8 +348,17 @@ pub enum ClientFrame {
         cols: u16,
         rows: u16,
     },
+    /// Hand an idle thread's engine session to its interactive CLI in a terminal.
+    /// Answer: `command_result` with `terminal`.
+    TerminalOpenTui {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        cols: u16,
+        rows: u16,
+    },
     /// A thread's terminals, live and ended. Answer: `command_result` with `terminals`. Reading and
-    /// `terminal_close` are idempotent by nature; only `terminal_open` dedupes its `clientRequestId`.
+    /// `terminal_close` are idempotent by nature; the open commands dedupe their `clientRequestId`.
     TerminalList {
         req_id: String,
         client_request_id: String,
@@ -508,6 +517,24 @@ pub enum ClientFrame {
         req_id: String,
         client_request_id: String,
         thread_id: ThreadId,
+    },
+    /// A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,
+    /// v1 `PreviewHandoffs.ts` opening transition, :341-355). Repeatable and state-free: it writes
+    /// no log line, never replays a cached reply (each call is checked afresh) and changes nothing
+    /// in GOAT 2; its `clientRequestId` is reserved with its arguments, so another command reusing
+    /// it is `idempotency_conflict`. The
+    /// host routes it to the lane that owns the target; handing the screen back is
+    /// `resolve_request {outcome: accept}`. Answered by `command_result`: ok, or the existing
+    /// command reasons: `thread_not_found` (no such thread), `request_not_found` (no such request,
+    /// or one that is no longer open: answered, expired, withdrawn), `invalid_request` (an open
+    /// request of another kind), `not_available` (no screen owner in this host build yet).
+    #[serde(deserialize_with = "closed_handoff_take_over")]
+    #[schemars(extend("additionalProperties" = false))]
+    HandoffTakeOver {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        request_id: crate::ids::RequestId,
     },
     #[serde(deserialize_with = "closed_snooze_thread")]
     #[schemars(extend("additionalProperties" = false))]
@@ -685,6 +712,9 @@ impl ClientFrame {
             | Self::UnsettleThread {
                 client_request_id, ..
             }
+            | Self::HandoffTakeOver {
+                client_request_id, ..
+            }
             | Self::SnoozeThread {
                 client_request_id, ..
             }
@@ -740,6 +770,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::TerminalOpen {
+                client_request_id, ..
+            }
+            | Self::TerminalOpenTui {
                 client_request_id, ..
             }
             | Self::TerminalList {
@@ -842,7 +875,7 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deduped: Option<bool>,
-    /// `terminal_open`: the terminal started.
+    /// `terminal_open` / `terminal_open_tui`: the terminal started.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub terminal: Option<crate::terminal::TerminalSummary>,
@@ -1115,6 +1148,9 @@ closed_frame!(closed_settle_thread, (String, String, ThreadId, Option<RunId>), {
 closed_frame!(closed_unsettle_thread, (String, String, ThreadId), {
     req_id: String, client_request_id: String, thread_id: ThreadId
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id));
+closed_frame!(closed_handoff_take_over, (String, String, ThreadId, crate::ids::RequestId), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, request_id: crate::ids::RequestId
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.request_id));
 closed_frame!(closed_snooze_thread, (String, String, ThreadId, String), {
     req_id: String, client_request_id: String, thread_id: ThreadId,
     #[serde(deserialize_with = "valid_snooze_timestamp")]

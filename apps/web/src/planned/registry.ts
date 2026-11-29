@@ -20,6 +20,13 @@ export const PLANNED = {
   voice: { state: "planned", what: "Talk instead of typing" },
   "thread-filters": { state: "planned", what: "Filter and group threads into folders" },
   "bot-settings": { state: "planned", what: "Change a bot's name, face, job and runtime" },
+  // Right panel tabs (P3-W frame): each lane replaces its surface's shell with the real page.
+  "panel-browser": { state: "planned", what: "Browse the web in this tab, with your bots (P3-B)" },
+  "panel-terminal": { state: "planned", what: "A terminal in this tab; the drawer below works now (P3-T)" },
+  "panel-files": { state: "planned", what: "Browse and read the thread's files (P3-F)" },
+  "panel-diff": { state: "planned", what: "Review the thread's changes (P3-D)" },
+  "panel-pull-requests": { state: "planned", what: "The thread's pull requests (P3-G)" },
+  "panel-device": { state: "planned", what: "Watch an iOS Simulator or Android Emulator" },
 } as const satisfies Record<string, { state: PlannedState; what: string }>;
 export type PlannedId = keyof typeof PLANNED;
 export const plannedTooltip = (id: PlannedId) => `${PLANNED[id].what} · not built yet`;

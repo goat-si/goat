@@ -111,6 +111,9 @@ export interface ModelPickerProps {
   disabled?: boolean;
   /** The host's refusal of the last choice, shown next to the trigger. */
   error?: string | null;
+  /** A started thread's driver (v1 lockedProvider): only its models are offered (gap G9). */
+  lockedProvider?: string | null;
+  lockedContinuationGroupKey?: string | null;
 }
 export declare const ModelPicker: ComponentType<ModelPickerProps>;
 /** Settings > bot: the Model row (board 1QYE-2). onChange null until the bot has a thread. */
@@ -154,6 +157,28 @@ export declare const sideChat: {
   /** v1's sideChat.toggle binding (mod+/, not in a focused terminal). */
   readonly isSideChatToggleShortcut: (event: KeyboardEvent) => boolean;
   readonly sideChatShortcutLabel: string | null;
+};
+/** P3-W: v1's right panel tab frame for a thread (seam goat2/rightPanel/V1ThreadRightPanel.tsx): Chrome-style tabs,
+ * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
+ * inside a V1Boundary as the workspace row's last column. */
+export declare const V1ThreadRightPanel: ComponentType<{
+  readonly threadId: string | null;
+  /** The thread's workspace folder (terminal and files need one, as v1's active project). */
+  readonly cwd: string | null;
+  /** The row the panel shares with the chat column; caps the panel width (v1 workspaceLayoutElement). */
+  readonly container: HTMLElement | null;
+  /** The side chat tab's page (P3-T's V1SideChatSurface); null when the thread offers no side chat. */
+  readonly sideChat?: ReactNode;
+}>;
+/** The thread's right panel state from v1's rightPanelStore and its toggles (v1 useRightPanelActions.ts). */
+export declare function useThreadRightPanel(threadId: string | null): {
+  readonly open: boolean;
+  readonly maximized: boolean;
+  /** Below 980px (v1 rightPanelLayout.ts) the panel is a sheet over the chat. */
+  readonly sheet: boolean;
+  readonly toggle: () => void;
+  readonly toggleMaximized: () => void;
+  readonly close: () => void;
 };
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
@@ -228,6 +253,8 @@ export declare const V1ThreadComposer: ComponentType<{
 }>;
 
 /** The needs-you inbox from v1 (lane F, gap G6; structure/71): v1's DecisionInbox page, its sidebar row, the summary count. */
+/** A bot's answer drawn by v1's ChatMarkdown, as the thread timeline draws an assistant message (gap G8); brings its own [data-v1] boundary. */
+export declare const V1BotMarkdown: ComponentType<{ readonly text: string; readonly streaming?: boolean; readonly streamingId?: string }>;
 /** The inbox list; an item opens its thread (where the dock answers it, structure/70). */
 export declare const V1InboxScreen: ComponentType<{ readonly onOpenThread: (threadId: string) => void }>;
 export declare const V1InboxSidebarRow: ComponentType;

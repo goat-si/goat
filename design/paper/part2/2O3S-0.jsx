@@ -93,18 +93,18 @@
                   2
                 </div>
                 <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '16px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '24px' }}>
-                  Press High: effort
+                  Press Low Fast: effort
                 </div>
               </div>
               <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
-                v1 effort popover. Steps come from the model; a model without steps shows no effort label. Model › opens the model list.
+                v1 effort popover (TraitsPicker). Steps come from the model; a model without steps shows no effort label. Fast Mode is the switch under the slider, and the label then reads Low Fast. Model › opens the model list.
               </div>
             </div>
             <div style={{ alignItems: 'end', backgroundColor: '#F7F7F7', borderRadius: '12px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: 0, gap: '8px', height: '392px', justifyContent: 'end', overflow: 'clip', paddingBlock: '14px', paddingInline: '16px' }}>
               <div style={{ backgroundColor: '#FFFFFF', borderRadius: '14px', boxShadow: '#ECECEC 0px 0px 0px 1px, #0000001A 0px 12px 32px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', gap: '12px', padding: '12px', width: '256px' }}>
                 <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '2px' }}>
                   <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '16px', fontVariationSettings: '"wght" 600', fontWeight: 600, lineHeight: '24px' }}>
-                    High
+                    Low
                   </div>
                   <div style={{ alignItems: 'center', borderRadius: '4px', boxSizing: 'border-box', display: 'flex', gap: '2px', paddingInline: '4px' }}>
                     <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '14px', lineHeight: '20px' }}>
@@ -116,28 +116,18 @@
                   </div>
                 </div>
                 <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D14', borderRadius: '99px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', width: '232px' }}>
-                  <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '99px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', width: '232px' }}>
-                    <div style={{ backgroundColor: '#FFFFFFB3', borderRadius: '99px', boxSizing: 'border-box', flexShrink: '0', height: '4px', marginLeft: '14px', width: '4px' }} />
-                    <div style={{ backgroundColor: '#FFFFFFB3', borderRadius: '99px', boxSizing: 'border-box', flexShrink: '0', height: '4px', marginLeft: '96px', width: '4px' }} />
-                    <div style={{ boxSizing: 'border-box', flexGrow: '1' }} />
-                    <div style={{ backgroundColor: '#FFFFFF', borderRadius: '99px', boxShadow: '#0000001A 0px 4px 6px -1px, #0000001A 0px 2px 4px -2px, #00000014 0px 0px 0px 1px', boxSizing: 'border-box', flexShrink: '0', height: '32px', width: '32px' }} />
+                  <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D14', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '32px', minWidth: '0px', overflow: 'clip', width: '232px' }}>
+                    <div style={{ backgroundColor: '#FFFFFF', borderRadius: 'calc(infinity * 1px)', boxShadow: '#0000001A 0px 4px 6px -1px, #0000001A 0px 2px 4px -2px, #00000014 0px 0px 0px 1px', boxSizing: 'border-box', flexShrink: '0', height: '32px', width: '32px' }} />
+                    <div style={{ backgroundColor: '#5D5D5D80', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '4px', marginLeft: '82px', width: '4px' }} />
+                    <div style={{ backgroundColor: '#5D5D5D80', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', flexShrink: '0', height: '4px', marginLeft: '96px', width: '4px' }} />
                   </div>
                 </div>
-                <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '17px' }}>
-                    Service Tier
+                <div style={{ alignItems: 'center', boxSizing: 'border-box', display: 'flex', gap: '12px', justifyContent: 'space-between' }}>
+                  <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '16px' }}>
+                    Fast Mode
                   </div>
-                  <div style={{ backgroundColor: '#ECECEC66', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', gap: '2px', padding: '2px' }}>
-                    <div style={{ alignItems: 'center', backgroundColor: '#FFFFFF', borderRadius: '6px', boxShadow: '#0000001A 0px 1px 2px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', height: '24px', justifyContent: 'center' }}>
-                      <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '17px' }}>
-                        Standard
-                      </div>
-                    </div>
-                    <div style={{ alignItems: 'center', borderRadius: '6px', boxSizing: 'border-box', display: 'flex', flexBasis: '0%', flexGrow: '1', height: '24px', justifyContent: 'center' }}>
-                      <div style={{ boxSizing: 'border-box', color: '#5D5D5D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '12px', fontVariationSettings: '"wght" 500', fontWeight: 500, lineHeight: '17px' }}>
-                        Fast
-                      </div>
-                    </div>
+                  <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: 'calc(infinity * 1px)', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '16px', justifyContent: 'end', padding: '2px', width: '26px' }}>
+                    <div style={{ backgroundColor: '#FFFFFF', borderRadius: 'calc(infinity * 1px)', boxShadow: '#0000000D 0px 1px 2px', boxSizing: 'border-box', flexShrink: 0, height: '12px', width: '12px' }} />
                   </div>
                 </div>
               </div>
@@ -159,7 +149,7 @@
                 </div>
                 <div style={{ alignItems: 'center', backgroundColor: '#EDEDED', borderRadius: '8px', boxSizing: 'border-box', display: 'flex', height: '28px', paddingInline: '8px' }}>
                   <div style={{ boxSizing: 'border-box', color: '#0D0D0D', fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: '13px', lineHeight: '18px' }}>
-                    High
+                    Low Fast
                   </div>
                 </div>
                 <div style={{ alignItems: 'center', backgroundColor: '#0D0D0D', borderRadius: '999px', boxSizing: 'border-box', display: 'flex', flexShrink: '0', height: '28px', justifyContent: 'center', width: '28px' }}>

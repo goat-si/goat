@@ -438,6 +438,64 @@ pub fn build_launch(
     Ok((launch, folds, permission_mode))
 }
 
+/// The interactive `claude` for a session GOAT's engine owns: the same launch as
+/// [build_launch] (model, effort, permission mode, merged `--settings`, `--add-dir`, the instance's
+/// launch arguments) without what only the stream-json engine uses: `--output-format`,
+/// `--input-format`, `--verbose`, `--include-partial-messages`, `--permission-prompt-tool`,
+/// `--thinking`, `--thinking-display`, GOAT's `--tools default` and `--resume=`. The launch
+/// arguments' appended system prompt (sent at initialize by the engine) becomes
+/// `--append-system-prompt`; `--resume <id>` goes last.
+pub fn terminal_resume_args(
+    options: &LaunchOptions,
+    cwd: &str,
+    model: &CompiledModel,
+    permission_mode: PermissionMode,
+    session_id: &str,
+) -> Result<Vec<OsString>, String> {
+    let identity = SessionIdentity::Resume(session_id.to_owned());
+    let (launch, folds, _) = build_launch(
+        options,
+        &LaunchRequest {
+            cwd,
+            model,
+            permission_mode,
+            identity: &identity,
+            mcp_url: None,
+        },
+    )?;
+    let mut out = Vec::new();
+    let mut words = launch.args.into_iter().peekable();
+    while let Some(word) = words.next() {
+        let Some(text) = word.to_str() else {
+            out.push(word);
+            continue;
+        };
+        match text {
+            "--verbose" | "--include-partial-messages" => {}
+            "--output-format"
+            | "--input-format"
+            | "--permission-prompt-tool"
+            | "--thinking"
+            | "--thinking-display" => {
+                words.next();
+            }
+            "--tools" if words.peek().is_some_and(|value| value == "default") => {
+                words.next();
+            }
+            _ if text.starts_with("--resume=") => {}
+            _ => out.push(word),
+        }
+    }
+    if !folds.append_system_prompt.is_empty() {
+        out.extend([
+            "--append-system-prompt".into(),
+            folds.append_system_prompt.join("\n\n").into(),
+        ]);
+    }
+    out.extend(["--resume".into(), session_id.into()]);
+    Ok(out)
+}
+
 fn resolve_path(cwd: &str, path: &str) -> PathBuf {
     let expanded = match path.strip_prefix("~/") {
         Some(rest) => std::env::var_os("HOME")

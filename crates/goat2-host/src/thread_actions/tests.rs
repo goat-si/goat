@@ -64,6 +64,7 @@ fn request(kind: RequestKind) -> RequestOpened {
         origin: None,
         expires_at: None,
         secret: None,
+        handoff: None,
     }
 }
 

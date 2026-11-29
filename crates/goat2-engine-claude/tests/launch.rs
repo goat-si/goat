@@ -284,3 +284,67 @@ fn launch_args_fold_like_v1() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// The interactive resume keeps the engine's configuration (model, effort, permission mode,
+/// merged settings, directories, the person's launch arguments) and drops the stream-json flags.
+#[test]
+fn terminal_resume_keeps_configuration_and_drops_stream_json_flags() {
+    let options = LaunchOptions {
+        launch_args: [
+            "--output-format",
+            "text",
+            "--tools",
+            "Bash,Read",
+            "--thinking-display",
+            "omitted",
+            "--mcp-config",
+            "/opt/mcp.json",
+            "--settings",
+            r#"{"cleanupPeriodDays":3}"#,
+            "--append-system-prompt",
+            "Be brief.",
+            "--verbose",
+        ]
+        .map(String::from)
+        .to_vec(),
+        ..LaunchOptions::default()
+    };
+    let model = model(Some(vec![ProviderOptionSelection {
+        id: "effort".into(),
+        value: ProviderOptionSelectionValue::Text("high".into()),
+    }]));
+    let argv: Vec<String> = goat2_engine_claude::launch::terminal_resume_args(
+        &options,
+        "/work",
+        &model,
+        PermissionMode::AcceptEdits,
+        "session-1",
+    )
+    .unwrap()
+    .into_iter()
+    .map(|a| a.into_string().unwrap())
+    .collect();
+    assert_eq!(
+        argv,
+        [
+            "--effort",
+            "high",
+            "--model",
+            "claude-opus-5-5",
+            "--permission-mode",
+            "acceptEdits",
+            "--add-dir",
+            "/work",
+            "--tools",
+            "Bash,Read",
+            "--mcp-config",
+            "/opt/mcp.json",
+            "--settings",
+            r#"{"cleanupPeriodDays":3}"#,
+            "--append-system-prompt",
+            "Be brief.",
+            "--resume",
+            "session-1",
+        ]
+    );
+}
