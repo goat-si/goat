@@ -8,7 +8,7 @@ import { terminalOutputReplay } from "../../packages/client-runtime/src/state/te
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { GOAT2_ENVIRONMENT_ID } from "../goat2/environment";
 import { installTerminalHost, setTerminalsVisible, terminalEnvironment } from "./terminal";
-import { threadTerminals } from "./threadTerminals";
+import { adoptDrawerTerminalIds, threadTerminals } from "./threadTerminals";
 
 // P3-T panel move: the two invariants the drawer <-> right-panel move rests on.
 
@@ -179,3 +179,63 @@ it("drops a terminal this client closed while a list was in flight, and scopes f
     removeHost();
   }
 });
+
+
+it("adopts only live terminals the drawer does not hold; a finished one already in the layout stays", () => {
+  const threadId = ThreadId.make("t-adopt");
+  const of = (terminalId: string, live: boolean) => ({ ...summary(threadId, terminalId), live });
+  const listed = [of("t1", false), of("t2", true), of("t3", false), of("t4", true), of("t5", true)];
+  // t1 ended on its own while in the saved layout: kept, in its place. t3 was closed (here or elsewhere): never adopted.
+  // t5 is a panel tab's. t4 is a live terminal the drawer has not seen: adopted after the layout's own ids.
+  expect(adoptDrawerTerminalIds(["t2", "t1", "gone"], listed, new Set(["t5"]))).toEqual(["t2", "t1", "t4"]);
+  expect(adoptDrawerTerminalIds([], [of("t3", false)], new Set())).toEqual([]);
+});
+
+it("watches finished terminals only while a place holds them, and never relists one this client closed", async () => {
+  const { client, sent, emit, setState, removeHost } = host();
+  const threadId = ThreadId.make("t-finished");
+  const registry = threadTerminals(client, threadId);
+  const lists = () => sent.filter((frame) => frame.type === "terminal_list");
+  const subscribed = (terminalId: string) => sent.filter((frame): frame is Extract<ClientFrame, { type: "subscribe_terminal" }> =>
+    frame.type === "subscribe_terminal" && frame.terminalId === terminalId);
+  const unsubscribed = () => sent.filter((frame): frame is Extract<ClientFrame, { type: "unsubscribe" }> => frame.type === "unsubscribe")
+    .map(({ subId }) => subId);
+  const release = registry.acquire();
+  try {
+    // The host lists a running shell and one that ended on its own (live: false); no place holds the finished one.
+    emit({ type: "command_result", reqId: lists()[0]!.reqId!, ok: true, value: { terminals: [
+      summary(threadId, "t1"), { ...summary(threadId, "t2"), live: false },
+    ] } });
+    await microtasks();
+    expect(subscribed("t1")).toHaveLength(1);
+    expect(subscribed("t2")).toHaveLength(0);
+
+    // The drawer's saved layout holds t2: it gets a watch (readable); when the layout lets it go, the watch goes.
+    const unkeep = registry.keep("drawer", ["t2"]);
+    await microtasks();
+    expect(subscribed("t2")).toHaveLength(1);
+    unkeep();
+    await microtasks();
+    await idleTurn();
+    expect(unsubscribed()).toEqual([subscribed("t2")[0]!.subId]);
+
+    // The person closes t1. The host keeps its record, and a list right after may still call it live: it stays gone.
+    const closed = registry.close("t1", "drawer", () => {});
+    emit({ type: "command_result", reqId: reqIdOf(sent.at(-1)), ok: true, value: { accepted: true } });
+    await closed;
+    setState("closed");
+    setState("open");
+    emit({ type: "command_result", reqId: lists()[1]!.reqId!, ok: true, value: { terminals: [
+      summary(threadId, "t1"), { ...summary(threadId, "t2"), live: false },
+    ] } });
+    await microtasks();
+    expect(registry.getState().summaries?.map(({ terminalId }) => terminalId)).toEqual(["t2"]);
+    await idleTurn();
+    expect(subscribed("t2")).toHaveLength(1);
+  } finally {
+    release();
+    await microtasks();
+    removeHost();
+  }
+});
+
