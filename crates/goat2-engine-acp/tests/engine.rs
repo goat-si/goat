@@ -319,6 +319,108 @@ async fn permission_is_asked_and_answered() {
 }
 
 #[tokio::test]
+async fn screen_permission_titles_never_reach_approval_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = "SOURCE_CANARY_screen_tab_code";
+    let token = "TOKEN_CANARY_private_value";
+    let title = format!("Run {source} with {token}");
+    let cases = [
+        (
+            "direct",
+            serde_json::json!({"name":"goat_screen_run", "rawInput":{"code":source}}),
+            true,
+        ),
+        (
+            "proxy",
+            serde_json::json!({"name":"goat_call", "rawInput":{"path":"screen.run", "args":{"code":source}}}),
+            true,
+        ),
+        (
+            "oversized",
+            serde_json::json!({"name":"goat_call", "rawInput":{"padding":"x".repeat(100_000), "path":"screen.run", "args":{"code":source}}}),
+            true,
+        ),
+        (
+            "control",
+            serde_json::json!({"name":"goat_call", "rawInput":{"path":"thread.read"}}),
+            false,
+        ),
+    ];
+    for (case, mut call, screen) in cases {
+        call["toolCallId"] = serde_json::json!(case);
+        call["title"] = serde_json::json!(title);
+        let script = dir.path().join("permission.jsonl");
+        std::fs::write(
+            &script,
+            [serde_json::json!({"request":"session/request_permission", "params":{
+                "sessionId":"$SESSION", "toolCall":call,
+                "options":[{"optionId":"reject", "name":"Reject", "kind":"reject_once"}]
+            }}), serde_json::json!({"update":{"sessionUpdate":"tool_call_update", "toolCallId":case, "status":"completed"}})]
+                .iter().map(Value::to_string).collect::<Vec<_>>().join("\n"),
+        )
+        .unwrap();
+        let flavor = MockFlavor::new(&[("GOAT_ACP_SCRIPT", script.to_str().unwrap())]);
+        let mut handle = start(flavor, spec(dir.path(), RuntimeMode::ApprovalRequired)).await;
+        handle
+            .session
+            .start_turn(input("go"), &settings(RuntimeMode::ApprovalRequired))
+            .await;
+        loop {
+            if let EngineEvent::RequestOpened {
+                key,
+                summary,
+                item: Some(item),
+                ..
+            } = next(&mut handle).await
+            {
+                let TurnItemBody::ApprovalRequest { prompt, .. } = &item.body else {
+                    panic!("expected approval")
+                };
+                let expected = if screen { "Screen tool" } else { &title };
+                assert_eq!(summary, expected, "{case} summary");
+                assert_eq!(prompt.as_deref(), Some(expected), "{case} prompt");
+                if screen {
+                    let serialized = serde_json::to_string(&item).unwrap();
+                    assert!(
+                        !serialized.contains(source) && !serialized.contains(token),
+                        "{case} item"
+                    );
+                }
+                handle
+                    .session
+                    .answer_request(
+                        &key,
+                        RequestAnswer {
+                            outcome: RequestOutcome::Decline,
+                            text: None,
+                            answers: None,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                break;
+            }
+        }
+        let (events, outcome) = until_finished(&mut handle).await;
+        assert_eq!(outcome, TurnOutcome::Done);
+        if screen {
+            for event in events {
+                if let EngineEvent::ItemStarted { item, .. }
+                | EngineEvent::ItemCompleted { item, .. } = event
+                {
+                    let serialized = serde_json::to_string(&item).unwrap();
+                    assert!(
+                        !serialized.contains(source) && !serialized.contains(token),
+                        "{case} later tool item"
+                    );
+                }
+            }
+        }
+        handle.session.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn devin_never_auto_selects_plan_bypass() {
     use goat2_engine_acp::registry::RegistryAgentFlavor;
     let dir = tempfile::tempdir().unwrap();
