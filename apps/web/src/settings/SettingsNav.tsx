@@ -1,7 +1,7 @@
 // The Settings sidebar (board 2O2I-3 rule: Settings configures, the rail operates; boards 1PBB-2 and siblings in the
 // Settings frame): search, then the sections in the boards' groups. Icons are v1's Solar glyphs
-// (components/settings/SettingsSidebarNav.tsx SETTINGS_SECTION_ICONS, lifted under src/v1). Providers and Bots are
-// live; the other sections open a Planned page until GOAT 2 builds them.
+// (components/settings/SettingsSidebarNav.tsx SETTINGS_SECTION_ICONS, lifted under src/v1). Providers, Bots and
+// Notifications are live; the other sections open a Planned page until GOAT 2 builds them.
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import {
   ArchiveIcon, BellIcon, BlocksIcon, BotIcon, BrainIcon, CodeIcon, InfoIcon, KeyboardIcon, MessageCircleIcon, PaletteIcon,
@@ -15,7 +15,7 @@ export const SETTINGS_GROUPS: ReadonlyArray<{ label: string; sections: ReadonlyA
   { label: "General", sections: [
     { path: "/settings/general", label: "General", icon: Settings2Icon, live: false },
     { path: "/settings/appearance", label: "Appearance", icon: PaletteIcon, live: false },
-    { path: "/settings/notifications", label: "Notifications", icon: BellIcon, live: false },
+    { path: "/settings/notifications", label: "Notifications", icon: BellIcon, live: true },
     { path: "/settings/keybindings", label: "Shortcuts", icon: KeyboardIcon, live: false },
   ] },
   { label: "Agents", sections: [
