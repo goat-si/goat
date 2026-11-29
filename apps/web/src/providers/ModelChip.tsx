@@ -478,3 +478,23 @@ export function selectionToSend(selection: Selection, entries: ReadonlyArray<Ser
   const model = entries.find((e) => e.instanceId === selection.instanceId)?.probe.models.find((m) => m.slug === selection.model);
   return persisted(selection, model);
 }
+
+/**
+ * What a new thread or bot runs until the person picks: the Codex instance's catalog default (v1: the provider's
+ * default model, ProviderModelPicker / composer draft defaults), else its first model; without Codex the first enabled
+ * provider that reports models. While the provider list has not arrived (null) the built-in default stands in; once it
+ * has arrived and no enabled provider reports a model, there is nothing to run: null, and callers refuse to create
+ * (noModelReason). Before this, new threads always started on gpt-6.1-sol, which some accounts' Codex catalogs do not
+ * list, so their composer found no model and showed neither the short name nor the effort control.
+ */
+export function defaultSelection(entries: ReadonlyArray<ServerProviderEntry> | null | undefined): Selection | null {
+  if (entries == null) return DEFAULT_SELECTION;
+  const usable = entries.filter((e) => e.enabled && e.probe.models.length > 0);
+  const entry = usable.find((e) => e.instanceId === "codex") ?? usable.find((e) => e.driver === "codex") ?? usable[0];
+  if (!entry) return null;
+  const model = entry.probe.models.find((m) => m.isDefault) ?? entry.probe.models[0]!;
+  return { instanceId: entry.instanceId, model: model.slug };
+}
+
+/** Why a new thread or bot cannot start when defaultSelection found nothing to run. */
+export const noModelReason = "No provider has a model to run. Turn one on or add one in Settings > Providers.";

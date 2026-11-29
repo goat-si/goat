@@ -21,7 +21,7 @@ import { needsYouCount } from "../requests/needsYouCount.ts";
 import { ReadVisits, excerptKey, isThreadUnread, type ReadPosition } from "./readState.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
-import { DEFAULT_SELECTION, ModelChip, modelChangePending, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
+import { DEFAULT_SELECTION, ModelChip, defaultSelection, modelChangePending, noModelReason, selectionToSend, useModelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderLock } from "../providers/lock.ts";
 import { followUpModeOf } from "../host/followUpMode.ts";
 import { askText, draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainComposer } from "./mainComposer.ts";
@@ -376,7 +376,9 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection);
   // Gap G9: once the thread has started, its provider is locked (v1 deriveLockedProvider); a new thread picks freely.
   const providerLock = useProviderLock(card);
-  const [newSelection, setNewSelection] = useState<Selection>(DEFAULT_SELECTION);
+  // Until the person picks (or a project applies its model), a new thread runs the catalog's default (defaultSelection).
+  const [pickedNewSelection, setNewSelection] = useState<Selection | null>(null);
+  const newSelection = pickedNewSelection ?? defaultSelection(providerEntries);
   // The new thread's project (v1 draft hero): its folder is start_thread's cwd, and choosing it applies its default model
   // as v1 applies project defaults to a fresh draft.
   const newTarget = useNewThreadTarget();
@@ -455,6 +457,8 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
       return;
     }
     // Fast stated for a model with a Fast switch, as the chip shows it (v1 withImplicitFastModeDefault).
+    // Nothing to run (the provider list arrived without an enabled provider that reports a model): say so, keep the text.
+    if (!newSelection) { setError(noModelReason); return; }
     const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: selectionToSend(newSelection, providerEntries ?? []), runtimeMode: newRuntimeMode, text, ...(newTarget.cwd ? { cwd: newTarget.cwd } : {}), ...(newTarget.workspaceStrategy ? { workspaceStrategy: newTarget.workspaceStrategy } : {}) });
     // The person may have opened another thread while this one was being created.
     if (r.ok && r.value?.threadId) resetNewThreadWorkspace();
@@ -610,7 +614,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
           input={<>{card && reviewComments.length > 0 && <lineComments.Chips threadId={card.id} comments={reviewComments} />}<textarea ref={inputRef} className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
             onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} /></>}
-          picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />}
+          picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection ?? DEFAULT_SELECTION} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} locked={providerLock} />}
           runtimeMode={runtimeMode} onRuntimeModeChange={changeRuntimeMode} attachments={{ title: plannedTooltip("attachments") }}
           {...(!card && sideChatOf === undefined ? { contextStrip: <NewThreadToolbar /> } : {})}
           send={dock.primary ?? sendButton} />
