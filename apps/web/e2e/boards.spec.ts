@@ -304,6 +304,29 @@ test("Clear read takes an unread finished thread out of Priority and marks it re
   await expect.poll(() => received(page, "mark_read").then((f) => f.map((x) => x.threadId))).toContain("t-done");
 });
 
+test("Mark all as read takes unread finished threads out of Priority", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "", unread: true });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-done"]');
+  await expect(row).toBeVisible();
+  await page.getByLabel("Priority actions").click();
+  await page.getByRole("menuitem", { name: "Mark all as read" }).click();
+  await expect(row).toHaveCount(0);
+  await expect.poll(() => received(page, "mark_read").then((f) => f.map((x) => x.threadId))).toContain("t-done");
+});
+
+test("a refused read brings its row back to Priority", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.evaluate(() => { (window as unknown as { __goat2Fake: { refuseMarkRead: string | null } }).__goat2Fake.refuseMarkRead = "internal"; });
+  await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-done"]');
+  await expect(row).toBeVisible();
+  await page.getByRole("button", { name: "Clear read threads" }).click();
+  await expect.poll(() => received(page, "mark_read").then((f) => f.length)).toBeGreaterThan(0);
+  // The row returns (v1 list motion may briefly keep an exiting copy of it, without the row's test id).
+  await expect(row.and(page.getByTestId("sidebar-row-card"))).toBeVisible();
+});
+
 test("the Threads fold is collapsed by default and keeps its open state", async ({ page }) => {
   await open(page, "1NEM-1");
   const toggle = page.getByTestId("sidebar-settled-shelf-toggle");

@@ -28,7 +28,7 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly foldOpen: boolean;
   readonly onFoldOpenChange: (open: boolean) => void;
   readonly onOpenThread: (threadId: string) => void;
-  readonly onPin: (threadId: string, orderKey: string) => void;
+  readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
   /** Marks one thread read; false when it could not be marked (the row returns to Priority). */

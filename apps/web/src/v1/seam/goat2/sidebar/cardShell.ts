@@ -54,7 +54,8 @@ function rootOf(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2Side
 /** The v1 wire shell for a card (exported for tests). */
 export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<string, Goat2SidebarCard>>): Record<string, unknown> {
   const runStatus = RUN_STATUS[card.status];
-  const answered = card.latestAnswerExcerpt.length > 0;
+  // A thread that answered, or that the person has not read, has a completed latest run (v1 unseen completions need one).
+  const answered = card.latestAnswerExcerpt.length > 0 || card.unread === true;
   const latestRunId = runStatus !== undefined || answered ? `goat2-run:${card.id}` : null;
   const live = card.status === "queued" || card.status === "running" || card.status === "needs_you";
   const kind = card.needsYou?.kind;
@@ -79,7 +80,7 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     ...(card.parent
       ? { launchedBy: { kind: "launch", threadId: card.parent.threadId, environmentId: null, environmentLabel: null, threadTitle: parent?.title ?? null, via: "thread_launch" } }
       : {}),
-    ...(answered ? { latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160) } : {}),
+    ...(card.latestAnswerExcerpt.length > 0 ? { latestAnswerExcerpt: card.latestAnswerExcerpt.slice(0, 160) } : {}),
     sideChatOf: null,
     forkedFrom: null,
     activeProviderThreadId: null,

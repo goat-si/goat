@@ -6,12 +6,16 @@ describe("pin order keys", () => {
     let keys: Array<string | null> = [null];
     for (let i = 0; i < 500; i++) {
       const next = pinKeyAfter(keys);
+      if (next === null) throw new Error("no key");
       expect(next.length).toBeLessThanOrEqual(128);
       for (const k of keys) if (k !== null) expect(next > k).toBe(true);
       keys = [...keys, next];
     }
     expect(pinKeyAfter(["a0", "a00"])).toBe("p0000000001");
     expect(pinKeyAfter(["zz"])).toBe("zz1");
+    // A foreign key already at the host's 128-character limit cannot be followed.
+    expect(pinKeyAfter(["z".repeat(128)])).toBeNull();
+    expect(pinKeyAfter(["z".repeat(127)])).toBe("z".repeat(127) + "1");
   });
   it("order by key code units, then pin time", () => {
     const rows = [

@@ -65,6 +65,8 @@ export function item(threadId: string, runId: string, id: string, at: string, bo
 
 export class FakeHost implements Transport {
   state: ConnectionState = "connecting";
+  /** Tests only: when set, mark_read is refused with this error code. */
+  refuseMarkRead: string | null = null;
   private frameCbs = new Set<(f: HostFrame) => void>();
   private stateCbs = new Set<(s: ConnectionState) => void>();
   private cardSubs = new Set<string>();
@@ -372,6 +374,9 @@ export class FakeHost implements Transport {
         return outcome.ok ? this.ok(outcome.value) : { type: "command_result", ok: false, error: outcome.error };
       }
       case "mark_read":
+        // Tests only: refuse a read with a real error (a read that failed, not a host without read state).
+        if (this.refuseMarkRead !== null) return { type: "command_result", ok: false, error: { code: this.refuseMarkRead, reason: "internal", message: "The read was refused.", retryable: true } } as unknown as CommandResult;
+        return this.unavailable("fake_host_unsupported", "unavailable", "The demo host does not serve mark_read.");
       case "list_bot_notes":
       case "write_bot_notes":
         // Not simulated: the demo host says so instead of pretending the command worked.

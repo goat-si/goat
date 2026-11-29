@@ -62,7 +62,8 @@ export interface ThreadSidebarListProps {
   readonly foldOpen: boolean;
   readonly onFoldOpenChange: (open: boolean) => void;
   readonly onOpenThread: (threadId: string) => void;
-  readonly onPin: (threadId: string, orderKey: string) => void;
+  /** orderKey null: no key can follow the last pin's (the key space is full). */
+  readonly onPin: (threadId: string, orderKey: string | null) => void;
   readonly onUnpin: (threadId: string) => void;
   readonly onRename: (threadId: string, title: string) => void;
   /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
@@ -137,16 +138,17 @@ export function comparePinOrder(
 const PIN_KEY = /^p[0-9a-z]{10}$/;
 /**
  * A pin order key after every existing one, bounded (the host takes keys up to 128 characters): "p" + a 10-digit base-36
- * counter; a key written by another client that sorts later is extended by one character.
+ * counter; a key written by another client that sorts later is extended by one character; null when that key is already
+ * 128 characters long (no key can follow it).
  */
-export function pinKeyAfter(keys: ReadonlyArray<string | null>): string {
+export function pinKeyAfter(keys: ReadonlyArray<string | null>): string | null {
   const max = keys.reduce<string>((m, k) => (k !== null && k > m ? k : m), "");
   if (PIN_KEY.test(max)) {
     const next = (parseInt(max.slice(1), 36) + 1).toString(36);
     if (next.length <= 10) return "p" + next.padStart(10, "0");
   }
   if (max < "p0000000001") return "p0000000001";
-  return max.length < 128 ? max + "1" : max;
+  return max.length < 128 ? max + "1" : null;
 }
 
 const noop = () => {};
@@ -329,10 +331,9 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       canOperate: () => true,
       liftedOnly: (row) => ownRank(row) === null,
     });
-  const markReadPlan = withFolded({
-    markRead: selectPriorityMarkReadTargets({ threads: priorityRows, localLastVisitedAtByKey: {}, canOperate: () => true }),
-    releaseKeys: [],
-  });
+  const markReadTargets = selectPriorityMarkReadTargets({ threads: priorityRows, localLastVisitedAtByKey: {}, canOperate: () => true });
+  // Rows marked read leave Priority (a hold would keep them); a failed read restores its row.
+  const markReadPlan = withFolded({ markRead: markReadTargets, releaseKeys: markReadTargets.map(keyOf) });
   const clearPlan = withFolded(
     selectPriorityClear({
       threads: priorityRows,

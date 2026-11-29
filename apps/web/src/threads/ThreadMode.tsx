@@ -15,6 +15,7 @@ import { plannedProps } from "../planned/Planned.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
+import { isThreadUnread } from "./readState.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
@@ -55,34 +56,52 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
   const client = useClient();
   const [sidebarError, setSidebarError] = useState<string | null>(null);
-  // Reading a thread: the host's read mark (mark_read; a host without it refuses, and the local mark stands in) and this
-  // client's read mark.
+  // Reading a thread (readState.ts): this client's marks, and the host's (mark_read). A host without read state refuses
+  // as unavailable and the local marks stand; any other refusal restores the previous local marks (unless a newer visit
+  // replaced them) so the row comes back.
   const markRead = async (id: string): Promise<boolean> => {
-    setUi((s) => ({ readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
     const card = snap.cards[id];
+    const at = new Date().toISOString();
+    const prevMark = ui.readMarks[id];
+    const prevAnswer = ui.readAnswers?.[id];
+    setUi((s) => ({ readMarks: { ...s.readMarks, [id]: at }, ...(card ? { readAnswers: { ...s.readAnswers, [id]: card.latestAnswerExcerpt } } : {}) }));
     if (!card) return true;
     const r = await client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq });
-    return r.ok || r.error?.code === "unavailable";
+    if (r.ok) return true;
+    if (r.error?.code === "unavailable") return true;
+    setUi((s) => {
+      if (s.readMarks[id] !== at) return {};
+      const readMarks = { ...s.readMarks };
+      const readAnswers = { ...s.readAnswers };
+      if (prevMark === undefined) delete readMarks[id]; else readMarks[id] = prevMark;
+      if (prevAnswer === undefined) delete readAnswers[id]; else readAnswers[id] = prevAnswer;
+      return { readMarks, readAnswers };
+    });
+    return false;
   };
-  const open = (id: string) => {
-    setUi((s) => ({ threadId: id, readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
-    void markRead(id);
-  };
+  // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
+  // (again once its card arrives) and when the person leaves it, so what arrived while it was open is read too.
+  const markReadRef = useRef(markRead);
+  markReadRef.current = markRead;
+  const selectedLoaded = selected !== null;
+  useEffect(() => {
+    const id = ui.threadId;
+    if (!id) return;
+    void markReadRef.current(id);
+    return () => { void markReadRef.current(id); };
+  }, [ui.threadId, selectedLoaded]);
+  const open = (id: string) => setUi({ threadId: id });
   const providers = useProviderEntries();
-  // The list's cards (structure/72): thread cards, not bots or archived ones. Unread: never the open thread; a local read
-  // mark at or after the card's last change means read; otherwise the host's card.unread, or (an older host without it)
-  // a local mark older than the card's last change.
+  // The list's cards (structure/72): thread cards, not bots or archived ones, with unread from readState.ts.
   const listCards = useMemo(() => {
     const out: Record<string, ThreadCard> = {};
     for (const c of Object.values(snap.cards)) {
       if (c.kind === "bot" || c.archivedAt) continue;
-      const mark = ui.readMarks[c.id];
-      const readHere = mark !== undefined && mark >= c.updatedAt;
-      const unread = c.id !== ui.threadId && !readHere && (c.unread ?? mark !== undefined);
+      const unread = isThreadUnread(c, ui.threadId, ui.readAnswers ?? {});
       out[c.id] = unread === (c.unread ?? false) ? c : { ...c, unread };
     }
     return out;
-  }, [snap.cards, ui.readMarks, ui.threadId]);
+  }, [snap.cards, ui.readAnswers, ui.threadId]);
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const command = (body: Parameters<typeof client.command>[0], what: string) => {
     setSidebarError(null);
@@ -100,7 +119,12 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
         <ThreadSidebarList cards={listCards} activeThreadId={ui.threadId} providers={providers}
           foldOpen={ui.threadsFoldOpen ?? false} onFoldOpenChange={(threadsFoldOpen) => setUi({ threadsFoldOpen })}
           onOpenThread={open}
-          onPin={(threadId, orderKey) => command({ type: "pin_thread", threadId, orderKey }, "Could not pin")}
+          onPin={(threadId, orderKey) => {
+            if (orderKey !== null) { command({ type: "pin_thread", threadId, orderKey }, "Could not pin"); return; }
+            // No order key can follow the last pin's: pinned without one (lane C: the key is optional), shown first.
+            command({ type: "pin_thread", threadId }, "Could not pin");
+            setSidebarError("Pinned without an order: the pin order is full.");
+          }}
           onUnpin={(threadId) => command({ type: "unpin_thread", threadId }, "Could not unpin")}
           onRename={(threadId, title) => command({ type: "rename_thread", threadId, title }, "Could not rename")}
           onMarkRead={markRead} />
