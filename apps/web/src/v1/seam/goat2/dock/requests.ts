@@ -28,9 +28,16 @@ export interface Goat2DockRequests {
 }
 
 export const DECISION_QUESTION_ID = "decision";
+/** Approval decisions this client can send (contracts RequestOutcomeKnown); an engine may offer newer ones. */
+export const KNOWN_APPROVAL_DECISIONS: ReadonlySet<string> = new Set(["accept", "acceptForSession", "acceptAlways", "decline", "cancel"]);
 export const RESEND_QUESTION_ID = "resend";
 const RESEND_LABEL = "Resend";
 const DROP_LABEL = "Drop";
+
+function knownOptions(options: ReadonlyArray<{ readonly decision: string; readonly label: string }>): ReadonlyArray<ProviderApprovalOption> {
+  const known = options.filter((o) => KNOWN_APPROVAL_DECISIONS.has(o.decision)) as unknown as ReadonlyArray<ProviderApprovalOption>;
+  return known.length > 0 ? known : [{ decision: "cancel", label: "Dismiss" }];
+}
 
 function question(q: {
   id: string; header: string; question: string;
@@ -69,7 +76,9 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
         createdAt,
         ...(a.prompt !== undefined ? { detail: a.prompt } : {}),
         ...(a.reason ? { reason: a.reason } : {}),
-        ...(a.options ? { options: a.options as ReadonlyArray<ProviderApprovalOption> } : {}),
+        // Only decisions this client knows are offered: a newer one is never sent. If the engine offered only newer
+        // ones, the person can still dismiss (cancel), never approve something the engine did not offer.
+        ...(a.options ? { options: knownOptions(a.options) } : {}),
         responseCapability: "live",
         supportsFeedback: false,
       });
@@ -122,6 +131,9 @@ export function dockRequests(open: ReadonlyArray<Goat2OpenRequest>, items: Reado
         responseCapability: "live",
         dismissible: true,
       });
+    } else {
+      // A request kind from a newer host: shown with its summary, can only be dismissed (cancel), never answered.
+      notLoaded(requestId, createdAt, "Request", r.summary);
     }
   }
   return { approvals, userInputs, decisionOptionIds, resendRequests, unloaded };

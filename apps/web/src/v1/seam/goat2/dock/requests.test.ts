@@ -62,6 +62,24 @@ describe("dockRequests", () => {
     expect(resolveBody("ask_2", answers!, d)).toEqual({ outcome: "decided", optionId: "b" });
   });
 
+  it("offers only approval decisions this client knows; only newer ones leave a dismiss", () => {
+    const mixed = item("t", "r1", "it-m", T, { type: "approval_request", requestId: "req-m", requestKind: "command", prompt: "ls",
+      options: [{ decision: "acceptOnce", label: "Once" }, { decision: "accept", label: "Approve" }, { decision: "decline", label: "Decline" }] });
+    const newer = item("t", "r1", "it-n", T, { type: "approval_request", requestId: "req-n", requestKind: "command", prompt: "ls",
+      options: [{ decision: "acceptOnce", label: "Once" }] });
+    const d = dockRequests([
+      { requestId: "req-m", runId: "r1", itemId: "it-m", kind: "approval", summary: "Run?", at: T },
+      { requestId: "req-n", runId: "r1", itemId: "it-n", kind: "approval", summary: "Run?", at: T },
+    ], { "req-m": mixed, "req-n": newer });
+    expect(d.approvals.map((a) => a.options!.map((o) => o.decision))).toEqual([["accept", "decline"], ["cancel"]]);
+  });
+
+  it("docks a request of a newer kind as dismiss-only", () => {
+    const d = dockRequests([{ requestId: "req-z", runId: null, itemId: null, kind: "future_kind", summary: "Something new", at: T }], {});
+    expect(d.userInputs.map((u) => [u.requestId, u.responseCapability, u.dismissible, u.questions[0]!.question])).toEqual([["req-z", "not_resumable", true, "Something new"]]);
+    expect(resolveBody("req-z", { anything: "x" }, d)).toBeNull();
+  });
+
   it("uses a runless request's own item (RequestOpened.item)", () => {
     const own = item("t", "", "it-own", T, { type: "user_input_request", requestId: "req-own", questions: [
       { id: "branch", header: "Branch", question: "Pick a branch", options: [{ label: "main", description: "" }, { label: "release", description: "" }] }] });

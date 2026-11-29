@@ -188,7 +188,7 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     if (card) {
       // While a model change is pending the message stays in the composer (sending would race the change).
       if (modelChangePending(card.id)) return;
-      client.sendMessage({ threadId: card.id }, text, card.followUpMode === "followup" ? "followup" : "steer");
+      client.sendMessage({ threadId: card.id }, text, card.followUpMode === "steer" ? "steer" : "followup");
       setDraft((d) => (d.trim() === text ? "" : d));
       return;
     }

@@ -34,7 +34,7 @@ import { ShieldIcon } from "../../../components/solar/index.tsx";
 import { scopeThreadRef } from "@goat/client-runtime/environment";
 import { ThreadId } from "@goat/contracts";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { dockRequests, resolveBody, type Goat2OpenRequest, type Goat2Resolve } from "./requests.ts";
+import { dockRequests, KNOWN_APPROVAL_DECISIONS, resolveBody, type Goat2OpenRequest, type Goat2Resolve } from "./requests.ts";
 import type { TurnItem } from "../../../../host/wire.ts";
 
 export type Goat2ResolveRequest = { readonly requestId: string } & (
@@ -147,6 +147,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
     });
   };
   const onRespondToApproval = async (requestId: RuntimeRequestId, decision: ProviderApprovalDecision) => {
+    if (!KNOWN_APPROVAL_DECISIONS.has(decision)) return; // never send a decision this client does not know
     await send({ requestId, outcome: decision });
   };
   const onToggleOption = (questionId: string, optionValue: string) => {
