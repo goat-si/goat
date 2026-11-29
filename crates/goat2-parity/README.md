@@ -34,6 +34,35 @@ distinct archive time in observation order across threads, so threads archived t
 a refused send stays `input.refused`), `request.opened {request, requestKind}`, `request.resolved {request,
 outcome}` and `needs.count {asks, resends}` (each change of the thread's needs-you counts).
 
+Terminal frames (format additions of 2026-11-29, `docs/parity/terminal.md` terminal_frame_bounds): `terminal_input
+{thread, terminal, data, repeat?}`, `terminal_resize {thread, terminal, cols, rows}`, `terminal_subscribe {thread,
+terminal, cols, rows}` and `terminal_open {thread, cols, rows, cwd?}` each send one terminal frame. `terminal` is a core
+id (`t1`) the run never opened, so a frame that passes the frame checks is refused for its unknown terminal and nothing
+reaches a terminal core. `data` is sent `repeat` times over (at most 1 Mi UTF-16 units in all); an open's `cwd` is a
+relative path under the run's workspace that no runner creates (absent: the thread's folder); `malformed` replaces
+wire fields (`data`, `cols`, `rows`) with a value their type cannot hold (no string for `data`; no number, or a
+fraction, for a size). The step's thread is started by an earlier step, and a scenario with terminal steps has no
+streams and no steps other than starts. Each reply is `terminal.refused {step, code, terminal?}` on the step's thread,
+with `code` one of `input_empty`, `input_too_long`, `grid_out_of_range`, `bad_frame`, `unknown_terminal`,
+`cwd_not_found`, or `other` for a reply the runner cannot name (never in an expectation). `terminal` is the terminal
+the refusal names: the GOAT 2 runner reads it from the error frame (`t1: ...`), the v1 driver from the call the failure
+answers. Open refusals name none, and GOAT 2's `bad_frame` names none (it never repeats a frame it could not read), so
+expectations leave it out there. The GOAT 2 runner names replies by the host's own texts (terminal/ws.rs
+`input_problem` and `grid_problem`, `TerminalError::NotAttached`, `check_cwd`, ws/mod.rs `bad_frame_message`). A frame
+the host does not answer within 10 s records nothing, so the comparison misses its refusal; a second answer within
+300 ms is a second refusal.
+
+The v1 runner sends a scenario with terminal steps to its terminal driver
+(`v1-runner/ParityTerminalScenarios.integration.test.ts`). Each payload is decoded with the schema of the v1 RPC that
+carries it (`terminal.write`, `terminal.resize`, `terminal.attach`, `terminal.open`); a payload that decodes goes to
+v1's `TerminalManager`, built by its testkit with a fake PTY: write, resize with no attached viewer, and open without
+`ThreadWorkspaceService.prepareTerminal` (the manager checks the folder first). Decode issues are named by field and
+check, `TerminalSessionLookupError` is `unknown_terminal` and `TerminalCwdNotFoundError` `cwd_not_found`
+(`v1-runner/traceFromV1Terminal.ts`). A manager refusal names the terminal in v1's own error (`terminalId`); a decode
+refusal, whose error names none, names the terminal of the call it answers. A start step only names the thread (v1's
+terminal manager takes any thread id), an open uses the step id as v1's terminal id and the run's folder as its default
+`cwd`, and an accepted subscribe fails the run: attaching is past the frame checks.
+
 The v1 runner sends a scenario without streams to its thread driver
 (`v1-runner/ParityThreadScenarios.integration.test.ts`): `start` becomes v1's `thread.create` (a side chat as v1's
 side chat tab sends it, copying the main thread's model selection, runtime mode, branch and worktree path; a side
@@ -119,7 +148,9 @@ across threads: each log line is placed at the first card change (`cardSeq`) tha
 its own log order. A card for a thread the scenario does not name (other than the threads the host had before the
 first step, such as the GOAT bot's home thread) is an error, so a refused start that still created a thread
 fails. Every host gets its own terminal core settings (`HC_SOCKET`, `HC_SESSION`, `XDG_STATE_HOME` in the run's
-folder, `GOAT2_HC_BIN` pointing at a file that does not exist), so nothing reaches this machine's `hc`.
+folder), so nothing reaches this machine's `hc`. `GOAT2_HC_BIN` names a sentinel script in the run's folder that records
+each run and exits 1; with no core on the socket the host runs it for any core call, and since no step opens a terminal
+a recorded run fails the scenario, naming the step the host was last sent.
 `GOAT2_PARITY_KEEP_DIR=1` keeps the run's folder (data dir, `host.stderr`, fake reports) and prints its path.
 The stream counts as consumed only when every session the recording opens (each thread/start or
 thread/resume, per runtime_exit segment) has a report with all its thread and turn requests consumed.

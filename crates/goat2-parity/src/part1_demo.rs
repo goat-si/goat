@@ -1044,7 +1044,9 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
         data: &cdata,
         fake: &cfake,
         transcript: &ctp,
-        max_runs: Some(OPEN_RUNS),
+        // No fixed cap: the host admits runs while its pressure is not critical (goat2 8389a75,
+        // GOAT2_MAX_RUNS is 1..=4 now, so it cannot hold 5 open runs).
+        max_runs: None,
         hold: true,
     };
     let mut host = Host::start(&crash_env)?;
@@ -1064,7 +1066,7 @@ fn c1(ctx: &Ctx) -> Result<Criterion, String> {
             .iter()
             .all(|t| h.has(t, |l| l["type"] == "run.accepted"))
     }) {
-        return Err("the 5 runs to leave open did not start".into());
+        return Err("the 5 runs to leave open did not start (the host queues new runs while its pressure is critical; see the host_status frame)".into());
     }
     host.kill9();
     release(&cfake, u64::MAX);

@@ -150,6 +150,7 @@ pub(crate) fn kind(e: &TraceEvent) -> crate::trace::TraceKind {
         E::RequestOpened { .. } => K::RequestOpened,
         E::RequestResolved { .. } => K::RequestResolved,
         E::NeedsCount { .. } => K::NeedsCount,
+        E::TerminalRefused { .. } => K::TerminalRefused,
     }
 }
 pub(crate) fn thread(e: &TraceEvent) -> &str {
@@ -171,6 +172,7 @@ pub(crate) fn thread(e: &TraceEvent) -> &str {
         | CommandRefused { thread, .. }
         | RequestOpened { thread, .. }
         | RequestResolved { thread, .. }
-        | NeedsCount { thread, .. } => thread,
+        | NeedsCount { thread, .. }
+        | TerminalRefused { thread, .. } => thread,
     }
 }
