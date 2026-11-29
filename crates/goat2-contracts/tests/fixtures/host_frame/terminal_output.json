@@ -1,0 +1,10 @@
+{
+  "cursor": {
+    "epoch": 1795914998315000,
+    "position": 4113
+  },
+  "data": "echo:git status\r\n",
+  "subId": "example",
+  "terminalId": "t7",
+  "type": "terminal_output"
+}
