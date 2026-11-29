@@ -82,8 +82,16 @@ async fn upgrade(
     {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    ws.on_upgrade(move |socket| connection(socket, app))
+    ws.max_message_size(CLIENT_MESSAGE_MAX_BYTES)
+        .max_frame_size(CLIENT_MESSAGE_MAX_BYTES)
+        .on_upgrade(move |socket| connection(socket, app))
 }
+/// Largest message (and WebSocket frame) a client may send. Every client frame is text: the
+/// largest legitimate one is a 120,000-character message (v1
+/// PROVIDER_SEND_TURN_MAX_INPUT_CHARS) at worst-case JSON escaping, about 720 KB; terminal input
+/// is 65,536 bytes (v1 terminal.ts). Attachments travel as blob references, never inline. A
+/// larger message closes that connection only.
+pub const CLIENT_MESSAGE_MAX_BYTES: usize = 1024 * 1024;
 type Tx = mpsc::UnboundedSender<Value>;
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     match serde_json::to_value(frame) {
@@ -1391,6 +1399,45 @@ mod tests {
             })
             .await;
             assert_eq!(reply["value"]["deduped"], deduped, "{reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_message_over_the_cap_closes_only_that_connection() {
+        let (_dir, _host, url) = setup().await;
+        let mut big = connect(&url).await;
+        let padding = "x".repeat(CLIENT_MESSAGE_MAX_BYTES + 1);
+        let _ = big
+            .send(ClientMessage::Text(
+                json!({"type":"pong","at":"t","pad":padding})
+                    .to_string()
+                    .into(),
+            ))
+            .await;
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match big.next().await {
+                    None | Some(Err(_)) | Some(Ok(ClientMessage::Close(_))) => return true,
+                    Some(Ok(_)) => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(closed);
+        // Another connection still works, including a message just under the cap.
+        let mut ws = connect(&url).await;
+        let near = "y".repeat(CLIENT_MESSAGE_MAX_BYTES - 200);
+        write(
+            &mut ws,
+            json!({"type":"read_page","reqId":"p","threadId":"t","before":2,"limit":1,"pad":near}),
+        )
+        .await;
+        loop {
+            let v = read(&mut ws).await;
+            if v["reqId"] == "p" {
+                break;
+            }
         }
     }
 }
