@@ -1,0 +1,340 @@
+//! Owner-only secret files.
+//!
+//! Port of GOAT v1 `apps/server/src/auth/ServerSecretStore.ts` @ 916b5ccc1b2: one file per name,
+//! `<dir>/<name>.bin`, the directory 0700 and every file 0600 (:185-194, :266-272); `set` writes a
+//! temporary file and renames it over the name (:254-290); `create` writes and syncs a temporary
+//! file opened exclusively, then hard-links it to the name, so a reader never sees a partly written
+//! value and a second create fails with `AlreadyExists` (:292-330); `remove` of a missing name is
+//! fine (:384-402); a name with a path separator or NUL is refused (:219-223).
+//!
+//! Not carried: v1's directory watch and revision counter (:196-217) feed v1's settings cache,
+//! which GOAT 2 does not have; v1's Windows rename retry (:19-22) waits for Windows work.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use rand::RngCore;
+
+/// v1 `emptySecretRepair` (:224): one repair of an empty value at a time.
+static EMPTY_SECRET_REPAIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A store failure. The text never names the secret: callers log [StoreError::kind] alone, since
+/// a request value's store name is derived from its ref.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("Refused a secret name: a secret name cannot contain a path separator.")]
+    Name,
+    #[error("Failed to read a secret.")]
+    Read(#[source] io::Error),
+    #[error("Failed to persist a secret.")]
+    Persist(#[source] io::Error),
+    #[error("Failed to remove a secret.")]
+    Remove(#[source] io::Error),
+    #[error("Failed to secure the secrets directory.")]
+    Secure(#[source] io::Error),
+}
+
+impl StoreError {
+    /// v1 `isSecretAlreadyExistsError` (:157-158).
+    pub fn is_already_exists(&self) -> bool {
+        matches!(self, Self::Persist(e) if e.kind() == io::ErrorKind::AlreadyExists)
+    }
+
+    /// A fixed tag for logs (v1 logs `errorTag` only, `SecretRequests.ts:335-343`).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Read(_) => "read",
+            Self::Persist(_) => "persist",
+            Self::Remove(_) => "remove",
+            Self::Secure(_) => "secure",
+        }
+    }
+}
+
+/// v1 `ServerSecretStore` service shape (:160-175). Every call touches one small file.
+pub trait SecretStore: Send + Sync {
+    /// The directory the files live in; `None` for a store without files (tests).
+    fn directory(&self) -> Option<&Path>;
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError>;
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError>;
+    /// Fails with an `AlreadyExists` [StoreError::Persist] when the name is taken.
+    fn create(&self, name: &str, value: &[u8]) -> Result<(), StoreError>;
+    fn remove(&self, name: &str) -> Result<(), StoreError>;
+    /// Removes `name` and says whether it was there: a one-use value counts as used only by the
+    /// caller whose removal took it. Must be atomic: of two concurrent callers, at most one sees
+    /// `true`.
+    fn remove_present(&self, name: &str) -> Result<bool, StoreError>;
+    /// The lock every service using this store holds around its store calls (v1 `consumeLock`),
+    /// so services sharing a store, with or without a directory, never hand one ref out twice.
+    fn consume_lock(&self) -> Arc<Mutex<()>>;
+    /// Removes temporary copies an interrupted or failed write left behind, older than
+    /// [STALE_TEMPORARY_MS] at `now_ms`; returns how many. A store without files has none.
+    fn remove_stale_temporaries(&self, _now_ms: i64) -> usize {
+        0
+    }
+    /// Every stored name (without `.bin`), for the expiry sweep.
+    fn names(&self) -> Result<Vec<String>, StoreError>;
+
+    /// v1 `getOrCreateRandom` (:332-382): an empty stored value is replaced; a create that loses
+    /// to a concurrent create reads the winner's bytes. Repair of an empty value is serialized and
+    /// rechecked (v1 `emptySecretRepair`, :224, :334-343), so one caller never removes another's
+    /// fresh replacement.
+    fn get_or_create_random(&self, name: &str, bytes: usize) -> Result<Vec<u8>, StoreError> {
+        if let Some(existing) = self.get(name)?.filter(|v| !v.is_empty()) {
+            return Ok(existing);
+        }
+        let _repair = EMPTY_SECRET_REPAIR
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match self.get(name)? {
+            Some(existing) if !existing.is_empty() => return Ok(existing),
+            Some(_) => self.remove(name)?,
+            None => {}
+        }
+        let mut generated = vec![0u8; bytes];
+        rand::rng().fill_bytes(&mut generated);
+        match self.create(name, &generated) {
+            Ok(()) => Ok(generated),
+            Err(error) if error.is_already_exists() => self.get(name)?.ok_or_else(|| {
+                StoreError::Read(io::Error::other(
+                    "secret vanished after concurrent creation",
+                ))
+            }),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The file-backed store under `<data_dir>/secrets`.
+#[derive(Debug)]
+pub struct FileSecretStore {
+    dir: PathBuf,
+    lock: Arc<Mutex<()>>,
+}
+
+impl FileSecretStore {
+    /// Creates the directory if needed and makes it owner-only (v1 :185-194).
+    pub fn open(dir: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir).map_err(StoreError::Secure)?;
+        set_mode(&dir, 0o700).map_err(StoreError::Secure)?;
+        let lock = lock_for_dir(&dir);
+        Ok(Self { dir, lock })
+    }
+
+    fn path(&self, name: &str) -> Result<PathBuf, StoreError> {
+        if name.is_empty() || name.contains(['/', '\\', '\0']) {
+            return Err(StoreError::Name);
+        }
+        Ok(self.dir.join(format!("{name}.bin")))
+    }
+
+    fn temp_path(path: &Path) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+        PathBuf::from(name)
+    }
+}
+
+impl SecretStore for FileSecretStore {
+    fn directory(&self) -> Option<&Path> {
+        Some(&self.dir)
+    }
+
+    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        match fs::read(self.path(name)?) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(StoreError::Read(e)),
+        }
+    }
+
+    fn set(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
+        let path = self.path(name)?;
+        let temp = Self::temp_path(&path);
+        // The temp file is created 0600, so the rename is the last step: `set` either fails with
+        // the old value in place or succeeds (no failure after the new value is published).
+        // Before publishing, every other temporary name of this value goes, and must go: a link
+        // `create` failed to unlink still holds the old envelope, which may carry a value this
+        // write is replacing because it was used (final review 5).
+        let result = write_exclusive(&temp, value, false)
+            .and_then(|()| self.remove_temporaries_except(&path, Some(&temp)))
+            .and_then(|()| fs::rename(&temp, &path));
+        result.map_err(|e| {
+            let _ = fs::remove_file(&temp);
+            StoreError::Persist(e)
+        })
+    }
+
+    fn create(&self, name: &str, value: &[u8]) -> Result<(), StoreError> {
+        let path = self.path(name)?;
+        let temp = Self::temp_path(&path);
+        let result = write_exclusive(&temp, value, true).and_then(|()| fs::hard_link(&temp, &path));
+        let _ = fs::remove_file(&temp);
+        result.map_err(StoreError::Persist)
+    }
+
+    fn remove(&self, name: &str) -> Result<(), StoreError> {
+        let path = self.path(name)?;
+        self.remove_temporaries_of(&path);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StoreError::Remove(e)),
+        }
+    }
+
+    fn remove_present(&self, name: &str) -> Result<bool, StoreError> {
+        let path = self.path(name)?;
+        // A temporary name a crash or a failed unlink left behind (a hard link to the same
+        // value, from `create`) goes with it (final review 4).
+        self.remove_temporaries_of(&path);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(StoreError::Remove(e)),
+        }
+    }
+
+    fn consume_lock(&self) -> Arc<Mutex<()>> {
+        self.lock.clone()
+    }
+
+    fn remove_stale_temporaries(&self, now_ms: i64) -> usize {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return 0;
+        };
+        let mut removed = 0;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            // `<name>.bin.<uuid>.tmp` from set / create (see temp_path).
+            if !(name.ends_with(".tmp") && name.contains(".bin.")) {
+                continue;
+            }
+            if is_stale(&entry, now_ms) && fs::remove_file(entry.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
+
+    fn names(&self) -> Result<Vec<String>, StoreError> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&self.dir).map_err(StoreError::Read)? {
+            let entry = entry.map_err(StoreError::Read)?;
+            if let Some(name) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_suffix(".bin"))
+            {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
+}
+
+/// Opens `path` exclusively with mode 0600 (v1 `flag: "wx", mode: 0o600`), never following or
+/// replacing an existing path, writes `value`, and syncs it when `sync` is set.
+pub(crate) fn write_exclusive(path: &Path, value: &[u8], sync: bool) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(value)?;
+    if sync {
+        file.sync_all()?;
+    }
+    drop(file);
+    set_mode(path, 0o600)
+}
+
+#[cfg(unix)]
+pub(crate) fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+pub(crate) fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
+    Ok(())
+}
+
+impl FileSecretStore {
+    /// Removes `<name>.bin.<uuid>.tmp` copies of `path` (see [Self::temp_path]). Called with a
+    /// value's removal, which runs under the consume lock that every in-place write of this store
+    /// also holds; `create` of a name that already exists only ever loses its own temp copy.
+    fn remove_temporaries_of(&self, path: &Path) {
+        let _ = self.remove_temporaries_except(path, None);
+    }
+
+    /// [Self::remove_temporaries_of], except `keep`, failing when one cannot be listed or removed.
+    fn remove_temporaries_except(&self, path: &Path, keep: Option<&Path>) -> io::Result<()> {
+        let Some(prefix) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| format!("{n}."))
+        else {
+            return Ok(());
+        };
+        let mut failed = None;
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if !(name.starts_with(&prefix) && name.ends_with(".tmp")) {
+                continue;
+            }
+            let entry_path = entry.path();
+            if keep.is_some_and(|keep| keep == entry_path) {
+                continue;
+            }
+            match fs::remove_file(&entry_path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => failed = Some(e),
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+}
+
+/// A temporary copy older than this is from a write that ended (no write takes a minute): the
+/// sweep removes it, so a crash or a failed unlink never leaves a secret behind for long.
+pub const STALE_TEMPORARY_MS: i64 = 60 * 1000;
+
+/// Whether `entry` was last modified more than [STALE_TEMPORARY_MS] before `now_ms`; an entry
+/// whose time cannot be read counts as stale.
+pub(crate) fn is_stale(entry: &fs::DirEntry, now_ms: i64) -> bool {
+    let modified = entry
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64);
+    modified.is_none_or(|mtime| now_ms - mtime > STALE_TEMPORARY_MS)
+}
+
+/// One lock per store directory in this process (one GOAT server per machine and data dir,
+/// docs/DECISIONS.md), shared by every [FileSecretStore] opened on it.
+fn lock_for_dir(dir: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: std::sync::OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    let key = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .entry(key)
+        .or_default()
+        .clone()
+}

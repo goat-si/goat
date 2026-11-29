@@ -57,7 +57,11 @@ fn the_frozen_v1_sample_thread_loads_and_folds_to_its_card_file() {
     assert!(card.last_activity_at.is_some());
     assert!(card.latest_run_completed_at.is_some());
     assert_eq!(card.latest_run_outcome, Some(LatestRunOutcome::Completed));
-    assert_eq!(fold, file.fold);
+    // A full replay tracks native agents from seq 1 (C5-8); the frozen card predates the field.
+    assert_eq!(fold.native_agents_from, Some(1));
+    let mut old_fold = fold.clone();
+    old_fold.native_agents_from = None;
+    assert_eq!(old_fold, file.fold);
 }
 
 #[test]

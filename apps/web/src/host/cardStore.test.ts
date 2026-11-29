@@ -125,14 +125,20 @@ describe("copy on write and the hidden publish (owner 2026-11-30, P5-N hidden-wi
       const { transport, client, subId } = connected();
       reset(transport, subId, [card(1, 1)]);
       client.getSnapshot();
+      client.watchThread("t1");
+      const threadSub = transport.sent.findLast((f) => f.type === "subscribe_thread") as { subId: string };
+      let offset = 0;
       const published = () => (client as unknown as { snapshot: { state: { cards: Record<string, ThreadCard> } } }).snapshot.state.cards["t1"]!.title;
       for (let i = 0; i < 5; i++) {
         transport.emit({ type: "card_changed", subId, card: card(1, 2 + i, "hidden " + i) });
-        transport.emit({ type: "text_append", subId: "nobody", threadId: "t1", itemId: "x", offset: 0, text: "…" } as HostFrame);
+        transport.emit({ type: "text_append", subId: threadSub.subId, threadId: "t1", itemId: "x", offset, text: "…" } as HostFrame);
+        offset += 1;
         transport.emit({ type: "thread_usage", subId: "nobody", threadId: "t1", usage: {}, updatedAt: AT } as unknown as HostFrame);
         await vi.advanceTimersByTimeAsync(20);
       }
       expect(published()).toBe("Thread 1");
+      // The thread's text did fold meanwhile.
+      expect((client as unknown as { snapshot: { state: { threads: Record<string, { streaming: Record<string, string> }> } } }).snapshot.state.threads["t1"]!.streaming["x"]).toBe("…".repeat(5));
       await vi.advanceTimersByTimeAsync(CARD_PUBLISH_HIDDEN_MS);
       expect(published()).toBe("hidden 4");
       // A reader always sees the latest cards.
@@ -169,3 +175,54 @@ describe("copy on write and the hidden publish (owner 2026-11-30, P5-N hidden-wi
   });
 });
 
+describe("card watchers share one wake clock (review P2 on c647dd7)", () => {
+  it("a new watcher's first look, or a watcher stopped before it ran, never wakes the others early (review P2 on 3b043c9)", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { transport, client, subId } = connected();
+      reset(transport, subId, [card(1, 1)]);
+      const wakes: number[] = [];
+      const stopA = client.watchCards(() => { wakes.push(Date.now()); }, { intervalMs: 250 });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(300);
+      transport.emit({ type: "card_changed", subId, card: card(1, 2, "x") });
+      await vi.advanceTimersByTimeAsync(0);
+      transport.emit({ type: "card_changed", subId, card: card(1, 3, "y") });
+      const before = wakes.length;
+      const stopB = client.watchCards(() => {}, { intervalMs: 250 });
+      stopB();
+      const stopC = client.watchCards(() => {}, { intervalMs: 250 });
+      await vi.advanceTimersByTimeAsync(10);
+      expect(wakes.length).toBe(before);
+      await vi.advanceTimersByTimeAsync(260);
+      expect(wakes.length).toBe(before + 1);
+      stopA(); stopC();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("two watchers on the same interval, registered at different times, wake in the same tick after their first look", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { transport, client, subId } = connected();
+      reset(transport, subId, [card(1, 1)]);
+      const wakes: Record<string, number[]> = { a: [], b: [] };
+      const stopA = client.watchCards(() => { wakes.a!.push(Date.now()); client.getSnapshot(); }, { intervalMs: 250 });
+      await vi.advanceTimersByTimeAsync(130);
+      const stopB = client.watchCards(() => { wakes.b!.push(Date.now()); client.getSnapshot(); }, { intervalMs: 250 });
+      for (let i = 0; i < 100; i++) {
+        transport.emit({ type: "card_changed", subId, card: card(1, 2 + i, "t" + i) });
+        await vi.advanceTimersByTimeAsync(20);
+      }
+      stopA(); stopB();
+      // After each one's first look, every wake of B is a wake of A.
+      const later = wakes.b!.slice(1);
+      expect(later.length).toBeGreaterThan(3);
+      for (const t of later) expect(wakes.a).toContain(t);
+      // Still at most one wake per interval each.
+      for (const list of [wakes.a!, wakes.b!.slice(1)]) for (let i = 1; i < list.length; i++) expect(list[i]! - list[i - 1]!).toBeGreaterThanOrEqual(120);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

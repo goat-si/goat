@@ -249,22 +249,37 @@ export class HostClient {
   private cardWatchers = new Set<CardWatcher>();
   /** Set while a card draft is published: its cards already woke the card watchers (writeCard). */
   private cardChangeIds: Set<string> | undefined;
+  /** When any card watcher last woke: watchers share this clock after their first look, so the readers that wake while
+   * the window is hidden (notifications, the dock badge) read the cards in the same tick, and the copy-on-write card map
+   * is copied at most once per interval for all of them (review P2 on c647dd7). */
+  private cardWakeAt = -Infinity;
+  private runCardWatcher(w: CardWatcher) {
+    w.scheduled = false;
+    if (w.timer !== null) { clearTimeout(w.timer); w.timer = null; }
+    if (!this.cardWatchers.has(w)) return;
+    w.last = this.cardWakeAt = Date.now();
+    const changes: CardChanges = { all: w.all, ids: w.ids };
+    w.all = false;
+    w.ids = new Set();
+    w.cb(changes);
+  }
   private wakeCardWatcher(w: CardWatcher) {
     if (w.scheduled) return;
     w.scheduled = true;
     const run = () => {
-      w.scheduled = false;
-      w.timer = null;
-      if (!this.cardWatchers.has(w)) return;
-      w.last = Date.now();
-      const changes: CardChanges = { all: w.all, ids: w.ids };
-      w.all = false;
-      w.ids = new Set();
-      w.cb(changes);
+      if (!w.scheduled) return;
+      // Only a watcher on the shared clock pulls its peers: a first look, or a watcher stopped before it ran, never wakes
+      // the others early (review P2 on 3b043c9).
+      const pulls = w.last !== -Infinity && this.cardWatchers.has(w);
+      this.runCardWatcher(w);
+      if (!pulls) return;
+      // Watchers on the same interval that are waiting wake in this tick too (one read, one copy).
+      for (const o of this.cardWatchers) if (o !== w && o.scheduled && o.timer !== null && o.intervalMs === w.intervalMs) this.runCardWatcher(o);
     };
-    // Never longer than one interval: a wall clock stepped back after the last wake must not hold the wake (review P3 on
-    // e7053fc).
-    const wait = Math.min(w.intervalMs, w.last + w.intervalMs - Date.now());
+    // A watcher's first look is at once; after that it follows the shared clock. Never longer than one interval: a wall
+    // clock stepped back after the last wake must not hold the wake (review P3 on e7053fc).
+    const last = w.last === -Infinity ? -Infinity : Math.max(w.last, this.cardWakeAt);
+    const wait = Math.min(w.intervalMs, last + w.intervalMs - Date.now());
     if (wait <= 0) queueMicrotask(run);
     else w.timer = setTimeout(run, wait);
   }
