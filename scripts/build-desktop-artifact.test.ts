@@ -2194,13 +2194,12 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
       assert.notProperty(mac, "asar");
       assert.notProperty(linux, "asar");
-      // macOS keeps only the helper's driver; Linux still uses the native SDK.
-      const cuaNativeUnpack = [
-        "**/node_modules/@trycua/cua-driver-*/**/*.{node,so,dylib,dll}",
-        "**/node_modules/{@ubjs/node-*/**/*.node,@transcribe-cpp/**/*.{dylib,so,so.*}}",
-      ];
-      assert.deepStrictEqual(mac.asarUnpack, cuaNativeUnpack.slice(1));
-      assert.deepStrictEqual(linux.asarUnpack, cuaNativeUnpack);
+      const native =
+        "**/node_modules/{@ubjs/node-*/**/*.node,@transcribe-cpp/**/*.{dylib,so,so.*}}";
+      const macAssets = "apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}";
+      const linuxDriver = "**/node_modules/@trycua/cua-driver-*/**/*.{node,so,dylib,dll}";
+      assert.deepStrictEqual(mac.asarUnpack, [macAssets, native]);
+      assert.deepStrictEqual(linux.asarUnpack, [linuxDriver, native]);
       assert.deepStrictEqual(win.asar, { smartUnpack: false });
       assert.deepStrictEqual(win.asarUnpack, [WINDOWS_NATIVE_ASAR_UNPACK_GLOB]);
       assert.deepStrictEqual(winWithoutWslRuntime.asar, win.asar);
