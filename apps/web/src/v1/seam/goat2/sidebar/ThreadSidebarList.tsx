@@ -19,14 +19,14 @@
 // clock mark waits for the Paper Part 5 boards. Menu items without a GOAT 2 frame yet (Mark
 // unread, Project settings, Delete, Regenerate title, Fork) show v1's disabled state or are left out as v1 leaves out
 // unsupported ones.
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext } from "@dnd-kit/sortable";
 import * as Schema from "effect/Schema";
 import { OrchestrationProjectShell, ProviderDriverKind, ProviderInstanceId, isSideChatThread, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
 import { threadRuntimeCanArchive, type EnvironmentProject, type EnvironmentThreadShell } from "@goat/client-runtime/state/models";
-import { canSnooze, effectiveSnoozed, snoozeWakeLabel, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
+import { canSnooze, effectiveSnoozed, snoozeWakeLabel, threadWokeAt, type SnoozePreset } from "@goat/client-runtime/state/thread-settled";
 import {
   foldLaunchedThreads,
   foldedUnseenUnder,
@@ -36,6 +36,7 @@ import {
 } from "@goat/client-runtime/state/launch-fold";
 import {
   holdThreadPriorityRank,
+  isThreadWoke,
   markPriorityRead,
   resolveThreadListSection,
   resolveThreadPriorityRank,
@@ -72,8 +73,9 @@ import "./sidebar.css";
 // v1 Sidebar.tsx:289-290.
 const SETTLED_TAIL_INITIAL_COUNT = 10;
 const SETTLED_TAIL_PAGE_COUNT = 25;
-// How long a settled or snoozed open thread waits for its card change before the list stops trying to move on.
-const PARK_WAIT_MS = 2000;
+// How long a settled or snoozed open thread waits for its card change before the list stops trying to move on (a lost
+// update; the person can still move on by hand). Opening another thread ends the wait at once.
+const PARK_WAIT_MS = 30_000;
 
 export interface ThreadSidebarListProps {
   /** Every thread card (bots and archived threads are left out here). */
@@ -96,6 +98,8 @@ export interface ThreadSidebarListProps {
   readonly onArchive: (threadId: string) => Promise<string | null>;
   /** Opens a new thread draft (v1 handleNewThread when no next row is left after parking the open thread). */
   readonly onNewThread: () => void;
+  /** The person saw a snooze wake (opened the woken thread, dismissed its Woke pill, or a Priority read action). */
+  readonly onAcknowledgeWoke: (threadId: string, wokeAt: string) => void;
   /** Marks one thread read (host mark_read, local read mark); false when it could not be marked, so the row returns. */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   /** GOAT 2's provider list (providers frame), for each row's provider mark; null before it arrives. */
@@ -174,7 +178,17 @@ const NO_FRAME_YET: ReadonlySet<ThreadActionMenuId> = new Set(["mark-unread", "p
 
 export function ThreadSidebarList(props: ThreadSidebarListProps) {
   const { cards, activeThreadId } = props;
-  const now = new Date().toISOString();
+  // The list's clock (v1 useNowAfter, hooks/useDeadline.ts): read at mount, on every card change and when the earliest
+  // snooze wake passes. A bare new Date() here would be memoized by the React Compiler, so a wake with no card change
+  // would never re-rank the list (P5-U review r1).
+  const [wakeAt, setWakeAt] = useState<number | null>(null);
+  const wakePassed = useDeadlinePassed(wakeAt);
+  const [clock, setClock] = useState(() => ({ cards, wakeAt, wakePassed, ms: Date.now() }));
+  if (clock.cards !== cards || clock.wakeAt !== wakeAt || clock.wakePassed !== wakePassed) {
+    // oxlint-disable-next-line react/purity -- the clock is re-read only in this render-phase adjustment, as v1 useNowAfter.
+    setClock({ cards, wakeAt, wakePassed, ms: Date.now() });
+  }
+  const now = new Date(clock.ms).toISOString();
   const cardList = Object.values(cards);
   const shells: EnvironmentThreadShell[] = [];
   const cardByKey = new Map<string, Goat2SidebarCard>();
@@ -186,8 +200,14 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     cardByKey.set(keyOf(shell), card);
   }
   const activeKey = activeThreadId ? scopedThreadKey(scopeThreadRef(GOAT2_ENVIRONMENT_ID, activeThreadId as never)) : null;
+  // v1 threadWokeAt: a snooze that ran out (or a hand raised while snoozed) ranks the thread in Priority until a visit
+  // after the wake (isThreadWoke against the shell's lastVisitedAt, which carries the person's seen wake: cardShell.ts).
   const ownRank = (thread: EnvironmentThreadShell): ThreadPriorityRank | null =>
-    resolveThreadPriorityRank({ thread, wokeAt: null, hasChildAttention: false });
+    resolveThreadPriorityRank({ thread, wokeAt: threadWokeAt(thread, { now }), hasChildAttention: false });
+  const wokeAtOf = (thread: EnvironmentThreadShell): string | null => {
+    const wokeAt = threadWokeAt(thread, { now });
+    return isThreadWoke(wokeAt, thread.lastVisitedAt ?? undefined) ? wokeAt : null;
+  };
   const fold = foldLaunchedThreads({ visible: shells, all: shells, now, unseen: (thread) => ownRank(thread) === 2 });
 
   const activeRootKey = launchRootKey(fold, activeKey);
@@ -223,7 +243,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     else if (section === "pinned") pinned.push(thread);
     else threads.push(thread);
   }
-  useDeadlinePassed(nextWakeMs);
+  if (nextWakeMs !== wakeAt) setWakeAt(nextWakeMs);
   holds.current = new Map(priority.map((thread) => [keyOf(thread), thread.settledOverride]));
   const pinnedRows = sortPinnedThreadsByOrderKey(pinned);
   const priorityRows = sortPriorityThreadsForSidebar(priority, rankOf);
@@ -273,6 +293,16 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   // render; dropped once it navigates, the open thread changes, or after PARK_WAIT_MS.
   const pendingPark = useRef<{ key: string; action: "settle" | "snooze"; navigate: () => void; until: number } | null>(null);
   const [, setParkTick] = useState(0);
+  // Opening a woken thread sees its wake (v1 markThreadVisited on the route thread); the hold keeps the row in Priority
+  // while the list stays up.
+  const activeShell = activeKey === null ? undefined : shells.find((thread) => keyOf(thread) === activeKey);
+  const activeWokeAt = activeShell === undefined ? null : wokeAtOf(activeShell);
+  const acknowledgeWoke = useRef(props.onAcknowledgeWoke);
+  acknowledgeWoke.current = props.onAcknowledgeWoke;
+  const activeThreadIdForWoke = activeShell === undefined ? null : (activeShell.id as string);
+  useEffect(() => {
+    if (activeThreadIdForWoke !== null && activeWokeAt !== null) acknowledgeWoke.current(activeThreadIdForWoke, activeWokeAt);
+  }, [activeThreadIdForWoke, activeWokeAt]);
   useLayoutEffect(() => {
     const pending = pendingPark.current;
     if (!pending) return;
@@ -450,7 +480,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         dragOverPinned={false}
         sweepAction={null}
         snoozeWakeLabelText={snoozed && thread.snoozedUntil != null ? snoozeWakeLabel(thread.snoozedUntil, { now }) : null}
-        wokeAt={null}
+        wokeAt={wokeAtOf(thread)}
         isActive={key === activeKey}
         isRouteThread={key === activeKey}
         readOpensPullRequestsInRightPanel={() => false}
@@ -482,7 +512,10 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         onSnooze={(_ref, preset) => attemptSnooze(thread, preset)}
         onUnsnooze={(ref) => attempt(() => props.onUnsnooze(threadIdOf(ref)), "Failed to wake thread")}
         onUnpin={(ref) => props.onUnpin(threadIdOf(ref))}
-        onAcknowledgeWoke={noop}
+        onAcknowledgeWoke={(ref) => {
+          const wokeAt = wokeAtOf(thread);
+          if (wokeAt !== null) props.onAcknowledgeWoke(threadIdOf(ref), wokeAt);
+        }}
       />
     );
   };
@@ -512,14 +545,16 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
       canOperate: () => true,
       liftedOnly: (row) => ownRank(row) === null,
     });
-  const markReadTargets = selectPriorityMarkReadTargets({ threads: priorityRows, localLastVisitedAtByKey: {}, canOperate: () => true });
+  // Woke rows (v1 wokeAtByKey): Mark all read and Clear read count as seeing their wake.
+  const wokeAtByKey = new Map(priorityRows.map((row) => [keyOf(row), wokeAtOf(row)] as const));
+  const markReadTargets = selectPriorityMarkReadTargets({ threads: priorityRows, localLastVisitedAtByKey: {}, wokeAtByKey, canOperate: () => true });
   // Rows marked read leave Priority (a hold would keep them); a failed read restores its row.
   const markReadPlan = withFolded({ markRead: markReadTargets, releaseKeys: markReadTargets.map(keyOf) });
   const clearPlan = withFolded(
     selectPriorityClear({
       threads: priorityRows,
       localLastVisitedAtByKey: {},
-      wokeAtByKey: new Map(),
+      wokeAtByKey,
       attentionByOwnerKey: new Map(priorityRows.filter((row) => liftedChildAttention(fold.liftByKey.get(keyOf(row)))).map((row) => [keyOf(row), true])),
       canOperate: () => true,
     }),
@@ -537,7 +572,11 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         releasedKeys.current.delete(key);
         setReleaseVersion((v) => v + 1);
       },
-      visit: async (thread) => ((await props.onMarkRead(thread.id as string)) ? "visited" : "failed"),
+      visit: async (thread) => {
+        const wokeAt = wokeAtByKey.get(keyOf(thread)) ?? null;
+        if (wokeAt !== null) props.onAcknowledgeWoke(thread.id as string, wokeAt);
+        return (await props.onMarkRead(thread.id as string)) ? "visited" : "failed";
+      },
     }).finally(() => {
       for (const key of plan.releaseKeys) {
         const n = (counts.get(key) ?? 1) - 1;

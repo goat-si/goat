@@ -15,6 +15,16 @@
 //   canSnooze and the row's Settle / Un-settle / Wake actions read the host's own state.
 // - side chat: card.sideChatOf -> sideChatOf (P3-T wp5b), so v1's isSideChatThread keeps side chats out of the list
 //   (Sidebar.logic.ts:926, launchFold.ts:414) and the side chat tab reads v1's shell (sideChat.logic.ts).
+// - Times (P5-U, on lane C's C5-2c card times, as the host reads them in thread_actions/rules.rs CardTimes): the open
+//   request's createdAt is needsYouAt; unknown, or with more than one ask open (needsYouAt is the oldest), it is put after
+//   the snooze so a snoozed question stays visible (rules.rs is_snoozed). The latest run completed at
+//   latestRunCompletedAt; unknown, a failed run of a snoozed thread finished at the snooze (an unknown finish never wakes
+//   a snooze; v1 otherwise reads the runtime's update time) and any other finished run falls back to updatedAt.
+//   latestUserMessageAt is lastActivityAt (none when unknown), so unrelated card
+//   updates never look like an unadopted message (v1 hasQueuedTurnStart).
+// - lastVisitedAt: just before the completion for an unread card; for a read card the completion (else the last
+//   activity) or the person's latest seen snooze wake (wokeAckAt), whichever is later, so a snooze that runs out reads as
+//   v1's Woke until it is seen (isThreadWoke).
 // - The card carries no run start or creation time: both are the card's updatedAt.
 import * as Schema from "effect/Schema";
 import { OrchestrationV2ThreadShell, ThreadId } from "@goat/contracts";
@@ -45,10 +55,22 @@ export interface Goat2SidebarCard {
   readonly snoozedUntil?: string | null | undefined;
   readonly snoozedAt?: string | null | undefined;
   readonly autoSettleDisabledAt?: string | null | undefined;
+  readonly needsYouAt?: string | null | undefined;
+  readonly openAsks?: number | undefined;
+  readonly latestRunCompletedAt?: string | null | undefined;
+  readonly lastActivityAt?: string | null | undefined;
+  /** Client side (ThreadMode, ui-state wokeAcks): the latest snooze wake this person has seen. */
+  readonly wokeAckAt?: string | undefined;
 }
 
 const decode = Schema.decodeUnknownExit(Schema.toCodecJson(OrchestrationV2ThreadShell));
 const RUN_STATUS: Record<string, string> = { queued: "queued", running: "running", needs_you: "waiting", failed: "failed" };
+
+const ms = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
+/** The later of two times (ISO); an unparsable one loses. */
+function later(a: string, b: string | null | undefined): string {
+  return Number.isFinite(ms(b)) && !(ms(a) >= ms(b)) ? b! : a;
+}
 
 export function projectFolderOf(card: Pick<Goat2SidebarCard, "projectId" | "engine">): string {
   return card.projectId ?? card.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
@@ -72,10 +94,23 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
   const latestRunId = runStatus !== undefined || answered ? `goat2-run:${card.id}` : null;
   const live = card.status === "queued" || card.status === "running" || card.status === "needs_you";
   const kind = card.needsYou?.kind;
+  // An ask whose time is unknown, or one of several (needsYouAt is the oldest), counts as asked after the snooze.
+  const askKnown = card.needsYouAt != null && Number.isFinite(ms(card.needsYouAt)) && (card.openAsks ?? 1) <= 1;
+  const snoozedAtMs = ms(card.snoozedAt);
+  const askAt = askKnown
+    ? card.needsYouAt!
+    : Number.isFinite(snoozedAtMs) && !(ms(card.updatedAt) > snoozedAtMs)
+      ? new Date(snoozedAtMs + 1).toISOString()
+      : card.updatedAt;
   const request =
     kind === undefined
       ? null
-      : { id: `goat2-request:${card.id}`, kind: kind === "approval" ? "command" : "user_input", createdAt: card.updatedAt, blocking: true };
+      : { id: `goat2-request:${card.id}`, kind: kind === "approval" ? "command" : "user_input", createdAt: askAt, blocking: true };
+  const completedAt =
+    live || latestRunId === null
+      ? null
+      : (card.latestRunCompletedAt ?? (card.status === "failed" && card.snoozedAt != null ? card.snoozedAt : card.updatedAt));
+  const seenBase = completedAt ?? card.lastActivityAt ?? card.updatedAt;
   const parent = card.parent ? cards[card.parent.threadId] : undefined;
   return {
     createdBy: card.parent ? "agent" : "user",
@@ -100,14 +135,14 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     latestRunId,
     latestRunStartedAt: latestRunId === null ? null : card.updatedAt,
     // A finished or failed run has completed (v1 ranks an unseen completion, failed included, in Priority).
-    ...(live || latestRunId === null ? {} : { latestRunCompletedAt: card.updatedAt }),
+    ...(completedAt === null ? {} : { latestRunCompletedAt: completedAt }),
     activeRunId: live ? latestRunId : null,
     activityRunStartedAt: live ? card.updatedAt : null,
     activityRunStatus: card.status === "running" ? "running" : card.status === "needs_you" ? "waiting" : null,
     status: runStatus ?? (answered ? "completed" : "idle"),
     pendingRuntimeRequest: request,
     latestVisibleMessage: null,
-    latestUserMessageAt: card.updatedAt,
+    latestUserMessageAt: card.lastActivityAt ?? null,
     hasActionableProposedPlan: false,
     itemCount: 0,
     visibleItemCount: 0,
@@ -123,7 +158,7 @@ export function cardWireShell(card: Goat2SidebarCard, cards: Readonly<Record<str
     pinnedAt: card.pinnedAt ?? null,
     pinOrderKey: card.pinOrderKey ?? null,
     // v1 shows a completion as unseen only against a visit before it (a never-visited thread is not unseen).
-    lastVisitedAt: card.unread ? new Date(Date.parse(card.updatedAt) - 1).toISOString() : card.updatedAt,
+    lastVisitedAt: card.unread ? new Date(ms(seenBase) - 1).toISOString() : later(seenBase, card.wokeAckAt),
     deletedAt: null,
   };
 }

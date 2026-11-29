@@ -146,10 +146,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     for (const c of Object.values(snap.cards)) {
       if (c.kind === "bot" || c.archivedAt) continue;
       const unread = isThreadUnread(c, ui.threadId, { positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
-      out[c.id] = unread === (c.unread ?? false) ? c : withUnread(c, unread);
+      out[c.id] = withWokeAck(unread === (c.unread ?? false) ? c : withUnread(c, unread), ui.wokeAcks?.[c.id]);
     }
     return out;
-  }, [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
+  }, [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId, ui.wokeAcks]);
   // Read baselines (readState.ts) are kept by the workspace in every mode: threads/useReadBaselines.ts.
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const command = (body: Parameters<typeof client.command>[0], what: string) => {
@@ -183,6 +183,14 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
           onSetAutoSettle={(threadId, enabled) => act({ type: "set_auto_settle", threadId, enabled })}
           onArchive={(threadId) => act({ type: "archive_thread", threadId, archived: true })}
           onNewThread={() => setUi({ threadId: null })}
+          onAcknowledgeWoke={(threadId, wokeAt) => {
+            // Only a newer wake is written (a set always notifies, so an old one must not re-render the list).
+            const seen = ui.wokeAcks?.[threadId];
+            if (seen !== undefined && !(Date.parse(wokeAt) > Date.parse(seen))) return;
+            // Kept for live threads only, so the map does not grow with deleted ones.
+            const kept = Object.fromEntries(Object.entries(ui.wokeAcks ?? {}).filter(([id]) => snap.cards[id] !== undefined));
+            setUi({ wokeAcks: { ...kept, [threadId]: wokeAt } });
+          }}
           onMarkRead={markRead} />
       </V1Boundary>}
     />
@@ -446,4 +454,14 @@ function ThreadColumn({ card, onStarted, sideChatOf }: { card: ThreadCard | null
       </>
     </div>
   );
+}
+// The same for the person's latest seen snooze wake (ui-state wokeAcks, P5-U): one copy per card object and value.
+const ackCopies = new WeakMap<ThreadCard, ThreadCard & { wokeAckAt: string }>();
+function withWokeAck(card: ThreadCard, wokeAckAt: string | undefined): ThreadCard {
+  if (wokeAckAt === undefined) return card;
+  const hit = ackCopies.get(card);
+  if (hit && hit.wokeAckAt === wokeAckAt) return hit;
+  const copy = { ...card, wokeAckAt };
+  ackCopies.set(card, copy);
+  return copy;
 }

@@ -40,6 +40,8 @@ export declare const ThreadSidebarList: ComponentType<{
   readonly onArchive: (threadId: string) => Promise<string | null>;
   /** Opens a new thread draft (after the open thread is parked or archived with no next row). */
   readonly onNewThread: () => void;
+  /** The person saw a snooze wake (opened the woken thread, dismissed its Woke pill, or a Priority read action). */
+  readonly onAcknowledgeWoke: (threadId: string, wokeAt: string) => void;
   /** Marks one thread read; false when it could not be marked (the row returns to Priority). */
   readonly onMarkRead: (threadId: string) => Promise<boolean>;
   readonly providers: ReadonlyArray<import("@goat2/contracts-rs").ServerProviderEntry> | null;

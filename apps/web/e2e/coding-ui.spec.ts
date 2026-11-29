@@ -81,3 +81,28 @@ test("settling the open thread moves to the next row that stays in the list", as
   await expect(list(page).locator('[aria-current="page"]')).toContainText("Fix flaky auth redirect test");
 });
 
+test("a snooze that runs out brings the thread back to Priority with the fold closed, until it is opened", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-11-28T15:41:00+09:00") });
+  await page.goto("/?fake=1NEM-1");
+  const priority = page.getByTestId("sidebar-priority-header");
+  await expect(priority).toContainText("Priority (6)");
+  await list(page).locator('[data-testid="sidebar-settled-header"]').click();
+  const idle = row(page, "Migrate cron jobs to queue");
+  await idle.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Snooze" }).hover();
+  await page.getByRole("menuitem", { name: /In 1 hour/ }).click();
+  await list(page).locator('[data-testid="sidebar-settled-header"]').click();
+  await expect(idle).toHaveCount(0);
+  await page.clock.fastForward("01:01:00");
+  // v1 threadWokeAt: the wake ranks the thread in Priority (rank 2) though the fold is closed.
+  await expect(priority).toContainText("Priority (7)");
+  await expect(row(page, "Migrate cron jobs to queue")).toBeVisible();
+  await row(page, "Migrate cron jobs to queue").screenshot({ path: OUT + "goat2-woke-row.png" });
+  // Opening it sees the wake; v1's hold keeps the row in Priority while the list stays up, and a reload drops it.
+  await row(page, "Migrate cron jobs to queue").click();
+  await expect(list(page).locator('[aria-current="page"]')).toContainText("Migrate cron jobs to queue");
+  await page.getByRole("button", { name: "New thread" }).click();
+  await page.reload();
+  await expect(priority).toContainText("Priority (6)");
+});
+

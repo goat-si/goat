@@ -26,6 +26,9 @@ export interface UiState {
   hostReadState?: boolean;
   /** Thread mode's Threads fold (structure/72): collapsed by default, remembered per person (v1 settled shelf). */
   threadsFoldOpen?: boolean;
+  /** The latest snooze wake this person has seen, per thread (v1 counts a visit after the wake: isThreadWoke). Set on
+   * opening a woken thread, dismissing its Woke pill, or Priority's read actions (P5-U). */
+  wokeAcks?: Record<string, string>;
   /** Settings page path in settings mode (v1 SettingsPath, e.g. "/settings/providers") and its search (?instanceId=). */
   settingsPath?: string | undefined;
   settingsSearch?: Record<string, string> | undefined;

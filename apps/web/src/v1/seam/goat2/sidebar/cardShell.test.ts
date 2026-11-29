@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { isSideChatThread } from "@goat/contracts";
 import { demoWorld } from "../../../../host/demoWorld.ts";
 import { foldsUnderLauncherRow } from "@goat/client-runtime/state/launch-fold";
-import { hasUnseenCompletion, resolveThreadListStatus } from "@goat/client-runtime/state/thread-list-priority";
+import { hasUnseenCompletion, resolveThreadListStatus, resolveThreadPriorityRank } from "@goat/client-runtime/state/thread-list-priority";
+import { canSnooze, effectiveSnoozed, threadWokeAt } from "@goat/client-runtime/state/thread-settled";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 
 const cards = () => Object.fromEntries(Object.values(demoWorld().threads).map((t) => [t.card.id, t.card as unknown as Goat2SidebarCard]));
@@ -38,5 +39,40 @@ describe("cardShell (GOAT 2 card -> v1 thread shell)", () => {
     const side = { ...main, id: "x-side", sideChatOf: main.id, pinnedAt: undefined };
     expect(isSideChatThread(cardShell(side, { ...all, [side.id]: side })!)).toBe(true);
     expect(isSideChatThread(cardShell(main, all)!)).toBe(false);
+  });
++  // P5-U review r1: snooze wakes read the card's own times (C5-2c), as the host does (thread_actions/rules.rs).
+  describe("snooze times", () => {
+    const all = cards();
+    const base = { ...Object.values(all)[0]!, pinnedAt: undefined, parent: null, status: "idle", needsYou: null, latestAnswerExcerpt: "Done.", unread: false };
+    const NOW = "2026-11-28T06:41:00.000Z";
+    const shellOf = (card: Goat2SidebarCard) => cardShell(card, { ...all, [card.id]: card })!;
+    const snoozed = { snoozedAt: "2026-11-28T06:00:00.000Z", snoozedUntil: "2026-11-28T09:00:00.000Z" };
+    it("a question asked before the snooze stays snoozed after an unrelated card update", () => {
+      const card = { ...base, id: "s-q-old", status: "needs_you", needsYou: { kind: "question", summary: "?" }, needsYouAt: "2026-11-28T05:00:00.000Z", openAsks: 1, updatedAt: "2026-11-28T06:30:00.000Z", ...snoozed };
+      expect(effectiveSnoozed(shellOf(card), { now: NOW })).toBe(true);
+    });
+    it("a question with an unknown time, or one of several, keeps the thread visible", () => {
+      const ask = { status: "needs_you", needsYou: { kind: "question", summary: "?" }, updatedAt: "2026-11-28T05:30:00.000Z", ...snoozed };
+      expect(effectiveSnoozed(shellOf({ ...base, id: "s-q-unknown", ...ask }), { now: NOW })).toBe(false);
+      expect(effectiveSnoozed(shellOf({ ...base, id: "s-q-many", ...ask, needsYouAt: "2026-11-28T05:00:00.000Z", openAsks: 2 }), { now: NOW })).toBe(false);
+    });
+    it("a failure wakes only when its run finished after the snooze; an unknown finish never does", () => {
+      const failed = { status: "failed", updatedAt: "2026-11-28T06:30:00.000Z", ...snoozed };
+      expect(effectiveSnoozed(shellOf({ ...base, id: "s-f-old", ...failed, latestRunCompletedAt: "2026-11-28T05:00:00.000Z" }), { now: NOW })).toBe(true);
+      expect(effectiveSnoozed(shellOf({ ...base, id: "s-f-unknown", ...failed }), { now: NOW })).toBe(true);
+      expect(effectiveSnoozed(shellOf({ ...base, id: "s-f-new", ...failed, latestRunCompletedAt: "2026-11-28T06:20:00.000Z" }), { now: NOW })).toBe(false);
+    });
+    it("an unrelated card update does not read as a queued message (Snooze stays offered)", () => {
+      const card = { ...base, id: "s-idle", latestAnswerExcerpt: "", updatedAt: NOW, lastActivityAt: "2026-11-28T03:00:00.000Z" };
+      expect(canSnooze(shellOf(card), { now: NOW })).toBe(true);
+    });
+    it("a snooze that ran out ranks the thread in Priority until the person sees the wake", () => {
+      const ran = { ...base, id: "s-woke", latestRunCompletedAt: "2026-11-28T05:00:00.000Z", updatedAt: "2026-11-28T06:00:00.000Z", snoozedAt: "2026-11-28T06:00:00.000Z", snoozedUntil: "2026-11-28T06:30:00.000Z" };
+      const shell = shellOf(ran);
+      expect(effectiveSnoozed(shell, { now: NOW })).toBe(false);
+      expect(resolveThreadPriorityRank({ thread: shell, wokeAt: threadWokeAt(shell, { now: NOW }), hasChildAttention: false })).toBe(2);
+      const seen = shellOf({ ...ran, id: "s-woke-seen", wokeAckAt: "2026-11-28T06:30:00.000Z" });
+      expect(resolveThreadPriorityRank({ thread: seen, wokeAt: threadWokeAt(seen, { now: NOW }), hasChildAttention: false })).toBeNull();
+    });
   });
 });
