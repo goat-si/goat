@@ -48,8 +48,12 @@ impl CursorHub {
     /// The host's cursor phases with their events routed here.
     pub fn phases(self: &Arc<Self>) -> ScreenCursorPhases {
         let hub = self.clone();
+        // Overlay-only toggles (screen.cursor.setEnabled) are for the native overlay (P3-U attaches
+        // it); the WebSocket surfaces keep showing every phase, as v1's live view did.
         ScreenCursorPhases::new(move |event: CursorPhaseEvent| {
-            hub.publish(event.thread_id, event.snapshot)
+            if !event.overlay_only {
+                hub.publish(event.thread_id, event.snapshot);
+            }
         })
     }
 
@@ -209,5 +213,28 @@ mod tests {
         assert_eq!(last.unwrap().phase, AgentCursorPhase::Hidden);
         let (replay, _) = hub.subscribe(&ThreadId::new("t1"));
         assert!(replay.is_empty(), "a reconnect draws no stale cursor");
+    }
+    #[tokio::test]
+    async fn toggling_the_overlay_sends_the_surfaces_nothing_and_moves_still_arrive() {
+        let hub = CursorHub::new();
+        tokio::spawn(hub.clone().run());
+        let phases = hub.phases();
+        let (_, mut rx) = hub.subscribe(&ThreadId::new("t1"));
+        let r = target("t1");
+        let _call = phases.track(&r, 1.into());
+        assert_eq!(rx.recv().await.unwrap().phase, AgentCursorPhase::Thinking);
+        phases.set_enabled("run", false);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), rx.recv())
+                .await
+                .is_err(),
+            "no frame for a toggle"
+        );
+        phases.pointed(&r, AgentCursorPoint { fx: 0.3, fy: 0.5 }, false);
+        let moved = tokio::time::timeout(Duration::from_millis(500), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.point, Some(AgentCursorPoint { fx: 0.3, fy: 0.5 }));
     }
 }
