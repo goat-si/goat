@@ -1921,7 +1921,10 @@ mod settings_writer_tests {
         for (round, write) in ["store", "forget"].into_iter().enumerate() {
             let late = format!("2.0.{round}");
             fake.set_probe(Ok(ready(&late)));
-            fake.set_probe_delay(Duration::from_millis(800));
+            // The refresh's probe stays in flight until the write has applied (a fixed probe
+            // delay raced a slow save under load: P3-W's gate on 284f33a7f2d).
+            let hold = fake.hold_probes();
+            let probes_before = fake.probes();
             let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
             let (release, released) = std::sync::mpsc::channel::<()>();
             let (entered_tx, released) = (Mutex::new(entered_tx), Mutex::new(released));
@@ -1947,6 +1950,7 @@ mod settings_writer_tests {
                 }
             });
             entered.recv().unwrap();
+            let tasks_before = host.tracked_tasks();
             // The refresh's probe starts with the old environment while the save is parked.
             host.command(goat2_contracts::ClientFrame::RefreshProviders {
                 req_id: "r".into(),
@@ -1956,6 +1960,14 @@ mod settings_writer_tests {
             })
             .await
             .expect("answered");
+            let start = Instant::now();
+            while fake.probes() == probes_before {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "{write}: probe never started"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             // Each write saves two files (values, then instances): release both, then unhook.
             release.send(()).unwrap();
             entered
@@ -1964,7 +1976,17 @@ mod settings_writer_tests {
             release.send(()).unwrap();
             writer.join().unwrap().expect("saved");
             settings::save_hook::set(None);
-            tokio::time::sleep(Duration::from_millis(1200)).await;
+            // Now the old-environment probe finishes; the refresh's task ends once its result
+            // was judged (and published if it had been current).
+            hold.release();
+            let start = Instant::now();
+            while !host.tracked_finished_since(tasks_before) {
+                assert!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "{write}: probe never ended"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
             assert_ne!(
                 version(&host).as_deref(),
                 Some(late.as_str()),
