@@ -75,7 +75,6 @@ pub(crate) enum Keys {
 impl KeysHandle {
     /// The durable store, if this host has one (not on Windows, not without a data dir, not
     /// when it could not be opened privately).
-    #[allow(dead_code)] // the first domains (P5-K merge-back, P5-M approvals) land next
     pub(crate) fn durable(&self) -> Option<&Arc<KeyStore>> {
         match &self.0 {
             Keys::Durable(store) => Some(store),
@@ -113,18 +112,7 @@ pub(crate) fn open_handle(data_dir: Option<PathBuf>) -> KeysHandle {
                 return KeysHandle(Keys::Unavailable);
             }
         };
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            let weak = Arc::downgrade(&store);
-            runtime.spawn(async move {
-                let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
-                every.tick().await;
-                loop {
-                    every.tick().await;
-                    let Some(store) = weak.upgrade() else { return };
-                    let _ = tokio::task::spawn_blocking(move || store.prune(now_ms())).await;
-                }
-            });
-        }
+        store.ensure_pruning();
         KeysHandle(Keys::Durable(store))
     }
 }
@@ -136,6 +124,9 @@ pub(crate) struct KeyStore {
     /// This host start; a running row with another one was left by a host that stopped.
     boot: String,
     domains: &'static [&'static dyn KeyDomain],
+    /// Set once the hourly prune runs: started from the first call inside a Tokio runtime
+    /// (an open outside one, e.g. a first synchronous use, starts it later; review P2).
+    pruning: std::sync::atomic::AtomicBool,
 }
 
 impl KeyStore {
@@ -206,6 +197,7 @@ impl KeyStore {
             salt,
             boot: uuid::Uuid::new_v4().simple().to_string(),
             domains,
+            pruning: std::sync::atomic::AtomicBool::new(false),
         };
         store.prune(now_ms)?;
         Ok(store)
@@ -215,6 +207,32 @@ impl KeyStore {
     /// the file holds about a day of answered keyed calls. A row still running (a call under
     /// way, or one a stopped host never settled) is kept: its outcome stays unknown and its key
     /// never runs again (v1 deletes only completed rows; review P1).
+    /// Start the hourly prune if it does not run yet and a Tokio runtime is current; true once
+    /// it runs. The task holds the store weakly, so it never keeps it alive.
+    pub(crate) fn ensure_pruning(self: &Arc<Self>) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.pruning.load(Ordering::Acquire) {
+            return true;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return false;
+        };
+        if self.pruning.swap(true, Ordering::AcqRel) {
+            return true;
+        }
+        let weak = Arc::downgrade(self);
+        runtime.spawn(async move {
+            let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+            every.tick().await;
+            loop {
+                every.tick().await;
+                let Some(store) = weak.upgrade() else { return };
+                let _ = tokio::task::spawn_blocking(move || store.prune(now_ms())).await;
+            }
+        });
+        true
+    }
+
     pub(crate) fn prune(&self, now_ms: i64) -> rusqlite::Result<usize> {
         let db = self.db.lock().expect("mcp keys");
         let mut pruned = db.execute(
@@ -649,5 +667,60 @@ mod tests {
                 assert_eq!(meta.permissions().mode() & 0o777, 0o600);
             }
         }
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod handle_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::{KeyStore, Keys};
+    use crate::core::{Host, HostOptions};
+    use crate::engine::fake::{FakeEngine, FakeScript};
+
+    /// The hourly prune starts at the first use inside a runtime, also when the store was
+    /// opened outside one, and only once (review P2).
+    #[test]
+    fn pruning_starts_once_a_runtime_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KeyStore::open(dir.path(), 0).unwrap());
+        assert!(!store.ensure_pruning(), "no runtime: not started");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            assert!(store.ensure_pruning(), "started in the runtime");
+            assert!(store.ensure_pruning(), "already running");
+        });
+    }
+
+    /// A store that cannot be opened is refused, and opened on a later use once it can be;
+    /// a working one is kept (review P2).
+    #[tokio::test]
+    async fn an_unavailable_store_is_opened_again_once_it_can_be() {
+        let dir = crate::server::test_support::private_tempdir();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions {
+            memory_sample: Duration::from_secs(3600),
+            ..HostOptions::new(path.clone(), 1, "ui-token".into(), "/tmp".into())
+        };
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let fake = FakeEngine::new(FakeScript::default());
+        let host = Host::open(opts, Arc::new(store), Arc::new(fake), stall).unwrap();
+        // A file where the store's folder goes: the open fails.
+        let blocker = path.join("mcp-keys");
+        std::fs::write(&blocker, b"not a folder").unwrap();
+        assert!(matches!(host.keys().0, Keys::Unavailable));
+        std::fs::remove_file(&blocker).unwrap();
+        let opened = host.keys();
+        let store = opened.durable().expect("opened once it can be").clone();
+        let again = host.keys();
+        assert!(
+            Arc::ptr_eq(&store, again.durable().unwrap()),
+            "kept, not reopened"
+        );
     }
 }
