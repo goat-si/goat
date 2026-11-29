@@ -70,7 +70,7 @@ it.live("runs the parity thread scenario", () => Effect.scoped(Effect.gen(functi
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const watermark = Effect.gen(function* () {
       let max = 0;
-      for (const alias of created) max = Math.max(max, yield* orchestrator.getThreadEventSequence(threadIdOf(alias)));
+      for (const alias of Object.keys(scenario.threads)) max = Math.max(max, yield* orchestrator.getThreadEventSequence(threadIdOf(alias)));
       return max;
     });
     const dispatch = (step: any, command: any) => Effect.gen(function* () {
@@ -137,13 +137,21 @@ it.live("runs the parity thread scenario", () => Effect.scoped(Effect.gen(functi
       } else throw new Error("thread runner: unsupported step " + JSON.stringify(step));
     }
     const all = new Map<number, any>();
-    for (const alias of created) {
+    // Every declared thread is read, the ones declared absent included, so a v1 that creates a thread the
+    // scenario says never exists shows up (final review b833fed).
+    for (const alias of Object.keys(scenario.threads)) {
       const id = threadIdOf(alias);
       const last = yield* orchestrator.getThreadEventSequence(id);
       if (last <= 0) continue;
       const collected = yield* orchestrator.streamStoredEventsFrom({ threadId: id, afterSequence: 0 }).pipe(Stream.takeUntil((s: any) => s.sequence >= last), Stream.runCollect);
       for (const s of collected) all.set(s.sequence, s);
     }
+    // v1 numbers stored events in one sequence across threads: a gap is an event on a thread the scenario
+    // does not declare. (A thread created after the last declared event is not seen.)
+    const sequences = [...all.keys()].sort((a, b) => a - b);
+    sequences.forEach((sequence, index) => {
+      if (sequence !== index + 1) throw new Error("v1 stored event " + (index + 1) + " on a thread the scenario does not declare");
+    });
     events = [...all.values()];
     // Diagnostic: GOAT2_PARITY_DUMP_EVENTS=<file> writes the stored v1 events and the refusal messages.
     if (process.env.GOAT2_PARITY_DUMP_EVENTS) writeFileSync(process.env.GOAT2_PARITY_DUMP_EVENTS, [...events, { refusals: diagnostics }].map((e) => JSON.stringify(e) + "\n").join(""));
