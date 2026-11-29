@@ -1,0 +1,468 @@
+//! Metadata contracts adapted from the pinned v1 agent-surface tests.
+use super::*;
+use std::collections::{HashMap, HashSet};
+
+// Pinned independently from v1 permissionProfiles.ts, not the registry under test.
+const CAPABILITIES: &[&str] = &[
+    "threads.launch",
+    "threads.remote",
+    "worktree.create",
+    "pr.open",
+    "pr.merge",
+    "hub.manage",
+    "cloud.launch",
+    "boat.start",
+    "settings.write",
+    "goals.apply",
+    "providers.manage",
+    "workspace.write",
+    "terminal.operate",
+];
+
+fn nonblank(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn validate(entries: &[Value]) -> Result<(), String> {
+    let mut paths = HashMap::new();
+    let mut names = HashSet::new();
+    for e in entries {
+        let path = e["path"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing path")?;
+        let name = e["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("missing name")?;
+        if paths.insert(path, e).is_some() {
+            return Err(format!("duplicate path: {path}"));
+        }
+        if !names.insert(name) {
+            return Err(format!("duplicate name: {name}"));
+        }
+    }
+    let core: HashSet<_> = entries
+        .iter()
+        .filter(|e| e["listing"] == "core")
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    if core != HashSet::from(["surface.describe", "surface.call"]) {
+        return Err("wrong core entries".into());
+    }
+    for e in entries {
+        let path = e["path"].as_str().unwrap();
+        let description = e["description"]
+            .as_str()
+            .ok_or_else(|| format!("{path}: description missing"))?;
+        if description.encode_utf16().count() > 400 {
+            return Err(format!("{path}: description budget"));
+        }
+        if signature(e).len() > 1500 {
+            return Err(format!("{path}: signature budget"));
+        }
+        if let Some(signatures) = e.get("signatures") {
+            let signatures = signatures
+                .as_array()
+                .ok_or_else(|| format!("{path}: invalid signatures"))?;
+            // v1 listedDescription includes a newline and this legend before its signatures.
+            let mut added =
+                "\nCommon paths (:key? optional, [] list, {} object, a|b values, ... more keys):"
+                    .len();
+            for line in signatures {
+                added += 1 + line
+                    .as_str()
+                    .ok_or_else(|| format!("{path}: invalid signature"))?
+                    .len();
+            }
+            if added > 1500 {
+                return Err(format!("{path}: listed signatures budget"));
+            }
+        }
+        if let Some(canonical) = e.get("canonicalPath") {
+            let target = canonical
+                .as_str()
+                .and_then(|p| paths.get(p))
+                .ok_or_else(|| format!("{path}: missing canonical path"))?;
+            if target.get("canonicalPath").is_some() {
+                return Err(format!("{path}: canonical target is an alias"));
+            }
+        }
+        if let Some(operation) = e.get("operation") {
+            // Kinds are v1's OperationKind plus the two producers in the P5-M plan.
+            if !matches!(
+                operation.as_str(),
+                Some(
+                    "task"
+                        | "ssh_setup"
+                        | "provider_sync"
+                        | "handoff"
+                        | "project_clone"
+                        | "worktree_cleanup"
+                )
+            ) || paths
+                .get("operation.read")
+                .is_none_or(|read| read["effect"] != "read")
+            {
+                return Err(format!("{path}: operation has no read path"));
+            }
+        }
+        let effect = e["effect"]
+            .as_str()
+            .ok_or_else(|| format!("{path}: missing effect"))?;
+        if !["read", "write", "destructive"].contains(&effect) {
+            return Err(format!("{path}: invalid effect"));
+        }
+        let capability = e.get("capability");
+        let reason = e.get("capabilityReason");
+        if effect == "read" {
+            if capability.is_some()
+                || reason.is_some()
+                || e.get("idempotency").is_some()
+                || e.get("idempotencyReason").is_some()
+                || e.get("keyRequired").is_some()
+                || e.get("reconcile").is_some()
+                || e.get("keyIgnoredWith").is_some()
+            {
+                return Err(format!("{path}: read has write metadata"));
+            }
+            continue;
+        }
+        match capability.and_then(Value::as_str) {
+            Some("none") if nonblank(reason) => (),
+            Some(cap) if CAPABILITIES.contains(&cap) && reason.is_none() => (),
+            _ => return Err(format!("{path}: invalid capability")),
+        }
+        let mode = e.get("idempotency").and_then(Value::as_str);
+        if e.get("keyIgnoredWith").is_some() && mode != Some("domain") {
+            return Err(format!("{path}: keyIgnoredWith requires domain"));
+        }
+        if let Some(required) = e.get("keyRequired")
+            && (required != &json!(true) || !matches!(mode, Some("key" | "domain")))
+        {
+            return Err(format!("{path}: invalid keyRequired"));
+        }
+        match mode {
+            Some("key") => {
+                let reconcile = e["reconcile"]
+                    .as_str()
+                    .and_then(|p| paths.get(p))
+                    .ok_or_else(|| format!("{path}: missing reconcile"))?;
+                if reconcile["effect"] != "read"
+                    || (e["hostRoutable"] == true && reconcile["hostRoutable"] != true)
+                {
+                    return Err(format!("{path}: reconcile is not a read on its host"));
+                }
+                if e.get("idempotencyReason").is_some() {
+                    return Err(format!("{path}: keyed write has reason"));
+                }
+            }
+            Some("domain") => {
+                // These planned producers name their durable stores in the phase plan. Unlike
+                // ToolAdmission, a domain-owned reconciliation read observes current state.
+                let store = match path {
+                    "operation.cancel" => Some("operation_cancel"),
+                    "project.delete" | "worktree.remove" | "thread.delete" => Some("approval"),
+                    _ => None,
+                };
+                let reason = e
+                    .get("idempotencyReason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let reconcile = e
+                    .get("reconcile")
+                    .and_then(Value::as_str)
+                    .and_then(|p| paths.get(p));
+                if store.is_none_or(|name| !reason.contains(name))
+                    || e["keyRequired"] != true
+                    || reconcile.is_none_or(|read| read["effect"] != "read")
+                {
+                    return Err(format!("{path}: invalid domain declaration"));
+                }
+            }
+            None => {
+                if !nonblank(e.get("idempotencyReason")) || e.get("reconcile").is_some() {
+                    return Err(format!("{path}: missing idempotency reason"));
+                }
+            }
+            _ => return Err(format!("{path}: invalid idempotency")),
+        }
+        // Part 1 kept these optional-key/repeat-current-state paths; additions must require a key.
+        match path {
+            "thread.start" | "thread.send" | "request.ask"
+                if mode == Some("key") && e.get("keyRequired").is_none() => {}
+            "surface.call" | "thread.stop" | "thread.report_result" | "user.send"
+                if mode.is_none() => {}
+            _ if matches!(mode, Some("key" | "domain")) && e["keyRequired"] == true => (),
+            _ => {
+                return Err(format!(
+                    "{path}: new write needs a required key and reconcile"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn current_registry_satisfies_metadata_contracts() {
+    validate(registry()).unwrap();
+}
+
+#[test]
+fn grouped_sources_flatten_in_order_and_change_the_version() {
+    use catalog::Source;
+    let base = [Source {
+        name: "a",
+        json: "[]",
+    }];
+    let grouped = [
+        Source {
+            name: "a",
+            json: "[]",
+        },
+        Source {
+            name: "b",
+            json: "[{\"path\":\"x\",\"name\":\"n\"}]",
+        },
+    ];
+    let changed_name = [Source {
+        name: "b",
+        json: "[]",
+    }];
+    let changed_bytes = [Source {
+        name: "a",
+        json: "[ ]",
+    }];
+    assert_eq!(catalog::fingerprint(&base), "2929737d");
+    assert_ne!(catalog::fingerprint(&base), catalog::fingerprint(&grouped));
+    assert_ne!(
+        catalog::fingerprint(&base),
+        catalog::fingerprint(&changed_name)
+    );
+    assert_ne!(
+        catalog::fingerprint(&base),
+        catalog::fingerprint(&changed_bytes)
+    );
+    assert_eq!(version(), catalog::fingerprint(catalog::SOURCES));
+    let ordered = [
+        Source {
+            name: "first",
+            json: "[{\"path\":\"one\"}]",
+        },
+        Source {
+            name: "second",
+            json: "[{\"path\":\"two\"}]",
+        },
+    ];
+    let entries = catalog::load(&ordered).unwrap();
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| e["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    let reversed = [
+        Source {
+            name: "second",
+            json: "[{\"path\":\"two\"}]",
+        },
+        Source {
+            name: "first",
+            json: "[{\"path\":\"one\"}]",
+        },
+    ];
+    assert_ne!(
+        catalog::fingerprint(&ordered),
+        catalog::fingerprint(&reversed)
+    );
+}
+
+#[test]
+fn loader_rejects_duplicate_sources_paths_names_and_non_arrays() {
+    use catalog::Source;
+    let a = || Source {
+        name: "a",
+        json: "[{\"path\":\"x\",\"name\":\"n\"}]",
+    };
+    for second in [
+        Source {
+            name: "a",
+            json: "[]",
+        },
+        Source {
+            name: "b",
+            json: "[{\"path\":\"x\",\"name\":\"other\"}]",
+        },
+        Source {
+            name: "b",
+            json: "[{\"path\":\"y\",\"name\":\"n\"}]",
+        },
+        Source {
+            name: "b",
+            json: "{}",
+        },
+        Source {
+            name: "b",
+            json: "[",
+        },
+    ] {
+        assert!(catalog::load(&[a(), second]).is_err());
+    }
+}
+
+#[test]
+fn listing_uses_metadata_even_when_noncore_is_first() {
+    let mut entries = registry().clone();
+    entries.rotate_left(2);
+    let names: Vec<_> = listed_tools(&entries)
+        .into_iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    assert_eq!(names, ["goat_describe", "goat_call"]);
+}
+
+#[test]
+fn descriptions_count_utf16_and_guides_do_not_extend_budget() {
+    let mut entries = registry().clone();
+    entries[0]["description"] = json!("😀".repeat(200));
+    assert!(validate(&entries).is_ok());
+    entries[0]["description"] = json!("😀".repeat(201));
+    entries[0]["guide"] = json!("Longer guidance");
+    assert_eq!(
+        entries[0]["description"].as_str().unwrap().chars().count(),
+        201
+    );
+    assert!(
+        validate(&entries)
+            .unwrap_err()
+            .contains("description budget")
+    );
+}
+
+#[test]
+fn invalid_contract_metadata_is_rejected() {
+    let original = registry().clone();
+    let check = |entries: Vec<Value>, message: &str| {
+        let err = validate(&entries).unwrap_err();
+        assert!(err.contains(message), "{err}");
+    };
+    let mut e = original.clone();
+    e[1]["name"] = e[0]["name"].clone();
+    check(e, "duplicate name");
+    let mut e = original.clone();
+    e[1]["path"] = e[0]["path"].clone();
+    check(e, "duplicate path");
+    let mut e = original.clone();
+    e[2]["canonicalPath"] = json!("missing.path");
+    check(e, "missing canonical");
+    let mut e = original.clone();
+    e[2]["reconcile"] = json!("thread.send");
+    check(e, "reconcile is not a read");
+    let mut e = original.clone();
+    e[2]["reconcile"] = json!("missing.path");
+    check(e, "missing reconcile");
+    let mut e = original.clone();
+    e[2]["operation"] = json!("project_clone");
+    check(e, "operation has no read path");
+    let mut e = original.clone();
+    e[2]["capability"] = json!("made.up");
+    check(e, "invalid capability");
+    let mut e = original.clone();
+    e[0]["capability"] = json!("threads.launch");
+    check(e, "read has write metadata");
+    let mut e = original.clone();
+    e[1]["capabilityReason"] = json!("  ");
+    check(e, "invalid capability");
+    let mut e = original.clone();
+    e[2]["keyIgnoredWith"] = json!(["host"]);
+    check(e, "keyIgnoredWith requires domain");
+    let mut e = original.clone();
+    e[2]["idempotency"] = json!("domain");
+    e[2]["idempotencyReason"] = json!("domain store");
+    check(e, "invalid domain declaration");
+    let mut e = original.clone();
+    e[2]["inputSchema"]["properties"]["é".repeat(800)] = json!({"type":"string"});
+    check(e, "signature budget");
+    let mut e = original.clone();
+    e[1]["signatures"] = json!(["é".repeat(750)]);
+    check(e, "listed signatures budget");
+    let mut e = original.clone();
+    e[2]["path"] = json!("new.write");
+    check(e, "new write needs a required key");
+    let mut e = original.clone();
+    e[2]["listing"] = json!("core");
+    check(e, "wrong core entries");
+}
+
+#[test]
+fn named_domain_store_requires_its_own_key_and_reconcile_read() {
+    let mut entries = registry().clone();
+    let mut operation_read = entries
+        .iter()
+        .find(|e| e["path"] == "thread.read")
+        .unwrap()
+        .clone();
+    operation_read["path"] = json!("operation.read");
+    operation_read["name"] = json!("goat_operation_read");
+    entries.push(operation_read);
+    let mut cancel = entries
+        .iter()
+        .find(|e| e["path"] == "thread.start")
+        .unwrap()
+        .clone();
+    cancel["path"] = json!("operation.cancel");
+    cancel["name"] = json!("goat_operation_cancel");
+    cancel["idempotency"] = json!("domain");
+    cancel["keyRequired"] = json!(true);
+    cancel["reconcile"] = json!("operation.read");
+    cancel["idempotencyReason"] =
+        json!("The operation_cancel durable store rereads current state.");
+    entries.push(cancel);
+    assert!(validate(&entries).is_ok());
+    let index = entries.len() - 1;
+    entries[index]["operation"] = json!("unknown_kind");
+    assert!(
+        validate(&entries)
+            .unwrap_err()
+            .contains("operation has no read path")
+    );
+    entries[index].as_object_mut().unwrap().remove("operation");
+    entries[index]["idempotencyReason"] = json!("An unnamed store");
+    assert!(
+        validate(&entries)
+            .unwrap_err()
+            .contains("invalid domain declaration")
+    );
+}
+
+#[test]
+fn new_workspace_write_requires_a_key_and_a_registered_read() {
+    let mut entries = registry().clone();
+    let mut write = entries
+        .iter()
+        .find(|e| e["path"] == "thread.start")
+        .unwrap()
+        .clone();
+    write["path"] = json!("workspace.write");
+    write["name"] = json!("goat_workspace_write");
+    write["capability"] = json!("workspace.write");
+    entries.push(write);
+    assert!(
+        validate(&entries)
+            .unwrap_err()
+            .contains("new write needs a required key")
+    );
+    let index = entries.len() - 1;
+    entries[index]["keyRequired"] = json!(true);
+    assert!(validate(&entries).is_ok());
+    entries[index]["reconcile"] = json!("missing.read");
+    assert!(
+        validate(&entries)
+            .unwrap_err()
+            .contains("missing reconcile")
+    );
+}
