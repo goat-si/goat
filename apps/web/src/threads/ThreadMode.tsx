@@ -115,6 +115,13 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const markReadRef = useRef(markRead);
   markReadRef.current = markRead;
   const selectedLoaded = selected !== null;
+  // The open thread id that already showed the new-thread hero (cards caught up, no card for it): a later cards_reset
+  // keeps that draft on screen instead of blanking it (the blank pane is only for a card that has not arrived yet).
+  const [draftThreadId, setDraftThreadId] = useState<string | null>(null);
+  useEffect(() => {
+    if (ui.threadId !== null && !selectedLoaded && snap.cardsCaughtUp) setDraftThreadId(ui.threadId);
+  }, [ui.threadId, selectedLoaded, snap.cardsCaughtUp]);
+  const opening = ui.threadId !== null && !selectedLoaded && !snap.cardsCaughtUp && draftThreadId !== ui.threadId;
   useEffect(() => {
     const id = ui.threadId;
     if (!id) return;
@@ -245,8 +252,10 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
       main={<div data-chat-column="" style={{ backgroundColor: "#FFFFFF", display: "flex", flexDirection: "column", height: "100%", minHeight: 0, overflow: "clip", width: "100%" }}>
         {/* An open thread whose card has not arrived yet (cold start without a cache, or after cards_reset): a blank pane
             until the cards catch up, never the new-thread hero; once caught up a thread id with no card is a new thread. */}
-        {ui.threadId !== null && selected === null && !snap.cardsCaughtUp
-          ? <div data-thread-opening="" aria-hidden="true" style={{ flex: 1, minHeight: 0 }} />
+        {opening
+          ? <div data-thread-opening="" role="status" style={{ alignItems: "center", color: "#8F8F8F", display: "flex", flex: 1, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, justifyContent: "center", minHeight: 0 }}>
+              {snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"}
+            </div>
           : <ThreadColumn key={selected?.id ?? "new"} card={selected} onStarted={open}
           {...(sideChatAvailable ? { onSideCommand: (prompt: string) => {
             // "/side <question>" asks in a new Side tab; plain "/side" goes to the last one (PRD part3/side-chat.md section 5).

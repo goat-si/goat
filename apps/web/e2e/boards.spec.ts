@@ -980,9 +980,9 @@ test("an open thread whose card is not there yet shows a blank pane, never the n
     for (const subId of fake.cardSubs) fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: fake.world.epoch });
   });
   // The reset has landed once the sidebar's "Updating" line shows (cards not caught up); the pane is blank, no hero.
-  await expect(page.getByText("Updating", { exact: true })).toBeVisible();
+  await expect(page.getByText("Updating", { exact: true }).first()).toBeVisible();
   await expect(hero).toHaveCount(0);
-  await expect(page.locator("[data-thread-opening]")).toHaveCount(1);
+  await expect(page.locator("[data-thread-opening]")).toHaveText("Updating");
   await page.evaluate(() => {
     const fake = (window as unknown as { __goat2Fake: { cardSubs: Set<string>; world: { epoch: string; threads: Record<string, { card: { cardSeq: number } }> }; emit: (f: unknown) => void } }).__goat2Fake;
     for (const subId of fake.cardSubs) {
@@ -996,6 +996,28 @@ test("an open thread whose card is not there yet shows a blank pane, never the n
   await expect(page.locator("[data-chat-column] [data-goat2-composer]")).toHaveCount(1);
 });
 
+test("a thread id that already shows the new-thread draft keeps it through a cards_reset (draft hero review)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  type Fake = { cardSubs: Set<string>; world: { epoch: string; threads: Record<string, { card: { id: string } }> }; emit: (f: unknown) => void };
+  // The open thread's card goes away while the cards are caught up (it was deleted): its id now shows the new-thread draft.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Fake }).__goat2Fake;
+    for (const subId of fake.cardSubs) for (const t of Object.values(fake.world.threads)) fake.emit({ type: "card_removed", subId, threadId: t.card.id });
+  });
+  const hero = page.locator("[data-new-thread-hero]");
+  await expect(hero).toHaveCount(1);
+  await page.getByLabel("Message", { exact: true }).fill("keep this draft");
+  // A reset (reconnect, epoch change) must not blank the pane and drop what the person typed.
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: Fake }).__goat2Fake;
+    for (const subId of fake.cardSubs) fake.emit({ type: "cards_reset", subId, reason: "epoch_changed", epoch: fake.world.epoch });
+  });
+  await expect(page.getByText("Updating", { exact: true }).first()).toBeVisible();
+  await expect(page.locator("[data-thread-opening]")).toHaveCount(0);
+  await expect(hero).toHaveCount(1);
+  await expect(page.getByLabel("Message", { exact: true })).toHaveValue("keep this draft");
+});
+
 test("a narrow composer keeps the model name on one line and truncates it (gap G10, v1 ProviderModelPicker.tsx:284/:340)", async ({ page }) => {
   await open(page, "1NEM-1");
   const composer = page.locator("[data-goat2-composer]");
@@ -1003,6 +1025,7 @@ test("a narrow composer keeps the model name on one line and truncates it (gap G
   const label = composer.getByRole("button", { name: / model: / }).locator("span").last();
   const oneLine = async () => (await label.boundingBox())!.height;
   const wide = await oneLine();
+  const effortWidth = (await composer.getByRole("button", { name: / reasoning:/ }).boundingBox())!.width;
   // The right panel (Browser) squeezes the composer like this: the footer gets narrower than its controls.
   await page.addStyleTag({ content: "[data-chat-composer-form] { max-width: 250px !important; }" });
   await expect.poll(async () => (await composer.locator("[data-chat-composer-form]").boundingBox())!.width).toBeLessThanOrEqual(250);
@@ -1013,6 +1036,7 @@ test("a narrow composer keeps the model name on one line and truncates it (gap G
   const effort = (await composer.getByRole("button", { name: / reasoning:/ }).boundingBox())!;
   expect(effort.x + effort.width).toBeLessThanOrEqual(footer.x + footer.width);
   expect(effort.height).toBeLessThanOrEqual(30);
+  expect(effort.width).toBe(effortWidth);
 });
 
 test("rail Inbox lists what waits on the person, counted per request; an item opens its thread, where the dock answers it (gap G6)", async ({ page }) => {
