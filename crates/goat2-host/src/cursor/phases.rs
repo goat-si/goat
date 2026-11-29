@@ -206,6 +206,14 @@ impl PhaseState {
         if !self.targets.contains_key(&key) && terminal {
             return None;
         }
+        if self
+            .targets
+            .get(&key)
+            .is_some_and(|s| s.ref_generation < r.generation)
+        {
+            // A newer ref replaces the target's state below; its calls' tokens go with it.
+            self.call_tokens.retain(|(k, _), _| *k != key);
+        }
         let state = self.targets.entry(key).or_insert_with(|| fresh(r, false));
         if state.ref_generation > r.generation {
             return Some(state);
@@ -255,11 +263,13 @@ impl PhaseState {
 
     /// v1 `hostCallSettled` (`ScreenCursorPhases.ts:100-114`).
     fn settled(&mut self, r: &ScreenTargetRef, call: &CallKey) -> Option<CursorPhaseEvent> {
-        let state = self.targets.get_mut(&target_key(r))?;
+        let key = target_key(r);
+        let state = self.targets.get_mut(&key)?;
         if state.ended || state.ref_generation != r.generation {
             return None;
         }
         let call_generation = state.pending.remove(call)?;
+        self.call_tokens.remove(&(key, call.clone()));
         if call_generation != state.owner.generation
             || state.pending.values().any(|g| *g == state.owner.generation)
         {
@@ -276,15 +286,21 @@ impl PhaseState {
             return None;
         }
         let prefix = format!("{cell_id}\u{0}");
+        let is_cut =
+            |call: &CallKey| matches!(call, CallKey::Text(text) if text.starts_with(&prefix));
         let current = state.owner.generation;
         let mut removed_current = false;
         state.pending.retain(|call, generation| {
-            let cut = matches!(call, CallKey::Text(text) if text.starts_with(&prefix));
+            let cut = is_cut(call);
             if cut && *generation == current {
                 removed_current = true;
             }
             !cut
         });
+        let key = target_key(r);
+        self.call_tokens
+            .retain(|(k, call), _| *k != key || !is_cut(call));
+        let state = self.targets.get_mut(&key)?;
         if !removed_current || state.pending.values().any(|g| *g == current) {
             return None;
         }
@@ -302,6 +318,7 @@ impl PhaseState {
         let mut state = self.targets.remove(&key)?;
         state.ended = true;
         state.pending.clear();
+        self.call_tokens.retain(|(k, _), _| *k != key);
         self.terminal_generations.insert(key, r.generation);
         let phase = if reason == CursorHideReason::Takeover {
             AgentCursorPhase::Yielded
@@ -811,5 +828,25 @@ mod tests {
             *events.lock().unwrap(),
             ["thinking", "resting", "thinking", "resting"]
         );
+    }
+    #[test]
+    fn every_path_that_removes_a_call_drops_its_token() {
+        let (p, _events) = recorder(phase);
+        let tokens = |p: &ScreenCursorPhases| p.state().call_tokens.len();
+        let r = target("target", 1);
+        let direct = p.track(&r, 1.into());
+        p.host_call_settled(&r, &1.into()); // settled without its guard
+        assert_eq!(tokens(&p), 0);
+        drop(direct);
+        let cell = p.track(&r, "c1\u{0}1".into());
+        p.end_cell(&r, "c1");
+        assert_eq!(tokens(&p), 0);
+        drop(cell);
+        let old = p.track(&r, 2.into());
+        let newer = p.track(&target("target", 2), 3.into()); // a newer ref replaces the state
+        assert_eq!(tokens(&p), 1);
+        p.ended(&target("target", 2), CursorHideReason::Ended);
+        assert_eq!(tokens(&p), 0);
+        drop((old, newer));
     }
 }

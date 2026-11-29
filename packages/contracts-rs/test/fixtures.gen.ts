@@ -643,6 +643,14 @@ export const client_frame__start_thread = {
   "type": "start_thread"
 } satisfies ClientFrame;
 
+export const client_frame__start_thread_side_chat = {
+  "clientRequestId": "example",
+  "kind": "user",
+  "reqId": "example",
+  "sideChatOf": "main-thread",
+  "type": "start_thread"
+} satisfies ClientFrame;
+
 export const client_frame__stop_thread = {
   "clientRequestId": "example",
   "reqId": "example",
@@ -2561,6 +2569,26 @@ export const log_event__thread_created = {
   "type": "thread.created"
 } satisfies LogEvent;
 
+export const log_event__thread_created_side_chat = {
+  "botId": null,
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "followUpMode": "steer",
+  "kind": "user",
+  "parent": null,
+  "projectId": null,
+  "sideChatOf": "main-thread",
+  "title": "example",
+  "type": "thread.created"
+} satisfies LogEvent;
+
 export const log_event__user_notified = {
   "kind": "ack",
   "runId": null,
@@ -3683,6 +3711,29 @@ export const log_line__thread_created = {
   "parent": null,
   "projectId": null,
   "seq": 1,
+  "title": "example",
+  "type": "thread.created",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__thread_created_side_chat = {
+  "at": "2026-11-28T10:00:00Z",
+  "botId": null,
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "followUpMode": "steer",
+  "kind": "user",
+  "parent": null,
+  "projectId": null,
+  "seq": 1,
+  "sideChatOf": "main-thread",
   "title": "example",
   "type": "thread.created",
   "v": 1
@@ -5468,6 +5519,39 @@ export const thread_card__pinned = {
   "pinOrderKey": "a0",
   "pinnedAt": "2026-11-29T09:00:00Z",
   "projectId": null,
+  "status": "idle",
+  "title": "example",
+  "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
+export const thread_card__side_chat = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 0,
+    "total": 0
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "id": "example",
+  "kind": "user",
+  "latestAnswerExcerpt": "example",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "sideChatOf": "main-thread",
   "status": "idle",
   "title": "example",
   "updatedAt": "2026-11-28T10:00:00Z"

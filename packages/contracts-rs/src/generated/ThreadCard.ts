@@ -28,7 +28,11 @@ title: string,
 /**
  * Card index column for lookups by project.
  */
-projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null, engine: EngineConfig, engineRef: EngineRef | null, status: ThreadStatus, needsYou: NeedsYou | null,
+projectId: ProjectId | null, botId: BotId | null, parent: ParentRef | null,
+/**
+ * The main thread for a side chat (v1 `sideChatOf`).
+ */
+sideChatOf?: ThreadId, engine: EngineConfig, engineRef: EngineRef | null, status: ThreadStatus, needsYou: NeedsYou | null,
 /**
  * Start of the last answer, at most [CARD_EXCERPT_MAX_CHARS] characters (v1
  * `latestAnswerExcerpt`).

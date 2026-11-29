@@ -1,0 +1,5 @@
+# lane F (goat2_ui): thread composer footer controls (gap G5; DECISIONS bd393b0 slice 3)
+apps/web/src/components/chat/ComposerAttachAction.tsx
+apps/web/src/components/chat/ComposerFooterControls.tsx
+apps/web/src/components/chat/runtimeModeConfig.ts
+apps/web/src/components/chat/ComposerSurface.tsx

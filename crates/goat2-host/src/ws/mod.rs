@@ -695,6 +695,7 @@ mod tests {
             title: "test".into(),
             project_id: None,
             bot_id: None,
+            side_chat_of: None,
             parent: None,
             engine: EngineConfig {
                 provider_instance_id: "codex".into(),

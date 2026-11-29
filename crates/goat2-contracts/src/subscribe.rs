@@ -410,7 +410,13 @@ pub enum ClientFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         parent: Option<ThreadId>,
-        model_selection: ModelSelection,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        side_chat_of: Option<ThreadId>,
+        /// Required for ordinary threads. A side chat can inherit its parent's selection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        model_selection: Option<ModelSelection>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",

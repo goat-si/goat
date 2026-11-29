@@ -786,6 +786,17 @@
         }
       ]
     },
+    "sideChatOf": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ThreadId"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The main thread for a side chat (v1 `sideChatOf`)."
+    },
     "snoozedAt": {
       "type": [
         "string",
