@@ -619,7 +619,8 @@ pub struct ProjectsFile {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "bounded_receipts"
+        deserialize_with = "bounded_receipts",
+        serialize_with = "serialize_bounded_receipts"
     )]
     #[ts(optional, as = "Option<Vec<ProjectReceipt>>")]
     #[schemars(length(max = 200))]
@@ -729,21 +730,38 @@ impl<'de> Deserialize<'de> for ProjectReceiptError {
     }
 }
 
-/// The receipt of one keyed project call (v1 ProjectService.ts:276-355), kept in [ProjectsFile] and
-/// written in the same atomic write as the change it records, so a crash never leaves one without
-/// the other. A retry with the same `clientRequestId` replays it (accepted: the current project;
-/// rejected: the same rejection) instead of running again; the same key for another tool or project
-/// is refused (v1 ProjectService.ts:331-335). A rejection that wrote nothing still writes its
-/// receipt. The host keeps receipts for 24 hours, at most [PROJECT_RECEIPTS_MAX], pruned on each write.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+/// A keyed call receipt, atomically persisted with its effect. A retry with the same key,
+/// tool, project ID and args digest returns the stored result or rejection; any difference is
+/// refused. The host prunes receipts after 24 hours and on each write to at most 200.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("allOf" = [
+    {"if": {"properties": {"status": {"const": "accepted"}}}, "then": {"required": ["result"]}},
+    {"if": {"properties": {"status": {"const": "rejected"}}}, "then": {"required": ["error"], "not": {"required": ["result"]}}}
+]))]
 pub struct ProjectReceipt {
     pub client_request_id: crate::project_ops::KeyedClientRequestId,
     pub tool: ProjectReceiptTool,
     pub project_id: ProjectId,
+    /// Lowercase SHA-256 of canonical normalized arguments with clientRequestId removed.
+    #[serde(
+        deserialize_with = "digest_string",
+        serialize_with = "serialize_digest"
+    )]
+    #[schemars(regex(pattern = "^[0-9a-f]{64}$"))]
+    pub args_digest: String,
     /// RFC 3339 UTC.
     pub at: String,
     pub status: ProjectReceiptStatus,
+    /// Success as first returned. Rejected calls must not carry a result.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ProjectReceiptResult")]
+    pub result: Option<ProjectReceiptResult>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -752,6 +770,81 @@ pub struct ProjectReceipt {
     #[ts(optional)]
     #[schemars(with = "ProjectReceiptError")]
     pub error: Option<ProjectReceiptError>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UncheckedProjectReceipt {
+    client_request_id: crate::project_ops::KeyedClientRequestId,
+    tool: ProjectReceiptTool,
+    project_id: ProjectId,
+    #[serde(deserialize_with = "digest_string")]
+    args_digest: String,
+    at: String,
+    status: ProjectReceiptStatus,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+    result: Option<ProjectReceiptResult>,
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+    error: Option<ProjectReceiptError>,
+}
+impl TryFrom<UncheckedProjectReceipt> for ProjectReceipt {
+    type Error = &'static str;
+    fn try_from(r: UncheckedProjectReceipt) -> Result<Self, Self::Error> {
+        if (r.status == ProjectReceiptStatus::Accepted && r.result.is_none())
+            || (r.status == ProjectReceiptStatus::Rejected
+                && (r.result.is_some() || r.error.is_none()))
+        {
+            return Err("invalid receipt result for status");
+        }
+        Ok(Self {
+            client_request_id: r.client_request_id,
+            tool: r.tool,
+            project_id: r.project_id,
+            args_digest: r.args_digest,
+            at: r.at,
+            status: r.status,
+            result: r.result,
+            error: r.error,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ProjectReceipt {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        UncheckedProjectReceipt::deserialize(d)?
+            .try_into()
+            .map_err(de::Error::custom)
+    }
+}
+
+/// Create, update and delete return a project; create may include commitError.
+pub type ProjectReceiptResult = crate::project_ops::ProjectCreateResult;
+
+fn digest_string<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    if s.len() != 64
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(de::Error::custom(
+            "argsDigest must be 64 lowercase hex characters",
+        ));
+    }
+    Ok(s)
+}
+
+fn serialize_digest<S: serde::Serializer>(s: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    if s.len() != 64
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(serde::ser::Error::custom(
+            "argsDigest must be 64 lowercase hex characters",
+        ));
+    }
+    serializer.serialize_str(s)
 }
 
 /// At most this many receipts in `projects.json`.
@@ -764,7 +857,35 @@ fn bounded_receipts<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ProjectReceip
             "at most {PROJECT_RECEIPTS_MAX} receipts"
         )));
     }
+    for item in &items {
+        if (item.status == ProjectReceiptStatus::Accepted && item.result.is_none())
+            || (item.status == ProjectReceiptStatus::Rejected
+                && (item.result.is_some() || item.error.is_none()))
+        {
+            return Err(de::Error::custom("invalid receipt result for status"));
+        }
+    }
     Ok(items)
+}
+
+fn serialize_bounded_receipts<S: serde::Serializer>(
+    items: &[ProjectReceipt],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if items.len() > PROJECT_RECEIPTS_MAX {
+        return Err(serde::ser::Error::custom("at most 200 receipts"));
+    }
+    for item in items {
+        if (item.status == ProjectReceiptStatus::Accepted && item.result.is_none())
+            || (item.status == ProjectReceiptStatus::Rejected
+                && (item.result.is_some() || item.error.is_none()))
+        {
+            return Err(serde::ser::Error::custom(
+                "invalid receipt result for status",
+            ));
+        }
+    }
+    items.serialize(serializer)
 }
 
 mod projects_file_version {

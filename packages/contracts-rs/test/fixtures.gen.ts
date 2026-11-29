@@ -4078,13 +4078,35 @@ export const projects_file__receipts = {
   ],
   "receipts": [
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:00:00.000Z",
       "clientRequestId": "create-goat-1",
       "projectId": "prj_goat",
+      "result": {
+        "commitError": "git commit failed: no user.email",
+        "createdAt": "2026-11-01T09:00:00.000Z",
+        "defaultModelSelection": null,
+        "deletedAt": null,
+        "hasCustomTitle": true,
+        "id": "prj_goat",
+        "scripts": [
+          {
+            "command": "cargo test",
+            "icon": "test",
+            "id": "test",
+            "name": "Test",
+            "runOnWorktreeCreate": false
+          }
+        ],
+        "title": "goat",
+        "updatedAt": "2026-11-28T09:00:00.000Z",
+        "workspaceRoot": "/Users/me/Developer/goat"
+      },
       "status": "accepted",
       "tool": "project.create"
     },
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:01:00.000Z",
       "clientRequestId": "create-goat-2",
       "error": {
@@ -4097,6 +4119,7 @@ export const projects_file__receipts = {
       "tool": "project.create"
     },
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:02:00.000Z",
       "clientRequestId": "delete-x",
       "error": {
@@ -4107,6 +4130,7 @@ export const projects_file__receipts = {
       "tool": "project.delete"
     },
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:03:00.000Z",
       "clientRequestId": "create-y",
       "error": {
@@ -4118,6 +4142,7 @@ export const projects_file__receipts = {
       "tool": "project.create"
     },
     {
+      "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "at": "2026-11-29T03:04:00.000Z",
       "clientRequestId": "future-1",
       "error": {

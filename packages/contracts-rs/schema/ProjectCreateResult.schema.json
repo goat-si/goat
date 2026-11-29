@@ -409,10 +409,7 @@
       "type": "boolean"
     },
     "commitError": {
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": "string"
     },
     "createdAt": {
       "type": "string"

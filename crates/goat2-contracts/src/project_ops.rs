@@ -87,8 +87,13 @@ pub struct ProjectListResult {
     #[schemars(with = "crate::serde_util::Nullable<u64>")]
     pub next_cursor: Option<u64>,
     /// The SSH host this came from; absent for this environment.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     #[ts(optional)]
+    #[schemars(with = "String")]
     pub host: Option<String>,
 }
 
@@ -114,8 +119,13 @@ pub struct ProjectReadResult {
     #[serde(flatten)]
     #[ts(flatten)]
     pub project: Project,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     #[ts(optional)]
+    #[schemars(with = "String")]
     pub host: Option<String>,
 }
 
@@ -172,8 +182,13 @@ pub struct ProjectCreateResult {
     #[serde(flatten)]
     #[ts(flatten)]
     pub project: Project,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
     #[ts(optional)]
+    #[schemars(with = "String")]
     pub commit_error: Option<String>,
 }
 
@@ -361,4 +376,29 @@ pub struct ProjectCloneResult {
     #[serde(deserialize_with = "crate::serde_util::required_nullable")]
     #[schemars(with = "crate::serde_util::Nullable<SourceControlRepositoryInfo>")]
     pub repository: Option<SourceControlRepositoryInfo>,
+}
+
+/// SHA-256 of the canonical JSON of a normalized, deserialized tool input, excluding its retry key.
+/// JSON object keys are sorted recursively. Deserialize into the input type before calling this.
+pub fn project_args_digest<T: Serialize>(input: &T) -> Result<String, serde_json::Error> {
+    use sha2::{Digest, Sha256};
+    fn sort(v: serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(m) => {
+                let sorted: std::collections::BTreeMap<_, _> =
+                    m.into_iter().map(|(k, v)| (k, sort(v))).collect();
+                serde_json::Value::Object(sorted.into_iter().collect())
+            }
+            serde_json::Value::Array(a) => {
+                serde_json::Value::Array(a.into_iter().map(sort).collect())
+            }
+            other => other,
+        }
+    }
+    let mut value = serde_json::to_value(input)?;
+    if let Some(map) = value.as_object_mut() {
+        map.remove("clientRequestId");
+    }
+    let bytes = serde_json::to_vec(&sort(value))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
 }

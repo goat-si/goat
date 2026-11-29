@@ -1,0 +1,13 @@
+{
+  "root": "project_clone_result",
+  "input": {
+    "cwd": "  /tmp/x  ",
+    "remoteUrl": "https://git.example/x.git",
+    "repository": null
+  },
+  "output": {
+    "cwd": "/tmp/x",
+    "remoteUrl": "https://git.example/x.git",
+    "repository": null
+  }
+}
