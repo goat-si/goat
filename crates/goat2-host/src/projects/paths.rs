@@ -144,6 +144,10 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 #[cfg(not(unix))]
 fn same_file(a: &Path, b: &Path) -> bool {
-    // Windows volumes are case-insensitive by default; both must still exist.
-    a.exists() && b.exists()
+    // No stable file identity in std here. The real path is resolved again (on Windows it carries the
+    // on-disk letter case), so a case-sensitive folder keeps its own spelling and stays distinct.
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
 }

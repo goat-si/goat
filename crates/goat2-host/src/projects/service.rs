@@ -2,10 +2,11 @@
 //! host's `projects.json` (PRD part5/projects.md section 2) instead of v1's SQLite projection
 //! (`orchestration-v2/ProjectStore.ts`).
 //!
-//! Reads come from memory. A change is planned under one lock, written to `projects.json` through a
-//! temporary file and a rename, and only then becomes the in-memory state, so a failed write changes
-//! nothing. v1 held a lock per project and per workspace root (ProjectService.ts:190-191,323-329); one
-//! lock over a file of tens of projects gives the same serialization.
+//! Reads (list, get) come from memory. A change takes the operations lock for all its steps (v1 held a
+//! lock per project and per workspace root, ProjectService.ts:190-191,323-329; one lock over a file of
+//! tens of projects gives the same serialization), is planned against the rows, written to
+//! `projects.json` through a temporary file and a rename, and only then becomes the in-memory state.
+//! One instance owns the file: it holds an exclusive lock on `projects.json.lock` while it lives.
 //!
 //! Calls do blocking file I/O (a stat per claimed root, one small file write per change): async
 //! callers run them on a blocking thread.
@@ -13,7 +14,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use chrono::{DateTime, Utc};
 use goat2_contracts::{
@@ -28,8 +29,12 @@ use super::paths::{self, WorkspaceRootError};
 pub const PROJECTS_FILE_NAME: &str = "projects.json";
 /// A deleted project's row is dropped this long after `deletedAt` (PRD part5/projects.md section 2).
 pub const DELETED_PROJECT_RETENTION_DAYS: i64 = 30;
+/// A forced delete lists the project's threads again after deleting them, at most this many times,
+/// so a thread created meanwhile is deleted too instead of left on a deleted project.
+const DELETE_CASCADE_ROUNDS: usize = 3;
 
-/// v1 ProjectServiceError (ProjectService.ts:64-131), plus a `projects.json` this build cannot read.
+/// v1 ProjectServiceError (ProjectService.ts:64-131), plus a `projects.json` this build cannot read or
+/// that another instance holds.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectsError {
     #[error("Project {project_id} was not found.")]
@@ -54,6 +59,9 @@ pub enum ProjectsError {
     /// is never rewritten.
     #[error("{path} cannot be read: {detail}")]
     Unreadable { path: PathBuf, detail: String },
+    /// Another open instance (in this process or another) owns the file.
+    #[error("{path} is already open in another GOAT host")]
+    Busy { path: PathBuf },
     #[error("Project operation '{operation}' failed{}: {detail}", project_id.as_ref().map(|p| format!(" for {p}")).unwrap_or_default())]
     Operation {
         operation: &'static str,
@@ -63,7 +71,8 @@ pub enum ProjectsError {
 }
 
 /// The threads of a project, for a project delete (v1 ProjectService.ts:539-621). Implemented over the
-/// card index (`projectId` column) and the thread delete rules of thread-actions.
+/// card index (`projectId` column) and the thread delete rules of thread-actions. Thread creation in a
+/// project runs inside [Projects::while_live], so it cannot interleave with that project's delete.
 pub trait ProjectThreads {
     /// Every thread of the project that is not deleted, archived ones included, newest first (v1: "a
     /// source deleted while its fork lives keeps the pages that fork shows", ProjectService.ts:600).
@@ -96,6 +105,12 @@ pub struct Projects {
     options: ProjectsOptions,
     /// Every row, deleted ones included, ordered by `createdAt` then id (ProjectStore.ts:145).
     rows: Mutex<Vec<Project>>,
+    /// Held for each whole change; reads take only `rows`.
+    ops: Mutex<()>,
+    /// Exclusive lock on `projects.json.lock`, released when this instance drops.
+    _owner: fs::File,
+    #[cfg(test)]
+    pub(crate) fail_dir_sync: std::sync::atomic::AtomicBool,
 }
 
 fn sort_rows(rows: &mut [Project]) {
@@ -123,40 +138,60 @@ fn random_hex(bytes: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// How a write failed: before the rename the old file is untouched; after it the new file is in place
+/// but its folder entry may not be durable yet.
+enum WriteFailure {
+    NotWritten(io::Error),
+    NotDurable(io::Error),
+}
+
 /// Write through a unique temporary file in the same folder, then rename it over `path` (the
 /// thread store's card.json rule, `crates/goat2-thread-store/src/fsutil.rs:73-103`).
-fn atomic_write(path: &Path, bytes: &[u8], fsync: bool) -> io::Result<()> {
+fn atomic_write(
+    path: &Path,
+    bytes: &[u8],
+    fsync: bool,
+    fail_dir_sync: bool,
+) -> Result<(), WriteFailure> {
+    let not_written = WriteFailure::NotWritten;
     let dir = path
         .parent()
-        .ok_or_else(|| io::Error::other("path without a parent directory"))?;
-    fs::create_dir_all(dir)?;
+        .ok_or_else(|| not_written(io::Error::other("path without a parent directory")))?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| io::Error::other("path without a UTF-8 file name"))?;
+        .ok_or_else(|| not_written(io::Error::other("path without a UTF-8 file name")))?;
     let tmp = dir.join(format!(
         ".{name}.tmp-{}-{}",
         std::process::id(),
         random_hex(8)
     ));
-    let result = (|| {
+    let staged = (|| {
+        fs::create_dir_all(dir)?;
         let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         file.write_all(bytes)?;
         if fsync {
             file.sync_all()?;
         }
         drop(file);
-        fs::rename(&tmp, path)?;
-        if fsync {
-            #[cfg(unix)]
-            fs::File::open(dir)?.sync_all()?;
-        }
-        Ok(())
+        fs::rename(&tmp, path)
     })();
-    if result.is_err() {
+    if let Err(e) = staged {
         let _ = fs::remove_file(&tmp);
+        return Err(not_written(e));
     }
-    result
+    if fail_dir_sync {
+        return Err(WriteFailure::NotDurable(io::Error::other(
+            "injected folder sync failure",
+        )));
+    }
+    if fsync {
+        #[cfg(unix)]
+        fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(WriteFailure::NotDurable)?;
+    }
+    Ok(())
 }
 
 /// [ProjectsFile] borrowed, so a write serializes the rows without copying them.
@@ -166,8 +201,35 @@ struct ProjectsFileRef<'a> {
     projects: &'a [Project],
 }
 
+/// Take the exclusive owner lock beside `path`.
+fn take_owner_lock(path: &Path) -> Result<fs::File, ProjectsError> {
+    let unreadable = |e: io::Error| ProjectsError::Unreadable {
+        path: path.to_path_buf(),
+        detail: e.to_string(),
+    };
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(unreadable)?;
+    }
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(PathBuf::from(lock_path))
+        .map_err(unreadable)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(ProjectsError::Busy {
+            path: path.to_path_buf(),
+        }),
+        Err(fs::TryLockError::Error(e)) => Err(unreadable(e)),
+    }
+}
+
 impl Projects {
-    /// Read `projects.json` (absent = no projects) and drop deleted rows older than
+    /// Take the file, read `projects.json` (absent = no projects) and drop deleted rows older than
     /// [DELETED_PROJECT_RETENTION_DAYS], rewriting the file when any were dropped.
     pub fn open(options: ProjectsOptions) -> Result<Self, ProjectsError> {
         Self::open_at(options, Utc::now())
@@ -175,6 +237,7 @@ impl Projects {
 
     /// [Projects::open] with the clock fixed, for the retention sweep.
     pub fn open_at(options: ProjectsOptions, now: DateTime<Utc>) -> Result<Self, ProjectsError> {
+        let owner = take_owner_lock(&options.path)?;
         let mut rows = match fs::read(&options.path) {
             Ok(bytes) => {
                 serde_json::from_slice::<ProjectsFile>(&bytes)
@@ -198,6 +261,10 @@ impl Projects {
         let this = Self {
             options,
             rows: Mutex::new(Vec::new()),
+            ops: Mutex::new(()),
+            _owner: owner,
+            #[cfg(test)]
+            fail_dir_sync: std::sync::atomic::AtomicBool::new(false),
         };
         if rows.len() != before {
             this.write(&rows, "purge-deleted", None)?;
@@ -210,11 +277,18 @@ impl Projects {
         &self.options.path
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Project>> {
-        // The rows change only after a successful write, so a panic elsewhere never leaves them half done.
+    fn lock(&self) -> MutexGuard<'_, Vec<Project>> {
+        // The rows change only after the file holds them, so a panic elsewhere never leaves them half done.
         self.rows.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    fn op_lock(&self) -> MutexGuard<'_, ()> {
+        self.ops.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Write the rows. A failure before the rename leaves the old file and returns an error. Once the
+    /// rename is done the file holds the new rows, so a failing folder sync after it is logged and the
+    /// write counts as done: the caller then takes the rows into memory, keeping memory equal to disk.
     fn write(
         &self,
         rows: &[Project],
@@ -232,8 +306,28 @@ impl Projects {
         })
         .map_err(|e| fail(e.to_string()))?;
         bytes.push(b'\n');
-        atomic_write(&self.options.path, &bytes, self.options.fsync)
-            .map_err(|e| fail(e.to_string()))
+        #[cfg(test)]
+        let fail_dir_sync = self.fail_dir_sync.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(test))]
+        let fail_dir_sync = false;
+        match atomic_write(
+            &self.options.path,
+            &bytes,
+            self.options.fsync,
+            fail_dir_sync,
+        ) {
+            Ok(()) => Ok(()),
+            Err(WriteFailure::NotWritten(e)) => Err(fail(e.to_string())),
+            Err(WriteFailure::NotDurable(e)) => {
+                tracing::warn!(
+                    operation,
+                    path = %self.options.path.display(),
+                    error = %e,
+                    "projects.json was replaced but its folder could not be synced"
+                );
+                Ok(())
+            }
+        }
     }
 
     /// Active projects (or every row with `include_deleted`), oldest first (ProjectStore.ts:145).
@@ -253,6 +347,23 @@ impl Projects {
             .cloned()
     }
 
+    /// Run `f` while the project is live and no other project change runs. Thread creation in a project
+    /// goes through here, so it cannot interleave with that project's delete. `f` must not call back
+    /// into this instance's changes (they wait for the same lock).
+    pub fn while_live<T>(
+        &self,
+        project_id: &ProjectId,
+        f: impl FnOnce(&Project) -> T,
+    ) -> Result<T, ProjectsError> {
+        let _op = self.op_lock();
+        let project = self
+            .get(project_id, false)
+            .ok_or_else(|| ProjectsError::NotFound {
+                project_id: project_id.clone(),
+            })?;
+        Ok(f(&project))
+    }
+
     fn normalize(&self, raw: &str, create_if_missing: bool) -> Result<String, ProjectsError> {
         Ok(paths::normalize_workspace_root(
             raw,
@@ -261,8 +372,8 @@ impl Projects {
         )?)
     }
 
-    /// ProjectService.getByWorkspaceRoot (ProjectService.ts:392-410): the root is normalized (it must
-    /// exist) and matched as the same folder.
+    /// ProjectService.getByWorkspaceRoot (ProjectService.ts:392-410): the root is normalized as v1 does
+    /// (it must exist, so this stats it and resolves its real path) and matched as the same folder.
     pub fn get_by_workspace_root(
         &self,
         workspace_root: &str,
@@ -280,7 +391,8 @@ impl Projects {
             .cloned())
     }
 
-    /// Plan and store one command (ProjectService.commit, ProjectService.ts:276-355).
+    /// Plan and store one command (ProjectService.commit, ProjectService.ts:276-355). Callers hold the
+    /// operations lock.
     fn commit(&self, command: ProjectCommand) -> Result<Project, ProjectsError> {
         let project_id = command.project_id().clone();
         let mut rows = self.lock();
@@ -324,6 +436,11 @@ impl Projects {
 
     /// ProjectService.create (ProjectService.ts:457-480).
     pub fn create(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
+        let _op = self.op_lock();
+        self.create_locked(input)
+    }
+
+    fn create_locked(&self, input: ProjectCreate) -> Result<Project, ProjectsError> {
         let raw =
             ProjectText::parse(&input.workspace_root).map_err(|_| ProjectsError::Invalid {
                 project_id: input.project_id.clone(),
@@ -340,70 +457,83 @@ impl Projects {
     }
 
     /// ProjectService.bootstrap (ProjectService.ts:531-537): the active project of that folder, or a
-    /// new one. `true` when it was created.
+    /// new one. `true` when it was created. Lookup and create run under one lock.
     pub fn bootstrap(&self, input: ProjectCreate) -> Result<(Project, bool), ProjectsError> {
+        let _op = self.op_lock();
         if let Some(existing) = self.get_by_workspace_root(&input.workspace_root, false)? {
             return Ok((existing, false));
         }
-        Ok((self.create(input)?, true))
+        Ok((self.create_locked(input)?, true))
     }
 
-    /// ProjectService.update (ProjectService.ts:482-529).
+    /// ProjectService.update (ProjectService.ts:482-529). A new root is normalized here; whether it is
+    /// a move at all is decided against the current row when the change is planned.
     pub fn update(&self, mut patch: ProjectPatch) -> Result<Project, ProjectsError> {
-        let Some(existing) = self.get(&patch.project_id, false) else {
+        let _op = self.op_lock();
+        if self.get(&patch.project_id, false).is_none() {
             return Err(ProjectsError::NotFound {
                 project_id: patch.project_id,
             });
-        };
+        }
         if let Some(raw) = patch.workspace_root.take() {
             let raw = ProjectText::parse(&raw).map_err(|_| ProjectsError::Invalid {
                 project_id: patch.project_id.clone(),
                 detail: "Workspace roots must not be empty.".to_owned(),
             })?;
-            let normalized = self.normalize(raw.as_str(), false)?;
-            if normalized != existing.workspace_root.as_str() {
-                patch.workspace_root = Some(normalized);
-            }
+            patch.workspace_root = Some(self.normalize(raw.as_str(), false)?);
         }
         self.commit(ProjectCommand::MetaUpdate(patch))
     }
 
     /// ProjectService.delete (ProjectService.ts:589-662): a project with threads needs `force`, and its
     /// threads are deleted (newest first, one at a time) before the project, so a failed cascade can be
-    /// retried. The project row keeps `deletedAt` until the retention sweep drops it; its folder stays.
+    /// retried. The whole delete holds the operations lock, and the threads are listed again before the
+    /// project is marked deleted. The row keeps `deletedAt` until the retention sweep drops it; its folder
+    /// stays.
     pub fn delete(
         &self,
         project_id: &ProjectId,
         force: bool,
         threads: &dyn ProjectThreads,
     ) -> Result<Project, ProjectsError> {
+        let _op = self.op_lock();
         let Some(existing) = self.get(project_id, true) else {
             return Err(ProjectsError::NotFound {
                 project_id: project_id.clone(),
             });
         };
         if existing.deleted_at.is_none() {
-            let ids =
-                threads
+            let operation = |operation: &'static str| {
+                move |detail: String| ProjectsError::Operation {
+                    operation,
+                    project_id: Some(project_id.clone()),
+                    detail,
+                }
+            };
+            let mut rounds = 0;
+            loop {
+                let ids = threads
                     .thread_ids(project_id)
-                    .map_err(|detail| ProjectsError::Operation {
-                        operation: "list-threads",
-                        project_id: Some(project_id.clone()),
-                        detail,
-                    })?;
-            if !ids.is_empty() && !force {
-                return Err(ProjectsError::NotEmpty {
-                    project_id: project_id.clone(),
-                });
-            }
-            for id in &ids {
-                threads
-                    .delete_thread(id)
-                    .map_err(|detail| ProjectsError::Operation {
-                        operation: "delete-thread",
-                        project_id: Some(project_id.clone()),
-                        detail,
-                    })?;
+                    .map_err(operation("list-threads"))?;
+                if ids.is_empty() {
+                    break;
+                }
+                if !force {
+                    return Err(ProjectsError::NotEmpty {
+                        project_id: project_id.clone(),
+                    });
+                }
+                if rounds == DELETE_CASCADE_ROUNDS {
+                    return Err(operation("delete-thread")(
+                        "threads kept appearing while the project was being deleted".to_owned(),
+                    ));
+                }
+                rounds += 1;
+                for id in &ids {
+                    threads
+                        .delete_thread(id)
+                        .map_err(operation("delete-thread"))?;
+                }
             }
         }
         self.commit(ProjectCommand::Delete {

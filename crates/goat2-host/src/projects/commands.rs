@@ -175,7 +175,8 @@ pub fn plan(
                 project_icon: None,
                 default_model_selection: None,
                 default_thread_env_mode: None,
-                auto_pull: None,
+                // v1 ProjectStore.ts:249 stores autoPull false, and Project carries it (ProjectService.ts:204).
+                auto_pull: Some(false),
                 scripts: scripts.clone().unwrap_or_default(),
                 pinned_at: None,
                 archived_at: None,
@@ -210,14 +211,20 @@ pub fn plan(
                     }
                 }
             }
-            if let Some(root) = &patch.workspace_root {
+            // Compared with the row as it is under the planning lock: the current root is no move
+            // (v1 drops it, ProjectService.ts:508), any other root must be free.
+            let new_root = patch
+                .workspace_root
+                .as_deref()
+                .filter(|root| *root != project.workspace_root.as_str());
+            if let Some(root) = new_root {
                 require_workspace_available(root)?;
             }
             let mut next = project.clone();
             if let Some(title) = &patch.title {
                 next.title = title.clone();
             }
-            if let Some(root) = &patch.workspace_root {
+            if let Some(root) = new_root {
                 next.workspace_root = root_text(root)?;
             }
             if let Some(selection) = &patch.default_model_selection {
