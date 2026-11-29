@@ -427,6 +427,26 @@ export const client_frame__list_bot_notes = {
   "type": "list_bot_notes"
 } satisfies ClientFrame;
 
+export const client_frame__list_refs = {
+  "clientRequestId": "c",
+  "cursor": 100,
+  "cwd": "/work/repo",
+  "includeMatchingRemoteRefs": false,
+  "limit": 50,
+  "query": "dev",
+  "refKind": "all",
+  "refresh": true,
+  "reqId": "r",
+  "type": "list_refs"
+} satisfies ClientFrame;
+
+export const client_frame__list_refs_minimal = {
+  "clientRequestId": "c",
+  "cwd": "/work/repo",
+  "reqId": "r",
+  "type": "list_refs"
+} satisfies ClientFrame;
+
 export const client_frame__mark_read = {
   "clientRequestId": "c",
   "reqId": "r",
@@ -1355,6 +1375,61 @@ export const host_frame__command_result_asset_url = {
     "assetUrl": {
       "expiresAt": 1795930000000,
       "relativeUrl": "/assets/t/att-1?t=signed"
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_list_refs = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "listRefs": {
+      "hasPrimaryRemote": true,
+      "isAtRepositoryRoot": true,
+      "isRepo": true,
+      "nextCursor": 3,
+      "refs": [
+        {
+          "current": true,
+          "isDefault": false,
+          "isRemote": false,
+          "name": "feature",
+          "upstreamRef": "refs/remotes/origin/feature",
+          "worktreePath": "/work/repo"
+        },
+        {
+          "current": false,
+          "isDefault": true,
+          "isRemote": false,
+          "name": "main",
+          "worktreePath": null
+        },
+        {
+          "current": false,
+          "isDefault": false,
+          "isRemote": true,
+          "name": "origin/dev",
+          "remoteName": "origin",
+          "worktreePath": null
+        }
+      ],
+      "totalCount": 5
+    }
+  }
+} satisfies HostFrame;
+
+export const host_frame__command_result_list_refs_not_repo = {
+  "ok": true,
+  "reqId": "r",
+  "type": "command_result",
+  "value": {
+    "listRefs": {
+      "hasPrimaryRemote": false,
+      "isRepo": false,
+      "nextCursor": null,
+      "refs": [],
+      "totalCount": 0
     }
   }
 } satisfies HostFrame;

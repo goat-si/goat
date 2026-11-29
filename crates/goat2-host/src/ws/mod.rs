@@ -333,6 +333,11 @@ async fn connection(socket: WebSocket, app: App) {
                         let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>| { if let Some((old,_)) = subs.insert(sub_id,(handle,None)) { old.abort(); } };
                             let Some(frame) = crate::terminal::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut terminal_conn, &mut spawn_sub) else { continue };
                             match crate::files::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut files_conn, &mut spawn_sub) { Some(frame) => frame, None => continue } };
+                        // list_refs (lane R-REF) is a git read: answered by the vcs_refs module, outside the command lock.
+                        let frame = match crate::vcs_refs::take_frame(frame) {
+                            Ok((req_id, request)) => { let tx=tx.clone(); tokio::spawn(async move { send(&tx, crate::vcs_refs::reply(req_id, request).await) }); continue; }
+                            Err(frame) => frame,
+                        };
                         if is_command(&frame) {
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
@@ -1363,6 +1368,113 @@ mod tests {
         assert_eq!(page["type"], "page");
         assert_eq!(page["lines"].as_array().unwrap().len(), 1);
         assert_eq!(page["hasMore"], false);
+    }
+    #[tokio::test]
+    async fn list_refs_answers_the_folders_refs_or_is_repo_false() {
+        let (dir, _host, url) = setup().await;
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-m",
+                "one",
+            ],
+            &["branch", "dev"],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", repo.join(".no-global"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_DIR")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+        let mut ws = connect(&url).await;
+        let cwd = repo.to_string_lossy().into_owned();
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l1","clientRequestId":"k1","cwd":cwd}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(
+            (
+                reply["type"].as_str(),
+                reply["reqId"].as_str(),
+                reply["ok"].as_bool()
+            ),
+            (Some("command_result"), Some("l1"), Some(true)),
+            "{reply}"
+        );
+        let list = &reply["value"]["listRefs"];
+        assert_eq!(list["isRepo"], true);
+        assert_eq!(list["hasPrimaryRemote"], false);
+        assert_eq!(list["isAtRepositoryRoot"], true);
+        let names: Vec<_> = list["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["main", "dev"]);
+        assert_eq!(list["refs"][0]["current"], true);
+        assert_eq!(
+            (list["totalCount"].as_u64(), list["nextCursor"].is_null()),
+            (Some(2), true)
+        );
+        // Same clientRequestId, different arguments: a read is answered afresh, never replayed or refused.
+        write(&mut ws, json!({"type":"list_refs","reqId":"l2","clientRequestId":"k1","cwd":cwd,"limit":1,"refKind":"local"})).await;
+        let page = read(&mut ws).await;
+        assert_eq!(
+            page["value"]["listRefs"]["refs"].as_array().unwrap().len(),
+            1,
+            "{page}"
+        );
+        assert_eq!(page["value"]["listRefs"]["nextCursor"], 1);
+        let plain = dir.path().join("missing").to_string_lossy().into_owned();
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l3","clientRequestId":"k3","cwd":plain}),
+        )
+        .await;
+        assert_eq!(
+            read(&mut ws).await,
+            json!({"type":"command_result","reqId":"l3","ok":true,"value":{"listRefs":{"refs":[],"isRepo":false,"hasPrimaryRemote":false,"nextCursor":null,"totalCount":0}}})
+        );
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l4","clientRequestId":"k4","cwd":"relative/repo"}),
+        )
+        .await;
+        let refused = read(&mut ws).await;
+        assert_eq!(
+            (refused["ok"].as_bool(), refused["error"]["reason"].as_str()),
+            (Some(false), Some("invalid_request")),
+            "{refused}"
+        );
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l5","clientRequestId":"k5","cwd":cwd,"limit":0}),
+        )
+        .await;
+        let bad = read(&mut ws).await;
+        assert_eq!(
+            (bad["code"].as_str(), bad["message"].as_str()),
+            (Some("bad_frame"), Some("not a valid list_refs frame")),
+            "{bad}"
+        );
     }
     #[tokio::test]
     async fn cards_initial_live_and_epoch_reset() {

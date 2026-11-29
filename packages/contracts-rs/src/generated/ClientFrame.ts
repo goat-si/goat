@@ -26,6 +26,7 @@ import type { TerminalCursor } from "./TerminalCursor.ts";
 import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { ThreadKindKnown } from "./ThreadKindKnown.ts";
+import type { VcsRefKind } from "./VcsRefKind.ts";
 import type { WorkspaceStrategy } from "./WorkspaceStrategy.ts";
 import type { JsonValue } from "./serde_json/JsonValue.ts";
 
@@ -47,7 +48,23 @@ config?: ProviderConfigPatch,
  * v1 `EnvironmentPatch`: variables set or removed by name. Values are secrets: never
  * log or persist this frame (goat.jsonl, tracing), never echo the values.
  */
-environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, } | { "type": "terminal_input", terminalId: string, data: string, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown, attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+environment?: Array<ProviderEnvironmentPatch>, } | { "type": "subscribe_cards", subId: string, after: CardCursor | null, } | { "type": "subscribe_thread", subId: string, threadId: ThreadId, after: ThreadCursor | null, } | { "type": "unsubscribe", subId: string, } | { "type": "read_page", reqId: string, threadId: ThreadId, before: number, limit: number, } | { "type": "resync_item", subId: string, itemId: ItemId, } | { "type": "terminal_open", reqId: string, clientRequestId: string, threadId: ThreadId, cwd?: string, shell?: Array<string>, cols: number, rows: number, } | { "type": "terminal_open_tui", reqId: string, clientRequestId: string, threadId: ThreadId, cols: number, rows: number, } | { "type": "terminal_list", reqId: string, clientRequestId: string, threadId: ThreadId, } | { "type": "terminal_close", reqId: string, clientRequestId: string, terminalId: string, } | { "type": "list_refs", reqId: string, clientRequestId: string, cwd: string,
+/**
+ * Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).
+ */
+query?: string,
+/**
+ * Index of the first ref to return: a previous answer's `nextCursor`.
+ */
+cursor?: number,
+/**
+ * Keep `origin/x` next to a local `x` (v1 drops it by default).
+ */
+includeMatchingRemoteRefs?: boolean, refKind?: VcsRefKind, refresh?: boolean,
+/**
+ * 1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.
+ */
+limit?: number, } | { "type": "subscribe_terminal", subId: string, terminalId: string, after?: TerminalCursor, cols: number, rows: number, } | { "type": "terminal_input", terminalId: string, data: string, } | { "type": "terminal_resize", terminalId: string, cols: number, rows: number, } | { "type": "workspace_list_entries", reqId: string, clientRequestId: string, cwd: string, directoryPath: string, } | { "type": "subscribe_workspace", subId: string, cwd: string, directories: Array<string>, } | { "type": "pong", at: string, } | { "type": "send_input", reqId: string, clientRequestId: string, threadId: ThreadId, text: string, mode: InputModeKnown, attachments?: Array<ChatAttachmentInput>, workspaceStrategy?: WorkspaceStrategy, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
 /**
  * Required for ordinary threads. A side chat can inherit its parent's selection.
  */

@@ -392,6 +392,45 @@ pub enum ClientFrame {
         client_request_id: String,
         terminal_id: String,
     },
+    /// List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after
+    /// the ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`
+    /// with `listRefs`. A folder outside any Git repository, or one that does not exist, answers
+    /// `isRepo: false` with no refs. A read: every frame is answered afresh, never replayed.
+    #[serde(deserialize_with = "closed_list_refs")]
+    #[schemars(extend("additionalProperties" = false))]
+    ListRefs {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        /// Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::VcsListRefsQuery")]
+        query: Option<crate::VcsListRefsQuery>,
+        /// Index of the first ref to return: a previous answer's `nextCursor`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        cursor: Option<u32>,
+        /// Keep `origin/x` next to a local `x` (v1 drops it by default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_matching_remote_refs: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::VcsRefKind")]
+        ref_kind: Option<crate::VcsRefKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh: Option<bool>,
+        /// 1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 200))]
+        limit: Option<u32>,
+    },
     /// Stream a terminal's output: the buffer from `after` (the start when absent or from another
     /// attach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.
     SubscribeTerminal {
@@ -928,6 +967,9 @@ impl ClientFrame {
             | Self::TerminalClose {
                 client_request_id, ..
             }
+            | Self::ListRefs {
+                client_request_id, ..
+            }
             | Self::WorkspaceListEntries {
                 client_request_id, ..
             }
@@ -1037,6 +1079,10 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub terminals: Option<Vec<crate::terminal::TerminalSummary>>,
+    /// Result of list_refs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub list_refs: Option<crate::VcsListRefsResult>,
     /// `create_asset_url`: the minted URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1378,6 +1424,58 @@ closed_frame!(closed_mcp_app_request, (String, String, ThreadId, ItemId, crate::
     req_id: String, client_request_id: String, thread_id: ThreadId, item_id: ItemId,
     request: crate::mcp_app::McpAppRequestBody
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.item_id, r.request));
+
+type ListRefsFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<crate::VcsListRefsQuery>,
+    Option<u32>,
+    Option<bool>,
+    Option<crate::VcsRefKind>,
+    Option<bool>,
+    Option<u32>,
+);
+/// `list_refs` is closed like the frames above, and `limit` must be 1..=200 (v1 git.ts:153-155).
+fn closed_list_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ListRefsFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        query: Option<crate::VcsListRefsQuery>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cursor: Option<u32>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_matching_remote_refs: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        ref_kind: Option<crate::VcsRefKind>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        refresh: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        limit: Option<u32>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    if r.limit
+        .is_some_and(|limit| !(1..=crate::VCS_LIST_REFS_MAX_LIMIT).contains(&limit))
+    {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.query,
+        r.cursor,
+        r.include_matching_remote_refs,
+        r.ref_kind,
+        r.refresh,
+        r.limit,
+    ))
+}
 
 fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let value = String::deserialize(d)?;

@@ -16,6 +16,7 @@ import type { RunId } from "./RunId.ts";
 import type { TerminalSummary } from "./TerminalSummary.ts";
 import type { ThreadId } from "./ThreadId.ts";
 import type { TurnItem } from "./TurnItem.ts";
+import type { VcsListRefsResult } from "./VcsListRefsResult.ts";
 import type { WorkspaceListing } from "./WorkspaceListing.ts";
 import type { WorktreeMcpHandoffResult } from "./WorktreeMcpHandoffResult.ts";
 
@@ -39,6 +40,10 @@ terminal?: TerminalSummary,
  * `terminal_list`: the thread's terminals.
  */
 terminals?: Array<TerminalSummary>,
+/**
+ * Result of list_refs.
+ */
+listRefs?: VcsListRefsResult,
 /**
  * `create_asset_url`: the minted URL.
  */
