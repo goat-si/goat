@@ -30,6 +30,11 @@ export has no `.git`, so its identity rests on how it was made, not on a runtime
 | [child-wake.md](child-wake.md) | how a parent is woken by a child's result, question or failure |
 | [restart-settlement.md](restart-settlement.md) | what happens to in-flight work across a server restart |
 | [claude-stream-json.md](claude-stream-json.md) | Claude CLI stream-json control protocol (Part 2 research) |
+| [terminal.md](terminal.md) | thread terminal (Part 3, P3-T): open, input, resize, paste, reattach, close |
+| [side-chat.md](side-chat.md) | side chat (Part 3, P3-T): create guards, parent context, note, archive cascade |
+| [inbox.md](inbox.md) | needs-you inbox (structure/71): what counts, feed, bell and badges |
+| [cursor.md](cursor.md) | agent cursor (Part 3): phases, enable/disable, surface ordering |
+| [thread-actions.md](thread-actions.md) | thread actions (Part 5, P5-T): settle, unsettle, auto-settle, snooze |
 
 ## How refs are written and checked
 
