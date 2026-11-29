@@ -37,6 +37,26 @@ use tokio::{
     task::JoinHandle,
 };
 
+/// Kernel send buffer of each connection (set on the listening socket, which accepted sockets
+/// inherit). The host's per-connection queue cap only bounds memory if the kernel cannot hold
+/// megabytes more: Linux autotunes loopback buffers up to tcp_wmem (4 MiB on lidge), so a client
+/// that stopped reading got about 4 MB before the cap filled (P5-N, owner option a).
+pub const WS_SEND_BUFFER_BYTES: u32 = 256 * 1024;
+
+/// Bound the kernel send buffer of a socket that will listen for UI and agent connections.
+pub fn bound_send_buffer(socket: &tokio::net::TcpSocket) -> std::io::Result<()> {
+    socket.set_send_buffer_size(WS_SEND_BUFFER_BYTES)
+}
+
+/// A loopback listener with the bounded send buffer (tests).
+#[cfg(test)]
+pub(crate) fn test_listener() -> tokio::net::TcpListener {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    bound_send_buffer(&socket).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    socket.listen(1024).unwrap()
+}
+
 #[derive(Clone, Copy)]
 pub struct WsOptions {
     pub ping_interval: Duration,
@@ -1032,7 +1052,7 @@ mod tests {
     use goat2_contracts::{
         EngineConfig, FollowUpMode, LogEvent, ThreadCard, ThreadChanged, ThreadCreated, ThreadKind,
     };
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::TcpStream;
     use tokio_tungstenite::{
         MaybeTlsStream, WebSocketStream, tungstenite::Message as ClientMessage,
     };
@@ -1152,7 +1172,7 @@ mod tests {
             cursor: crate::cursor::CursorHub::new(),
         });
         tokio::spawn(host.cursor.clone().run());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = super::test_listener();
         let addr = listener.local_addr().unwrap();
         let router = router(host.clone());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -1590,7 +1610,7 @@ mod tests {
         let (_dir, host, _url) = setup().await;
         host.stalled_ms
             .store(1000, std::sync::atomic::Ordering::SeqCst);
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = super::test_listener();
         let addr = listener.local_addr().unwrap();
         let app = router_with(
             host.clone(),
@@ -2067,7 +2087,7 @@ mod tests {
             cursor: crate::cursor::CursorHub::new(),
         });
         tokio::spawn(host.cursor.clone().run());
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = super::test_listener();
         let addr = listener.local_addr().unwrap();
         let router = router_with(host.clone(), options);
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

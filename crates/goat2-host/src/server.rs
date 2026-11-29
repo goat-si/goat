@@ -320,7 +320,9 @@ fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, Po
             Err(_) => {}
         }
     }
-    let listener = guard_socket(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?.listen(1024)?;
+    let socket = guard_socket(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    crate::ws::bound_send_buffer(&socket)?;
+    let listener = socket.listen(1024)?;
     Ok((listener, PortGuard { _sockets: sockets }))
 }
 
@@ -351,6 +353,7 @@ fn try_bind_exclusive(port: u16) -> std::io::Result<(tokio::net::TcpListener, Po
         return Err(std::io::Error::last_os_error());
     }
     socket.bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    crate::ws::bound_send_buffer(&socket)?;
     Ok((
         socket.listen(1024)?,
         PortGuard {
