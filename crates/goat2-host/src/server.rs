@@ -900,7 +900,8 @@ pub async fn start_with_engine(
         )
         .merge(crate::ws::router(Arc::new(host.clone())))
         .merge(crate::mcp::router(Arc::new(host.clone())))
-        .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()));
+        .merge(crate::lifecycle::router(host.clone(), lifecycle.clone()))
+        .merge(crate::assets::router(host.inner.assets.clone()));
     let server = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(%err, "server stopped");

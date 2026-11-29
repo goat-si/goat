@@ -176,6 +176,15 @@ impl ThreadStore for SearchingStore {
         self.inner.read_blob(id, blob)
     }
 
+    fn put_blob(
+        &self,
+        id: &ThreadId,
+        name_hint: &str,
+        bytes: &[u8],
+    ) -> StoreResult<goat2_contracts::BlobRef> {
+        self.inner.put_blob(id, name_hint, bytes)
+    }
+
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
         self.inner.latest_checkpoint_seq(id)
     }

@@ -163,6 +163,11 @@ pub trait WsHost: Send + Sync + 'static {
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         None
     }
+    /// Thread files for frames and the URLs that serve them (P3-R asset service); none in hosts
+    /// built without it (test doubles).
+    fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
+        None
+    }
 
     /// The host's files service (lane P3-F): folder listings and open-folder watches. Every host
     /// shares the process's one service; it watches nothing until a Files tab asks.

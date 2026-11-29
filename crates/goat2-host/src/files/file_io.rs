@@ -269,6 +269,26 @@ fn text_format(contents: &str, encoding: WorkspaceTextEncoding, bom: bool) -> Wo
 
 const BOM: &[u8] = &[0xef, 0xbb, 0xbf];
 
+/// A workspace file an asset URL may serve (P3-R asset service): the Files viewer's read rules
+/// (`resolve_read_target`, the host's data folder never), an existing regular file.
+pub(crate) fn resolve_asset_file(
+    cwd: &str,
+    requested: &str,
+    internal: Option<&Path>,
+) -> Outcome<PathBuf> {
+    let (_, target) = resolve_read_target(cwd, requested, false)?;
+    let target = target.ok_or(FileFailure::DeletedOnDisk)?;
+    if let Some(internal) = internal.and_then(|d| fs::canonicalize(d).ok())
+        && inside(&internal, &target)
+    {
+        return Err(FileFailure::WorkspacePathOutsideRoot);
+    }
+    if !fs::metadata(&target).is_ok_and(|m| m.is_file()) {
+        return Err(FileFailure::PathNotFile);
+    }
+    Ok(target)
+}
+
 /// Reads a workspace file (v1 `readFile`), or one page of it when `range` is given (v1
 /// `readFilePage` rules: the page starts on a character boundary and ends on one).
 /// `internal` is the host's own data folder, never readable (v1 `isServerInternalPath`).

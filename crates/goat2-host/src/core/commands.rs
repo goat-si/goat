@@ -425,6 +425,7 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             | Command::TerminalOpenTui { .. }
             | Command::WorkspaceWriteFile { .. }
             | Command::GetTurnItem { .. }
+            | Command::CreateAssetUrl { .. }
     );
     let (guard, answered) = if unlocked {
         let (answered, reply) = tokio::sync::watch::channel(None);
@@ -452,7 +453,10 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
     // A detail read (get_turn_item) keeps only its key and arguments: its reply can be 256 KiB or
     // more and a later repeat must read again (a session may have started), as handoff_take_over
     // (lane E review on 92d40ef).
-    let read_only = matches!(frame, Command::GetTurnItem { .. });
+    let read_only = matches!(
+        frame,
+        Command::GetTurnItem { .. } | Command::CreateAssetUrl { .. }
+    );
     let executed = execute(host, frame, arrived).await;
     let _guard = match guard {
         Some(guard) => guard,
@@ -1314,6 +1318,41 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
         } => get_turn_item(host, &thread_id, &item_id)
             .await
             .map_err(Into::into),
+        // P3-R asset service: a URL for one of the thread's kept files (html-render, McpApp).
+        Command::CreateAssetUrl {
+            thread_id,
+            attachment_id,
+            ..
+        } => {
+            use crate::assets::{AssetError, AssetSource};
+            let assets = host.inner.assets.clone();
+            let thread_known = host.inner.store.card(&thread_id).is_some();
+            if !thread_known {
+                return Err(command_error(Reason::ThreadNotFound, "thread not found").into());
+            }
+            let minted = tokio::task::spawn_blocking(move || {
+                assets.mint(AssetSource::ThreadBlob {
+                    thread_id,
+                    attachment_id,
+                })
+            })
+            .await
+            .map_err(|_| command_error(Reason::Internal, "the asset could not be prepared"))?;
+            match minted {
+                Ok(url) => Ok(CommandValue {
+                    asset_url: Some(url),
+                    ..Default::default()
+                }),
+                Err(AssetError::NotFound | AssetError::InvalidId) => Err(command_error(
+                    Reason::RequestNotFound,
+                    "this attachment is no longer available",
+                )
+                .into()),
+                Err(_) => {
+                    Err(command_error(Reason::Internal, "the asset could not be prepared").into())
+                }
+            }
+        }
         Command::UpdateBot { .. }
         | Command::ListBotNotes { .. }
         | Command::WriteBotNotes { .. }
@@ -2215,6 +2254,10 @@ impl WsHost for Host {
 
     fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
         Some(self.inner.checkpoints.clone())
+    }
+
+    fn assets(&self) -> Option<Arc<crate::assets::AssetService>> {
+        Some(self.inner.assets.clone())
     }
 
     fn cards_caught_up(&self) {

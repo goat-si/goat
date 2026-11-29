@@ -118,6 +118,13 @@ pub trait ThreadStore: Send + Sync + 'static {
         Ok((lines, more, first))
     }
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>>;
+    /// Store bytes as a new blob of this thread (the asset service's thread files).
+    fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> StoreResult<BlobRef> {
+        let _ = (id, name_hint, bytes);
+        Err(StoreError::Io(std::io::Error::other(
+            "this store keeps no blobs",
+        )))
+    }
     /// Seq of the latest `checkpoint` line.
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>>;
     /// Run id of the latest `run.started` line (`None` when the thread never ran).
@@ -351,6 +358,10 @@ impl ThreadStore for LaneAStore {
 
     fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
         self.store.read_blob(id, blob)
+    }
+
+    fn put_blob(&self, id: &ThreadId, name_hint: &str, bytes: &[u8]) -> StoreResult<BlobRef> {
+        self.store.put_blob(id, name_hint, bytes)
     }
 
     fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
