@@ -8480,6 +8480,31 @@
       "type": "object"
     },
     {
+      "description": "A tool item that started and is still running (v1 turn item with status `running`), so its\nrow can show live output (`text_append` with `streamKind` `command_output`). Not stored.\nContract for the forwarding host (not sent yet: the forwarding lane is owner decision 901a1174):\nsend it when a tool item starts, resend it for every still-running item on subscribe and\nresync, like streaming text; `item.completed` with the same item id supersedes it (the UI\ndrops the live item).",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/TurnItem"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "item_started",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "item"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16\ncode units (JavaScript `string.length`) of text already sent for this item; on\nreconnect the host first sends the whole text so far with offset 0. One append never\nsplits a UTF-16 surrogate pair.",
       "properties": {
         "itemId": {

@@ -1251,6 +1251,17 @@ pub enum HostFrame {
         thread_id: ThreadId,
         snapshot: crate::AgentCursorSnapshot,
     },
+    /// A tool item that started and is still running (v1 turn item with status `running`), so its
+    /// row can show live output (`text_append` with `streamKind` `command_output`). Not stored.
+    /// Contract for the forwarding host (not sent yet: the forwarding lane is owner decision 901a1174):
+    /// send it when a tool item starts, resend it for every still-running item on subscribe and
+    /// resync, like streaming text; `item.completed` with the same item id supersedes it (the UI
+    /// drops the live item).
+    ItemStarted {
+        sub_id: String,
+        thread_id: ThreadId,
+        item: crate::TurnItem,
+    },
     /// Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16
     /// code units (JavaScript `string.length`) of text already sent for this item; on
     /// reconnect the host first sends the whole text so far with offset 0. One append never

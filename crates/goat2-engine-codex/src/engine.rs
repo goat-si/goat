@@ -432,6 +432,7 @@ fn turn_scoped(event: &EngineEvent) -> Option<&str> {
     match event {
         EngineEvent::TextDelta { turn_id, .. }
         | EngineEvent::ContentDelta { turn_id, .. }
+        | EngineEvent::ItemStarted { turn_id, .. }
         | EngineEvent::ItemCompleted { turn_id, .. }
         | EngineEvent::RequestOpened { turn_id, .. } => Some(turn_id),
         EngineEvent::SubagentUpdate { turn_id, .. } => turn_id.as_deref(),
@@ -476,6 +477,12 @@ fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent {
             item_id,
             stream_kind,
             text: text(t),
+        },
+        // A running item's input (a command line, a path) can name the private home as a
+        // finished one can.
+        EngineEvent::ItemStarted { turn_id, item: i } => EngineEvent::ItemStarted {
+            turn_id,
+            item: item(i),
         },
         EngineEvent::ItemCompleted {
             turn_id,
