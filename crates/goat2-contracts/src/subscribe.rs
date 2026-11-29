@@ -80,9 +80,16 @@ crate::open_enum! {
 
 /// Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by
 /// `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
-/// its result). Client-sent `reqId`, `clientRequestId` and `subId` are non-empty and at most
-/// 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply envelopes small.
-/// JSON Schema counts code points rather than UTF-16 units; serde is authoritative.
+/// its result, refusals included). One exception: a refusal that the host marks as a passing
+/// condition where it raises it, and that applied nothing (`not_available` / `unavailable` before
+/// any effect, the terminal UI hold and wait refusals, `child_budget`), is not replayed, so a
+/// retry with the same id runs again. A retry with the same id and different arguments is still
+/// `idempotency_conflict`. `start_thread` with `text` replays a refusal of its own first message,
+/// because the thread already exists by then. `handoff_take_over` and reads such as `list_refs`
+/// run again as their frames say. Client-sent `reqId`, `clientRequestId` and `subId` are
+/// non-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply
+/// envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
+/// authoritative.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
     tag = "type",
@@ -1526,7 +1533,8 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub request_id: Option<RequestId>,
-    /// True when this `clientRequestId` was already applied and the earlier result is returned.
+    /// True when this `clientRequestId` was already applied and the earlier result is returned. A
+    /// refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deduped: Option<bool>,

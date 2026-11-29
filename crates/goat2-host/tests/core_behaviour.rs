@@ -744,6 +744,70 @@ async fn commands_are_deduped_by_client_request_id() {
     assert_eq!(conflict.reason, "idempotency_conflict");
 }
 
+/// P3-T: a child start refused on the child budget created nothing, so its Resend (same
+/// clientRequestId) runs again and starts the child once a sibling finished.
+#[tokio::test]
+async fn a_child_start_refused_on_the_budget_runs_again_when_resent() {
+    let t = setup(manual()).await;
+    let parent = start_user_thread(&t, "budget-parent", None).await;
+    let start = |key: &str| ClientFrame::StartThread {
+        req_id: format!("r-{key}"),
+        client_request_id: key.into(),
+        kind: ThreadKind::Worker,
+        title: Some(key.into()),
+        bot_id: None,
+        parent: Some(parent.clone()),
+        side_chat_of: None,
+        model_selection: Some(selection()),
+        runtime_mode: None,
+        cwd: Some("/tmp".into()),
+        text: Some(format!("task {key}")),
+        mode: None,
+        workspace_strategy: None,
+        machine: None,
+    };
+    let mut children = Vec::new();
+    for i in 0..4 {
+        let value = t.host.command(start(&format!("child-{i}"))).await.unwrap();
+        children.push(value.thread_id.unwrap());
+    }
+    eventually("four children running", || {
+        children.iter().all(|c| running(&t, c))
+    })
+    .await;
+    let refused = t.host.command(start("child-5")).await.unwrap_err();
+    assert_eq!(refused.reason, "child_budget");
+
+    assert!(t.fake.finish_turn(&children[0], "done"));
+    // Resent until the finished child no longer counts; every refusal meanwhile is the budget.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let fifth = loop {
+        match t.host.command(start("child-5")).await {
+            Ok(value) => break value,
+            Err(error) => {
+                assert_eq!(error.reason, "child_budget");
+                assert!(Instant::now() < deadline, "the resend was never accepted");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    assert_eq!(fifth.deduped, None);
+    let fifth = fifth.thread_id.unwrap();
+    assert_eq!(
+        t.host
+            .store()
+            .card(&fifth)
+            .unwrap()
+            .parent
+            .unwrap()
+            .thread_id,
+        parent
+    );
+    let again = t.host.command(start("child-5")).await.unwrap();
+    assert_eq!(again.deduped, Some(true));
+    assert_eq!(again.thread_id, Some(fifth));
+}
+
 #[tokio::test]
 async fn queue_edit_cancel_reorder_and_promote() {
     let t = setup(manual()).await;

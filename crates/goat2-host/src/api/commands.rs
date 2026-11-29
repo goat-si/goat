@@ -7,6 +7,11 @@
 //! same arguments returns the first execution's value or error again (no new log line); same id
 //! and different arguments is refused with `idempotency_conflict`. The reply always carries the
 //! current frame's `reqId` (the WebSocket module sets it).
+//! A refusal marked passing at its site (a condition that can pass, such as the session's
+//! terminal UI holding the thread or the child budget being full, refused before the command
+//! wrote or sent anything): the id stays bound to its arguments, but a repeat runs again instead
+//! of getting that refusal back. Every unmarked refusal is replayed (P3-T;
+//! `core::commands::passing_refusal` lists the marked sites).
 //!
 //! Errors are v1 `AgentSurfaceError` (`code` from v1 `AgentSurfaceErrorCode`, `reason` the
 //! domain literal), contracts R7.

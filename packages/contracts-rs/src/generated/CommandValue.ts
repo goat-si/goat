@@ -31,7 +31,8 @@ export type CommandValue = {
  */
 worktreeHandoff?: WorktreeMcpHandoffResult, installState?: ProviderInstallState, authState?: ProviderAuthState, accepted?: boolean, registrySearch?: AcpRegistrySearchResult, registryPrepare?: AcpRegistryPrepareResult, notes?: ChannelListBotNotesResult, turnItem?: TurnItem, bot?: BotProfile, threadId?: ThreadId, botId?: BotId, inputId?: InputId, runId?: RunId, requestId?: RequestId,
 /**
- * True when this `clientRequestId` was already applied and the earlier result is returned.
+ * True when this `clientRequestId` was already applied and the earlier result is returned. A
+ * refusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).
  */
 deduped?: boolean,
 /**

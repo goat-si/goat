@@ -1183,7 +1183,7 @@
           ]
         },
         "deduped": {
-          "description": "True when this `clientRequestId` was already applied and the earlier result is returned.",
+          "description": "True when this `clientRequestId` was already applied and the earlier result is returned. A\nrefusal of a passing condition is not kept this way: its retry runs again ([ClientFrame]).",
           "type": [
             "boolean",
             "null"

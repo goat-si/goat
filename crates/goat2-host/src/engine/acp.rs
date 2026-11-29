@@ -37,8 +37,7 @@ use goat2_engine_acp::probe::support::{resolve_executable, resolve_provider_prob
 use goat2_engine_acp::registry::auth_state::{ConfirmedSignIn, binding};
 use goat2_engine_acp::registry::catalog::{Inspection, LaunchKind};
 use goat2_engine_acp::registry::contracts::{
-    AcpRegistryAcceptUrlAuthInput, AcpRegistryOperationErrorReason, AcpRegistryPrepareInput,
-    AcpRegistrySearchInput, Contract,
+    AcpRegistryAcceptUrlAuthInput, AcpRegistryPrepareInput, AcpRegistrySearchInput, Contract,
 };
 use goat2_engine_acp::registry::coordinator::RuntimeCoordinator;
 use goat2_engine_acp::registry::index::cache::{HttpsFetch, RegistryFetch};
@@ -231,7 +230,13 @@ pub async fn registry_agent_factory<F: RegistryFetch>(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegistryRefusal {
     Invalid(String),
+    /// The catalog's v1 error. Its `registry_unavailable` comes only from the index refresh
+    /// (search, and prepare before it installs anything); see the catalog's `unavailable`.
     Failed(RegistryError),
+    /// An answer (a prepared install included) that does not convert to the wire: wire
+    /// `registry_unavailable` with [REGISTRY_SHAPE_MISMATCH]. It can follow an install, so the
+    /// command dedupe replays it (P3-T).
+    ShapeMismatch,
 }
 
 /// The index fetch behind a pointer: HTTPS in the host, a stand-in in tests.
@@ -469,18 +474,17 @@ fn invalid(error: goat2_engine_acp::registry::schema::SchemaError) -> RegistryRe
     })
 }
 
+/// The message of [RegistryRefusal::ShapeMismatch].
+pub(crate) const REGISTRY_SHAPE_MISMATCH: &str =
+    "The ACP Registry answer does not fit the GOAT 2 wire.";
+
 /// The crate's v1 shapes as the wire's (same JSON).
 fn to_contract<T: serde::Serialize, U: serde::de::DeserializeOwned>(
     value: &T,
 ) -> Result<U, RegistryRefusal> {
     serde_json::to_value(value)
         .and_then(serde_json::from_value)
-        .map_err(|_| {
-            RegistryRefusal::Failed(RegistryError::new(
-                AcpRegistryOperationErrorReason::RegistryUnavailable,
-                "The ACP Registry answer does not fit the GOAT 2 wire.",
-            ))
-        })
+        .map_err(|_| RegistryRefusal::ShapeMismatch)
 }
 
 impl SourceInner {

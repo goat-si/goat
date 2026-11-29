@@ -64,6 +64,10 @@ pub struct NewInput {
 pub struct Refusal {
     pub code: Reason,
     pub message: String,
+    /// Set only by [Refusal::passing]: a refusal of a passing condition, given before the
+    /// request wrote or sent anything, that the command dedupe lets a repeat run again
+    /// (`core::commands::Refused`). A refusal made with [Refusal::new] is replayed.
+    pub passing: bool,
 }
 
 impl Refusal {
@@ -71,6 +75,17 @@ impl Refusal {
         Self {
             code,
             message: message.into(),
+            passing: false,
+        }
+    }
+
+    /// A refusal of a passing condition (the terminal UI holds the thread, a service is
+    /// momentarily unavailable), given before anything was written or sent. Use it only where
+    /// both hold: the command dedupe then runs a repeat again instead of replaying it.
+    pub fn passing(code: Reason, message: impl Into<String>) -> Self {
+        Self {
+            passing: true,
+            ..Self::new(code, message)
         }
     }
 }
@@ -394,6 +409,18 @@ fn fenced_refusal() -> Refusal {
         "this thread could not save its log; restart GOAT to continue",
     )
 }
+
+/// `not_allowed` while the session's terminal UI holds the thread, before anything is written.
+/// It passes when the terminal exits, so it is a [Refusal::passing] (P3-T).
+pub(crate) const TUI_HOLDS: &str =
+    "This session is open in the terminal. Close it or send from there.";
+/// `not_allowed` from `open_tui` while a run or queued/background work is going, before
+/// anything is done. It passes when that work ends, so it is a [Refusal::passing].
+pub(crate) const TUI_WAITS_FOR_WORK: &str = "Wait for the current run and queued or background work to finish before opening the session in the terminal.";
+/// `not_available` from `open_tui` after the engine session was stopped (its sign-ins declined):
+/// given after something was done, so it is an unmarked [Refusal::new] and the command dedupe
+/// replays it.
+pub(crate) const TUI_OPEN_FAILED: &str = "Could not open the session's terminal UI.";
 
 fn input_mode_for(mode: FollowUpMode) -> InputMode {
     match mode {
@@ -897,11 +924,8 @@ impl Actor {
                 self.tui_check_needed = false;
                 Ok(())
             }
-            Ok(true) => Err(Refusal::new(
-                Reason::NotAllowed,
-                "This session is open in the terminal. Close it or send from there.",
-            )),
-            Err(_) => Err(Refusal::new(
+            Ok(true) => Err(Refusal::passing(Reason::NotAllowed, TUI_HOLDS)),
+            Err(_) => Err(Refusal::passing(
                 Reason::NotAvailable,
                 "Could not verify that the session's terminal UI has closed. Try again when the terminal core is available.",
             )),
@@ -919,10 +943,7 @@ impl Actor {
             || !self.live_subagents.is_empty()
             || !self.session_requests.is_empty()
         {
-            return Err(Refusal::new(
-                Reason::NotAllowed,
-                "Wait for the current run and queued or background work to finish before opening the session in the terminal.",
-            ));
+            return Err(Refusal::passing(Reason::NotAllowed, TUI_WAITS_FOR_WORK));
         }
         self.check_tui_free().await?;
         let card = self
@@ -937,8 +958,11 @@ impl Actor {
                 "Send a message in this thread to create an engine session first.",
             )
         })?;
+        // Until stop_session below nothing was sent or written, so the not_available refusals
+        // up to there are passing (P3-T). terminal_resume may lay out the instance's home and
+        // read launch-argument files first: repeating that is harmless.
         let unsupported = || {
-            Refusal::new(
+            Refusal::passing(
                 Reason::NotAvailable,
                 "This engine has no terminal UI to resume",
             )
@@ -950,7 +974,7 @@ impl Actor {
             return Err(unsupported());
         }
         if native.id.is_empty() || native.id.starts_with('-') || native.id.contains('\0') {
-            return Err(Refusal::new(
+            return Err(Refusal::passing(
                 Reason::NotAvailable,
                 "The engine session has no usable native ID.",
             ));
@@ -959,7 +983,7 @@ impl Actor {
             .await
             .is_ok_and(|meta| meta.is_dir())
         {
-            return Err(Refusal::new(
+            return Err(Refusal::passing(
                 Reason::NotAvailable,
                 "The thread's working directory is unavailable.",
             ));
@@ -969,21 +993,21 @@ impl Actor {
             .inner
             .providers
             .factory_for_start(card.engine.provider_instance_id.as_str())
-            .map_err(|message| Refusal::new(Reason::NotAvailable, message))?;
+            .map_err(|message| Refusal::passing(Reason::NotAvailable, message))?;
         // An instance home may be materialized and launch-argument files read: off the runtime.
         let engine = card.engine.clone();
         let launch =
             tokio::task::spawn_blocking(move || factory.terminal_resume(&target, &native, &engine))
                 .await
                 .map_err(|_| {
-                    Refusal::new(
+                    Refusal::passing(
                         Reason::NotAvailable,
                         "Could not prepare the provider instance's terminal UI.",
                     )
                 })?
                 .map_err(|err| match err {
                     EngineError::Unsupported(_) => unsupported(),
-                    _ => Refusal::new(
+                    _ => Refusal::passing(
                         Reason::NotAvailable,
                         "Could not prepare the provider instance's terminal UI.",
                     ),
@@ -998,12 +1022,7 @@ impl Actor {
             .terminals
             .open_tui(self.id.as_str(), &card.engine.cwd, size, launch)
             .await
-            .map_err(|_| {
-                Refusal::new(
-                    Reason::NotAvailable,
-                    "Could not open the session's terminal UI.",
-                )
-            })
+            .map_err(|_| Refusal::new(Reason::NotAvailable, TUI_OPEN_FAILED))
     }
 
     // ------------------------------------------------------------------ inputs

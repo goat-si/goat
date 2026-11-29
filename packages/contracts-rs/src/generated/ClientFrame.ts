@@ -38,9 +38,16 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
 /**
  * Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by
  * `command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays
- * its result). Client-sent `reqId`, `clientRequestId` and `subId` are non-empty and at most
- * 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply envelopes small.
- * JSON Schema counts code points rather than UTF-16 units; serde is authoritative.
+ * its result, refusals included). One exception: a refusal that the host marks as a passing
+ * condition where it raises it, and that applied nothing (`not_available` / `unavailable` before
+ * any effect, the terminal UI hold and wait refusals, `child_budget`), is not replayed, so a
+ * retry with the same id runs again. A retry with the same id and different arguments is still
+ * `idempotency_conflict`. `start_thread` with `text` replays a refusal of its own first message,
+ * because the thread already exists by then. `handoff_take_over` and reads such as `list_refs`
+ * run again as their frames say. Client-sent `reqId`, `clientRequestId` and `subId` are
+ * non-empty and at most 256 UTF-16 units. Command responses echo `reqId`, so this keeps reply
+ * envelopes small. JSON Schema counts code points rather than UTF-16 units; serde is
+ * authoritative.
  */
 export type ClientFrame = { "type": "open_machine", reqId: string, clientRequestId: string, machine: MachineRef, } | { "type": "set_machine_interest", reqId: string, clientRequestId: string, machine: MachineRef, level: MachineInterest, } | { "type": "subscribe_fleet", subId: string, } | { "type": "subscribe_providers", subId: string, } | { "type": "subscribe_inbox", subId: string, } | { "type": "subscribe_attention", subId: string, afterSequence?: number, } | { "type": "subscribe_settings", subId: string, } | { "type": "subscribe_projects", subId: string, } | { "type": "subscribe_host_status", subId: string, } | { "type": "update_settings", reqId: string, clientRequestId: string, goatBotAlerts?: GoatBotAlertsKnown, } | { "type": "answer_secret_request", reqId: string, clientRequestId: string, threadId: ThreadId, requestId: RequestId, answer: SecretRequestAnswer, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
