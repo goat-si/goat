@@ -8,7 +8,7 @@ Status: 2026-11-28. Read with [DESIGN.md](DESIGN.md) and [MOTION.md](MOTION.md).
 |---|---|---|
 | How a screen looks (layout, type, color, spacing, copy) | **Paper** | [GOAT 봇 워크스페이스 · 봇 홈 — SSOT](https://app.paper.design/file/01M8GDWPDQSBBWW8RMTG12PGCC) |
 | How it moves and responds (motion, clicks, dropdowns, folds) | **Code** | `apps/web` (bot home), `docs/motion/playground.html`, `@goat2/bot-face` |
-| Live, clickable version for review | **Published site** | https://goat2.lidgeai.com/ (repo `goat-si/goat2-design`, GitHub Pages only) |
+| Live, clickable version for review | **Published site** | https://goat2.lidgeai.com/ (repo `goat-si/goat2-design`, private Cloudflare Pages behind Access) |
 | Provider marks (Codex, Claude, Antigravity, Pi, OpenCode, ...) | **GOAT codebase** | `@goat2/provider-icons`, lifted from goat `origin/dev`. Never redraw them |
 
 One artboard is the SSOT. No v1/v2 artboards side by side: change the one board.
@@ -52,12 +52,14 @@ built from clones of the SSOT board.
 ## 5. Publishing
 
 - Build: `pnpm --filter @goat2/web exec vite build --base=./`, plus `docs/motion/playground.html`
-  as `motion/index.html`, into the `goat-si/goat2-design` repo, then push. GitHub Pages serves it.
-- GitHub Pages is the only host. A static site this size is far inside its limits, and it ships
-  with a push. Cloudflare Pages was tried and dropped on 2026-11-28 as a duplicate; add a host only
-  when the site needs server code or access control (then Cloudflare Access or Workers).
-- The site is public. Placeholder data only: no real emails, tokens, hostnames you would not show,
-  or client names. Accounts use `you@example.com`. `noindex` stays on.
+  as `motion/index.html`, into the private `goat-si/goat2-design` repo.
+- The live host is Cloudflare Pages at https://goat2.lidgeai.com/ (PRD at `/prd/`), behind
+  Cloudflare Access (jun@lidgeai.com only). Deploy with `npm run ship` in `goat2-design` (build,
+  commit, `git pull --rebase`, push to `main`, wrangler). GitHub Pages is not the host; the
+  2026-11-28 "Cloudflare was dropped / the site is public" note is outdated (Access was added when
+  the PRD moved off GitHub Pages).
+- The site is private. Still use placeholder data only: no real emails, tokens, hostnames you would
+  not show, or client names. Accounts use `you@example.com`. `noindex` stays on.
 
 ## 6. Checklist before calling a screen done
 
@@ -67,7 +69,7 @@ built from clones of the SSOT board.
 - [ ] Side-by-side screenshot at 1440 × 900 matches
 - [ ] Every run shows the real provider chip; versions only in Overview → Runtime
 - [ ] Motion and interactions work on the published site; the Paper comment links to it
-- [ ] Nothing personal on the public site
+- [ ] Nothing personal on the published site (private, but treat it as if it could leak)
 
 ## 7. Platforms: one content layer, per-platform shell
 
@@ -104,7 +106,9 @@ everything; **glass only on floating chrome**: top nav pills, bottom tab / navig
 composer, filter chips. Recipe: white at 62%, `backdrop-filter: blur(12px) saturate(1.14)`,
 edge `inset 0 0 0 1px` ink at 7%, lift `0 10px 32px` ink at 8%. Content (rows, bubbles, evidence,
 decision card) stays on opaque white cards. Muse: the home starts with a bot strip where the
-avatar ring carries state (red = needs you, dashed ink = working, solid ink = idle / GOAT).
+avatar ring carries state (Muse itself uses red for needs-you; GOAT 2 uses the blue `#0169CC`
+needs-you dot, and red `#D83A3A` only for Needs sign-in / Needs repair). Dashed ink = working,
+solid ink = idle / GOAT.
 
 Pinned bots (2026-11-28, pinned-bots pattern seen in other bot apps): desktop shows
 pinned bots as face tiles under the search field (77x80, three per row) and drops them from the
