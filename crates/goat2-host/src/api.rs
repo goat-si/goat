@@ -302,6 +302,11 @@ pub use goat2_contracts::DecisionOption;
 pub trait McpHost: Send + Sync + 'static {
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
+    /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
+    /// keeps them in memory for this start only.
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// The caller for a grant: the thread's active run now. Refuses (no effect) when no run is
     /// active, or when the process or host generation is old.
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError>;

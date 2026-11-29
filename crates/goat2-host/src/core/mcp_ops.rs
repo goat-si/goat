@@ -192,6 +192,10 @@ impl Host {
 
 #[async_trait]
 impl McpHost for Host {
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        Some(self.inner.opts.data_dir.clone())
+    }
+
     fn grant(&self, token: &str) -> Option<McpGrant> {
         let tokens = self.inner.tokens.lock().expect("tokens");
         tokens
