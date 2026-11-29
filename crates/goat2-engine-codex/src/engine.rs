@@ -16,8 +16,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_engine_api::{
     EngineError, EngineEvent, EngineFactory, EngineHandle, EngineInput, EngineSession, LaunchSpec,
-    ProviderTarget, RequestAnswer, SessionSpec, SteerResult, TerminalLaunch, TurnOutcome,
-    TurnSettings, TurnStartResult,
+    ProgramStatus, ProviderTarget, RequestAnswer, RunningProgram, SessionSpec, SteerResult,
+    TerminalLaunch, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -33,9 +33,9 @@ use crate::home_layout::{self, HomeLayout, Redactor};
 use crate::items::{self, ItemContext};
 use crate::process::{ChildProcess, Launch, group_rss_bytes_of};
 use crate::protocol::client::{
-    CODEX_CLIENT_NAME, InitializeParams, ThreadOpenResponse, ThreadOptions, ThreadStatusWire,
-    ThreadTurnsListParams, TurnInterruptParams, TurnStatusWire, TurnsListResponse, UserInput,
-    turn_start_params, turn_steer_params,
+    CODEX_CLIENT_NAME, InitializeParams, InitializeResponse, ThreadOpenResponse, ThreadOptions,
+    ThreadStatusWire, ThreadTurnsListParams, TurnInterruptParams, TurnStatusWire,
+    TurnsListResponse, UserInput, turn_start_params, turn_steer_params,
 };
 use crate::protocol::server::{Notification, ServerRequest};
 use crate::protocol::{INTERNAL_ERROR, RpcError, RpcId, methods};
@@ -651,7 +651,7 @@ async fn start_launched(
     );
 
     let opened = open_thread(&conn, &options, &spec).await;
-    let (codex_thread_id, opened_active) = match opened {
+    let (codex_thread_id, opened_active, program_version) = match opened {
         Ok(opened) => opened,
         Err((stage, error)) => {
             conn.close_input();
@@ -682,6 +682,21 @@ async fn start_launched(
         .unwrap_or_else(|| spec.engine.provider_instance_id.as_str().to_string());
     let output_redaction =
         crate::output::OutputRedaction::new(&spec.mcp.bearer_token, redact.needles());
+    // What the session knows about its program, taken before options and spec move on.
+    let session_program = SessionProgram {
+        display: redact.apply(
+            &launch
+                .resolved_program
+                .as_ref()
+                .map_or_else(|| launch.program.clone(), |p| p.path.clone())
+                .display()
+                .to_string(),
+        ),
+        resolved: launch.resolved_program.clone(),
+        version: program_version,
+        options: instance_options(&options, spec.launch()),
+        cwd: PathBuf::from(&spec.engine.cwd),
+    };
     let actor = Actor {
         rejected,
         instance,
@@ -730,6 +745,7 @@ async fn start_launched(
         session: Box::new(CodexSession {
             commands,
             pgid,
+            program: session_program,
             redact,
             output_redaction,
             conn,
@@ -750,14 +766,19 @@ async fn open_thread(
     conn: &Connection,
     options: &CodexEngineOptions,
     spec: &SessionSpec,
-) -> Result<(String, bool), (&'static str, String)> {
-    let _: Value = conn
+) -> Result<(String, bool, Option<String>), (&'static str, String)> {
+    let init: InitializeResponse = conn
         .request(
             methods::INITIALIZE,
             &InitializeParams::goat(&options.client_version),
         )
         .await
         .map_err(|e| ("initialize", e.to_string()))?;
+    // The version this process reports (v1 reads it from the user agent as the probe does).
+    let version = init
+        .user_agent
+        .as_deref()
+        .and_then(crate::probe::version_from_user_agent);
     conn.notify(methods::INITIALIZED, &Value::Null)
         .map_err(|e| ("initialized", e.to_string()))?;
     let thread = ThreadOptions {
@@ -786,7 +807,7 @@ async fn open_thread(
         .status
         .as_ref()
         .is_some_and(ThreadStatusWire::is_active);
-    Ok((opened.thread.id, active))
+    Ok((opened.thread.id, active, version))
 }
 
 fn tail(text: &str, max: usize) -> &str {
@@ -910,6 +931,21 @@ pub struct CodexSession {
     output_redaction: crate::output::OutputRedaction,
     /// The instance's private home never leaves in a reason or error.
     redact: Redactor,
+    /// The program this session's process was started with.
+    program: SessionProgram,
+}
+
+/// What a session knows about its program (P9 "GOAT runs the codex the terminal runs").
+struct SessionProgram {
+    /// Display path, the private home redacted.
+    display: String,
+    /// Resolved at spawn (crate::probe::resolve_program); None when it did not resolve then.
+    resolved: Option<crate::probe::ResolvedProgram>,
+    /// From initialize.userAgent.
+    version: Option<String>,
+    /// The merged options and cwd the launch resolved with, to resolve again the same way.
+    options: CodexEngineOptions,
+    cwd: PathBuf,
 }
 
 impl CodexSession {
@@ -1088,6 +1124,31 @@ impl EngineSession for CodexSession {
             i32::try_from(self.pgid).ok()
         } else {
             None
+        }
+    }
+
+    fn running_program(&self) -> Option<RunningProgram> {
+        Some(RunningProgram {
+            path: self.program.display.clone(),
+            version: self.program.version.clone(),
+        })
+    }
+
+    /// The executable a new process would run now against the one this session started:
+    /// file metadata only (resolve_program follows npm/pnpm/vite-plus launchers to the native
+    /// binary and compares its device, inode, size and mtime).
+    fn program_status(&self) -> ProgramStatus {
+        let Some(started) = &self.program.resolved else {
+            return ProgramStatus::Unknown;
+        };
+        match crate::probe::resolve_program(
+            &self.program.options.program,
+            &self.program.options,
+            &self.program.cwd,
+        ) {
+            None => ProgramStatus::Unknown,
+            Some(now) if now.identity == started.identity => ProgramStatus::Current,
+            Some(_) => ProgramStatus::Stale,
         }
     }
 

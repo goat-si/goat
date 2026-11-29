@@ -12,8 +12,8 @@ use goat2_contracts::{
     TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
-    EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, RequestAnswer, SessionSpec,
-    SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
+    EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, ProgramStatus,
+    RequestAnswer, SessionSpec, SteerResult, TurnOutcome, TurnSettings, TurnStartResult,
 };
 use goat2_engine_codex::transcript::{Entry, Transcript};
 use goat2_engine_codex::transport::TransportConfig;
@@ -932,6 +932,47 @@ async fn a_running_command_streams_its_output_under_its_item_id() {
     );
     assert!(started < first && first < completed, "{events:#?}");
     finish(h).await;
+}
+
+#[tokio::test]
+async fn program_status_follows_the_codex_on_disk() {
+    // P9 "GOAT runs the codex the terminal runs": the session reports the program it started
+    // with and whether a new process would run another one (lane E restarts a Stale session
+    // before its next turn).
+    let mut t = load("codex-0.167.0/basic.json");
+    for e in &mut t.entries {
+        if let Entry::EmitInbound { frame, .. } = e
+            && frame.pointer("/result/userAgent").is_some()
+        {
+            frame["result"]["userAgent"] =
+                json!("codex_cli_rs/0.167.0 (Mac OS 27.2.0; arm64) goat");
+        }
+    }
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join(".cache/goat2/scratch/laneB")
+        .join(format!("program-status-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let codex = dir.join("codex");
+    std::fs::copy(env!("CARGO_BIN_EXE_goat2-fake-codex"), &codex).unwrap();
+    let h = start(&t, RuntimeMode::ApprovalRequired, None, |o| {
+        o.program = codex.clone();
+    })
+    .await;
+    let running = h.session.running_program().expect("the session's program");
+    assert_eq!(running.path, codex.display().to_string());
+    assert_eq!(running.version.as_deref(), Some("0.167.0"));
+    assert_eq!(h.session.program_status(), ProgramStatus::Current);
+    // An update replaces the file (a new inode): a new process would run another program.
+    let update = dir.join("codex.new");
+    std::fs::copy(env!("CARGO_BIN_EXE_goat2-fake-codex"), &update).unwrap();
+    std::fs::rename(&update, &codex).unwrap();
+    assert_eq!(h.session.program_status(), ProgramStatus::Stale);
+    // Mid-update (nothing to run now): keep the session.
+    std::fs::remove_file(&codex).unwrap();
+    assert_eq!(h.session.program_status(), ProgramStatus::Unknown);
+    finish(h).await;
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
