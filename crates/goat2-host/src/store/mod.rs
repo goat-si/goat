@@ -129,9 +129,6 @@ pub struct LaneAStore {
 
 const PAGE: u32 = 512;
 
-/// How long [LaneAStore::open] retries a `Locked` store (see there).
-pub const LOCK_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
-
 impl LaneAStore {
     /// The newest line `pick` maps to a value, read backwards a page at a time. Pages on by the
     /// oldest seq scanned (`Page.first_seq`), so a page of only skipped lines (event types this
@@ -159,21 +156,12 @@ impl LaneAStore {
 
     /// Open `<data_dir>`: lane A settles runs left active and reports them.
     ///
-    /// A `Locked` answer is retried for up to [LOCK_RETRY]: while this process spawns a child
-    /// (fork to exec), the child shares its open files for a moment, `store.lock` included, so a
-    /// store dropped a moment ago can still look held. Measured: 142 of 2,000 reopens refused while
-    /// another thread spawned children, none with the retry. A real second holder (another host)
-    /// holds it for as long as it runs and is still refused, [LOCK_RETRY] later.
+    /// `Store::open` itself waits up to [goat2_thread_store::LOCK_WAIT] for a held `store.lock`
+    /// (a child mid fork/exec briefly shares it) and unlocks explicitly when a store drops, so a
+    /// store dropped a moment ago is not refused while this process spawns children. A real second
+    /// holder (another host) is still refused, `LOCK_WAIT` later.
     pub fn open(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
-        let deadline = std::time::Instant::now() + LOCK_RETRY;
-        let (store, report) = loop {
-            match Store::open(data_dir, StoreOptions::default()) {
-                Err(StoreError::Locked) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                opened => break opened?,
-            }
-        };
+        let (store, report) = Store::open(data_dir, StoreOptions::default())?;
         Ok((
             Self {
                 store,
@@ -459,7 +447,7 @@ mod tests {
     /// A child being spawned shares this process's open files until it execs, the store lock
     /// included: reopening a just-dropped store must not be refused for it (seen as rare
     /// Locked / AlreadyRunning failures of tests that reopen a data dir while other tests spawn
-    /// processes). Without the retry in [LaneAStore::open] about 7% of these reopens failed.
+    /// processes). Without Store::open's wait and unlock-on-drop about 7% of these reopens failed.
     #[cfg(unix)]
     #[test]
     fn reopening_a_dropped_store_is_not_refused_while_children_are_spawned() {
@@ -492,7 +480,7 @@ mod tests {
         assert_eq!(refused, 0);
     }
 
-    /// A store another holder keeps open is still refused, after the retry.
+    /// A store another holder keeps open is still refused, after Store::open's wait.
     #[test]
     fn a_held_store_is_still_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -502,6 +490,6 @@ mod tests {
             LaneAStore::open(dir.path()),
             Err(StoreError::Locked)
         ));
-        assert!(started.elapsed() >= LOCK_RETRY);
+        assert!(started.elapsed() >= goat2_thread_store::LOCK_WAIT);
     }
 }
