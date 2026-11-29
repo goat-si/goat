@@ -375,10 +375,20 @@ fn a_thread_whose_log_was_replaced_stops_taking_appends() {
     store.append(&t, vec![input("i1", "x")]).unwrap();
     let log = log_path(dir.path(), "c");
     let saved = std::fs::read(&log).unwrap();
+    let (_, live) = store.subscribe_thread(&t, None).unwrap();
     std::fs::remove_file(&log).unwrap();
     store.append(&t, vec![input("i2", "y")]).unwrap();
     std::fs::write(&log, &saved).unwrap();
     assert!(store.read(&t, None).is_err());
+    // The live reader is disconnected rather than left on a stream that went quiet.
+    while live.try_recv().is_ok() {}
+    assert!(
+        matches!(
+            live.recv_timeout(std::time::Duration::from_millis(500)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+        ),
+        "subscriber still connected"
+    );
     let out = store.append(&t, vec![input("i3", "z")]);
     assert!(matches!(out, Err(StoreError::CorruptLog { .. })), "{out:?}");
     assert_eq!(
@@ -431,4 +441,31 @@ fn read_raw_reports_a_shortened_log_of_an_unsupported_thread() {
         matches!(&raw, Err(StoreError::CorruptLog { detail, .. }) if detail.contains("shorter than the store wrote")),
         "{raw:?}"
     );
+}
+
+#[test]
+fn read_page_quarantines_the_thread_it_read() {
+    // The page read reports the replaced log and stops appends on that thread (the same slot,
+    // looked up once, so a thread recreated under the id in between is never marked).
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("p");
+    store
+        .create_thread(Some(t.clone()), created("p", "/w"))
+        .unwrap();
+    store.append(&t, vec![input("i1", "x")]).unwrap();
+    let log = log_path(dir.path(), "p");
+    let saved = std::fs::read(&log).unwrap();
+    std::fs::remove_file(&log).unwrap();
+    store.append(&t, vec![input("i2", "y")]).unwrap();
+    std::fs::write(&log, &saved).unwrap();
+    let head = store.card(&t).unwrap().unwrap().applied_seq;
+    assert!(matches!(
+        store.read_page(&t, head + 1, 10),
+        Err(StoreError::CorruptLog { .. })
+    ));
+    assert!(matches!(
+        store.append(&t, vec![input("i3", "z")]),
+        Err(StoreError::CorruptLog { .. })
+    ));
 }

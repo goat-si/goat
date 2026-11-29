@@ -430,6 +430,8 @@ fn quarantine(slot: &mut Slot, e: StoreError) -> StoreError {
     {
         slot.health = Health::Corrupt(REPLACED_OUTSIDE.into());
         slot.writer = None;
+        // Live readers disconnect; a resubscribe gets the CorruptLog.
+        slot.subs.clear();
     }
     e
 }
@@ -2678,25 +2680,19 @@ impl Store {
 
     /// Up to `limit` lines with seq < `before`, oldest first.
     pub fn read_page(&self, id: &ThreadId, before: u64, limit: u32) -> Result<Page> {
-        self.read_page_inner(id, before, limit)
-            .map_err(|e| self.quarantine_by_id(id, replaced_outside(id, e)))
-    }
-
-    fn quarantine_by_id(&self, id: &ThreadId, e: StoreError) -> StoreError {
-        match self.slot(id) {
-            Some(slot) => quarantine(&mut lock(&slot), e),
-            None => e,
-        }
-    }
-
-    fn read_page_inner(&self, id: &ThreadId, before: u64, limit: u32) -> Result<Page> {
         if limit == 0 || limit > PAGE_MAX {
             return Err(StoreError::InvalidLimit(limit));
         }
         let slot = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        let mut slot = lock(&slot);
+        // Quarantine the slot this read used, never a thread recreated under the same id since.
+        self.read_page_inner(&slot, before, limit)
+            .map_err(|e| quarantine(&mut lock(&slot), replaced_outside(id, e)))
+    }
+
+    fn read_page_inner(&self, slot: &Arc<Mutex<Slot>>, before: u64, limit: u32) -> Result<Page> {
+        let mut slot = lock(slot);
         self.ensure_ready(&mut slot)?;
         let head = slot.card.applied_seq;
         if before > head + 1 {
@@ -2845,18 +2841,24 @@ impl Store {
     /// Raw JSON lines with seq > `after`, up to `limit`, oldest first. Works for threads this build
     /// cannot fold.
     pub fn read_raw(&self, id: &ThreadId, after: u64, limit: u32) -> Result<Vec<String>> {
-        self.read_raw_inner(id, after, limit)
-            .map_err(|e| self.quarantine_by_id(id, replaced_outside(id, e)))
-    }
-
-    fn read_raw_inner(&self, id: &ThreadId, after: u64, limit: u32) -> Result<Vec<String>> {
         if limit == 0 || limit > PAGE_MAX {
             return Err(StoreError::InvalidLimit(limit));
         }
         let slot = self
             .slot(id)
             .ok_or_else(|| StoreError::ThreadMissing(id.to_string()))?;
-        let slot = lock(&slot);
+        self.read_raw_inner(id, &slot, after, limit)
+            .map_err(|e| quarantine(&mut lock(&slot), replaced_outside(id, e)))
+    }
+
+    fn read_raw_inner(
+        &self,
+        id: &ThreadId,
+        slot: &Arc<Mutex<Slot>>,
+        after: u64,
+        limit: u32,
+    ) -> Result<Vec<String>> {
+        let slot = lock(slot);
         if slot.is_deleted() {
             return Err(StoreError::ThreadMissing(id.to_string()));
         }
