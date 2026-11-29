@@ -7,6 +7,11 @@
 // its terminal (or the reverse) never drops the watches. Listed in docs/PROVENANCE.md (P3-T panel move).
 // A host list that was in flight while this client opened or closed a terminal is applied with those changes on top
 // (an open the list may predate is added, a close it may predate is removed), so no list result is dropped.
+// The host lists every terminal of the thread, finished ones too (crates/goat2-host/src/terminal/service.rs terminal.list
+// all: true; terminal_close kills the program and the record stays, live: false). So: a terminal this client closed is
+// dropped from every later list too, the drawer adopts only live terminals it does not already hold
+// (adoptDrawerTerminalIds), and a finished terminal keeps its host watch only while a place holds it (keep): a shell that
+// exited on its own in the drawer layout or a tab stays readable there, as in v1.
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import type { HostClient } from "../../../host/client.ts";
 import type { TerminalSummary } from "../../../host/wire.ts";
@@ -39,9 +44,14 @@ export class ThreadTerminals {
   private listing = false;
   private opening = false;
   private readonly closing = new Set<string>();
-  /** This client's opens and closes since the in-flight terminal_list was sent. */
+  /** This client's opens since the in-flight terminal_list was sent. */
   private readonly openedDuringList = new Map<string, TerminalSummary>();
-  private readonly closedDuringList = new Set<string>();
+  /** Terminals this client closed: the host keeps listing them (not live), no list brings them back. Host ids are never
+   * reused, so the set is never cleared. */
+  private readonly closedHere = new Set<string>();
+  /** The terminal ids each place (drawer layout, terminal tab) holds, by owner. */
+  private readonly kept = new Map<string, ReadonlyArray<string>>();
+  private holdSyncQueued = false;
   private readonly holds = new Map<string, () => void>();
   private stopClient: (() => void) | null = null;
   private connected = false;
@@ -79,13 +89,48 @@ export class ThreadTerminals {
     onHost();
   }
 
+  /** A place (drawer or terminal tab) holds these terminal ids: while it does, a finished one keeps its host watch so the
+   * place can draw its last output. Returns the release. A change waits one microtask before it lets a watch go, so a
+   * terminal handed from one place to another in one commit keeps its watch. */
+  keep(owner: string, terminalIds: ReadonlyArray<string>): () => void {
+    this.kept.set(owner, terminalIds);
+    this.queueHoldSync();
+    return () => {
+      if (this.kept.get(owner) !== terminalIds) return;
+      this.kept.delete(owner);
+      this.queueHoldSync();
+    };
+  }
+
+  private queueHoldSync() {
+    if (this.holdSyncQueued) return;
+    this.holdSyncQueued = true;
+    queueMicrotask(() => {
+      this.holdSyncQueued = false;
+      if (this.stopClient !== null && this.state.summaries) this.syncHolds(this.state.summaries);
+    });
+  }
+
+  /** One host watch per listed terminal that is live or that a place holds. */
+  private syncHolds(summaries: ReadonlyArray<TerminalSummary>) {
+    const held = new Set([...this.kept.values()].flat());
+    const wanted = new Set(summaries.filter(({ terminalId, live }) => live || held.has(terminalId)).map(({ terminalId }) => terminalId));
+    for (const [terminalId, release] of this.holds) {
+      if (wanted.has(terminalId)) continue;
+      release();
+      this.holds.delete(terminalId);
+    }
+    for (const terminalId of wanted) {
+      if (!this.holds.has(terminalId)) this.holds.set(terminalId, retainTerminalWatch(this.threadId, terminalId));
+    }
+  }
+
   private stop() {
     this.generation++;
     this.stopClient?.();
     this.stopClient = null;
     this.listing = false;
     this.openedDuringList.clear();
-    this.closedDuringList.clear();
     for (const release of this.holds.values()) release();
     this.holds.clear();
     setTerminalMetadata(this.client, this.threadId, null);
@@ -108,15 +153,7 @@ export class ThreadTerminals {
 
   private replace(next: ReadonlyArray<TerminalSummary>, fromList: boolean) {
     setTerminalMetadata(this.client, this.threadId, next);
-    const ids = new Set(next.map(({ terminalId }) => terminalId));
-    for (const [terminalId, release] of this.holds) {
-      if (ids.has(terminalId)) continue;
-      release();
-      this.holds.delete(terminalId);
-    }
-    for (const terminalId of ids) {
-      if (!this.holds.has(terminalId)) this.holds.set(terminalId, retainTerminalWatch(this.threadId, terminalId));
-    }
+    this.syncHolds(next);
     this.update(fromList
       ? { summaries: next, listRevision: this.state.listRevision + 1, listError: null }
       : { summaries: next });
@@ -126,7 +163,6 @@ export class ThreadTerminals {
     if (this.listing) return;
     this.listing = true;
     this.openedDuringList.clear();
-    this.closedDuringList.clear();
     void this.client.terminalList(this.threadId).then((result) => {
       if (generation !== this.generation) return;
       this.listing = false;
@@ -134,17 +170,15 @@ export class ThreadTerminals {
       if (!terminals) throw new Error("The host returned no terminal list.");
       const listed = new Set(terminals.map(({ terminalId }) => terminalId));
       const next = [
-        ...terminals.filter(({ terminalId }) => !this.closedDuringList.has(terminalId)),
+        ...terminals.filter(({ terminalId }) => !this.closedHere.has(terminalId)),
         ...[...this.openedDuringList.values()].filter(({ terminalId }) => !listed.has(terminalId)),
       ];
       this.openedDuringList.clear();
-      this.closedDuringList.clear();
       this.replace(next, true);
     }).catch((failure: unknown) => {
       if (generation !== this.generation) return;
       this.listing = false;
       this.openedDuringList.clear();
-      this.closedDuringList.clear();
       this.update({ listError: message(failure) });
     });
   }
@@ -170,10 +204,7 @@ export class ThreadTerminals {
   }
 
   private added(terminal: TerminalSummary) {
-    if (this.listing) {
-      this.closedDuringList.delete(terminal.terminalId);
-      this.openedDuringList.set(terminal.terminalId, terminal);
-    }
+    if (this.listing) this.openedDuringList.set(terminal.terminalId, terminal);
     const current = this.state.summaries;
     if (current && !current.some(({ terminalId }) => terminalId === terminal.terminalId)) this.replace([...current, terminal], false);
   }
@@ -186,10 +217,8 @@ export class ThreadTerminals {
     this.setError(place, null);
     try {
       terminalCommandValue(await this.client.terminalClose(terminalId));
-      if (this.listing) {
-        this.openedDuringList.delete(terminalId);
-        this.closedDuringList.add(terminalId);
-      }
+      this.closedHere.add(terminalId);
+      this.openedDuringList.delete(terminalId);
       const current = this.state.summaries;
       if (current) this.replace(current.filter((entry) => entry.terminalId !== terminalId), false);
       closed();
@@ -199,6 +228,24 @@ export class ThreadTerminals {
       this.closing.delete(terminalId);
     }
   }
+}
+
+/** The drawer's terminal ids after a host list (v1 PersistentThreadTerminals reconcile): the saved layout's ids the host
+ * still lists, in their order, then the live terminals the drawer does not hold yet. Ids a panel tab holds are the tab's
+ * (v1 drawerTerminalSessions). A finished terminal is never adopted (the person closed it, or it ended while no place
+ * held it); one already in the layout stays, readable. */
+export function adoptDrawerTerminalIds(
+  existing: ReadonlyArray<string>,
+  listed: ReadonlyArray<TerminalSummary>,
+  panelIds: ReadonlySet<string>,
+): string[] {
+  const held = new Set(existing);
+  const served = listed.filter(({ terminalId }) => !panelIds.has(terminalId));
+  const servedIds = new Set(served.map(({ terminalId }) => terminalId));
+  return [
+    ...existing.filter((id) => servedIds.has(id)),
+    ...served.filter(({ terminalId, live }) => live && !held.has(terminalId)).map(({ terminalId }) => terminalId),
+  ];
 }
 
 const registries = new WeakMap<HostClient, Map<string, ThreadTerminals>>();

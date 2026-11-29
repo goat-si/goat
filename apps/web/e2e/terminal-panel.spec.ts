@@ -194,3 +194,68 @@ test("a terminal tab whose terminal the host no longer lists closes", async ({ p
   await expect(page.locator("[data-right-panel-tabbar]")).toHaveCount(0);
   expect(await listed(page)).toEqual([]);
 });
+
+
+// Review r2 finding 1: the host lists every terminal of the thread, finished ones too (live: false). A relist must not bring
+// back a terminal the person closed, adopt one finished elsewhere, or keep a watch on a finished one no place draws; a
+// finished one still in the saved layout stays in it and its pane draws it, as in v1 (whose exit rule then closes it).
+test("a closed terminal does not come back on a relist; a shell that ended while away is drawn from the layout", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("dialog", (dialog) => void dialog.accept());
+  await openThread(page);
+  const toggle = page.locator("[data-terminal-drawer-toggle]");
+  await toggle.click();
+  await expect(inputsOf(page, "drawer")).toHaveCount(1);
+  await expect.poll(() => painted(page, "drawer", "GOAT demo terminal")).toBe(true);
+
+  // Three panes: the first stays live, the second will end while this client is away, the person closes the third.
+  const drawer = page.locator('[data-terminal-owner="drawer"]:visible');
+  await drawer.getByRole("button", { name: /^Split Terminal Horizontally/ }).click();
+  await expect(inputsOf(page, "drawer")).toHaveCount(2);
+  await drawer.getByRole("button", { name: /^Split Terminal Horizontally/ }).click();
+  await expect(inputsOf(page, "drawer")).toHaveCount(3);
+  const [live, ended, closed] = await listed(page);
+  await inputsOf(page, "drawer").nth(1).focus();
+  await page.keyboard.type("before-it-ended");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => painted(page, "drawer", "before-it-ended")).toBe(true);
+  // The host keeps the closed terminal's record, not live.
+  await drawer.getByRole("button", { name: /^Close Demo Terminal/ }).nth(2).click();
+  await expect.poll(() => listed(page)).toEqual([live, ended]);
+  await expect(inputsOf(page, "drawer")).toHaveCount(2);
+
+  // While this client is away: another device opens and closes a terminal of the thread, and the drawer's shell ends.
+  const elsewhere = await page.evaluate((thread) => {
+    const fake = (window as TerminalTestWindow).__goat2Fake! as unknown as FakeHost;
+    fake.drop();
+    const { terminalId } = fake.terminals.open({ type: "terminal_open", threadId: thread, cols: 80, rows: 24 } as never, "/repo");
+    fake.terminals.close(terminalId);
+    return terminalId;
+  }, "t-copy");
+  await page.evaluate((terminalId) => {
+    const fake = (window as TerminalTestWindow).__goat2Fake! as unknown as FakeHost;
+    fake.terminals.end(terminalId, "exited");
+  }, ended!);
+  // The client tells its listeners once per animation frame: let the registry see the drop before the reconnect.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const before = (await frames(page)).length;
+  await page.evaluate(() => ((window as TerminalTestWindow).__goat2Fake! as unknown as FakeHost).reconnect());
+
+  // The relist. The layout's finished shell is not dropped: its pane draws it again and v1's exit rule closes it
+  // (ThreadTerminalDrawer "Process exited", then onSessionExited).
+  await expect.poll(() => frames(page).then((all) => all.slice(before).some((frame) => frame.type === "terminal_list"))).toBe(true);
+  await expect.poll(() => frames(page).then((all) => all.slice(before)
+    .some((frame) => frame.type === "terminal_close" && frame.terminalId === ended))).toBe(true);
+  expect((await frames(page)).slice(before).some((frame) => frame.type === "subscribe_terminal" && frame.terminalId === ended)).toBe(true);
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  // The closed terminal and the one closed elsewhere are not adopted and get no host watch.
+  const after = (await frames(page)).slice(before);
+  expect(after.filter((frame) => frame.type === "subscribe_terminal" && (frame.terminalId === closed || frame.terminalId === elsewhere)))
+    .toEqual([]);
+  expect(after.filter((frame) => frame.type === "terminal_close" && (frame.terminalId === closed || frame.terminalId === elsewhere)))
+    .toEqual([]);
+  await expect(drawer.getByRole("button", { name: /^Close Demo Terminal/ })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
