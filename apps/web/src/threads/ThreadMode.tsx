@@ -76,6 +76,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     const gen = visits.begin(id, uiRef.current.readPositions?.[id]);
     setPosition(id, position);
     const r = await client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq });
+    if (r.ok && !uiRef.current.hostReadState) setUi({ hostReadState: true });
     const confirmed = r.ok || r.error?.code === "unavailable";
     const next = visits.settle(id, gen, confirmed, position);
     if (next.restore) setPosition(id, next.position);
@@ -99,11 +100,21 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     const out: Record<string, ThreadCard> = {};
     for (const c of Object.values(snap.cards)) {
       if (c.kind === "bot" || c.archivedAt) continue;
-      const unread = isThreadUnread(c, ui.threadId, ui.readPositions ?? {});
+      const unread = isThreadUnread(c, ui.threadId, { positions: ui.readPositions ?? {}, firstSeen: ui.firstSeenAnswers ?? {}, hostReadState: ui.hostReadState ?? false });
       out[c.id] = unread === (c.unread ?? false) ? c : { ...c, unread };
     }
     return out;
-  }, [snap.cards, ui.readPositions, ui.threadId]);
+  }, [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
+  // readState.ts: a card flagged unread shows the host keeps read state; until then, remember the answer each thread
+  // had when first seen here (the fallback's baseline for threads never opened here).
+  useEffect(() => {
+    const cards = Object.values(snap.cards);
+    if (!ui.hostReadState && cards.some((c) => c.unread === true)) { setUi({ hostReadState: true }); return; }
+    if (ui.hostReadState) return;
+    const seen = ui.firstSeenAnswers ?? {};
+    const fresh = cards.filter((c) => c.kind !== "bot" && seen[c.id] === undefined && ui.readPositions?.[c.id] === undefined);
+    if (fresh.length > 0) setUi((s) => ({ firstSeenAnswers: { ...s.firstSeenAnswers, ...Object.fromEntries(fresh.map((c) => [c.id, c.latestAnswerExcerpt])) } }));
+  }, [snap.cards, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, setUi]);
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const command = (body: Parameters<typeof client.command>[0], what: string) => {
     setSidebarError(null);

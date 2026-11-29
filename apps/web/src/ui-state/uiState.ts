@@ -17,6 +17,10 @@ export interface UiState {
   readMarks: Record<string, string>;
   /** Where this client last read each thread: its card's appliedSeq and latestAnswerExcerpt (threads/readState.ts). */
   readPositions?: Record<string, { seq: number; excerpt: string }>;
+  /** A thread's latestAnswerExcerpt when first seen here, while the host keeps no read state (threads/readState.ts). */
+  firstSeenAnswers?: Record<string, string>;
+  /** The host keeps read state (it accepted a mark_read or flagged a card unread): its card.unread decides. */
+  hostReadState?: boolean;
   /** Thread mode's Threads fold (structure/72): collapsed by default, remembered per person (v1 settled shelf). */
   threadsFoldOpen?: boolean;
   /** Settings page path in settings mode (v1 SettingsPath, e.g. "/settings/providers") and its search (?instanceId=). */

@@ -1,27 +1,35 @@
 // Thread read state in thread mode (structure/71 O-4: unread is a bold row, never the blue dot; v1 unseen completions).
-// This client remembers where it last read each thread: the card's log position (appliedSeq) and its answer
-// (latestAnswerExcerpt).
-// - The host's card.unread (omitted when false) counts, unless nothing happened in the thread since this client read
-//   it (same position): its read mark may still be on its way, or the host may keep no read state.
-// - Without a host flag, a thread is unread when a new answer arrived after this client last read it (the excerpt
-//   changed), so renames, pins and other card updates never make it unread. Limit of this fallback: a new answer
-//   with the same excerpt as the last one read here is not noticed (a host with read state flags it).
-// A thread never read here and not flagged by the host is not unread (v1: a never-visited thread has no unseen
-// completion). The open thread is read.
+// This client remembers where it read each thread (the card's appliedSeq and latestAnswerExcerpt) and, while the host
+// keeps no read state, the answer each thread had when this client first saw it.
+// - A host with read state (it accepted a mark_read, or sent a card flagged unread) decides: card.unread, omitted when
+//   the thread is read, also when another client read it. Only a read here that has not reached the host yet (nothing
+//   happened since, same position) overrides its flag.
+// - Without host read state, a thread is unread when a new answer arrived after this client read it, or, if it never
+//   read it here, after it first saw it (the excerpt changed). Renames, pins and other card updates never make a thread
+//   unread. Limit of this fallback: a new answer with the same excerpt as the last one is not noticed.
+// The open thread is read.
 export interface ReadPosition {
   readonly seq: number;
   readonly excerpt: string;
 }
 
+export interface ReadMarks {
+  readonly positions: Readonly<Record<string, ReadPosition>>;
+  /** Answer when first seen here (fallback only). */
+  readonly firstSeen: Readonly<Record<string, string>>;
+  readonly hostReadState: boolean;
+}
+
 export function isThreadUnread(
   card: { readonly id: string; readonly appliedSeq: number; readonly latestAnswerExcerpt: string; readonly unread?: boolean | undefined },
   activeThreadId: string | null,
-  positions: Readonly<Record<string, ReadPosition>>,
+  marks: ReadMarks,
 ): boolean {
   if (card.id === activeThreadId) return false;
-  const read = positions[card.id];
-  if (card.unread === true) return read === undefined || card.appliedSeq > read.seq;
-  return read !== undefined && read.excerpt !== card.latestAnswerExcerpt;
+  const read = marks.positions[card.id];
+  if (marks.hostReadState) return card.unread === true && (read === undefined || card.appliedSeq > read.seq);
+  const baseline = read?.excerpt ?? marks.firstSeen[card.id];
+  return baseline !== undefined && baseline !== card.latestAnswerExcerpt;
 }
 
 /**

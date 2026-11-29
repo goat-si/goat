@@ -4,20 +4,31 @@ import { ReadVisits, isThreadUnread } from "./readState.ts";
 const card = (patch: { id?: string; appliedSeq?: number; latestAnswerExcerpt?: string; unread?: boolean | undefined } = {}) => ({ id: "t", appliedSeq: 10, latestAnswerExcerpt: "Done.", ...patch });
 const pos = { t: { seq: 10, excerpt: "Done." } };
 
-describe("thread read state", () => {
-  it("without a host flag: unread only when a new answer arrived after the last read here", () => {
-    expect(isThreadUnread(card(), null, pos)).toBe(false);
-    expect(isThreadUnread(card({ appliedSeq: 11 }), null, pos)).toBe(false); // a rename or pin
-    expect(isThreadUnread(card({ appliedSeq: 12, latestAnswerExcerpt: "New answer." }), null, pos)).toBe(true);
-    expect(isThreadUnread(card({ id: "u" }), null, pos)).toBe(false); // never read here
+const marks = (patch: Partial<{ positions: Record<string, { seq: number; excerpt: string }>; firstSeen: Record<string, string>; hostReadState: boolean }> = {}) => ({ positions: {}, firstSeen: {}, hostReadState: false, ...patch });
+describe("thread read state without host read state", () => {
+  it("unread only when a new answer arrived after the last read here", () => {
+    expect(isThreadUnread(card(), null, marks({ positions: pos }))).toBe(false);
+    expect(isThreadUnread(card({ appliedSeq: 11 }), null, marks({ positions: pos }))).toBe(false); // a rename or pin
+    expect(isThreadUnread(card({ appliedSeq: 12, latestAnswerExcerpt: "New answer." }), null, marks({ positions: pos }))).toBe(true);
   });
-  it("a host flag counts once anything happened after the read here, also for an identical answer", () => {
-    expect(isThreadUnread(card({ unread: true }), null, {})).toBe(true);
-    expect(isThreadUnread(card({ unread: true }), null, pos)).toBe(false); // read here at this very position
-    expect(isThreadUnread(card({ unread: true, appliedSeq: 14 }), null, pos)).toBe(true); // same excerpt, newer answer
+  it("a never-opened thread is unread once a new answer arrives after it was first seen here", () => {
+    expect(isThreadUnread(card(), null, marks({ firstSeen: { t: "Done." } }))).toBe(false);
+    expect(isThreadUnread(card({ latestAnswerExcerpt: "New answer." }), null, marks({ firstSeen: { t: "Done." } }))).toBe(true);
+    expect(isThreadUnread(card(), null, marks())).toBe(false); // not seen yet
+  });
+});
+
+describe("thread read state with host read state", () => {
+  it("the host flag decides; omitted means read (also when another client read it)", () => {
+    expect(isThreadUnread(card({ unread: true }), null, marks({ hostReadState: true }))).toBe(true);
+    expect(isThreadUnread(card({ latestAnswerExcerpt: "Newer." }), null, marks({ hostReadState: true, positions: pos }))).toBe(false);
+  });
+  it("a read here not yet reflected by the host overrides its flag until anything else happens", () => {
+    expect(isThreadUnread(card({ unread: true }), null, marks({ hostReadState: true, positions: pos }))).toBe(false);
+    expect(isThreadUnread(card({ unread: true, appliedSeq: 14 }), null, marks({ hostReadState: true, positions: pos }))).toBe(true);
   });
   it("the open thread is never unread", () => {
-    expect(isThreadUnread(card({ unread: true }), "t", {})).toBe(false);
+    expect(isThreadUnread(card({ unread: true }), "t", marks({ hostReadState: true }))).toBe(false);
   });
 });
 
