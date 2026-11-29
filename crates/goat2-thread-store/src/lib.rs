@@ -23,9 +23,9 @@ mod syncgroup;
 
 pub use error::{Result, StoreError};
 pub use store::{
-    Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, LOCK_WAIT, Page, Problem,
-    Repaired, Settled, Snapshot, StartupReport, StartupTimings, Store, StoreOptions, ThreadRead,
-    ThreadUpdate,
+    Appended, CardFilter, CardUpdate, CardsRead, Faults, IndexOutcome, LOCK_WAIT, NativeAgents,
+    Page, Problem, Repaired, Settled, Snapshot, StartupReport, StartupTimings, Store, StoreOptions,
+    ThreadRead, ThreadUpdate,
 };
 
 #[doc(hidden)]
