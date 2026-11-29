@@ -12,8 +12,8 @@
 #                 and hand the app over in ~/Developer/goat2_devbuild_out/<tag>/
 #
 # Installing (owner 2026-11-28, docs/lanes/PART1.md):
-# - takes /tmp/goat2-merge.lock (owner file; refuses while a lane holds it) only for the instant of
-#   git fetch + reading origin/goat2's SHA, then releases it;
+# - reads the pushed goat2 head with git ls-remote (owner 2026-11-29: only gated merges are pushed, so
+#   no merge lock; waiting for it starved the build while lanes merged back to back);
 # - builds that SHA in a detached worktree ~/Developer/goat2_devbuild (cleaned, node_modules and target
 #   kept), never in ~/Developer/goat2, at nice 10, on GOAT2_DEVBUILD_HOST (default mac-studio, so this Mac
 #   keeps its CPU; GOAT2_DEVBUILD_HOST=local builds here);
@@ -51,7 +51,6 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$(uname -s)" == "Darwin" ]] || { echo "GOAT 2 (Dev) packaging is macOS only" >&2; exit 1; }
-MERGE_LOCK="/tmp/goat2-merge.lock"
 # One Dev build at a time per machine: the build worktree and its output are shared (review devbuild-2).
 BUILD_LOCK="/tmp/goat2-devbuild.lock"
 # Fixed: install and remote builds always use this folder (review devbuild4-1). There is no override;
@@ -66,7 +65,6 @@ OUT_TAG="$OUT_TAG_ARG"
 # docs/lanes/PART1.md (goat2 1f8912e): a lock is a directory with an owner file; only its owner
 # releases it, and a failed mkdir means someone else holds it.
 LOCK_OWNER="goat2_desktop build-dev-app $(hostname -s) $$"
-OWN_MERGE_LOCK=0
 OWN_BUILD_LOCK=0
 STAGE=""            # local copy of a remote build
 REMOTE_LEFTOVERS=0  # 1 while a remote script copy / hand-over folder may exist on $BUILD_HOST
@@ -94,11 +92,7 @@ drop_lock() {
     rmdir "$1" 2>/dev/null || true
   fi
 }
-release_merge_lock() {
-  if [[ $OWN_MERGE_LOCK == 1 ]]; then drop_lock "$MERGE_LOCK"; OWN_MERGE_LOCK=0; fi
-}
 cleanup() {
-  release_merge_lock
   if [[ $OWN_BUILD_LOCK == 1 ]]; then drop_lock "$BUILD_LOCK"; OWN_BUILD_LOCK=0; fi
   if [[ -n "$STAGE" && -d "$STAGE" ]]; then rm -rf "$STAGE"; fi
   if [[ $REMOTE_LEFTOVERS == 1 ]]; then
@@ -177,8 +171,8 @@ check_devbuild_path() {
 }
 
 # Checks <sha> out detached in $DEVBUILD (a worktree of $1), cleaned except dependency/Rust caches.
-# Never updates origin/goat2 here (that ref is read under the merge lock): a missing commit is fetched
-# by SHA, which only writes FETCH_HEAD (review devbuild2-2).
+# Never updates origin/goat2 here (lanes merging in that repo rely on it under their merge lock): a
+# missing commit is fetched by SHA, which only writes FETCH_HEAD (review devbuild2-2).
 prepare_devbuild() {
   local repo="$1" sha="$2"
   git -C "$repo" cat-file -e "$sha^{commit}" 2>/dev/null || git -C "$repo" fetch -q origin "$sha"
@@ -256,15 +250,11 @@ if [[ $INSTALL == 1 ]]; then
     echo "another Dev build is running ($BUILD_LOCK: $(cat "$BUILD_LOCK/owner" 2>/dev/null)): not building" >&2
     exit 1
   fi
-  # The merge procedure holds this lock while a lane merges into ~/Developer/goat2 and tests the result,
-  # so origin/goat2 is read under it; the build itself runs without it.
-  if ! take_lock "$MERGE_LOCK" OWN_MERGE_LOCK; then
-    echo "a merge into goat2 is in progress ($MERGE_LOCK exists): not building. Run again when it is gone." >&2
-    exit 1
-  fi
-  git -C "$INVOKED_REPO" fetch -q origin goat2
-  SHA="$(git -C "$INVOKED_REPO" rev-parse --verify 'origin/goat2^{commit}')"
-  release_merge_lock
+  # The pushed head, read straight from GitHub: only a merge that passed every gate is pushed, so it is
+  # always a tested SHA, and reading it touches no checkout and no merge lock (owner 2026-11-29). The
+  # build fetches that exact commit by SHA (prepare_devbuild, here or on the build host).
+  SHA="$(git -C "$INVOKED_REPO" ls-remote origin refs/heads/goat2 | cut -f1)"
+  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "could not read the goat2 head from origin: not building" >&2; exit 1; }
   COMMIT="${SHA:0:12}"
 
   if [[ "$BUILD_HOST" != "local" ]]; then
