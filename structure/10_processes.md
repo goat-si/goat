@@ -73,3 +73,7 @@ pid, startedAt), and `/health` reports the same pid, instance, ownerId, startedA
 
 - Part 2 (planned, P2-S): Cursor, OpenCode, Muse threads run one `apps/engine-helper` Node process per thread (own process group, nice +10), so a helper/SDK crash ends only that thread. Pi/OmO run one `--mode rpc` process per thread driven from Rust. Same shape as one Codex app-server per thread.
 - Part 2 (planned, P2-B): an ACP agent gets GOAT tools over HTTP MCP only if it advertises http AND its flavor prefers HTTP (v1 AcpSessionRuntime.ts:1475-1494); otherwise the driver spawns `goat2-acp-mcp-bridge` as the agent's stdio MCP server. No bridge available = session start fails (never toolless).
+
+## Built-in browser (P3-B, 2026-11-29)
+
+Electron main also runs the built-in browser manager (`apps/desktop/src/preview`: tab life, input, CDP control session) and one sandboxed guest renderer per open browser tab with the guest preload, on partition `persist:goat2-browser` (never the default session). Site permission prompts (camera/mic/location/clipboard) answer deny until the needs-you dock ask path exists; then they become dock asks.

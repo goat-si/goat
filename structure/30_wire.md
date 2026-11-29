@@ -68,3 +68,7 @@ No `command_result` before a drop → "Not confirmed" with Resend / Delete; neve
 ## Desktop notification IPC (P5-N)
 
 `window.goat2Desktop {platform, revealWindow, setNotificationBadge}` over IPC `goat2:reveal-window`, `goat2:set-notification-badge` (Electron main <-> renderer).
+
+## Files and diff frames (P3-F, P3-D, 2026-11-29)
+
+`workspace_list_entries` (command -> `workspaceListing`), `subscribe_workspace` (replace-set per subId), `workspace_watching`, `workspace_changed` (P3-F). Read-only client frames `vcs_diff` / `vcs_patch` answered by `vcs_diff` / `vcs_patch` or an error frame with `reqId`, like `read_page` (P3-D).

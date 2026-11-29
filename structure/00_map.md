@@ -44,3 +44,6 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | `packages/agent-cursor` | TS | one cursor spec (`cursorSpec.json`, theme `goat.default`), goat-cu cursor-motion port (vendored MIT source), v1 cursor ordering on `AgentCursorSnapshot`; no runtime deps | P3-K |
 
 | `apps/web/src/notifications/` | TS | thread notification coordinator over cards, prefs, dock badge; no notification for the thread being viewed (71 I-11) | P5-N |
+| `apps/desktop/src/preview/` | TS | built-in browser manager (tab life, input, CDP control session); per-thread tab list interim in web localStorage until lane C's BrowserSurface/SpaceState + host tab list | P3-B |
+| `crates/goat2-host/src/files/` | Rust | workspace folder listings (v1 WorkspaceEntries.list port), git ignore answers in-process (ignore crate + git index reader, no git process), watches only folders a Files tab has open (one OS watch per folder, zero at start, notify behind WatchBackend) | P3-F |
+| `crates/goat2-host/src/checkpoint/` | Rust | runs git; refs `refs/goat/checkpoints/<base64url thread>/turn/<n>`; baseline before each run, durable turn reservation before run.finished, seal + file lists at run end; cache `threads/<id>/checkpoints/index.json` rebuildable from refs | P3-D |

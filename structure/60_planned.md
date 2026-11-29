@@ -61,3 +61,5 @@ Board mapping (lane F): Library tab → `library-memory`; split/grid icon → `m
 Shells live in `apps/web/src/planned/registry.ts` (P3-W `goat2_sidebar` 34b31a17).
 
 | search | in progress | host index live after P5-S slice 1; UI frame and MCP entry next |
+
+| panel-browser | done | P3-B slice 1 merged 6368451 |
