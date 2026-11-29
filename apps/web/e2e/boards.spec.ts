@@ -352,6 +352,21 @@ test("a slow read that settles after leaving and coming back does not undo the n
   await expect(row).toHaveCount(0);
 });
 
+test("a read attempted while disconnected does not hide host unread after reconnect", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-done"]').and(page.getByTestId("sidebar-row-card"));
+  await expect(row).toBeVisible();
+  const fake = (fn: "drop" | "reconnect") => page.evaluate((f) => (window as unknown as { __goat2Fake: Record<string, () => void> }).__goat2Fake[f]!(), fn);
+  await fake("drop");
+  await row.click(); // opening reads it: refused, not connected
+  await page.locator('[data-sidebar-row="goat2-local:t-billing"]').and(page.getByTestId("sidebar-row-card")).click(); // leaving reads again
+  await fake("reconnect");
+  await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "All done.", unread: true });
+  await expect(row).toBeVisible(); // still unread, in Priority
+  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+});
+
 test("Mark all as read takes unread finished threads out of Priority", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "", unread: true });

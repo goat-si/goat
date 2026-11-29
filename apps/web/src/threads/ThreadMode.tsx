@@ -43,6 +43,8 @@ const TITLEBAR_LEFT = 91;
 // Read visits outlive thread mode: a read still in flight when the view unmounts settles against the same generations as
 // reads made after it comes back (readState.ts ReadVisits).
 const visits = new ReadVisits<ReadPosition>();
+/** Refusal reasons meaning the host does not serve mark_read at all (lane C: unavailable/not_available; the demo host). */
+const HOST_WITHOUT_READ_STATE = new Set(["not_available", "fake_host_unsupported"]);
 
 function useTicker(active: boolean) {
   const [, setN] = useState(0);
@@ -61,7 +63,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const client = useClient();
   const [sidebarError, setSidebarError] = useState<string | null>(null);
   // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
-  // refuses as unavailable and the local position stands; any other refusal restores the last confirmed position (only
+  // refuses as unavailable / not_available and the local position stands; any other refusal restores the last confirmed position (only
   // the newest visit's refusal does, ReadVisits) and returns false, so v1's markPriorityRead brings the row back.
   const uiRef = useRef(ui);
   uiRef.current = ui;
@@ -80,7 +82,9 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     setPosition(id, position);
     const r = await client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq });
     if (r.ok && !uiRef.current.hostReadState) setUi({ hostReadState: true });
-    const confirmed = r.ok || r.error?.code === "unavailable";
+    // Only the host saying it does not serve read state lets the local position stand; offline (the client's
+    // not_connected) and any other failure is a failed read, so the previous position comes back.
+    const confirmed = r.ok || (r.error?.code === "unavailable" && HOST_WITHOUT_READ_STATE.has(r.error.reason));
     const next = visits.settle(id, gen, confirmed, position);
     if (next.restore) setPosition(id, next.position);
     return confirmed;
