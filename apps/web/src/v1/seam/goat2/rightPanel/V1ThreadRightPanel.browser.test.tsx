@@ -1,0 +1,106 @@
+// P3-W done criteria (docs/lanes/PART3.md P3-W; PRD part3/sidebar.md section 8, rows 1-2 and 5) on the lifted v1 tab frame,
+// in Chromium: Chrome-style widths (v1 usePanelTabLayout.ts:5-7, 45-55), scroll arrows only on overflow, middle-click close,
+// drag-free keyboard rule (arrows move focus, Enter opens; v1 RightPanelTab.tsx panelTabKeyAction), and a top row that holds
+// only the tabs, "+", collapse and full view.
+import { createRoot } from "react-dom/client";
+import { afterEach, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { useRightPanelStore } from "../../../rightPanelStore";
+import { V1Boundary } from "../../V1Boundary";
+import { rightPanelThreadRef, V1ThreadRightPanel } from "./V1ThreadRightPanel";
+
+const THREAD = "p3w-tab-frame";
+const ref = rightPanelThreadRef(THREAD);
+const cleanups: Array<() => void> = [];
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup();
+  useRightPanelStore.getState().removeThread(ref);
+});
+
+async function mount(rowWidth: number) {
+  const row = document.createElement("div");
+  row.style.cssText = `display:flex;width:${rowWidth}px;height:600px`;
+  document.body.append(row);
+  const root = createRoot(row);
+  cleanups.push(() => {
+    root.unmount();
+    row.remove();
+  });
+  root.render(
+    <V1Boundary style={{ display: "flex", flex: "1 1 0%", height: "100%", minWidth: 0, ["--workspace-topbar-height" as string]: "40px" }}>
+      <V1ThreadRightPanel threadId={THREAD} cwd="/tmp/p3w" container={row} />
+    </V1Boundary>,
+  );
+  await expect.poll(() => document.querySelector("[data-right-panel-tabbar]")).not.toBeNull();
+  return row;
+}
+
+function openTerminals(count: number) {
+  const store = useRightPanelStore.getState();
+  for (let index = 1; index <= count; index += 1) store.openTerminal(ref, `term-${index}`);
+  store.setMaximized(ref, true);
+}
+
+const tabs = (row: HTMLElement) => [...row.querySelectorAll<HTMLElement>('[role="tab"]')];
+const widths = (row: HTMLElement) => tabs(row).map((tab) => Math.round(tab.getBoundingClientRect().width));
+const arrows = (row: HTMLElement) => row.querySelector('[aria-label="Scroll panel tabs"]');
+
+it("shrinks seven tabs to one equal width and shows arrows only once tabs reach the 96px floor", async () => {
+  openTerminals(7);
+  const row = await mount(1100);
+  await expect.poll(() => tabs(row).length).toBe(7);
+  await expect.poll(() => new Set(widths(row)).size).toBe(1);
+  const width = widths(row)[0]!;
+  expect(width).toBeGreaterThanOrEqual(96);
+  expect(width).toBeLessThanOrEqual(192);
+  expect(arrows(row)).toBeNull();
+  for (let index = 8; index <= 14; index += 1) useRightPanelStore.getState().openTerminal(ref, `term-${index}`);
+  await expect.poll(() => tabs(row).length).toBe(14);
+  await expect.poll(() => arrows(row)).not.toBeNull();
+  expect(new Set(widths(row))).toEqual(new Set([96]));
+});
+
+it("keeps tabs at 192px when there is room, and the top row holds only tabs, +, collapse and full view", async () => {
+  openTerminals(2);
+  const row = await mount(1100);
+  await expect.poll(() => widths(row)).toEqual([192, 192]);
+  const bar = row.querySelector<HTMLElement>("[data-right-panel-tabbar]")!;
+  const buttons = [...bar.querySelectorAll<HTMLElement>("button")].filter((button) => !button.closest('[role="tab"]'));
+  expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Add panel surface",
+    "Toggle right panel",
+    "Restore panel size",
+  ]);
+});
+
+it("closes a tab on middle click and opens a tab only on Enter after arrow focus", async () => {
+  openTerminals(3);
+  const row = await mount(1100);
+  await expect.poll(() => tabs(row).length).toBe(3);
+  await userEvent.click(tabs(row)[0]!, { button: "middle" });
+  await expect.poll(() => tabs(row).map((tab) => tab.getAttribute("aria-label"))).toEqual(["Terminal 2", "Terminal 3"]);
+  const active = () => tabs(row).find((tab) => tab.getAttribute("aria-selected") === "true")?.getAttribute("aria-label");
+  expect(active()).toBe("Terminal 3");
+  tabs(row)[1]!.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Terminal 2");
+  expect(active()).toBe("Terminal 3");
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(active).toBe("Terminal 2");
+});
+
+it("becomes a sheet below 980px (v1 rightPanelLayout.ts) and closes from the sheet", async () => {
+  await page.viewport(900, 700);
+  try {
+    openTerminals(1);
+    useRightPanelStore.getState().setMaximized(ref, false);
+    const row = await mount(800);
+    const sheet = () => document.querySelector<HTMLElement>('[data-preview-panel-mode="sheet"]');
+    await expect.poll(sheet).not.toBeNull();
+    expect(row.querySelector('[data-preview-panel-mode="inline"]')).toBeNull();
+    await userEvent.click(document.querySelector<HTMLElement>('[aria-label="Toggle right panel"]')!);
+    await expect.poll(() => useRightPanelStore.getState().byThreadKey[Object.keys(useRightPanelStore.getState().byThreadKey).find((key) => key.endsWith(THREAD))!]?.isOpen).toBe(false);
+  } finally {
+    await page.viewport(1280, 800);
+  }
+});

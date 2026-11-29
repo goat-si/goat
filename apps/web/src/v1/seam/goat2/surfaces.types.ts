@@ -155,6 +155,28 @@ export declare const sideChat: {
   readonly isSideChatToggleShortcut: (event: KeyboardEvent) => boolean;
   readonly sideChatShortcutLabel: string | null;
 };
+/** P3-W: v1's right panel tab frame for a thread (seam goat2/rightPanel/V1ThreadRightPanel.tsx): Chrome-style tabs,
+ * "+" menu, "Open a surface", full view and collapse; inline beside the chat column, a sheet below 980px. Render it
+ * inside a V1Boundary as the workspace row's last column. */
+export declare const V1ThreadRightPanel: ComponentType<{
+  readonly threadId: string | null;
+  /** The thread's workspace folder (terminal and files need one, as v1's active project). */
+  readonly cwd: string | null;
+  /** The row the panel shares with the chat column; caps the panel width (v1 workspaceLayoutElement). */
+  readonly container: HTMLElement | null;
+  /** The side chat tab's page (P3-T's V1SideChatSurface); null when the thread offers no side chat. */
+  readonly sideChat?: ReactNode;
+}>;
+/** The thread's right panel state from v1's rightPanelStore and its toggles (v1 useRightPanelActions.ts). */
+export declare function useThreadRightPanel(threadId: string | null): {
+  readonly open: boolean;
+  readonly maximized: boolean;
+  /** Below 980px (v1 rightPanelLayout.ts) the panel is a sheet over the chat. */
+  readonly sheet: boolean;
+  readonly toggle: () => void;
+  readonly toggleMaximized: () => void;
+  readonly close: () => void;
+};
 export declare const V1ThreadTimeline: ComponentType<{
   threadId: string;
   lines: ReadonlyArray<import("@goat2/contracts-rs").LogLine>;

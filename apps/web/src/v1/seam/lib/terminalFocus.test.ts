@@ -2,7 +2,7 @@ import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environmen
 import { EnvironmentId, ThreadId } from "@goat/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { useRightPanelStore } from "../rightPanelStore";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import {
   consumePendingTerminalFocus,

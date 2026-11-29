@@ -1,8 +1,8 @@
 // P3-T wp5b: the side chat's entry points for GOAT 2's thread view (@v1/surfaces). Adapted from v1
 // components/sideChat/sideChatFromComposer.ts:8-15 (queueSideChatQuestion), ChatView.tsx:919-928 (sideChatAvailable,
 // sideChatOpen, toggleSideChat) and the "sideChat.toggle" binding (packages/shared/src/keybindings.ts:180, mod+/ outside a
-// focused terminal), on the side-chat surface of the right-panel seam (seam/rightPanelStore.ts) that P3-W's tab frame
-// adopts; composerTextIsLocal is v1 ChatComposer.tsx:3776-3785 over the lifted composerSideChatPresentation.ts.
+// focused terminal), on the side-chat surface of v1's rightPanelStore (lifted verbatim by P3-W, whose tab frame draws
+// it); composerTextIsLocal is v1 ChatComposer.tsx:3776-3785 over the lifted composerSideChatPresentation.ts.
 // Listed in docs/PROVENANCE.md (P3-T side chat).
 import { ThreadId, type ScopedThreadRef } from "@goat/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@goat/client-runtime/environment";
@@ -15,7 +15,7 @@ import { useSideChatStore } from "../../../components/sideChat/sideChatStore";
 import { composerSideChatIsLocal } from "../../../components/chat/composerSideChatPresentation";
 import type { ChatComposerProps } from "../../../components/chat/ChatComposer";
 import type { ComposerThreadDraftState } from "../../../composerDraftStore";
-import { selectActiveRightPanel, useRightPanelStore } from "../../rightPanelStore";
+import { selectActiveRightPanel, useRightPanelStore } from "../../../rightPanelStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 
 const refOf = (threadId: string): ScopedThreadRef => scopeThreadRef(GOAT2_ENVIRONMENT_ID, ThreadId.make(threadId));
