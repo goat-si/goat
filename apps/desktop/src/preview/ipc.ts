@@ -1,11 +1,16 @@
 // ipcMain handlers of the desktop browser (window.goat2Desktop.preview): GOAT v1
 // apps/desktop/src/ipc/methods/preview.ts:51-301,354-370 @ 916b5ccc1b2 (the slice-1 subset, same channels and
-// payloads) and the sender rule of v1 apps/desktop/src/ipc/DesktopIpc.ts:98-126 (only the main window's top frame
+// payloads), :475-505 (slice 2a: captureScreenshot answers the artifact or v1's encoded PreviewCaptureFailure,
+// revealArtifact, copyArtifactToClipboard), :266-291 and :507-515 (slice 2b: startRecording answers undefined or the
+// encoded failure, stopRecording, saveRecording; v1 contracts ipc.ts:1078-1082 payload rules), :50-64 (event
+// forwarding incl. recording inputs; GOAT 2 adds the recording private flag) and the sender rule of v1
+// apps/desktop/src/ipc/DesktopIpc.ts:98-126 (only the main window's top frame
 // is answered; a refused sender rejects). Adapted to plain TypeScript: v1's Effect Schema payload decoding is
 // written out (v1 contracts ipc.ts:1013-1063, desktopBrowser.ts:6-18, keybindings.ts:179-198); main.ts passes
 // GOAT 2's trust rule (app origin, top frame: main.ts trustedInvoke) and this file adds "is the manager's window".
 // Guest messages never come here: they use the guest's own webContents.ipc (v1 Manager.ts:1420-1422).
 import * as Channels from "./channels.ts";
+import { normalizeCaptureFailure } from "./captureErrors.ts";
 import type { PreviewManager } from "./Manager.ts";
 import {
   GOAT2_BROWSER_PARTITION,
@@ -77,6 +82,14 @@ const booleanOf = (channel: string, name: string, value: unknown): boolean => {
 };
 
 const COLOR_SCHEMES: ReadonlySet<string> = new Set(["system", "light", "dark"]);
+
+// v1 DesktopPreviewArtifactInputSchema: { path } trimmed and non-empty.
+const artifactPathOf = (channel: string, payload: unknown): string => {
+  const artifactPath = record(channel, payload)["path"];
+  if (typeof artifactPath !== "string" || artifactPath.length === 0 || artifactPath.trim() !== artifactPath)
+    throw new PreviewIpcPayloadError(channel, "path must be a trimmed, non-empty string");
+  return artifactPath;
+};
 
 const decodeCreateTab = (payload: unknown) => {
   const channel = Channels.PREVIEW_CREATE_TAB_CHANNEL;
@@ -197,6 +210,53 @@ const handlers = (
     ],
     tabMethod(Channels.PREVIEW_OPEN_DEVTOOLS_CHANNEL, manager.openDevTools),
     [
+      Channels.PREVIEW_CAPTURE_SCREENSHOT_CHANNEL,
+      async (payload) => {
+        const channel = Channels.PREVIEW_CAPTURE_SCREENSHOT_CHANNEL;
+        const tabId = tabIdOf(channel, record(channel, payload));
+        try {
+          return await manager.captureScreenshot(tabId);
+        } catch (error) {
+          return normalizeCaptureFailure(error as Error, "screenshot");
+        }
+      },
+    ],
+    [
+      Channels.PREVIEW_REVEAL_ARTIFACT_CHANNEL,
+      (payload) => manager.revealArtifact(artifactPathOf(Channels.PREVIEW_REVEAL_ARTIFACT_CHANNEL, payload)),
+    ],
+    [
+      Channels.PREVIEW_COPY_ARTIFACT_CHANNEL,
+      (payload) => manager.copyArtifactToClipboard(artifactPathOf(Channels.PREVIEW_COPY_ARTIFACT_CHANNEL, payload)),
+    ],
+    [
+      Channels.PREVIEW_RECORDING_START_CHANNEL,
+      async (payload) => {
+        const channel = Channels.PREVIEW_RECORDING_START_CHANNEL;
+        const tabId = tabIdOf(channel, record(channel, payload));
+        try {
+          await manager.startRecording(tabId);
+          return undefined;
+        } catch (error) {
+          return normalizeCaptureFailure(error as Error, "recording-start");
+        }
+      },
+    ],
+    tabMethod(Channels.PREVIEW_RECORDING_STOP_CHANNEL, manager.stopRecording),
+    [
+      Channels.PREVIEW_RECORDING_SAVE_CHANNEL,
+      (payload) => {
+        const channel = Channels.PREVIEW_RECORDING_SAVE_CHANNEL;
+        const input = record(channel, payload);
+        const mimeType = input["mimeType"];
+        if (typeof mimeType !== "string" || mimeType.length === 0 || mimeType.trim() !== mimeType)
+          throw new PreviewIpcPayloadError(channel, "mimeType must be a trimmed, non-empty string");
+        const data = input["data"];
+        if (!(data instanceof Uint8Array)) throw new PreviewIpcPayloadError(channel, "data must be a Uint8Array");
+        return manager.saveRecording(tabIdOf(channel, input), mimeType, data);
+      },
+    ],
+    [
       Channels.PREVIEW_GET_CONFIG_CHANNEL,
       (payload) => {
         const channel = Channels.PREVIEW_GET_CONFIG_CHANNEL;
@@ -256,7 +316,8 @@ export const installPreviewIpc = (input: {
         input.log?.(`preview ipc refused ${channel}: ${reason}`);
         throw new DesktopIpcSenderRefusedError({ channel, reason });
       }
-      // Only getPreviewConfig answers with a value; every other method resolves to undefined (v1 Schema.Void).
+      // getPreviewConfig, captureScreenshot, startRecording (a failure) and saveRecording answer with a value; every
+      // other method resolves to undefined (v1 Schema.Void).
       return await handle(payload);
     });
   }
@@ -265,7 +326,7 @@ export const installPreviewIpc = (input: {
   };
 };
 
-/** v1 installPreviewEventForwarding (state changes and open-link requests) to the app's own windows. */
+/** v1 installPreviewEventForwarding (state changes, open-link requests, recording inputs; GOAT 2 recording private). */
 export const installPreviewEventForwarding = (
   manager: PreviewManager,
   send: (channel: string, ...args: ReadonlyArray<unknown>) => void,
@@ -274,8 +335,14 @@ export const installPreviewEventForwarding = (
     send(Channels.PREVIEW_STATE_CHANGE_CHANNEL, tabId, state),
   );
   const offOpenLink = manager.subscribeOpenLinks((event) => send(Channels.PREVIEW_OPEN_LINK_CHANNEL, event));
+  const offRecordingInput = manager.subscribeRecordingInputs((event) => send(Channels.PREVIEW_RECORDING_INPUT_CHANNEL, event));
+  const offRecordingPrivate = manager.subscribeRecordingPrivate((event) =>
+    send(Channels.PREVIEW_RECORDING_PRIVATE_CHANNEL, event),
+  );
   return () => {
     offState();
     offOpenLink();
+    offRecordingInput();
+    offRecordingPrivate();
   };
 };

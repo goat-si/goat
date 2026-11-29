@@ -13,23 +13,36 @@
 // - the address bar of a new tab takes focus (v1 focusUrlNonce, set when a new browser surface opens).
 // GOAT 2 additions: Ask (PRD browser.md: gray rounded pill at the right end of the address row) is passed as
 // trailingActions and hands the page to the thread's composer (onAsk); it is absent when the panel has no thread
-// composer. Not in slice 1 (plan D9): empty state, unreachable page, find bar, zoom indicator, ⋯ menu, capture/record,
-// annotate, picture-in-picture; PreviewChromeRow renders nothing for the handlers it is not given.
+// composer.
+// Slice 2b: Capture (click = screenshot, Shift-click = record, click again = stop) is v1's handleCapture
+// (previewCapture.ts) with v1's props (:943-946: onCapture for a desktop tab, captureDisabled without desktop state or on
+// a failed load, recording while the tab's recording runs; recordingRuntimeTabId :127, :162-167). v1 shows its toasts
+// from one ToastProvider at the app root; the thread view has none, so the visible Browser tab mounts one beside its
+// content (one at a time: only the active tab is visible).
+// Not yet (plan D9): empty state, unreachable page, find bar, zoom indicator, ⋯ menu, annotate, picture-in-picture;
+// PreviewChromeRow renders nothing for the handlers it is not given.
 import type { ScopedThreadRef } from "@goat/contracts";
 import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@goat/shared/preview";
 import { useState } from "react";
 
 import { BrowserSurfaceSlot } from "../../../browser/BrowserSurfaceSlot";
+import {
+  findActiveBrowserRecordingRuntimeTabId,
+  useActiveBrowserRecordingTabIds,
+} from "../../../browser/browserRecording";
 import { PreviewChromeRow } from "../../../components/preview/PreviewChromeRow";
 import { previewBridge } from "../../../components/preview/previewBridge";
 import { reportPreviewAddressError } from "../../../components/preview/previewAddressError";
 import { previewNavigationStatus } from "../../../components/preview/previewEmptyStateLogic";
 import { Button } from "../../../components/ui/button";
+import { ToastProvider } from "../../../components/ui/toast";
 import { getClientSettings } from "../../../hooks/useSettings";
 import { randomUUID } from "../../../lib/utils";
 import { type RightPanelSurface, useRightPanelStore } from "../../../rightPanelStore";
+import { AppAtomRegistryProvider } from "../../../rpc/atomRegistry";
 import { goat2PreviewSnapshot, openGoat2BrowserTab, useGoat2ThreadBrowser } from "../../previewStateStore";
 import { goat2RuntimeTabId } from "./Goat2BrowserHost";
+import { handlePreviewCapture } from "./previewCapture";
 
 /** The page Ask hands to the thread's composer. */
 export interface Goat2BrowserAskPage {
@@ -39,7 +52,7 @@ export interface Goat2BrowserAskPage {
 
 const NO_HISTORY: ReadonlyArray<{ url: string; title?: string }> = [];
 
-export function V1BrowserTab(props: {
+interface V1BrowserTabProps {
   readonly threadRef: ScopedThreadRef;
   /** The surface's preview resource id; null for the "browser:new" placeholder. */
   readonly tabId: string | null;
@@ -49,11 +62,31 @@ export function V1BrowserTab(props: {
   readonly surfaces: ReadonlyArray<RightPanelSurface>;
   /** Ask about this page in the thread's composer; absent when there is no composer (Ask is hidden). */
   readonly onAsk?: ((page: Goat2BrowserAskPage) => void) | undefined;
-}) {
+}
+
+// v1's app root provides appAtomRegistry to atom hooks; GOAT 2's does not, so the tab provides it (as V1ThreadTerminal
+// does) for useActiveBrowserRecordingTabIds, which reads the index browserRecording.ts publishes there.
+export function V1BrowserTab(props: V1BrowserTabProps) {
+  return (
+    <AppAtomRegistryProvider>
+      <V1BrowserTabBody {...props} />
+    </AppAtomRegistryProvider>
+  );
+}
+
+function V1BrowserTabBody(props: V1BrowserTabProps) {
   const { threadRef, tabId, visible } = props;
   const browser = useGoat2ThreadBrowser(threadRef);
   const tab = tabId ? (browser.tabs[tabId] ?? null) : null;
   const runtimeTabId = tabId ? goat2RuntimeTabId(threadRef, tabId) : null;
+  // v1 PreviewView.tsx:127, :162-167.
+  const activeRecordingTabIds = useActiveBrowserRecordingTabIds();
+  const recordingRuntimeTabId =
+    tabId && runtimeTabId
+      ? activeRecordingTabIds.has(runtimeTabId)
+        ? runtimeTabId
+        : findActiveBrowserRecordingRuntimeTabId(threadRef, tabId)
+      : null;
   const desktopOverlay = tabId ? (browser.desktopByTabId[tabId] ?? null) : null;
   const snapshot = tab
     ? goat2PreviewSnapshot(threadRef.threadId, tab, null, tabId ? browser.viewportByTabId[tabId] : undefined)
@@ -66,6 +99,7 @@ export function V1BrowserTab(props: {
   const canGoForward = desktopOverlay?.canGoForward ?? snapshot?.canGoForward ?? false;
   const refreshDisabled = navStatus._tag === "Idle";
   const showEmptyState = navStatus._tag === "Idle";
+  const isUnreachable = navStatus._tag === "LoadFailed"; // v1 :199
   // v1 focusUrlNonce: a new tab's address bar takes focus when it opens.
   const [focusUrlNonce] = useState<number | undefined>(() => (tabId === null ? 1 : undefined));
 
@@ -100,6 +134,8 @@ export function V1BrowserTab(props: {
   const handleForward = () => {
     if (previewBridge && runtimeTabId) void previewBridge.goForward(runtimeTabId);
   };
+  const handleCapture = (record: boolean) =>
+    handlePreviewCapture({ bridge: previewBridge, runtimeTabId, tabId, threadRef, recordingRuntimeTabId }, record);
   const activateAddressTab = (targetTabId: string) => {
     const surface = props.surfaces.find((entry) => entry.kind === "preview" && entry.resourceId === targetTabId);
     if (!surface || !browser.tabs[targetTabId]) return false;
@@ -158,6 +194,9 @@ export function V1BrowserTab(props: {
         onStopLoading={canStopLoading ? handleStopLoading : undefined}
         onSubmit={(next) => void handleSubmitUrl(next)}
         onInvalidInput={(next) => void handleSubmitUrl(next)}
+        onCapture={previewBridge && tabId ? handleCapture : undefined}
+        captureDisabled={!desktopOverlay || isUnreachable}
+        recording={recordingRuntimeTabId !== null}
         trailingActions={ask}
       />
       <div className="relative min-h-0 flex-1 overflow-hidden">
@@ -178,6 +217,7 @@ export function V1BrowserTab(props: {
           )
         ) : null}
       </div>
+      {visible ? <ToastProvider /> : null}
     </div>
   );
 }

@@ -10,8 +10,9 @@
 //   prepareWebview :1819-1854, navigate :1868-1922, withWebContents / goBack..hardReload :1924-1955,
 // - applyZoom :2218-2239, setAudioMuted :2345-2370, emitOpenLink :3268-3278.
 // v1 SynchronizedRef updates are synchronous Map swaps here (one JS turn is atomic); v1 tab lifecycle
-// semaphores are AsyncLocks. Server-tab (DesktopBrowserHost), picture-in-picture, pick/annotation, frame capture
-// and recording branches are left out: none of them exists in GOAT 2 slice 1.
+// semaphores are AsyncLocks. Server-tab (DesktopBrowserHost), picture-in-picture and pick/annotation branches are
+// left out (none exists in GOAT 2 yet); frame capture and recording live in Screencast.ts and Recording.ts, and this
+// file only calls them at registerWebview and dom-ready (the recording flag, :1021-1035, :1391).
 import { AsyncLock } from "./asyncLock.ts";
 import type { ControlSessions } from "./ControlSession.ts";
 import { detachDestroyedTab, replaceMap } from "./detachDestroyedTab.ts";
@@ -38,6 +39,7 @@ import * as PreviewNavigation from "./previewNavigation.ts";
 import type { PreviewPort } from "./previewPort.ts";
 import { normalizePreviewUrl } from "./previewUrl.ts";
 import { DEFAULT_ZOOM_FACTOR, normalizeZoomFactor, nextZoomLevel, ZOOM_EPSILON } from "./previewZoom.ts";
+import type { Screencast } from "./Screencast.ts";
 
 export type PreviewNavStatus = DesktopPreviewNavStatus;
 export type PreviewTabState = DesktopPreviewTabState;
@@ -58,7 +60,11 @@ export const createTabStore = (port: PreviewPort) => {
   let tabs: ReadonlyMap<string, PreviewTabState> = new Map();
   const listeners = new Set<StateListener>();
 
-  const deliverEvent = (eventKind: "state-change" | "open-link", tabId: string, delivery: () => void) => {
+  const deliverEvent = (
+    eventKind: "state-change" | "open-link" | "recording-input" | "recording-private",
+    tabId: string,
+    delivery: () => void,
+  ) => {
     try {
       delivery();
     } catch (cause) {
@@ -115,6 +121,9 @@ export const createTabLife = (deps: {
   readonly store: TabStore;
   readonly control: ControlSessions;
   readonly input: GuestInput;
+  /** v1 keepFrameCaptureWebContentsUnthrottled at registerWebview (Manager.ts:1646, slice 2a) and the dom-ready
+   * recording flag restore (:1021-1035, :1391, slice 2b). */
+  readonly screencast: Pick<Screencast, "keepFrameCaptureWebContentsUnthrottled" | "restoreRecordingCursor">;
   /** The window whose page hosts the guests (v1 mainWindowRef). */
   readonly mainWindow: () => Electron.BrowserWindow | undefined;
 }) => {
@@ -262,6 +271,7 @@ export const createTabLife = (deps: {
     const sync = () => syncState(true);
     const syncNavigation = () => syncState(false, true);
     const syncInPageNavigation = () => syncState(false);
+    const restoreRecordingCursor = () => deps.screencast.restoreRecordingCursor(tabId, wc);
     const navigationStarted = (
       event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
     ) => {
@@ -373,6 +383,7 @@ export const createTabLife = (deps: {
         wc.off("page-favicon-updated", faviconUpdated as never);
         wc.off("did-start-loading", sync);
         wc.off("did-stop-loading", sync);
+        wc.off("dom-ready", restoreRecordingCursor);
         wc.off("did-fail-load", failed as never);
         wc.off("audio-state-changed", audioStateChanged);
       } catch {
@@ -392,6 +403,7 @@ export const createTabLife = (deps: {
         wc.on("page-favicon-updated", faviconUpdated as never);
         wc.on("did-start-loading", sync);
         wc.on("did-stop-loading", sync);
+        wc.on("dom-ready", restoreRecordingCursor);
         wc.on("did-fail-load", failed as never);
         wc.on("audio-state-changed", audioStateChanged);
         wc.setWindowOpenHandler((details) => {
@@ -514,6 +526,7 @@ export const createTabLife = (deps: {
       throw new PreviewWebContentsNotFoundError({ tabId, webContentsId });
     }
     const currentAttachment = attached.get(webContentsId);
+    await deps.screencast.keepFrameCaptureWebContentsUnthrottled(tabId, wc);
     if (tab.webContentsId === webContentsId && currentAttachment?.webContents === wc) {
       assertTabZoom(tabId);
       return;
@@ -739,6 +752,8 @@ export const createTabLife = (deps: {
     registerWebview,
     prepareWebview,
     navigate,
+    requireWebContents,
+    isClosing: (tabId: string): boolean => closingTabIds.has(tabId),
     goBack: (tabId: string) =>
       withWebContents("goBack", tabId, (wc) => {
         if (wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
@@ -766,5 +781,7 @@ export const createTabLife = (deps: {
       };
     },
     clearOpenLinkListeners: () => openLinkListeners.clear(),
+    /** v1 withTabLifecycleLock, for Recording.ts (start and stop run under the tab's lock). */
+    withTabLifecycleLock,
   };
 };

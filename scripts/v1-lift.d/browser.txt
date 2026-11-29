@@ -23,6 +23,13 @@ apps/web/src/components/ui/autocomplete.tsx
 apps/web/src/components/preview/previewEmptyStateLogic.ts
 apps/web/src/components/preview/BrowserMockup.tsx
 apps/web/src/components/preview/previewAddressError.ts
+# P3-B slice 2b (devlog/_plan/261129_p3b-browser-slice2b/010_plan.md Revision A1/A2): recording and the Capture button.
+# browserRecording.ts records a tab (display-media stream of the armed tab -> compositor canvas -> MediaRecorder) and
+# installs DESKTOP_PREVIEW_RECORDING_CAPTURE_TRIGGER; fileExplorerLabel.ts names the capture toasts' Reveal action.
+apps/web/src/browser/browserRecording.ts
+apps/web/src/components/preview/fileExplorerLabel.ts
+# Adapted (header names every change): agent cursor via @goat2/agent-cursor/canvas, a plain human arrow, the private frame.
+adapted:apps/web/src/browser/recordingCompositor.ts 5eac5a413ebd0d208e330ab95f124f798dfbbe67dac2ab14561d34d78bb7341b
 # v1 tests with a GOAT 2 runner (vitest unit).
 apps/web/src/browser/browserSurfaceStore.test.ts
 apps/web/src/browser/hostedBrowserWebviewStyle.test.ts
@@ -30,3 +37,5 @@ apps/web/src/browser/browserViewportLayout.test.ts
 apps/web/src/browser/previewRuntimeTabId.test.ts
 apps/web/src/browser/desktopTabLifetime.test.ts
 apps/web/src/components/preview/browserAddressSuggestions.test.ts
+# v1 browser test (vitest browser project): the adapted compositor keeps v1's size, letterbox and idle-frame behaviour.
+apps/web/src/browser/recordingCompositor.browser.test.ts

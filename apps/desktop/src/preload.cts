@@ -6,14 +6,18 @@
 // setNotificationBadge({count, image}) for the dock / taskbar badge (v1 desktopBridge.revealWindow / setNotificationBadge,
 // apps/desktop/src/preload.ts:155-156,196 @ 916b5ccc1b2). GOAT 2 never sets window.desktopBridge (lifted v1 code would
 // take its desktop paths), so these live under their own name.
-// window.goat2Desktop.preview (lane P3-B): the built-in browser, v1 DesktopPreviewBridge's slice-1 subset with v1's
-// names, payloads and channels (preload.ts:545-716, contracts ipc.ts:1256-1325 @ 916b5ccc1b2). Only a page main
+// window.goat2Desktop.preview (lane P3-B): the built-in browser, v1 DesktopPreviewBridge's slice-1, 2a and 2b subset
+// with v1's names, payloads and channels (preload.ts:545-716 incl. captureScreenshot / revealArtifact /
+// copyArtifactToClipboard :633-638, the recording block :645-675 without onFrame, contracts ipc.ts:1256-1325 @
+// 916b5ccc1b2) plus GOAT 2's recording.onPrivate (shared contract with the web half, 2026-11-29). Only a page main
 // trusts gets it (main answered goat2:host-info with a build), the same rule as goat2Host; main refuses every
 // other sender as well (preview/ipc.ts).
 const { contextBridge, ipcRenderer } = require("electron") as typeof import("electron");
 import type {
   DesktopPreviewBridge,
   DesktopPreviewOpenLinkEvent,
+  DesktopPreviewRecordingInputEvent,
+  DesktopPreviewRecordingPrivateEvent,
   DesktopPreviewTabState,
 } from "./preview/previewContracts.ts";
 
@@ -56,6 +60,14 @@ const PREVIEW_CHANNELS = {
   PREVIEW_GET_CONFIG_CHANNEL: "desktop:preview-get-config",
   PREVIEW_STATE_CHANGE_CHANNEL: "desktop:preview-state-change",
   PREVIEW_OPEN_LINK_CHANNEL: "desktop:preview-open-link",
+  PREVIEW_CAPTURE_SCREENSHOT_CHANNEL: "desktop:preview-capture-screenshot",
+  PREVIEW_REVEAL_ARTIFACT_CHANNEL: "desktop:preview-reveal-artifact",
+  PREVIEW_COPY_ARTIFACT_CHANNEL: "desktop:preview-copy-artifact",
+  PREVIEW_RECORDING_START_CHANNEL: "desktop:preview-recording-start",
+  PREVIEW_RECORDING_STOP_CHANNEL: "desktop:preview-recording-stop",
+  PREVIEW_RECORDING_SAVE_CHANNEL: "desktop:preview-recording-save",
+  PREVIEW_RECORDING_INPUT_CHANNEL: "desktop:preview-recording-input",
+  PREVIEW_RECORDING_PRIVATE_CHANNEL: "desktop:preview-recording-private",
 } as const;
 const C = PREVIEW_CHANNELS;
 
@@ -106,6 +118,31 @@ const preview: DesktopPreviewBridge = Object.freeze({
     ipcRenderer.on(C.PREVIEW_OPEN_LINK_CHANNEL, wrappedListener);
     return () => ipcRenderer.removeListener(C.PREVIEW_OPEN_LINK_CHANNEL, wrappedListener);
   },
+  captureScreenshot: (tabId) => ipcRenderer.invoke(C.PREVIEW_CAPTURE_SCREENSHOT_CHANNEL, { tabId }),
+  revealArtifact: (path) => ipcRenderer.invoke(C.PREVIEW_REVEAL_ARTIFACT_CHANNEL, { path }),
+  copyArtifactToClipboard: (path) => ipcRenderer.invoke(C.PREVIEW_COPY_ARTIFACT_CHANNEL, { path }),
+  recording: Object.freeze({
+    startScreencast: (tabId: string) => ipcRenderer.invoke(C.PREVIEW_RECORDING_START_CHANNEL, { tabId }),
+    stopScreencast: (tabId: string) => ipcRenderer.invoke(C.PREVIEW_RECORDING_STOP_CHANNEL, { tabId }),
+    save: (tabId: string, mimeType: string, data: Uint8Array) =>
+      ipcRenderer.invoke(C.PREVIEW_RECORDING_SAVE_CHANNEL, { tabId, mimeType, data }),
+    onInput: (listener: (event: DesktopPreviewRecordingInputEvent) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, event: unknown) => {
+        if (typeof event !== "object" || event === null) return;
+        listener(event as DesktopPreviewRecordingInputEvent);
+      };
+      ipcRenderer.on(C.PREVIEW_RECORDING_INPUT_CHANNEL, wrappedListener);
+      return () => ipcRenderer.removeListener(C.PREVIEW_RECORDING_INPUT_CHANNEL, wrappedListener);
+    },
+    onPrivate: (listener: (event: DesktopPreviewRecordingPrivateEvent) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, event: unknown) => {
+        if (typeof event !== "object" || event === null) return;
+        listener(event as DesktopPreviewRecordingPrivateEvent);
+      };
+      ipcRenderer.on(C.PREVIEW_RECORDING_PRIVATE_CHANNEL, wrappedListener);
+      return () => ipcRenderer.removeListener(C.PREVIEW_RECORDING_PRIVATE_CHANNEL, wrappedListener);
+    },
+  }),
 } satisfies DesktopPreviewBridge);
 
 contextBridge.exposeInMainWorld(

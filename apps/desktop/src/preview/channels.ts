@@ -1,5 +1,6 @@
-// GOAT v1 apps/desktop/src/ipc/channels.ts:14,102-123,144,150 @ 916b5ccc1b2: the channel values the slice-1
-// browser uses, unchanged. preload.cts inlines the same literals (a sandboxed preload can require only electron);
+// GOAT v1 apps/desktop/src/ipc/channels.ts:14,102-123,134-136,140-142,144,150,165 @ 916b5ccc1b2: the channel values
+// the slice-1, 2a and 2b browser uses, unchanged; PREVIEW_RECORDING_PRIVATE_CHANNEL is GOAT 2 (recording.onPrivate).
+// preload.cts inlines the same literals (a sandboxed preload can require only electron);
 // preview/preloadChannels.test.ts keeps the two equal.
 export const MENU_ACTION_CHANNEL = "desktop:menu-action";
 export const PREVIEW_SET_FORWARDED_SHORTCUTS_CHANNEL = "desktop:preview-set-forwarded-shortcuts";
@@ -21,3 +22,11 @@ export const PREVIEW_OPEN_DEVTOOLS_CHANNEL = "desktop:preview-open-devtools";
 export const PREVIEW_GET_CONFIG_CHANNEL = "desktop:preview-get-config";
 export const PREVIEW_STATE_CHANGE_CHANNEL = "desktop:preview-state-change";
 export const PREVIEW_OPEN_LINK_CHANNEL = "desktop:preview-open-link";
+export const PREVIEW_CAPTURE_SCREENSHOT_CHANNEL = "desktop:preview-capture-screenshot";
+export const PREVIEW_REVEAL_ARTIFACT_CHANNEL = "desktop:preview-reveal-artifact";
+export const PREVIEW_COPY_ARTIFACT_CHANNEL = "desktop:preview-copy-artifact";
+export const PREVIEW_RECORDING_START_CHANNEL = "desktop:preview-recording-start";
+export const PREVIEW_RECORDING_STOP_CHANNEL = "desktop:preview-recording-stop";
+export const PREVIEW_RECORDING_SAVE_CHANNEL = "desktop:preview-recording-save";
+export const PREVIEW_RECORDING_INPUT_CHANNEL = "desktop:preview-recording-input";
+export const PREVIEW_RECORDING_PRIVATE_CHANNEL = "desktop:preview-recording-private";

@@ -10,12 +10,15 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   app,
   BrowserWindow,
+  clipboard,
+  ClipboardItem,
   dialog,
   ipcMain,
   nativeImage,
@@ -162,14 +165,33 @@ const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${li
 // each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run only in the
 // one persistent session GOAT2_BROWSER_PARTITION (will-attach-webview refuses every other partition).
 const GUEST_PRELOAD = join(HERE, "preview", "guestPreload.cjs");
-const previewManager = createPreviewManager({
-  fromId: (id) => webContents.fromId(id),
-  platform: process.platform,
-  now: () => Date.now(),
-  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-  log,
-});
+const previewManager = createPreviewManager(
+  {
+    fromId: (id) => webContents.fromId(id),
+    platform: process.platform,
+    now: () => Date.now(),
+    setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
+    clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    log,
+  },
+  {
+    // Screenshots (lane P3-B slice 2a): v1 environment.browserArtifactsDir, here <userData>/browser-artifacts.
+    artifacts: {
+      directory: join(app.getPath("userData"), "browser-artifacts"),
+      makeDirectory: async (directory) => {
+        await mkdir(directory, { recursive: true });
+      },
+      // Recordings pass flag "wx" (v1 Manager.ts:3157): an existing file is never replaced.
+      writeFile: (filePath, data, options) => writeFile(filePath, data, options?.flag === undefined ? undefined : { flag: options.flag }),
+      randomUUID: () => randomUUID(),
+      showItemInFolder: (filePath) => shell.showItemInFolder(filePath),
+      loadImage: (filePath) => nativeImage.createFromPath(filePath),
+      // v1 Manager.ts:3200-3204.
+      writeClipboardPng: (png) =>
+        clipboard.write([new ClipboardItem({ "image/png": new Blob([png as Uint8Array<ArrayBuffer>], { type: "image/png" }) })]),
+    },
+  },
+);
 /**
  * The app's own windows. Guest pages can open native popup windows (sign-in flows, preview/PopupLifecycle.ts),
  * which are BrowserWindows too but must never load the app, get its title or count as its main window.
@@ -805,9 +827,36 @@ if (!app.requestSingleInstanceLock()) {
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
-// v1 PreviewManager finalizer (Manager.ts:3307): close every browser tab, which detaches its debugger.
-app.on("will-quit", () => {
-  void previewManager.destroy().catch((error: unknown) => log(`browser close on quit failed: ${String(error)}`));
+// v1 PreviewManager finalizer (Manager.ts:3307): close every browser tab, which detaches its debugger. Quitting
+// waits for it once (at most 2 s), then quits again; the guard lets that second quit through.
+const PREVIEW_CLOSE_ON_QUIT_MS = 2_000;
+let previewClosedForQuit = false;
+let previewClosingForQuit = false;
+app.on("will-quit", (event) => {
+  if (previewClosedForQuit) return;
+  event.preventDefault();
+  if (previewClosingForQuit) return;
+  previewClosingForQuit = true;
+  void (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<"timeout">((resolveTimeout) => {
+      timer = setTimeout(() => resolveTimeout("timeout"), PREVIEW_CLOSE_ON_QUIT_MS);
+    });
+    const outcome = await Promise.race([
+      previewManager.destroy().then(
+        () => "closed" as const,
+        (error: unknown) => {
+          log(`browser close on quit failed: ${String(error)}`);
+          return "failed" as const;
+        },
+      ),
+      timedOut,
+    ]);
+    clearTimeout(timer);
+    if (outcome === "timeout") log(`browser close on quit took over ${PREVIEW_CLOSE_ON_QUIT_MS} ms; quitting anyway`);
+    previewClosedForQuit = true;
+    app.quit();
+  })();
 });
 
 // Quitting ends this machine's work when the app started the host: hold the quit until the host and

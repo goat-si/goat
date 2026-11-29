@@ -5,9 +5,17 @@
 //   signal", PRD browser.md), without the recording-controller send (:1213-1218, recording is slice 2),
 // - mouse back/forward thumb buttons :1272-1298, editing/menu shortcuts :1300-1307, forwarded shortcuts and the
 //   refresh chord :1308-1354, page-unhandled shortcuts :1355-1369, setForwardedShortcuts :3342-3345.
+// - slice 2b: the guest's recording input listener :1250-1267 (wc.ipc RECORDING_INPUT_CHANNEL; Recording.ts checks
+//   and forwards it). v1's RECORDING_CONTROLLER sends (:1213-1218) are not lifted: they fed the in-page recording
+//   cursor, which GOAT 2 does not draw (plan 2b Revision A1).
 // v1's Effect fiber that slept until the human deadline is a timer here: same deadline arithmetic.
 import { matchesKeybindingShortcut } from "./keybindings.ts";
-import { HUMAN_INPUT_CHANNEL, PAGE_UNHANDLED_SHORTCUT_CHANNEL, THUMB_PRESS_CHANNEL } from "./GuestProtocol.ts";
+import {
+  HUMAN_INPUT_CHANNEL,
+  PAGE_UNHANDLED_SHORTCUT_CHANNEL,
+  RECORDING_INPUT_CHANNEL,
+  THUMB_PRESS_CHANNEL,
+} from "./GuestProtocol.ts";
 import { attempt } from "./ManagerErrors.ts";
 import type { PreviewForwardedShortcut } from "./previewContracts.ts";
 import { isPreviewEditingShortcut } from "./previewEditingShortcut.ts";
@@ -58,7 +66,12 @@ const decodePageShortcut = (input: unknown): PageShortcut | undefined => {
 
 export type GuestInput = ReturnType<typeof createGuestInput>;
 
-export const createGuestInput = (deps: { readonly port: PreviewPort; readonly store: TabStore }) => {
+export const createGuestInput = (deps: {
+  readonly port: PreviewPort;
+  readonly store: TabStore;
+  /** Recording.ts handleGuestInput (bound late by Manager.ts). */
+  readonly onRecordingInput?: (tabId: string, wc: Electron.WebContents, input: unknown) => void;
+}) => {
   const { port, store } = deps;
   const hostPlatform = port.platform;
   let forwardedShortcuts: ReadonlyArray<PreviewForwardedShortcut> = [];
@@ -193,8 +206,12 @@ export const createGuestInput = (deps: { readonly port: PreviewPort; readonly st
       if (forwarded && pageFirstShortcuts.has(forwarded.command))
         forwardPreviewCommand(host, forwarded.command);
     };
+    const recordingInput = (_event: unknown, raw: unknown): void => {
+      deps.onRecordingInput?.(tabId, wc, raw);
+    };
     wc.ipc.on(PAGE_UNHANDLED_SHORTCUT_CHANNEL, unhandledShortcut);
     wc.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
+    wc.ipc.on(RECORDING_INPUT_CHANNEL, recordingInput);
     wc.on("before-input-event", beforeInput);
     wc.on("before-mouse-event", beforeMouse);
     return () => {
@@ -206,6 +223,7 @@ export const createGuestInput = (deps: { readonly port: PreviewPort; readonly st
         wc.off("before-input-event", beforeInput);
         wc.off("before-mouse-event", beforeMouse);
         wc.ipc.off(HUMAN_INPUT_CHANNEL, humanInput);
+        wc.ipc.off(RECORDING_INPUT_CHANNEL, recordingInput);
       } catch {
         // v1: attempt({ operation: "detachListeners" }).pipe(Effect.ignore).
       }

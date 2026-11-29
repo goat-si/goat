@@ -1,7 +1,7 @@
-// GOAT v1 apps/desktop/src/preview/ManagerErrors.ts:3-28,64-88,111-127 @ 916b5ccc1b2 (and Manager.ts:348-362 for
-// attempt / attemptPromise), adapted: plain Error subclasses (no Effect Schema) with v1's _tag, fields and
-// messages. Only the errors slice 1 raises are here;
-// v1's main-window-closed, recording and artifact errors come with capture/recording (slice 2).
+// GOAT v1 apps/desktop/src/preview/ManagerErrors.ts:3-37,64-127 @ 916b5ccc1b2 (and Manager.ts:219-224,348-362 for
+// the operation context and attempt / attemptPromise), adapted: plain Error subclasses (no Effect Schema) with
+// v1's _tag, fields and messages. Slice 2a adds the main-window-closed and artifact errors; slice 2b v1's recording
+// errors (ManagerErrors.ts:39-63). PreviewCaptureRedactionError and CapturePageTimeoutError are GOAT 2 (see each).
 
 export class PreviewTabNotFoundError extends Error {
   readonly _tag = "PreviewTabNotFoundError";
@@ -35,10 +35,49 @@ export class PreviewWebviewNotInitializedError extends Error {
   }
 }
 
+export class PreviewMainWindowClosedError extends Error {
+  readonly _tag = "PreviewMainWindowClosedError";
+  readonly tabId: string;
+  constructor(input: { readonly tabId: string }) {
+    super(`Cannot start preview frame capture while the main window is closed: ${input.tabId}`);
+    this.name = this._tag;
+    this.tabId = input.tabId;
+  }
+}
+
+export class PreviewRecordingArmConflictError extends Error {
+  readonly _tag = "PreviewRecordingArmConflictError";
+  readonly tabId: string;
+  readonly webContentsId: number;
+  readonly armedTabId: string;
+  constructor(input: { readonly tabId: string; readonly webContentsId: number; readonly armedTabId: string }) {
+    super(
+      `Preview tab ${input.armedTabId} is still claiming the capture stream, so recording could not start for tab ${input.tabId}`,
+    );
+    this.name = this._tag;
+    this.tabId = input.tabId;
+    this.webContentsId = input.webContentsId;
+    this.armedTabId = input.armedTabId;
+  }
+}
+
+export class PreviewRecordingCaptureUnavailableError extends Error {
+  readonly _tag = "PreviewRecordingCaptureUnavailableError";
+  readonly tabId: string;
+  readonly webContentsId: number;
+  constructor(input: { readonly tabId: string; readonly webContentsId: number }) {
+    super(`Preview recording capture is unavailable for tab ${input.tabId} in WebContents ${input.webContentsId}`);
+    this.name = this._tag;
+    this.tabId = input.tabId;
+    this.webContentsId = input.webContentsId;
+  }
+}
+
 export interface PreviewOperationContext {
   readonly operation: string;
   readonly tabId?: string;
   readonly webContentsId?: number;
+  readonly artifactPath?: string;
 }
 
 export class PreviewOperationError extends Error {
@@ -46,6 +85,7 @@ export class PreviewOperationError extends Error {
   readonly operation: string;
   readonly tabId: string | undefined;
   readonly webContentsId: number | undefined;
+  readonly artifactPath: string | undefined;
   constructor(input: PreviewOperationContext & { readonly cause: unknown }) {
     const context = [
       input.tabId === undefined ? undefined : `tab ${input.tabId}`,
@@ -59,6 +99,7 @@ export class PreviewOperationError extends Error {
     this.operation = input.operation;
     this.tabId = input.tabId;
     this.webContentsId = input.webContentsId;
+    this.artifactPath = input.artifactPath;
   }
 
   static toTimelineMessage(error: PreviewOperationError): string {
@@ -68,6 +109,65 @@ export class PreviewOperationError extends Error {
 
 export const isPreviewOperationError = (value: unknown): value is PreviewOperationError =>
   value instanceof PreviewOperationError;
+
+export class PreviewArtifactPathOutsideDirectoryError extends Error {
+  readonly _tag = "PreviewArtifactPathOutsideDirectoryError";
+  readonly artifactPath: string;
+  readonly artifactDirectory: string;
+  constructor(input: { readonly artifactPath: string; readonly artifactDirectory: string }) {
+    super(`Preview artifact path ${input.artifactPath} is outside ${input.artifactDirectory}`);
+    this.name = this._tag;
+    this.artifactPath = input.artifactPath;
+    this.artifactDirectory = input.artifactDirectory;
+  }
+}
+
+export class PreviewArtifactImageLoadError extends Error {
+  readonly _tag = "PreviewArtifactImageLoadError";
+  readonly artifactPath: string;
+  constructor(input: { readonly artifactPath: string }) {
+    super(`Preview artifact could not be loaded as an image: ${input.artifactPath}`);
+    this.name = this._tag;
+    this.artifactPath = input.artifactPath;
+  }
+}
+
+/**
+ * GOAT 2 (lane P3-B plan 2a, CaptureRedaction.ts): a screenshot was refused because the page could not be masked
+ * and checked for secrets (no control session, a masking step failed, or a mask did not hold). Fail closed.
+ */
+export class PreviewCaptureRedactionError extends Error {
+  readonly _tag = "PreviewCaptureRedactionError";
+  readonly tabId: string;
+  readonly webContentsId: number;
+  readonly reason: "no-control-session" | "mask-failed" | "verification-mismatch";
+  constructor(
+    input: {
+      readonly tabId: string;
+      readonly webContentsId: number;
+      readonly reason: PreviewCaptureRedactionError["reason"];
+    },
+    options?: { readonly cause?: unknown },
+  ) {
+    super(
+      `Preview screenshot refused (${input.reason}) for tab ${input.tabId}, WebContents ${input.webContentsId}`,
+      options?.cause === undefined ? undefined : { cause: options.cause },
+    );
+    this.name = this._tag;
+    this.tabId = input.tabId;
+    this.webContentsId = input.webContentsId;
+    this.reason = input.reason;
+  }
+}
+
+/** GOAT 2: stands in for Effect's TimeoutError, the cause v1 gave a capturePage attempt that ran out of time. */
+export class CapturePageTimeoutError extends Error {
+  readonly _tag = "TimeoutError";
+  constructor(timeoutMs: number) {
+    super(`capturePage did not answer within ${timeoutMs} ms`);
+    this.name = "TimeoutError";
+  }
+}
 
 export class PreviewAutomationDevToolsOpenError extends Error {
   readonly _tag = "PreviewAutomationDevToolsOpenError";
@@ -97,7 +197,13 @@ export type PreviewManagerError =
   | PreviewTabNotFoundError
   | PreviewWebContentsNotFoundError
   | PreviewWebviewNotInitializedError
+  | PreviewMainWindowClosedError
+  | PreviewRecordingArmConflictError
+  | PreviewRecordingCaptureUnavailableError
   | PreviewOperationError
+  | PreviewArtifactPathOutsideDirectoryError
+  | PreviewArtifactImageLoadError
+  | PreviewCaptureRedactionError
   | PreviewAutomationDevToolsOpenError
   | PreviewAutomationDebuggerAttachedError;
 

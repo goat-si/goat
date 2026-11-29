@@ -22,6 +22,7 @@
     "@dnd-kit/sortable": "10.0.0",
     "@dnd-kit/utilities": "3.2.2",
     "@effect/atom-react": "4.1.2",
+    "@goat2/agent-cursor": "workspace:*",
     "@goat2/bot-face": "workspace:*",
     "@goat2/contracts": "workspace:*",
     "@goat2/contracts-rs": "workspace:*",

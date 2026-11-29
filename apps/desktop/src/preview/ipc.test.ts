@@ -84,6 +84,26 @@ describe("preview ipc", () => {
     await assert.rejects(invoke("desktop:preview-go-back", { tabId: "missing" }), { _tag: "PreviewTabNotFoundError" });
   });
 
+  // v1 ipc/methods/preview.ts:266-291,507-515 and contracts ipc.ts:1078-1082.
+  it("answers a failed recording start with v1's encoded failure and checks the save payload", async () => {
+    const { invoke } = setup();
+    assert.deepEqual(await invoke("desktop:preview-recording-start", { tabId: "missing" }), {
+      _tag: "PreviewCaptureFailure",
+      reason: "renderer-unavailable",
+      stage: "recording-start",
+    });
+    await invoke("desktop:preview-recording-stop", { tabId: "missing" });
+    const payloadError = { _tag: "PreviewIpcPayloadError" };
+    await assert.rejects(invoke("desktop:preview-recording-start", { tabId: "" }), payloadError);
+    await assert.rejects(invoke("desktop:preview-recording-save", { tabId: "t", mimeType: " video/webm", data: new Uint8Array(1) }), payloadError);
+    await assert.rejects(invoke("desktop:preview-recording-save", { tabId: "t", mimeType: "video/webm", data: [1, 2] }), payloadError);
+    // No artifact directory in this manager: the save itself fails, after the payload passed.
+    await assert.rejects(invoke("desktop:preview-recording-save", { tabId: "t", mimeType: "video/webm", data: new Uint8Array(1) }), {
+      _tag: "PreviewOperationError",
+      operation: "saveRecording",
+    });
+  });
+
   it("forwards state changes and open-link requests", async () => {
     const { manager, uninstall, handlers } = setup();
     const sent: unknown[][] = [];

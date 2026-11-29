@@ -232,6 +232,10 @@ importers:
         version: 5.9.3
 
   apps/desktop:
+    dependencies:
+      '@goat2/secret-redaction':
+        specifier: workspace:*
+        version: link:../../packages/secret-redaction
     devDependencies:
       '@electron/osx-sign':
         specifier: 'catalog:'
@@ -291,6 +295,9 @@ importers:
       '@effect/atom-react':
         specifier: 4.1.2
         version: 4.1.2(effect@4.1.3)(react@19.3.0)(scheduler@0.28.0)
+      '@goat2/agent-cursor':
+        specifier: workspace:*
+        version: link:../../packages/agent-cursor
       '@goat2/bot-face':
         specifier: workspace:*
         version: link:../../packages/bot-face
