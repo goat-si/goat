@@ -35,3 +35,4 @@ flowchart BT
 - `crates/goat2-host` -> `rusqlite` (same bundled SQLite as `goat2-thread-store`), `unicode-normalization`, `unicode-general-category` for the v1 search matcher (P5-S, 2026-11-29).
 - `crates/goat2-host` -> `ignore` 0.4 (gitignore matching), `notify` 8 (folder watching) (P3-F, PRD part3/files.md decision 2).
 - `crates/goat2-fleet` -> `goat2-contracts`, `libc` (cfg unix only); `crates/goat2-host` -> `goat2-fleet` (R-E, PART4 plan.md:64,72).
+- `crates/goat2-mesh` -> `goat2-contracts` only; Pen 2 (`pen/`, Go) is reached over its control socket, no Go/Rust link (R-D).

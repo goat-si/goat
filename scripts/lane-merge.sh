@@ -44,6 +44,12 @@ SHARED='^(Cargo\.toml|Cargo\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.
 
 back() { git checkout -q "$ORIG_REF" 2>/dev/null || true; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
+# pen/ (Pen 2, Go, own go.mod): gofmt + vet + test, only when the candidate changes pen/ (R-D, ~40 s).
+pen_gate() {
+  git diff --name-only "${BASE:-HEAD~1}" HEAD | grep -q '^pen/' || return 0
+  command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
+  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
+}
 gates() {
   [ -n "$SKIP" ] && { echo "(gates skipped: GOAT2_MERGE_SKIP_GATES)"; markers; return; }
   pnpm install --frozen-lockfile >/dev/null &&
@@ -51,6 +57,7 @@ gates() {
   cargo clippy --workspace -- -D warnings &&
   cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} &&
   pnpm -r typecheck &&
+  pen_gate &&
   markers
 }
 lock() {
