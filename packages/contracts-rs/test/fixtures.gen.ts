@@ -1958,6 +1958,44 @@ export const log_event__thread_changed = {
   "type": "thread.changed"
 } satisfies LogEvent;
 
+export const log_event__thread_changed_part5_clear = {
+  "autoSettleDisabledAt": null,
+  "forkedFrom": null,
+  "settledAt": null,
+  "settledOverride": null,
+  "snoozedAt": null,
+  "snoozedUntil": null,
+  "titleSource": null,
+  "type": "thread.changed",
+  "unsettledAt": null,
+  "workspace": null
+} satisfies LogEvent;
+
+export const log_event__thread_changed_part5_set = {
+  "autoSettleDisabledAt": "2026-11-29T00:00:00Z",
+  "forkedFrom": {
+    "runId": null,
+    "seq": 1,
+    "threadId": "parent"
+  },
+  "settledAt": "2026-11-29T00:00:00Z",
+  "settledOverride": "active",
+  "snoozedAt": "2026-11-29T00:00:00Z",
+  "snoozedUntil": "2026-12-01T00:00:00Z",
+  "titleSource": "person",
+  "type": "thread.changed",
+  "unsettledAt": "2026-11-29T01:00:00Z",
+  "workspace": {
+    "baseRef": "main",
+    "branch": "task",
+    "managed": true,
+    "mode": "worktree",
+    "preparation": "ready",
+    "root": "/example",
+    "worktreePath": "/example-wt"
+  }
+} satisfies LogEvent;
+
 export const log_event__thread_changed_pinned = {
   "pinOrderKey": "a0",
   "pinnedAt": "2026-11-29T09:00:00Z",
@@ -2851,6 +2889,50 @@ export const log_line__thread_changed = {
   "seq": 1,
   "type": "thread.changed",
   "v": 1
+} satisfies LogLine;
+
+export const log_line__thread_changed_part5_clear = {
+  "at": "2026-11-28T10:00:00Z",
+  "autoSettleDisabledAt": null,
+  "forkedFrom": null,
+  "seq": 1,
+  "settledAt": null,
+  "settledOverride": null,
+  "snoozedAt": null,
+  "snoozedUntil": null,
+  "titleSource": null,
+  "type": "thread.changed",
+  "unsettledAt": null,
+  "v": 1,
+  "workspace": null
+} satisfies LogLine;
+
+export const log_line__thread_changed_part5_set = {
+  "at": "2026-11-28T10:00:00Z",
+  "autoSettleDisabledAt": "2026-11-29T00:00:00Z",
+  "forkedFrom": {
+    "runId": null,
+    "seq": 1,
+    "threadId": "parent"
+  },
+  "seq": 1,
+  "settledAt": "2026-11-29T00:00:00Z",
+  "settledOverride": "active",
+  "snoozedAt": "2026-11-29T00:00:00Z",
+  "snoozedUntil": "2026-12-01T00:00:00Z",
+  "titleSource": "person",
+  "type": "thread.changed",
+  "unsettledAt": "2026-11-29T01:00:00Z",
+  "v": 1,
+  "workspace": {
+    "baseRef": "main",
+    "branch": "task",
+    "managed": true,
+    "mode": "worktree",
+    "preparation": "ready",
+    "root": "/example",
+    "worktreePath": "/example-wt"
+  }
 } satisfies LogLine;
 
 export const log_line__thread_changed_pinned = {
@@ -3888,6 +3970,59 @@ export const thread_card__full_resend = {
   "status": "idle",
   "title": "example",
   "updatedAt": "2026-11-28T10:00:00Z"
+} satisfies ThreadCard;
+
+export const thread_card__part5 = {
+  "appliedSeq": 1,
+  "archivedAt": null,
+  "autoSettleDisabledAt": "2026-11-29T00:00:00Z",
+  "botId": null,
+  "cardSeq": 1,
+  "children": {
+    "running": 1,
+    "total": 1
+  },
+  "engine": {
+    "cwd": "example",
+    "modelSelection": {
+      "instanceId": "codex",
+      "model": "example"
+    },
+    "providerInstanceId": "codex",
+    "runtimeMode": "auto"
+  },
+  "engineRef": null,
+  "epoch": "example",
+  "followUpMode": "steer",
+  "forkedFrom": {
+    "runId": null,
+    "seq": 1,
+    "threadId": "parent"
+  },
+  "id": "example",
+  "kind": "bot",
+  "latestAnswerExcerpt": "example",
+  "needsYou": null,
+  "parent": null,
+  "projectId": null,
+  "settledAt": "2026-11-29T00:00:00Z",
+  "settledOverride": "active",
+  "snoozedAt": "2026-11-29T00:00:00Z",
+  "snoozedUntil": "2026-12-01T00:00:00Z",
+  "status": "idle",
+  "title": "example",
+  "titleSource": "person",
+  "unsettledAt": "2026-11-29T01:00:00Z",
+  "updatedAt": "2026-11-28T10:00:00Z",
+  "workspace": {
+    "baseRef": "main",
+    "branch": "task",
+    "managed": true,
+    "mode": "worktree",
+    "preparation": "ready",
+    "root": "/example",
+    "worktreePath": "/example-wt"
+  }
 } satisfies ThreadCard;
 
 export const thread_card__pinned = {
