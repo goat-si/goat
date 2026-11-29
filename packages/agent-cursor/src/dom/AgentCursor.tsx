@@ -24,17 +24,31 @@ export interface AgentCursorProps {
   readonly humanInput?: boolean;
   /** Show the name tag (PRD 6: when two or more agents share the surface); always shown when the agent needs you. */
   readonly showLabel?: boolean;
+  /**
+   * This tag's place among the name tags drawn on the surface; each further tag sits one
+   * stackStepPx lower (PRD 3-3). The layer ignores the pointer, so a caller that tracks the person's
+   * pointer over the cursor passes showLabel for the hover case (goat-cu minimal).
+   */
+  readonly labelStackIndex?: number;
 }
 
 export function AgentCursor(props: AgentCursorProps) {
-  const { snapshot, size, surface = "browser", humanInput = false, showLabel = false } = props;
+  const {
+    snapshot,
+    size,
+    surface = "browser",
+    humanInput = false,
+    showLabel = false,
+    labelStackIndex = 0,
+  } = props;
   const reducedMotion = usePrefersReducedMotion();
   const look = snapshot ? phaseLook(snapshot.phase, { surface, humanInput }) : null;
   const point = snapshot?.point && look?.visible ? pointToPixels(snapshot.point, size) : null;
   const seed = snapshot ? snapshotSeed(snapshot) : "";
   const phase = snapshot?.phase ?? "hidden";
-  const { element, halo } = useAgentCursorMotion(point, seed, phase, reducedMotion);
+  const { element, body, arrow: arrowEl, halo } = useAgentCursorMotion(point, seed, phase, reducedMotion);
   const ripple = useRef<HTMLSpanElement>(null);
+  const drawable = point !== null;
 
   // One ripple per acting report (PRD 3-4), none under reduced motion.
   useEffect(() => {
@@ -49,7 +63,7 @@ export function AgentCursor(props: AgentCursorProps) {
       { duration: r.durationMs, easing: r.easing },
     );
     return () => animation.cancel();
-  }, [phase, seed, reducedMotion]);
+  }, [phase, seed, reducedMotion, drawable]);
 
   if (snapshot === null || look === null || point === null) return null;
   const needsYou = snapshot.needsYou === true;
@@ -82,6 +96,7 @@ export function AgentCursor(props: AgentCursorProps) {
         transform: `translate3d(${point.x}px, ${point.y}px, 0)`,
       }}
     >
+      <div ref={body}>
       <span ref={halo} style={dot(breathe.diameterPx, breathe.color, phase === "thinking" ? breathe.opacityFrom : 0)} />
       <span
         ref={ripple}
@@ -89,6 +104,7 @@ export function AgentCursor(props: AgentCursorProps) {
         style={dot(cursorSpec.phases.acting.ripple.diameterPx, cursorSpec.phases.acting.ripple.color, 0)}
       />
       <svg
+        ref={arrowEl}
         width={arrow.sizePx}
         height={arrow.sizePx}
         viewBox={`${arrow.viewBox.x} ${arrow.viewBox.y} ${arrow.viewBox.width} ${arrow.viewBox.height}`}
@@ -97,6 +113,7 @@ export function AgentCursor(props: AgentCursorProps) {
           left: -arrow.hotspot.x * arrowScale,
           top: -arrow.hotspot.y * arrowScale,
           overflow: "visible",
+          transformOrigin: `${arrow.hotspot.x * arrowScale}px ${arrow.hotspot.y * arrowScale}px`,
           filter: `drop-shadow(${arrow.shadow})`,
         }}
       >
@@ -114,7 +131,7 @@ export function AgentCursor(props: AgentCursorProps) {
           style={{
             position: "absolute",
             left: label.offsetPx.x,
-            top: label.offsetPx.y,
+            top: label.offsetPx.y + labelStackIndex * label.stackStepPx,
             height: label.heightPx,
             borderRadius: label.radiusPx,
             padding: `0 ${label.paddingXPx}px`,
@@ -143,6 +160,7 @@ export function AgentCursor(props: AgentCursorProps) {
           {tag}
         </span>
       ) : null}
+      </div>
     </div>
   );
 }

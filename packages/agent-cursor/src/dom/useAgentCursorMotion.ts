@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { AgentCursorPhase } from "@goat2/contracts-rs";
 import { planMove, type Pt, type Trajectory } from "../motion/index.ts";
+import { leanAt } from "../lean.ts";
 import { cursorMotion, cursorSpec } from "../spec.ts";
 
 /** Keyframes per second of glide: the Web Animation interpolates between them on the compositor. */
@@ -24,6 +25,16 @@ export function glideKeyframes(trajectory: Trajectory): Keyframe[] {
   return Array.from({ length: steps + 1 }, (_, index) => {
     const s = trajectory.sampleAt((duration * index) / steps);
     return { transform: `translate3d(${s.x}px, ${s.y}px, 0)`, offset: index / steps };
+  });
+}
+
+/** Rotate keyframes for the arrow's lean over the same glide (upright at both ends). */
+export function leanKeyframes(trajectory: Trajectory): Keyframe[] {
+  const duration = trajectory.duration();
+  const steps = Math.max(2, Math.ceil(duration * KEYFRAMES_PER_SECOND));
+  return Array.from({ length: steps + 1 }, (_, index) => {
+    const t = (duration * index) / steps;
+    return { transform: `rotate(${(leanAt(trajectory, t) * 180) / Math.PI}deg)`, offset: index / steps };
   });
 }
 
@@ -48,8 +59,10 @@ const cancelAll = (node: Element) => {
 };
 
 /**
- * Glides the mark to (left, top) and breathes its halo while thinking. A new point while gliding
- * replans from where the mark is now, with its current heading. Nothing animates at rest.
+ * Glides the mark to its point, leans the arrow on the way, and breathes the halo while thinking.
+ * A new point while gliding replans from where the mark is now (goat-cu plans each move from its
+ * endpoints, as the native driver does). Under reduced motion the body fades in instead, on a
+ * child so the phase opacity on the mark is never exceeded. Nothing animates at rest.
  */
 export function useAgentCursorMotion(
   point: Pt | null,
@@ -58,11 +71,14 @@ export function useAgentCursorMotion(
   reducedMotion: boolean,
 ) {
   const element = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const arrow = useRef<SVGSVGElement>(null);
   const halo = useRef<HTMLSpanElement>(null);
   const flight = useRef<Flight | null>(null);
   const at = useRef<Pt | null>(null);
   const x = point?.x;
   const y = point?.y;
+  const drawable = point !== null;
 
   useEffect(() => {
     const node = element.current;
@@ -76,6 +92,8 @@ export function useAgentCursorMotion(
       : null;
     const from = current ?? at.current;
     cancelAll(node);
+    if (arrow.current) cancelAll(arrow.current);
+    if (body.current) cancelAll(body.current);
     node.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     at.current = target;
     flight.current = null;
@@ -83,7 +101,7 @@ export function useAgentCursorMotion(
     if (Math.hypot(target.x - from.x, target.y - from.y) < MIN_GLIDE_PX) return;
     if (reducedMotion) {
       const fadeMs = cursorSpec.reducedMotion.fadeMs;
-      animate(node, [{ opacity: 0 }, { opacity: 1 }], { duration: fadeMs });
+      if (body.current) animate(body.current, [{ opacity: 0 }, { opacity: 1 }], { duration: fadeMs });
       return;
     }
     const trajectory = planMove(cursorMotion, {
@@ -97,8 +115,18 @@ export function useAgentCursorMotion(
       duration: trajectory.duration() * 1000,
       easing: "linear",
     });
+    if (arrow.current) {
+      animate(arrow.current, leanKeyframes(trajectory), {
+        duration: trajectory.duration() * 1000,
+        easing: "linear",
+      });
+    }
     flight.current = { trajectory, startedAt: now };
-    return () => cancelAll(node);
+    const leaning = arrow.current;
+    return () => {
+      cancelAll(node);
+      if (leaning) cancelAll(leaning);
+    };
   }, [x, y, seed, reducedMotion]);
 
   useEffect(() => {
@@ -117,7 +145,7 @@ export function useAgentCursorMotion(
       { duration: b.periodMs, iterations: b.iterations },
     );
     return () => animation?.cancel();
-  }, [phase, seed, reducedMotion]);
+  }, [phase, seed, reducedMotion, drawable]);
 
-  return { element, halo };
+  return { element, body, arrow, halo };
 }
