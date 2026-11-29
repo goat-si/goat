@@ -111,9 +111,11 @@ struct Tx {
     sent: Arc<AtomicU64>,
     cap: usize,
     dropped: Option<Arc<AtomicBool>>,
-    /// `enqueued` at the end of this subscription's last whole burst (a reset's replay and
-    /// snapshot, a full card list). Until the client has read that far, the burst does not count
-    /// against the cap: live frames get a whole cap of room on top of it.
+    /// `enqueued` at the end of the connection's last whole burst (a reset's replay and
+    /// snapshot, a full card list, a large flush). Until the client has read that far, bursts do
+    /// not count against the cap: live frames get a whole cap of room on top of them. Shared by
+    /// every subscription of the connection, so one subscription's unread replay never counts
+    /// against another's live frames (review round 4 P2: two subscriptions reset each other).
     burst_end: Arc<AtomicU64>,
 }
 impl Tx {
@@ -131,33 +133,38 @@ impl Tx {
     fn for_subscription(&self) -> Self {
         Self {
             dropped: Some(Arc::new(AtomicBool::new(false))),
-            burst_end: Arc::new(AtomicU64::new(0)),
             ..self.clone()
         }
     }
     /// The same queue without the drop: a reset's replay and snapshot, a full card list and a
     /// providers list always go out whole (a replay larger than the cap would otherwise drop its
-    /// own frames and reset forever). Memory: the cap plus the bursts of the subscriptions that
-    /// are resetting at the same time (one each); after a burst call [Tx::burst_done].
+    /// own frames and reset forever). Memory: every reset first waits until the whole queue is
+    /// under half the cap ([Tx::wait_drained]) and a large flush goes out whole only then, so the
+    /// queue holds at most half the cap, the bursts in flight (one per resetting subscription)
+    /// and a cap of live frames; after a burst call [Tx::burst_done].
     fn unbounded(&self) -> Self {
         Self {
             dropped: None,
             ..self.clone()
         }
     }
-    /// The whole burst this subscription just queued is not counted against its cap until the
-    /// client has read past it.
+    /// The whole burst just queued is not counted against the cap until the client has read
+    /// past it.
     fn burst_done(&self) {
         self.burst_end
-            .store(self.enqueued.load(Ordering::SeqCst), Ordering::SeqCst);
+            .fetch_max(self.enqueued.load(Ordering::SeqCst), Ordering::SeqCst);
     }
-    /// Queued bytes up to the end of this subscription's last burst that the client has not read.
+    /// Queued bytes up to the end of the connection's last burst that the client has not read.
     fn unread_burst(&self) -> usize {
         let unread = self
             .burst_end
             .load(Ordering::SeqCst)
             .saturating_sub(self.sent.load(Ordering::SeqCst));
         usize::try_from(unread).unwrap_or(usize::MAX)
+    }
+    /// The queue has room for a whole burst: under half the cap, as a reset waits for.
+    fn has_burst_room(&self) -> bool {
+        self.queued.load(Ordering::SeqCst) <= self.cap / 2
     }
     /// A frame of this subscription was dropped over the cap.
     fn behind(&self) -> bool {
@@ -879,8 +886,11 @@ impl Streams {
     }
 
     /// `full` is the subscription's whole-burst sender: an item whose unsent text is larger
-    /// than one piece goes out through it (like a snapshot; that text is in memory anyway), so a
-    /// single large delta never resets a client that keeps up.
+    /// than one piece goes out through it (like a snapshot; that text is in memory anyway) while
+    /// the queue is under half the cap, so a single large delta never resets a client that keeps
+    /// up. Over half the cap it goes through the capped sender like any frame, and a client that
+    /// stopped reading gets the normal reset (review round 4 P1: large deltas grew the queue
+    /// without bound).
     fn flush(&mut self, tx: &Tx, full: &Tx, sub: &str, id: &ThreadId) {
         let mut burst = false;
         for item_id in std::mem::take(&mut self.pending) {
@@ -888,7 +898,7 @@ impl Streams {
                 && let Some((mut offset, text)) = stream.unsent.take()
             {
                 // In pieces of at most FLUSH_PIECE_BYTES, so no frame is huge.
-                let large = text.len() > FLUSH_PIECE_BYTES;
+                let large = text.len() > FLUSH_PIECE_BYTES && !tx.behind() && tx.has_burst_room();
                 burst |= large;
                 let out = if large { full } else { tx };
                 for piece in pieces(&text, FLUSH_PIECE_BYTES) {
@@ -2127,6 +2137,118 @@ mod tests {
         }
         producer.abort();
         assert_eq!((resets, caught_up), (0, 1));
+    }
+
+    /// Review round 4 P1: deltas larger than a flush piece went out as bursts without any
+    /// bound, so a client that stopped reading queued everything (41 MB at a 64 KB cap).
+    #[tokio::test]
+    async fn a_client_that_stops_reading_large_deltas_gets_a_reset_too() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 64 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let mut ws = connect(&url).await;
+        subscribe_to_snapshot(&mut ws).await;
+        let chunk = "y".repeat(20 * 1024);
+        for i in 0..400u64 {
+            host.lines
+                .send(ThreadLive::Text {
+                    item_id: ItemId::from("item"),
+                    stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                    offset: 5 + i * 20 * 1024,
+                    text: chunk.clone(),
+                })
+                .unwrap();
+            // Past the 25 ms coalescing window, so every flush is one large item.
+            if i % 4 == 0 {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        }
+        let (mut bytes, mut reset) = (0usize, false);
+        loop {
+            let msg = tokio::time::timeout(Duration::from_secs(10), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let raw = msg.to_text().unwrap();
+            bytes += raw.len();
+            let v: Value = serde_json::from_str(raw).unwrap();
+            if v["type"] == "thread_reset" {
+                reset = true;
+            }
+            if reset && v["type"] == "thread_caught_up" {
+                break;
+            }
+        }
+        assert!(
+            bytes < 2 * 1024 * 1024,
+            "{bytes} bytes delivered for 8 MB of large deltas"
+        );
+    }
+
+    /// Review round 4 P2: the burst allowance was per subscription but the queue is per
+    /// connection, so one subscription's unread replay made the other's live frames drop and
+    /// reset, and that reset's replay did the same back.
+    #[tokio::test]
+    async fn two_subscriptions_with_large_replays_do_not_reset_each_other() {
+        let (_dir, host, url) = setup_with_options(WsOptions {
+            queue_cap_bytes: 32 * 1024,
+            ..WsOptions::default()
+        })
+        .await;
+        let id = ThreadId::from("t");
+        for _ in 0..1000 {
+            host.store
+                .append(
+                    &id,
+                    vec![LogEvent::ThreadChanged(Box::new(ThreadChanged {
+                        title: Some("t".repeat(150)),
+                        ..Default::default()
+                    }))],
+                )
+                .unwrap();
+        }
+        let mut ws = connect(&url).await;
+        for sub in ["a", "b"] {
+            write(
+                &mut ws,
+                json!({"type":"subscribe_thread","subId":sub,"threadId":"t"}),
+            )
+            .await;
+        }
+        let producer = {
+            let host = host.clone();
+            tokio::spawn(async move {
+                for i in 0..600u64 {
+                    let _ = host.lines.send(ThreadLive::Text {
+                        item_id: ItemId::new(format!("live{i}")),
+                        stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                        offset: 0,
+                        text: "z".into(),
+                    });
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+        };
+        let (mut resets, mut caught_up) = (0, 0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Some(Ok(msg))) =
+                tokio::time::timeout(Duration::from_millis(500), ws.next()).await
+            else {
+                continue;
+            };
+            let v: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            match v["type"].as_str() {
+                Some("thread_reset") => resets += 1,
+                Some("thread_caught_up") => caught_up += 1,
+                _ => {}
+            }
+        }
+        producer.abort();
+        assert_eq!((resets, caught_up), (0, 2));
     }
 
     #[test]
