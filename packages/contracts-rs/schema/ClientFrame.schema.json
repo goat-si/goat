@@ -65,8 +65,7 @@
       ],
       "type": "object"
     },
-    "ChatAttachment": {
-      "description": "v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.",
+    "ChatAttachmentInput": {
       "properties": {
         "blob": {
           "anyOf": [
@@ -94,7 +93,7 @@
           "type": "integer"
         },
         "type": {
-          "$ref": "#/$defs/ChatAttachmentType"
+          "$ref": "#/$defs/ChatAttachmentTypeKnown"
         }
       },
       "required": [
@@ -106,8 +105,7 @@
       ],
       "type": "object"
     },
-    "ChatAttachmentType": {
-      "description": "v1 `ChatAttachment` kinds Part 1 accepts.",
+    "ChatAttachmentTypeKnown": {
       "enum": [
         "image",
         "file"
@@ -118,47 +116,26 @@
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
     },
-    "FollowUpMode": {
-      "description": "How a message sent while a run is active is handled by default.",
-      "oneOf": [
-        {
-          "const": "steer",
-          "description": "Mix into the current run at the next tool/model boundary (human and worker threads).",
-          "type": "string"
-        },
-        {
-          "const": "followup",
-          "description": "Start a new run after the current one, one by one (bot threads).",
-          "type": "string"
-        },
-        {
-          "const": "collect",
-          "description": "Merge inputs that arrive within [crate::limits::COLLECT_WINDOW_MS] into the next run.",
-          "type": "string"
-        }
-      ]
+    "FollowUpModeKnown": {
+      "enum": [
+        "steer",
+        "followup",
+        "collect"
+      ],
+      "type": "string"
     },
     "InputId": {
       "description": "An input accepted into a thread's mailbox.",
       "type": "string"
     },
-    "InputMode": {
-      "description": "How an input is admitted while a run may be active.",
-      "oneOf": [
-        {
-          "enum": [
-            "steer",
-            "followup",
-            "collect"
-          ],
-          "type": "string"
-        },
-        {
-          "const": "interrupt",
-          "description": "Only from the explicit \"stop and send\" button.",
-          "type": "string"
-        }
-      ]
+    "InputModeKnown": {
+      "enum": [
+        "steer",
+        "followup",
+        "collect",
+        "interrupt"
+      ],
+      "type": "string"
     },
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
@@ -367,43 +344,21 @@
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
     },
-    "RequestOutcome": {
-      "description": "How a request ended. Approval outcomes are v1 `ProviderApprovalDecision` literals\n(`providerPolicy.ts`); `answered`, `decided`, `resend` and `dropped` are GOAT 2 kinds.",
-      "oneOf": [
-        {
-          "enum": [
-            "accept",
-            "acceptForSession",
-            "acceptAlways",
-            "decline",
-            "answered"
-          ],
-          "type": "string"
-        },
-        {
-          "const": "cancel",
-          "description": "Approval cancelled, or a question/decision withdrawn.",
-          "type": "string"
-        },
-        {
-          "const": "decided",
-          "description": "`decision` request: the person picked `optionId`.",
-          "type": "string"
-        },
-        {
-          "const": "resend",
-          "description": "`resend` request: send the unknown run again.",
-          "type": "string"
-        },
-        {
-          "const": "dropped",
-          "description": "`resend` request: drop the unknown run.",
-          "type": "string"
-        }
-      ]
+    "RequestOutcomeKnown": {
+      "enum": [
+        "accept",
+        "acceptForSession",
+        "acceptAlways",
+        "decline",
+        "cancel",
+        "answered",
+        "decided",
+        "resend",
+        "dropped"
+      ],
+      "type": "string"
     },
-    "RuntimeMode": {
-      "description": "v1 `RuntimeMode` (`providerPolicy.ts`).",
+    "RuntimeModeKnown": {
       "enum": [
         "approval-required",
         "auto-accept-edits",
@@ -444,25 +399,13 @@
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
     },
-    "ThreadKind": {
-      "description": "Who created the thread.",
-      "oneOf": [
-        {
-          "const": "bot",
-          "description": "One per bot, forever.",
-          "type": "string"
-        },
-        {
-          "const": "worker",
-          "description": "Started by a parent thread through MCP `thread.start`.",
-          "type": "string"
-        },
-        {
-          "const": "user",
-          "description": "Started by a person.",
-          "type": "string"
-        }
-      ]
+    "ThreadKindKnown": {
+      "enum": [
+        "bot",
+        "worker",
+        "user"
+      ],
+      "type": "string"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1171,7 +1114,7 @@
       "properties": {
         "attachments": {
           "items": {
-            "$ref": "#/$defs/ChatAttachment"
+            "$ref": "#/$defs/ChatAttachmentInput"
           },
           "type": [
             "array",
@@ -1182,7 +1125,7 @@
           "type": "string"
         },
         "mode": {
-          "$ref": "#/$defs/InputMode"
+          "$ref": "#/$defs/InputModeKnown"
         },
         "reqId": {
           "type": "string"
@@ -1231,7 +1174,7 @@
           ]
         },
         "kind": {
-          "$ref": "#/$defs/ThreadKind"
+          "$ref": "#/$defs/ThreadKindKnown"
         },
         "mode": {
           "anyOf": [
@@ -1262,7 +1205,7 @@
         "runtimeMode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RuntimeMode"
+              "$ref": "#/$defs/RuntimeModeKnown"
             },
             {
               "type": "null"
@@ -1366,7 +1309,7 @@
           ]
         },
         "outcome": {
-          "$ref": "#/$defs/RequestOutcome"
+          "$ref": "#/$defs/RequestOutcomeKnown"
         },
         "reqId": {
           "type": "string"
@@ -1463,7 +1406,7 @@
         "followUpMode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/FollowUpMode"
+              "$ref": "#/$defs/FollowUpModeKnown"
             },
             {
               "type": "null"
@@ -1486,7 +1429,7 @@
         "runtimeMode": {
           "anyOf": [
             {
-              "$ref": "#/$defs/RuntimeMode"
+              "$ref": "#/$defs/RuntimeModeKnown"
             },
             {
               "type": "null"

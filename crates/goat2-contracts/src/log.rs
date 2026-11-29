@@ -63,7 +63,7 @@ impl LogLine {
     }
 }
 
-/// The 15 log events.
+/// The 16 log events.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(tag = "type")]
 pub enum LogEvent {
@@ -77,6 +77,8 @@ pub enum LogEvent {
     InputChanged(InputChanged),
     #[serde(rename = "input.delivered")]
     InputDelivered(InputDelivered),
+    #[serde(rename = "input.steering")]
+    InputSteering(InputSteering),
     #[serde(rename = "run.started")]
     RunStarted(RunStarted),
     #[serde(rename = "run.accepted")]
@@ -101,12 +103,13 @@ pub enum LogEvent {
 
 impl LogEvent {
     /// Every wire `type` tag, in declaration order.
-    pub const TYPE_TAGS: [&'static str; 15] = [
+    pub const TYPE_TAGS: [&'static str; 16] = [
         "thread.created",
         "thread.changed",
         "input.accepted",
         "input.changed",
         "input.delivered",
+        "input.steering",
         "run.started",
         "run.accepted",
         "item.completed",
@@ -127,6 +130,7 @@ impl LogEvent {
             Self::InputAccepted(_) => "input.accepted",
             Self::InputChanged(_) => "input.changed",
             Self::InputDelivered(_) => "input.delivered",
+            Self::InputSteering(_) => "input.steering",
             Self::RunStarted(_) => "run.started",
             Self::RunAccepted(_) => "run.accepted",
             Self::ItemCompleted(_) => "item.completed",
@@ -144,6 +148,7 @@ impl LogEvent {
     pub fn run_id(&self) -> Option<&RunId> {
         match self {
             Self::InputDelivered(e) => Some(&e.run_id),
+            Self::InputSteering(e) => Some(&e.run_id),
             Self::RunStarted(e) => Some(&e.run_id),
             Self::RunAccepted(e) => Some(&e.run_id),
             Self::ItemCompleted(e) => Some(&e.run_id),
@@ -211,15 +216,15 @@ pub enum InputSource {
     System,
 }
 
-/// How an input is admitted while a run may be active.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum InputMode {
-    Steer,
-    Followup,
-    Collect,
+crate::open_enum! {
+    /// How an input is admitted while a run may be active.
+    pub enum InputMode => InputModeKnown {
+    Steer => "steer",
+    Followup => "followup",
+    Collect => "collect",
     /// Only from the explicit "stop and send" button.
-    Interrupt,
+    Interrupt => "interrupt",
+    }
 }
 
 /// `input.accepted`: an input entered the thread's mailbox.
@@ -261,28 +266,28 @@ pub struct InputChanged {
     pub position: Option<u32>,
 }
 
-/// How an input was handed to the engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveredAs {
+crate::open_enum! {
+    /// How an input was handed to the engine.
+    pub enum DeliveredAs {
     /// Into the running turn (Codex `turn/steer`).
-    Steer,
+    Steer => "steer",
     /// As a new turn (Codex `turn/start`).
-    Turn,
+    Turn => "turn",
+    }
 }
 
-/// What the engine answered for a delivery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryOutcome {
-    Accepted,
+crate::open_enum! {
+    /// What the engine answered for a delivery.
+    pub enum DeliveryOutcome {
+    Accepted => "accepted",
     /// A declined steer stays queued and is later delivered as a turn with the same inputId.
-    Declined,
+    Declined => "declined",
     /// No answer (transport failure, restart).
-    Unknown,
+    KnownUnknown => "unknown",
     /// Refused because GOAT never owned the native turn. Fails closed: the input leaves the queue
     /// and is never retried.
-    Refused,
+    Refused => "refused",
+    }
 }
 
 /// `input.delivered`: the engine answered a steer or a turn start carrying this input.
@@ -294,6 +299,20 @@ pub struct InputDelivered {
     #[serde(rename = "as")]
     pub delivered_as: DeliveredAs,
     pub outcome: DeliveryOutcome,
+}
+
+/// `input.steering`: a steer's send boundary, written to disk before the host calls
+/// `session.steer` with this queued input (as `run.started` is before a turn start). The input
+/// moves from `Fold.queuedInputs` to `Fold.pendingSteers` until `input.delivered {as: steer}`
+/// settles it; a run that ends first (including restart settlement) holds it for resend or drop,
+/// so a crash in the send window never leads to a second automatic delivery. GOAT 2-only (v1 has
+/// no durable steer boundary).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InputSteering {
+    pub input_id: InputId,
+    /// The active run the steer goes into.
+    pub run_id: RunId,
 }
 
 /// `run.started`: written to disk before anything is sent to the engine (send boundary).
@@ -400,24 +419,24 @@ pub struct DecisionOption {
     pub consequence: String,
 }
 
-/// How a request ended. Approval outcomes are v1 `ProviderApprovalDecision` literals
-/// (`providerPolicy.ts`); `answered`, `decided`, `resend` and `dropped` are GOAT 2 kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum RequestOutcome {
-    Accept,
-    AcceptForSession,
-    AcceptAlways,
-    Decline,
+crate::open_enum! {
+    /// How a request ended. Approval outcomes are v1 `ProviderApprovalDecision` literals
+    /// (`providerPolicy.ts`); `answered`, `decided`, `resend` and `dropped` are GOAT 2 kinds.
+    pub enum RequestOutcome => RequestOutcomeKnown {
+    Accept => "accept",
+    AcceptForSession => "acceptForSession",
+    AcceptAlways => "acceptAlways",
+    Decline => "decline",
     /// Approval cancelled, or a question/decision withdrawn.
-    Cancel,
-    Answered,
+    Cancel => "cancel",
+    Answered => "answered",
     /// `decision` request: the person picked `optionId`.
-    Decided,
+    Decided => "decided",
     /// `resend` request: send the unknown run again.
-    Resend,
+    Resend => "resend",
     /// `resend` request: drop the unknown run.
-    Dropped,
+    Dropped => "dropped",
+    }
 }
 
 /// `request.resolved`: the person's answer.
@@ -440,16 +459,16 @@ pub struct RequestResolved {
     pub answers: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
-/// How a run ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RunOutcome {
+crate::open_enum! {
+    /// How a run ended.
+    pub enum RunOutcome {
     /// v1 run status `completed`.
-    Completed,
-    Failed,
-    Interrupted,
+    Completed => "completed",
+    Failed => "failed",
+    Interrupted => "interrupted",
     /// Sent but not known to have reached the engine. Never re-sent automatically.
-    Unknown,
+    KnownUnknown => "unknown",
+    }
 }
 
 /// `run.finished`.
@@ -479,16 +498,16 @@ pub struct ChildStarted {
     pub by_item_id: ItemId,
 }
 
-/// Result status carried to the parent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ChildResultStatus {
-    Completed,
-    Failed,
-    Interrupted,
-    Unknown,
+crate::open_enum! {
+    /// Result status carried to the parent.
+    pub enum ChildResultStatus {
+    Completed => "completed",
+    Failed => "failed",
+    Interrupted => "interrupted",
+    KnownUnknown => "unknown",
     /// The host restarted while the child ran.
-    InterruptedByRestart,
+    InterruptedByRestart => "interrupted_by_restart",
+    }
 }
 
 /// `child.reported` (parent log): written before the parent's model is called.
@@ -504,12 +523,12 @@ pub struct ChildReported {
     pub child_cursor: ThreadCursor,
 }
 
-/// `user.notified` kind (MCP `send_to_user`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum NotifyKind {
-    Ack,
-    Result,
+crate::open_enum! {
+    /// `user.notified` kind (MCP `send_to_user`).
+    pub enum NotifyKind {
+    Ack => "ack",
+    Result => "result",
+    }
 }
 
 /// `user.notified`.
@@ -540,6 +559,18 @@ pub struct UserNotified {
 /// and attachments (v1 re-dispatches through the normal queue). A declined steer still queued is
 /// unchanged. `steeredInputs` is cleared at the next `run.started`, so a cancel that arrives as
 /// the turn ends still requeues.
+///
+/// Steer send boundary: `input.steering` (the input must be queued and `runId` the active run)
+/// moves the input from `queuedInputs` to `pendingSteers`. For an input in `pendingSteers`,
+/// `input.delivered {as: steer}` settles it: `accepted` moves it to `steeredInputs`, `declined`
+/// puts it back at the FRONT of `queuedInputs` with its original mode, `refused` drops it,
+/// `unknown` holds it behind `resend:<runId>`. `run.finished` (any outcome, including the
+/// store's restart settlement) moves every pending steer into the run's `resend:<runId>` hold,
+/// opening that request if needed: a host that dies between `input.steering` and the engine's
+/// answer ends in resend-or-drop, never in an automatic second delivery. While a steer is pending
+/// the card status follows the usual precedence (`running` unless a request is open); the input
+/// is in neither the queue nor a hold, so a UI that lists the queue from the fold can show it as
+/// sending.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Fold {
@@ -561,6 +592,11 @@ pub struct Fold {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<QueuedInput>>")]
     pub steered_inputs: Vec<QueuedInput>,
+    /// Steers between their `input.steering` and the engine's answer (see the send-boundary rules
+    /// above). Omitted when empty; checkpoints written before this field read as empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<QueuedInput>>")]
+    pub pending_steers: Vec<QueuedInput>,
     /// Requests still open (including `resend`), so the inbox renders without earlier lines.
     pub open_requests: Vec<RequestOpened>,
     /// Children started and not yet reported; `card.children.running` is its length.
@@ -656,10 +692,10 @@ pub fn parse_log_line(text: &str) -> Result<ParsedLine, serde_json::Error> {
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum NotificationSource {
-    Session,
-    Fallback,
-    Fixed,
+crate::open_enum! {
+    pub enum NotificationSource {
+    Session => "session",
+    Fallback => "fallback",
+    Fixed => "fixed",
+    }
 }

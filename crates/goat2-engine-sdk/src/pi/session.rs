@@ -329,6 +329,9 @@ async fn prompt_payload(
         let kind = match attachment.kind {
             goat2_contracts::ChatAttachmentType::Image => "image",
             goat2_contracts::ChatAttachmentType::File => "file",
+            goat2_contracts::ChatAttachmentType::Unknown(ref kind) => {
+                return Err(format!("Unsupported attachment type: {kind}"));
+            }
         };
         let path = resolver
             .and_then(|resolve| resolve(thread, attachment))
@@ -1000,7 +1003,9 @@ impl EngineFactory for PiFactory {
             .args
             .extend(["--extension".into(), ext.as_os_str().into()]);
         let mode = match spec.engine.runtime_mode {
-            RuntimeMode::ApprovalRequired | RuntimeMode::Auto => "approval-required",
+            RuntimeMode::ApprovalRequired | RuntimeMode::Auto | RuntimeMode::Unknown(_) => {
+                "approval-required"
+            }
             RuntimeMode::AutoAcceptEdits => "auto-accept-edits",
             RuntimeMode::FullAccess => "full-access",
         };

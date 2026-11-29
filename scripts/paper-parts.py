@@ -80,10 +80,16 @@ def find_rel(node, rel, name):
     except IndexError:
         sys.exit(f"paper-parts: relative path {rel!r} missing in part {name}")
 
-def render(lines, node, *, texts=None, slots=None, drop=(), attrs=None, before=None, after=None, extra_props=None):
-    """Return the part's JSX with substitutions. Paths are relative to node ("" = node itself)."""
-    texts = texts or {}; slots = slots or {}; attrs = attrs or {}; before = before or {}; after = after or {}
+def render(lines, node, *, texts=None, slots=None, drop=(), attrs=None, before=None, after=None, extra_props=None, unstyle=None):
+    """Return the part's JSX with substitutions. Paths are relative to node ("" = node itself).
+    unstyle: {path: [style text]} removes board style entries the app cannot keep (each must be present)."""
+    texts = texts or {}; slots = slots or {}; attrs = attrs or {}; before = before or {}; after = after or {}; unstyle = unstyle or {}
     content = {i: lines[i] for i in range(node.start, node.end + 1)}
+    for rel, entries in unstyle.items():
+        n = find(node, rel)
+        for e in entries:
+            if e not in content[n.start]: raise IndexError(f"unstyle {e!r} not on {rel!r}")
+            content[n.start] = content[n.start].replace(e, "", 1)
     for rel, a in attrs.items():
         n = find(node, rel)
         content[n.start] = re.sub(r"<(\w+)(\s|>|/)", lambda m: f"<{m.group(1)} {a}{m.group(2)}", content[n.start], count=1)
@@ -128,8 +134,9 @@ def check_placeholders(jsx):
         if not m: continue
         style = m.group(2)
         w = re.search(r"(?<![A-Za-z])width: '(\d+(?:\.\d+)?)px'", style); h = re.search(r"(?<![A-Za-z])height: '(\d+(?:\.\d+)?)px'", style)
-        bg = re.search(r"backgroundColor: '#([0-9A-Fa-f]{6})", style)
+        bg = re.search(r"backgroundColor: '#([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?'", style)
         if not (w and h and bg) or w.group(1) != h.group(1) or float(w.group(1)) > 24: continue
+        if bg.group(2) and int(bg.group(2), 16) < 0x80: continue  # a faint tint, not a filled shape
         r, g, b = (int(bg.group(1)[i:i + 2], 16) for i in (0, 2, 4))
         if max(r, g, b) - min(r, g, b) <= 8 and max(r, g, b) < 0xE0:
             bad.append(st[:140])
@@ -154,7 +161,10 @@ def generate(d):
         if anchor not in body:
             sys.exit(f"paper-parts: anchor {anchor!r} not found in {board} {path} ({name}); the board changed, fix PARTS in scripts/paper-parts.py")
         extra = opts.pop("extra_props", None)
-        jsx = render(lines, node, **opts)
+        try:
+            jsx = render(lines, node, **opts)
+        except IndexError:
+            sys.exit(f"paper-parts: a slot/attr/before path of {name} ({board} {path}) is not in the board; the board changed, fix PARTS")
         bad = check_placeholders(jsx)
         if bad:
             sys.exit(f"paper-parts: {name} ({board} {path}) draws a Paper stand-in shape where an icon goes; make it a slot and pass the v1 icon:\n  " + "\n  ".join(bad))
@@ -190,7 +200,7 @@ P("TopLeft", B, TB + ".0", "300px", "lights: ReactNode; nav: ReactNode; bell: Re
   slots={"0": "{lights}", "1": "{nav}", "3": "{bell}"}, attrs={"": 'data-topleft=""'})
 P("TrafficLights", B, TB + ".0.0", "#FF5F57")
 P("NavButtons", B, TB + ".0.1", "M9 21L9 3", "toggle: object; back: object; forward: object",
-  drop=["0.1"], attrs={"0": "{...toggle}", "1": "{...back}", "2": "{...forward}"})
+  attrs={"0": "{...toggle}", "1": "{...back}", "2": "{...forward}"})
 P("Bell", B, TB + ".0.3", "M7.5 19C8", "button: object; count: ReactNode", slots={"1.0": "{count}"}, attrs={"0": "{...button}"})
 P("TopTitle", B, TB + ".1.0", "Reviewer", "face: ReactNode; name: ReactNode; button: object",
   slots={"0.0": "{face}"}, texts={"Reviewer": "{name}"}, attrs={"": "{...button}"})
@@ -205,7 +215,7 @@ P("Rail", B, RAIL, "width: '44px'", "main: ReactNode; extra: ReactNode; home: Re
 P("RailMainBot", B, RAIL + ".0", "#0D0D0D", "face: ReactNode; badge: ReactNode; button: object",
   slots={"0.0": "{face}", "1": "{badge}"}, attrs={"": "{...button}"})
 P("RailBadge", B, RAIL + ".0.1", "8.5px", "count: ReactNode", texts={"2": "{count}"})
-P("RailHome", B, RAIL + ".1", "M15 21v-8", "button: object", drop=["1"], attrs={"": "{...button}"})
+P("RailHome", B, RAIL + ".1", "M15 21v-8", "button: object", attrs={"": "{...button}"})
 P("RailMore", B, RAIL + ".2", 'cx="19"', "button: object", attrs={"": "{...button}"})
 P("RailActivity", B, RAIL + ".4", "M22 12h-2.48", "button: object", attrs={"": "{...button}"})
 P("RailInbox", B, RAIL + ".5", "22 12 16 12", "button: object", drop=["1"], attrs={"": "{...button}"})
@@ -242,15 +252,20 @@ P("Transcript", B, CHAT + ".0", "Routine On PR", "children: ReactNode; root: obj
 P("RoutineLine", B, CHAT + ".0.0", "Routine On PR", "text: ReactNode", texts={"Routine On PR opened ran · 3:02 PM": "{text}"})
 P("BotMessage", B, CHAT + ".0.1", "opencodex #7712", "text: ReactNode", slots={"0.0": "{text}"})
 P("ChildRow", B, CHAT + ".0.2", "worked for", "text: ReactNode; root: object", texts={"Review #7712 · worked for 4m 12s": "{text}"}, attrs={"0": "{...root}"})
-P("DecisionCard", B, CHAT + ".0.3", "Merge PR #7712", "title: ReactNode; body: ReactNode; buttons: ReactNode",
-  slots={"1.0": "{body}", "2": "{buttons}"}, texts={"Merge PR #7712 into main?": "{title}"})
-P("DecisionButtons", B, CHAT + ".0.3.2", "Fix first", "children: ReactNode", slots={"0": "{children}"}, drop=["1", "2"])
-P("DecisionPrimary", B, CHAT + ".0.3.2.0", "Merge", "label: ReactNode; button: object", texts={"Merge": "{label}"}, attrs={"": "{...button}"})
-P("DecisionSecondary", B, CHAT + ".0.3.2.1", "Fix first", "label: ReactNode; button: object", texts={"Fix first": "{label}"}, attrs={"": "{...button}"})
-P("Composer", B, CHAT + ".1", "Message Reviewer", "input: ReactNode; plus: object; picker: ReactNode; send: object",
-  slots={"0.0.0": "{input}", "0.2": "{picker}"}, attrs={"0.1": "{...plus}", "0.3": "{...send}"})
-P("ModelChip", B, CHAT + ".1.0.2", "gpt-6.1-sol", "glyph: ReactNode; model: ReactNode; button: object",
+# Needs-you dock (structure/70, owner rule 2026-11-29): the ask is one quiet line in the transcript; answering happens in
+# the composer's top drawer (v1 panels, mounted by the app). The composer is one frame: drawer, a 1px line, input row.
+P("AskedLine", B, CHAT + ".0.3", "Asked: Merge PR", "text: ReactNode; state: ReactNode",
+  texts={"Asked: Merge PR #7712 into main?": "{text}", "· waiting": "{state}"})
+P("Composer", B, CHAT + ".1", "Type your own answer", "drawer: ReactNode; input: ReactNode; plus: object; picker: ReactNode; send: ReactNode",
+  slots={"0.0": "{drawer}", "0.1": "{drawer ? <ComposerDockLine /> : null}", "0.2.0.0": "{input}", "0.2.2": "{picker}", "0.2.3": "{send}"}, attrs={"0.2.1": "{...plus}"},
+  # The board clips the frame to round the dock drawer; nothing in the drawer reaches the corners, and the clip would
+  # cut off the model picker, which opens above the chip inside this frame.
+  unstyle={"0": ["overflow: 'clip', "]})
+P("ComposerDockLine", B, CHAT + ".1.0.1", "#ECECEC")
+P("ModelChip", B, CHAT + ".1.0.2.2", "gpt-6.1-sol", "glyph: ReactNode; model: ReactNode; button: object",
   slots={"0": "{glyph}"}, texts={"gpt-6.1-sol": "{model}"}, attrs={"": "{...button}"})
+# The plain composer's round send button (no open request), from the dock states board 2TLS-3.
+P("ComposerSend", "2TLS-3", "0.0.1.1.2.1.2.3", "m5 12 7-7 7 7", "button: object", attrs={"": "{...button}"})
 
 # Right panel (Overview)
 P("Panel", B, PANEL, "borderLeftColor", "children: ReactNode", slots={"0": "{children}"}, drop=["1", "2", "3", "4"])
@@ -330,9 +345,10 @@ P("TlWorking", T1, TL + ".8", "Working for", "label: ReactNode", texts={"Working
 P("TlRowRunning", T1, TL + ".9", "Running bun test", "text: ReactNode", texts={"Running bun test sidebar.test.ts": "{text}"})
 # picker: the model chip node is a slot so the thread view can host v1's ProviderModelPicker (P2-M, board 1QM8-2);
 # ThreadModelChip draws the board's chip until it does.
-P("ThreadComposer", T1, TC, "Ask anything", "input: ReactNode; plus: object; access: object; spinner: ReactNode; picker: ReactNode; effort: object; send: ReactNode; banner: ReactNode",
+# drawer: the needs-you dock, the composer's top drawer inside the frame above the input (structure/70, board 2TLS-3).
+P("ThreadComposer", T1, TC, "Ask anything", "input: ReactNode; plus: object; access: object; spinner: ReactNode; picker: ReactNode; effort: object; send: ReactNode; banner: ReactNode; drawer: ReactNode",
   slots={"0.0.0.0.0": "{input}", "0.0.0.1.1.2": "{spinner}", "0.0.0.1.1.3": "{picker}", "0.0.0.1.2": "{send}"},
-  attrs={"0.0.0.1.0": "{...plus}", "0.0.0.1.1.0": "{...access}", "0.0.0.1.1.4": "{...effort}"}, before={"0.0.0": "{banner}"})
+  attrs={"0.0.0.1.0": "{...plus}", "0.0.0.1.1.0": "{...access}", "0.0.0.1.1.4": "{...effort}"}, before={"0.0.0": "{banner}", "0.0.0.0": "{drawer}"})
 # Icon slots: the boards draw Paper stand-in shapes (solid squares/circles) where v1 draws a real icon; the app passes the
 # v1 icon (ProviderGlyph for the provider mark, GoatWordmark for the GOAT mark). check_placeholders fails on any left.
 P("ThreadModelChip", T1, TC + ".0.0.0.1.1.3", "GPT-5.5", "icon: ReactNode; label: ReactNode; button: object", texts={"GPT-5.5": "{label}"}, slots={"0": "{icon}"}, attrs={"": "{...button}"})

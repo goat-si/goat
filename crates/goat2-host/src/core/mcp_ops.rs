@@ -636,7 +636,7 @@ impl McpHost for Host {
         };
         let mut first = false;
         self.runtime_update(&caller.thread_id, |rt| {
-            first = rt.notified.insert(args.kind)
+            first = rt.notified.insert(args.kind.clone())
         });
         if !first {
             return err(
@@ -720,7 +720,7 @@ impl McpHost for Host {
             request_id: request_id.clone(),
             run_id: Some(caller.run_id.clone()),
             item_id: None,
-            kind,
+            kind: kind.clone(),
             summary: summary.clone(),
             // `detail` is what the person needs to know to decide (v1 DecisionItem.context).
             context: args

@@ -118,3 +118,25 @@ Newest at the bottom.
   log (proposal: openraft over a Pen service stream, 1/3/5 always-on voters) and hands over when it is down; LAN direct paths are built from the first remote step (decided). Proposal, not yet
   fixed here: Pen nearly as is (shared Go node with GOAT v1), relay metered from day one, direct free, no model
   traffic relayed by default, no connect-all at startup, at least two relays. https://goat2.lidgeai.com/prd/mesh-design
+
+## 2026-11-29
+
+- **Thread view is GOAT v1's code, not Paper parts (owner, 2026-11-29).** The thread view is the part of GOAT
+  the owner shaped most carefully, so everything in it renders from v1 components lifted verbatim, and the
+  Paper-generated parts (`P.Tl*`, `P.Tls*`, `WorkFold`, `stepRow`) are retired there: sidebar rows
+  (`SidebarThreadRow.tsx` incl. its status slot: grey `text-muted-foreground` spinner + `sidebarWorkingLabel`,
+  Waiting / Input / Approval / Failed icons), launch fold and shelves, the timeline (`MessagesTimeline*`,
+  `TimelineWorkGroupRows`, `TimelineWorkEntryRow`, `WorkLog`, "Working for" / "Worked for"), message markdown
+  (`ChatMarkdown` and its parts) and the composer (`ChatComposer`, `ComposerSurface`, `QueuedRunsControl`).
+  Only the data seam is new (GOAT 2 log -> v1 item shapes). For this area the code is the source of truth and the
+  Paper boards are redrawn from it afterwards, not the other way round. Where a GOAT 2 rule differs (blue only
+  for needs-you, structure/72 sections, structure/70 dock) it is applied as a small, recorded change on top of
+  the lifted v1 file.
+
+- **Default runtime mode is `full-access`, for every engine (owner, 2026-11-29).** A thread, bot, MCP-launched
+  thread or scheduled run that does not pick a mode starts `full-access`; the composer access control defaults to
+  Full access. Each engine maps it to its widest mode: Codex (danger-full-access sandbox, never-ask approvals as v1),
+  Claude (`bypassPermissions`), SDK engines (Cursor, OpenCode, Muse, Pi), built-in ACP agents (Grok, fx,
+  Antigravity) and ACP registry agents (their own yolo / bypass / auto-approve mode, chosen from the modes the agent
+  reports; if none exists, the closest one plus a visible note). A mode a person lowers stays on that thread.
+  Unchanged cap: an unlinked person's ceiling (Part 8) stays `approval-required`.

@@ -83,8 +83,8 @@ pub(crate) fn create_thread(
     t: NewThread,
 ) -> Result<ThreadCard, StoreError> {
     let id = id.unwrap_or_else(|| ThreadId::new(new_id("thr")));
-    let follow_up_mode = match t.kind {
-        ThreadKind::Bot => FollowUpMode::Followup,
+    let follow_up_mode = match &t.kind {
+        ThreadKind::Bot | ThreadKind::Unknown(_) => FollowUpMode::Followup,
         ThreadKind::Worker | ThreadKind::User => FollowUpMode::Steer,
     };
     let appended = host.inner.store.create(
@@ -370,7 +370,7 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             let cwd = cwd.unwrap_or_else(|| host.inner.opts.default_cwd.clone());
             let title = title.unwrap_or_else(|| first_line_title(text.as_deref().unwrap_or("")));
             let mut reservation = None;
-            let parent_ref = match (kind, parent) {
+            let parent_ref = match (kind.clone(), parent) {
                 (ThreadKind::Worker, Some(parent)) => {
                     let parent_card = store
                         .card(&parent)

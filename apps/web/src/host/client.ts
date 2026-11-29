@@ -2,7 +2,7 @@
 import { apply, botRows, emptyState, emptyThread, type HostState } from "./store.ts";
 import { Outbox, type OutboxStorage, type OutboxTarget } from "./outbox.ts";
 import type { ConnectionState, Transport } from "./transport.ts";
-import type { ClientFrame, CommandBody, CommandResult, HostFrame, InputMode, LogLine } from "./wire.ts";
+import type { ClientFrame, CommandBody, CommandResult, HostFrame, InputModeKnown, LogLine } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
@@ -168,7 +168,7 @@ export class HostClient {
   }
 
   /** Send a message: shows at once (outbox), goes out once the socket is up. */
-  sendMessage(target: OutboxTarget, text: string, mode: InputMode) {
+  sendMessage(target: OutboxTarget, text: string, mode: InputModeKnown) {
     this.outbox.add(target, text, mode);
     this.flushOutbox();
   }

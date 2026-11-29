@@ -17,7 +17,7 @@ pub struct RuntimeDefaults {
 /// v1 `codexRuntimeModeTurnDefaults` (CodexTurnStartParams.ts:46-92).
 pub fn runtime_defaults(mode: RuntimeMode) -> RuntimeDefaults {
     match mode {
-        RuntimeMode::ApprovalRequired => RuntimeDefaults {
+        RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => RuntimeDefaults {
             approval_policy: json!("untrusted"),
             approvals_reviewer: "user",
             sandbox_policy: json!({ "type": "readOnly" }),
@@ -108,4 +108,17 @@ pub fn collaboration_mode(model: &str, effort: Option<&str>) -> Value {
         settings["reasoning_effort"] = json!(effort);
     }
     json!({ "mode": "default", "settings": settings })
+}
+
+#[cfg(test)]
+mod forward_mode_tests {
+    use super::*;
+
+    #[test]
+    fn future_runtime_mode_uses_approval_required_policy() {
+        assert_eq!(
+            runtime_defaults(RuntimeMode::Unknown("future".into())),
+            runtime_defaults(RuntimeMode::ApprovalRequired),
+        );
+    }
 }

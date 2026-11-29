@@ -243,10 +243,10 @@ impl Index {
                 stmt.execute(params![
                     card.id.as_str(),
                     card.card_seq as i64,
-                    serde_json::to_value(card.kind)?
+                    serde_json::to_value(&card.kind)?
                         .as_str()
                         .unwrap_or_default(),
-                    serde_json::to_value(card.status)?
+                    serde_json::to_value(&card.status)?
                         .as_str()
                         .unwrap_or_default(),
                     card.parent

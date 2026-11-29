@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ProviderGlyph } from "@goat2/provider-icons";
 import * as P from "./paper/parts.tsx";
 import { useClient, useHost, useHostContext, useThread } from "./host/HostProvider.tsx";
+import { useComposerDock } from "./requests/useDock.tsx";
 import { botRows, workerThreads, type BotRowData } from "./host/store.ts";
-import type { CommandResult, RequestOpened, RequestOutcome, TurnItem } from "./host/wire.ts";
 import { Planned, plannedProps } from "./planned/Planned.tsx";
 import { useUi, type UiStore } from "./ui-state/uiState.ts";
 import { clock, duration, shortTime } from "./lib/format.ts";
@@ -147,7 +147,7 @@ function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | null }) 
 
   const sidebar = ui.sidebarOpen ? <BotSidebar rows={rows} ui={ui} setUi={setUi} onNewBot={() => setNewBot(true)} /> : null;
   const mainArea = bot
-    ? <P.Main chat={<BotChat bot={bot} onOpenTask={(id) => setUi({ panelThreadId: id, panelOpen: true })} />} panel={!ui.panelOpen ? null : ui.panelThreadId ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null }))} /> : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onEdit={() => setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} />} />
+    ? <P.Main chat={<BotChat key={bot.botId} bot={bot} onOpenTask={(id) => setUi({ panelThreadId: id, panelOpen: true })} />} panel={!ui.panelOpen ? null : ui.panelThreadId ? <WorkerPanel threadId={ui.panelThreadId} onBack={() => setUi({ panelThreadId: null })} onOpen={() => setUi((s) => ({ mode: "threads", threadId: s.panelThreadId, panelThreadId: null }))} /> : <Overview bot={bot} scene={scene} onOpenTask={(id) => setUi({ panelThreadId: id })} onEdit={() => setUi({ mode: "settings", settingsPath: SETTINGS_GOAT_BOT_PATH, settingsSearch: { botId: bot.botId } })} />} />
     : <P.Main chat={<Disconnected />} panel={null} />;
   if (ui.mode === "threads") {
     return (
@@ -313,13 +313,19 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
   const thread = useThread(bot.threadId);
   const [draft, setDraft] = useState("");
   const outbox = snap.outbox.filter((e) => e.target.botId === bot.botId || (bot.threadId !== null && e.target.threadId === bot.threadId));
-  const [hidden, setHidden] = useState<Set<string>>(new Set());
-  const send = () => {
+  // Needs-you dock (structure/70): the bot's asks are answered in the composer's top drawer, not in the transcript.
+  const dock = useComposerDock({ threadId: bot.threadId, openRequests: thread.openRequests, requestItems: thread.requestItems, hasOlder: thread.hasOlder, draft, setDraft });
+  const send = async () => {
+    // A question in the dock: Enter answers it (Next question / Submit).
+    if (dock.active === "question") { await dock.beforeSend(); return; }
     const text = draft.trim();
-    // While a model change is pending the message stays in the composer (sending would race the change).
+    // While a model change is pending the message stays in the composer (sending would race the change); an open
+    // approval is declined only when the message really goes out.
     if (!text || modelChangePending(bot.threadId)) return;
+    if (!(await dock.beforeSend())) return;
     client.sendMessage(bot.threadId ? { threadId: bot.threadId, botId: bot.botId } : { botId: bot.botId }, text, bot.card?.followUpMode === "steer" ? "steer" : "followup");
-    setDraft("");
+    // Text typed while the approval was being declined stays.
+    setDraft((d) => (d.trim() === text ? "" : d));
   };
   const items: ReactNode[] = [];
   for (const e of thread.entries) {
@@ -329,9 +335,11 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
     else if (e.kind === "child") {
       const worked = e.reported ? ` · worked for ${duration(e.at, e.reported.at)}` : " · working";
       items.push(<P.ChildRow key={e.key} text={`${e.task}${worked}`} root={btn(e.task, () => onOpenTask(e.childThreadId), { "data-child-row": e.childThreadId })} />);
+    } else if (e.kind === "ask") {
+      // One quiet line per ask (structure/70): answering happens in the dock, the transcript keeps the record.
+      items.push(<P.AskedLine key={e.key} text={"Asked: " + e.summary} state={"· " + (e.answer ?? "waiting")} />);
     }
   }
-  for (const r of thread.openRequests) if (!hidden.has(r.requestId)) items.push(<RequestCard key={r.requestId} threadId={bot.threadId!} request={r} item={thread.requestItems[r.requestId]} onLoadDetails={thread.hasOlder ? () => client.readOlder(bot.threadId!) : undefined} onHide={() => setHidden((s) => new Set(s).add(r.requestId))} />);
   for (const o of outbox) {
     const status = o.status === "unconfirmed" ? "Not confirmed" : o.status === "failed" ? `Not sent · ${o.error ?? ""}` : snap.connection === "open" ? "Sent" : `Sent · ${bot.name} starts when the host connects`;
     items.push(
@@ -346,13 +354,16 @@ function BotChat({ bot, onOpenTask }: { bot: BotRowData; onOpenTask: (id: string
   return (
     <P.ChatColumn
       transcript={<P.Transcript root={{ "data-transcript": "" }}>{items}</P.Transcript>}
-      composer={<P.Composer
-        input={<textarea className="goat2-input" rows={1} value={draft} placeholder={`Message ${bot.name}`} aria-label={`Message ${bot.name}`}
-          onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
+      composer={<>
+        {dock.error && <div role="alert" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "0 24px 6px" }}>{dock.error}</div>}
+        <P.Composer
+        drawer={dock.drawer}
+        input={<textarea className="goat2-input" rows={1} value={draft} placeholder={dock.placeholder ?? `Message ${bot.name}`} aria-label={`Message ${bot.name}`} disabled={dock.inputDisabled}
+          onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }}
           style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "20px" }} />}
         plus={plannedProps("attachments")}
-        send={btn("Send", send, { "aria-disabled": draft.trim() === "", "data-send": "" })}
-        picker={<BotModelPicker bot={bot} />} />}
+        send={dock.primary ?? <P.ComposerSend button={btn("Send", () => void send(), { "aria-disabled": draft.trim() === "", "data-send": "" })} />}
+        picker={<BotModelPicker bot={bot} />} /></>}
     />
   );
 }
@@ -363,97 +374,6 @@ function TextButton({ label, onClick }: { label: string; onClick: () => void }) 
 
 function UserBubble({ text }: { text: string }) {
   return <P.SentMessage text={text} face={null} status={null} actions={null} />;
-}
-
-export function RequestCard({ threadId, request, item, onHide, onLoadDetails }: { threadId: string; request: RequestOpened; item?: TurnItem | undefined; onHide: () => void; onLoadDetails?: (() => void) | undefined }) {
-  const client = useClient();
-  const [pending, setPending] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [answers, setAnswers] = useState<Record<string, string[]>>({});
-  const [custom, setCustom] = useState<Record<string, string>>({});
-  const [title, ...rest] = request.summary.split("\n");
-  const inFlight = useRef(false);
-  const resolve = async (key: string, body: { outcome: RequestOutcome; optionId?: string; text?: string; answers?: Record<string, string | string[]> }) => {
-    // One answer at a time: conflicting outcomes cannot be sent while the first is pending.
-    if (inFlight.current) return;
-    inFlight.current = true;
-    setPending(key); setError(null);
-    const r: CommandResult = await client.command({ type: "resolve_request", threadId, requestId: request.requestId, ...body });
-    inFlight.current = false;
-    setPending(null);
-    if (!r.ok) setError(r.error?.message ?? "The host did not take this answer.");
-  };
-  const action = (key: string, label: string, primary: boolean, body: Parameters<typeof resolve>[1], hint?: string, disabledIn = false) => {
-    const disabled = disabledIn || pending !== null;
-    const props = disabled ? { role: "button", "aria-disabled": true, "aria-label": label, title: hint ?? label, "data-option": key } as P.El
-      : btn(label, () => void resolve(key, body), { "aria-busy": pending === key, title: hint ?? label, "data-option": key });
-    return primary ? <P.DecisionPrimary key={key} label={label} button={props} /> : <P.DecisionSecondary key={key} label={label} button={props} />;
-  };
-  const notNow = <P.DecisionSecondary key="later" label="Not now" button={btn("Not now (hides it here; it still waits)", onHide)} />;
-  const text = (t: ReactNode) => <div style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "18px" }}>{t}</div>;
-  let buttons: ReactNode[];
-  let body: ReactNode = rest.join(" ") || null;
-  if (request.kind === "decision" && (request.options?.length ?? 0) > 0) {
-    buttons = request.options!.map((o, i) => action(o.id, o.label, o.id === (request.recommended ?? request.options![0]!.id) || (request.recommended === undefined && i === 0), { outcome: "decided", optionId: o.id }, o.consequence));
-  } else if (request.kind === "approval" && item?.type === "approval_request") {
-    // v1 CodexAdapterV2: the waiting item carries the prompt, the reason and the offered decisions.
-    body = <>{item.prompt && text(<code style={{ fontFamily: '"Geist Mono", ui-monospace, monospace', fontSize: 12 }}>{item.prompt}</code>)}{item.reason && text(item.reason)}{!item.prompt && !item.reason && body}</>;
-    const offered = item.options?.length ? item.options : [{ decision: "accept" as const, label: "Approve" }, { decision: "decline" as const, label: "Decline" }];
-    buttons = offered.map((o, i) => action(o.decision, o.label, i === 0, { outcome: o.decision }, o.warning));
-  } else if (request.kind === "question" && item?.type === "user_input_request") {
-    // The text box shows custom ?? initialAnswer; the same value is validated and sent, unchanged.
-    // v1: custom text is allowed unless allowCustomAnswer is false. Only a visible box counts.
-    const canType = (q: (typeof item.questions)[number]) => q.allowCustomAnswer !== false;
-    const typedOf = (q: (typeof item.questions)[number]) => (canType(q) ? custom[q.id] ?? q.initialAnswer ?? "" : "");
-    const missing = item.questions.filter((q) => q.required !== false && !(answers[q.id]?.length) && typedOf(q).trim() === "");
-    body = <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-      {item.questions.map((q) => (
-        <div key={q.id} data-question={q.id} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {text(<><b style={{ color: "#0D0D0D", fontWeight: 500 }}>{q.header}</b> {q.question}</>)}
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {q.options.map((o) => {
-              const value = o.value ?? o.label;
-              const on = answers[q.id]?.includes(value) ?? false;
-              return <span key={value} {...(btn(o.label, () => {
-                setAnswers((a) => {
-                  const cur = a[q.id] ?? [];
-                  return { ...a, [q.id]: q.multiSelect ? (on ? cur.filter((x) => x !== value) : [...cur, value]) : (on ? [] : [value]) };
-                });
-                // Single choice: picking an option replaces a typed answer, so what is sent is what is shown.
-                if (!q.multiSelect && !on) setCustom((c) => ({ ...c, [q.id]: "" }));
-              }, { "aria-pressed": on, title: o.description }) as object)}
-                style={{ padding: "4px 10px", borderRadius: 8, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "18px", color: on ? "#FFFFFF" : "#0D0D0D", background: on ? "#0D0D0D" : "#FFFFFF", boxShadow: "#DFDFDF 0px 0px 0px 1px inset" }}>{o.label}</span>;
-            })}
-          </div>
-          {canType(q) && <input aria-label={`Answer: ${q.header}`} value={typedOf(q)} onChange={(e) => { const v = e.target.value; setCustom((c) => ({ ...c, [q.id]: v })); if (!q.multiSelect && v !== "") setAnswers((a) => ({ ...a, [q.id]: [] })); }}
-            style={{ all: "unset", padding: "6px 10px", border: "1px solid #ECECEC", borderRadius: 8, fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 13, lineHeight: "18px", color: "#0D0D0D" }} />}
-        </div>
-      ))}
-    </div>;
-    const payload: Record<string, string | string[]> = {};
-    for (const q of item.questions) {
-      const picked = answers[q.id] ?? [];
-      const typed = typedOf(q);
-      const all = typed.trim() !== "" ? [...picked, typed] : picked;
-      if (all.length) payload[q.id] = q.multiSelect ? all : all[0]!;
-    }
-    buttons = [action("answered", "Answer", true, { outcome: "answered", answers: payload }, missing.length ? "Answer the required questions first" : undefined, missing.length > 0), notNow];
-  } else if (request.kind === "resend") {
-    buttons = [action("resend", "Resend", true, { outcome: "resend" }, "Send the message again"), action("dropped", "Drop", false, { outcome: "dropped" })];
-  } else if (request.kind === "approval" || request.kind === "question") {
-    // Fail closed: without the engine's waiting item we do not know the offered choices.
-    body = <>{body}{text(onLoadDetails ? "The details are in an earlier part of this thread." : "Waiting for the details of this request from the host.")}</>;
-    buttons = onLoadDetails ? [<P.DecisionSecondary key="load" label="Load details" button={btn("Load details", onLoadDetails, { "data-option": "load" })} />, notNow] : [notNow];
-  } else {
-    body = body ?? "Signing in from here is not built yet.";
-    buttons = [notNow, <Planned key="p" id="settings-accounts" style={{ alignSelf: "center" }} />];
-  }
-  return (
-    <div data-request={request.requestId}>
-      <P.DecisionCard title={title} body={body} buttons={<P.DecisionButtons>{buttons}</P.DecisionButtons>} />
-      {error && <div role="alert" style={{ color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, padding: "6px 4px" }}>{error}</div>}
-    </div>
-  );
 }
 
 // ---------------------------------------------------------------- right panel

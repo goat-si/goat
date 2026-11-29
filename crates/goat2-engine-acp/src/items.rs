@@ -1085,7 +1085,7 @@ impl TurnProjector {
     pub fn finish(&mut self, open_tool_status: TurnItemStatus, out: &mut Vec<EngineEvent>) {
         self.close_segments(out);
         for index in 0..self.tools.len() {
-            self.write_tool(index, Some(open_tool_status), out);
+            self.write_tool(index, Some(open_tool_status.clone()), out);
         }
         if let Some((plan_id, steps)) = self.plan.take()
             && !steps.is_empty()

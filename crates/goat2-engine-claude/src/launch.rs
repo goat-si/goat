@@ -64,7 +64,7 @@ impl PermissionMode {
     /// v1 `permissionModeForClaudeRuntimePolicy` when only `runtimeMode` is set.
     pub fn for_runtime_mode(mode: RuntimeMode) -> Self {
         match mode {
-            RuntimeMode::ApprovalRequired => Self::Default,
+            RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => Self::Default,
             RuntimeMode::AutoAcceptEdits => Self::AcceptEdits,
             RuntimeMode::Auto => Self::Auto,
             RuntimeMode::FullAccess => Self::BypassPermissions,

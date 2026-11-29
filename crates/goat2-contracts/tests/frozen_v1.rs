@@ -8,6 +8,14 @@ use serde_json::{Value, json};
 const LOG: &str = include_str!("frozen_v1/goat.jsonl");
 const CARD: &str = include_str!("frozen_v1/card.json");
 
+/// Event types added after the freeze (the additive change format v1 allows: readers skip types
+/// they do not know, see `parse_log_line`). The frozen sample cannot contain them; each must
+/// have a canonical `log_line` fixture instead. Add a type here only when it is new.
+const ADDED_AFTER_FREEZE: &[(&str, &str)] = &[(
+    "input.steering",
+    include_str!("fixtures/log_line/input_steering.json"),
+)];
+
 #[test]
 fn frozen_log_decodes_and_reencodes_unchanged() {
     let mut lines = LOG.lines();
@@ -32,12 +40,33 @@ fn frozen_log_decodes_and_reencodes_unchanged() {
     }
     let missing: Vec<_> = LogEvent::TYPE_TAGS
         .iter()
-        .filter(|t| !tags.contains(*t))
+        .filter(|t| !tags.contains(*t) && !ADDED_AFTER_FREEZE.iter().any(|(added, _)| added == *t))
         .collect();
     assert!(
         missing.is_empty(),
         "frozen sample lacks event types {missing:?}"
     );
+    for (added, fixture) in ADDED_AFTER_FREEZE {
+        assert!(
+            !tags.contains(added),
+            "{added} is in the frozen sample, so it is not new"
+        );
+        let ParsedLine::Known(line) = parse_log_line(fixture.trim()).unwrap() else {
+            panic!("{added} fixture is not a known event")
+        };
+        assert_eq!(line.event.type_tag(), *added);
+    }
+}
+
+/// A reader built before an added type skips its line instead of failing (what makes the
+/// addition additive): `parse_log_line` returns `Unknown` for a type outside `TYPE_TAGS`.
+#[test]
+fn a_type_unknown_to_the_reader_is_skipped() {
+    let line = r#"{"v":1,"seq":9,"at":"2026-11-28T10:00:00Z","type":"input.future","inputId":"x"}"#;
+    assert!(!matches!(
+        parse_log_line(line).unwrap(),
+        ParsedLine::Known(_)
+    ));
 }
 
 #[test]

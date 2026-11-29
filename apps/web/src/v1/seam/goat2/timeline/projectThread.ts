@@ -5,17 +5,24 @@
 // unknown item types behave exactly as in v1. An item v1 cannot decode is reported in `undecodable`, never dropped
 // silently.
 //
-// Rules: a user input shows once it reached a run (run.started inputIds, or input.delivered accepted into its run); queued inputs stay in the queue banner. An item is grouped under its origin run by item.runId, also when it
-// arrives after that run's run.finished (lane E, Part 2 late subagent completions). Streaming text for an unfinished
-// item is an in-progress assistant message at the end.
+// Rules: a user input shows once it reached a run (a system input as a quiet system_notice line) (run.started inputIds, or input.delivered accepted into its run); queued inputs stay in the queue banner. An item is grouped under its origin run by item.runId, also when it
+// arrives after that run's run.finished (lane E, Part 2 late subagent completions). Streamed text for an unfinished
+// item becomes the in-progress v1 item of its stream kind, at the end, the way v1's server folds deltas into its
+// projection: assistant_text -> assistant_message, reasoning_text / reasoning_summary_text -> reasoning, plan_text ->
+// proposed_plan. command_output / file_change_output are not drawn here: v1 shows live output only in the expanded
+// item inspector (Part 2, details by engine locator), and GOAT 2 has no item before item.completed to hang it on.
+// unknown has no v1 rendering.
 import { OrchestrationV2ProjectedTurnItem } from "@goat/contracts";
 import * as Schema from "effect/Schema";
-import type { LogLine, TurnItem } from "../../../../host/wire.ts";
+import type { ContentStreamKind, LogLine, RequestOpened, TurnItem } from "../../../../host/wire.ts";
+import { askAnswer } from "../../../../host/askAnswer.ts";
 
 export interface Goat2ThreadInput {
   readonly threadId: string;
   readonly lines: ReadonlyArray<LogLine>;
   readonly streaming: Readonly<Record<string, string>>;
+  /** Stream kind per streaming item; absent means assistant_text (text_append without streamKind). */
+  readonly streamKinds?: Readonly<Record<string, ContentStreamKind>>;
 }
 
 export interface Goat2RunSummary {
@@ -55,10 +62,21 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
   const order: Encoded[] = [];
   const accepted = new Map<string, { text: string; at: string; from: string }>();
   const shown = new Set<string>();
+  // Engine echoes of a person's message (user_message items), by messageId, in case the echo comes first.
+  const echoed = new Set<string>();
   const runs = new Map<string, { runId: string; startedAt: string; finishedAt: string | null; outcome: string | null }>();
   let activeRunId: string | null = null;
   let activeRunStartedAt: string | null = null;
   let ordinal = 0;
+  // One quiet line per ask (structure/70): "Asked: <summary> · waiting", then the answer; answering is the dock's.
+  const asks = new Map<string, { opened: RequestOpened; entry: Encoded }>();
+  const ask = (r: RequestOpened, at: string) => {
+    if (asks.has(r.requestId)) return;
+    const summary = r.summary.split("\n")[0] ?? "";
+    const entry = { ...base(threadId, `ask:${r.requestId}`, r.runId, at, "completed", ordinal++), type: "system_notice", message: `Asked: ${summary} · waiting`, severity: "info" } as Encoded;
+    asks.set(r.requestId, { opened: r, entry });
+    place(entry);
+  };
 
   const lastIndexOfRun = (runId: string) => {
     for (let i = order.length - 1; i >= 0; i--) if (order[i]!.runId === runId) return i;
@@ -81,10 +99,17 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
     const a = accepted.get(inputId);
     if (!a || shown.has(inputId)) return;
     shown.add(inputId);
+    if (echoed.has(inputId)) return; // the engine's own user_message item already shows it
+    // A system input (engine continuation 'continuation:<key>', a wake after a late child result) is never a
+    // person's message: owner rule, a quiet system line, which in v1 is a system_notice event row.
+    if (a.from === "system") {
+      order.push({ ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++), type: "system_notice", message: a.text, severity: "info" });
+      return;
+    }
     order.push({
       ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++),
       type: "user_message",
-      createdBy: a.from === "system" ? "system" : a.from === "child" ? "agent" : "user",
+      createdBy: a.from === "child" ? "agent" : "user",
       creationSource: "web",
       messageId: inputId,
       inputIntent: intent,
@@ -95,6 +120,21 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
 
   for (const line of input.lines) {
     switch (line.type) {
+      case "checkpoint":
+        // Replay starts at the latest checkpoint (host ws subscribe; one is written after every run.finished), so
+        // inputs accepted before it are known only from its fold: queued ones may start a later run, steered ones
+        // are already in the active run.
+        for (const q of [...line.fold.queuedInputs, ...(line.fold.steeredInputs ?? [])]) {
+          if (!accepted.has(q.inputId)) accepted.set(q.inputId, { text: q.text, at: line.at, from: q.source.kind });
+        }
+        for (const r of line.fold.openRequests) ask(r, line.at);
+        if (line.fold.activeRunId !== null && !runs.has(line.fold.activeRunId)) {
+          activeRunId = line.fold.activeRunId;
+          activeRunStartedAt = line.at; // checkpoints are written at run ends; an active run here is a recovery case
+          runs.set(activeRunId, { runId: activeRunId, startedAt: activeRunStartedAt, finishedAt: null, outcome: null });
+          for (const q of line.fold.steeredInputs ?? []) showInput(q.inputId, activeRunId, "steer");
+        }
+        break;
       case "input.accepted":
         accepted.set(line.inputId, { text: line.text, at: line.at, from: line.from.kind });
         break;
@@ -116,6 +156,17 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
         if (line.outcome === "accepted") showInput(line.inputId, line.runId, line.as === "steer" ? "steer" : "turn_start");
         break;
       case "run.finished": {
+        // A run that did not complete gets v1's own end marker in that run, with the host's reason: v1 records an
+        // interrupted turn as a run_interrupt_result item (drawn "Run interrupted" + message) and a failed one as an
+        // error item, unless the engine already reported its error.
+        const reason = line.reason?.trim();
+        if (line.outcome === "interrupted" || line.outcome === "unknown") {
+          place({ ...base(threadId, `run-end:${line.runId}`, line.runId, line.at, "completed", ordinal++), type: "run_interrupt_result",
+            message: reason || (line.outcome === "unknown" ? "The run ended without a result." : "The run was stopped.") });
+        } else if (line.outcome === "failed" && !order.some((e) => e.runId === line.runId && e["type"] === "error")) {
+          place({ ...base(threadId, `run-end:${line.runId}`, line.runId, line.at, "failed", ordinal++), type: "error",
+            failure: { class: "unknown", message: reason || "The run failed.", code: null, retryable: null } });
+        }
         const run = runs.get(line.runId);
         if (run) { run.finishedAt = line.at; run.outcome = line.outcome; }
         if (activeRunId === line.runId) { activeRunId = null; activeRunStartedAt = null; }
@@ -124,8 +175,23 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
       case "item.completed": {
         const item = line.item;
         // Inputs are shown from input.accepted / run.started; an engine echo of the same message is not a second row.
-        if (item.type === "user_message" && shown.has(item.messageId)) break;
+        if (item.type === "user_message") {
+          if (shown.has(item.messageId) && !echoed.has(item.messageId)) break;
+          echoed.add(item.messageId);
+        }
         place(fromTurnItem(item));
+        break;
+      }
+      case "request.opened":
+        ask(line, line.at);
+        break;
+      case "request.resolved": {
+        const a = asks.get(line.requestId);
+        if (a) {
+          const summary = a.opened.summary.split("\n")[0] ?? "";
+          a.entry["message"] = `Asked: ${summary} · ${askAnswer(a.opened, line)}`;
+          a.entry["updatedAt"] = line.at;
+        }
         break;
       }
       default:
@@ -134,13 +200,22 @@ export function projectGoat2Thread(input: Goat2ThreadInput): ProjectedThread {
   }
   for (const [itemId, text] of Object.entries(input.streaming)) {
     const at = activeRunStartedAt ?? new Date(0).toISOString();
-    order.push({
-      ...base(threadId, itemId, activeRunId, at, "running", ordinal++),
-      type: "assistant_message",
-      messageId: `stream:${itemId}`,
-      text,
-      streaming: true,
-    });
+    const head = base(threadId, itemId, activeRunId, at, "running", ordinal++);
+    switch (input.streamKinds?.[itemId] ?? "assistant_text") {
+      case "assistant_text":
+        // Same message id as the finished item (engines finish under the streamed item's id), so the row keeps its key.
+        order.push({ ...head, type: "assistant_message", messageId: itemId, text, streaming: true });
+        break;
+      case "reasoning_text":
+      case "reasoning_summary_text":
+        order.push({ ...head, type: "reasoning", text, streaming: true });
+        break;
+      case "plan_text":
+        order.push({ ...head, type: "proposed_plan", planId: `plan:${itemId}`, markdown: text, streaming: true });
+        break;
+      default:
+        break; // command_output, file_change_output, unknown: see the header
+    }
   }
 
   const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [];

@@ -65,8 +65,8 @@ fn decisions_and_schemas() {
         O::Decline,
         O::Cancel,
     ] {
-        let c = command_decision(o).unwrap();
-        let f = file_change_decision(o).unwrap();
+        let c = command_decision(o.clone()).unwrap();
+        let f = file_change_decision(o.clone()).unwrap();
         if o == O::AcceptAlways {
             assert_eq!(c, CommandDecision::AcceptForSession);
             assert_eq!(f, FileChangeDecision::AcceptForSession)
@@ -78,7 +78,7 @@ fn decisions_and_schemas() {
         .unwrap();
         b.validate("FileChangeRequestApprovalResponse", &json!({"decision":f}))
             .unwrap();
-        let p = permissions_response(o, &json!({"network":{"enabled":true}})).unwrap();
+        let p = permissions_response(o.clone(), &json!({"network":{"enabled":true}})).unwrap();
         assert_eq!(
             p["scope"],
             if o == O::AcceptForSession {
@@ -176,7 +176,7 @@ fn elicitation_cases() {
             O::Decline,
             O::Cancel,
         ] {
-            let v = elicitation::response(raw, o).unwrap();
+            let v = elicitation::response(raw, o.clone()).unwrap();
             if raw == &safari && o == O::AcceptForSession {
                 assert_eq!(v["_meta"]["persist"], "session")
             }

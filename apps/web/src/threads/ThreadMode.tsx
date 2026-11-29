@@ -13,7 +13,7 @@ import type { TranscriptEntry, WorkStep } from "../host/store.ts";
 import { plannedProps } from "../planned/Planned.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { duration } from "../lib/format.ts";
-import { RequestCard } from "../App.tsx";
+import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 
 const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
@@ -21,11 +21,12 @@ const btn = (label: string, onClick: () => void, extra: P.El = {}): P.El => ({
 });
 const project = (c: ThreadCard) => c.projectId ?? c.engine.cwd.split("/").filter(Boolean).at(-1) ?? "";
 
-/** The thread's provider mark (v1 SidebarThreadRow.tsx:1220 ProviderInstanceIcon: the selected model's instance, its
- * driver's logo). Before the host's provider list arrives, a default instance id is its driver kind (codex, claudeAgent). */
+/** The thread's provider mark (v1 SidebarThreadRow.tsx:1220 ProviderInstanceIcon; v1 :667 takes the running instance
+ * before the selected model's, and engine.providerInstanceId is the instance the host runs). Before the host's provider
+ * list arrives, a default instance id is its driver kind (codex, claudeAgent). */
 function ThreadProviderIcon({ card, size, opacity }: { card: ThreadCard; size: number; opacity?: number }) {
   const entries = useProviderEntries();
-  const instanceId = card.engine.modelSelection.instanceId || card.engine.providerInstanceId;
+  const instanceId = card.engine.providerInstanceId;
   const driver = entries?.find((e) => e.instanceId === instanceId)?.driver ?? instanceId;
   return <span data-provider-icon={driver} style={{ display: "inline-flex", flexShrink: 0, opacity }}><ProviderGlyph driver={driver} size={size} /></span>;
 }
@@ -68,7 +69,7 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const sidebar = ui.sidebarOpen ? (
     <P.ThreadSidebarCol
       top={<>
-        <P.ThreadSidebarTop mark={<GoatWordmark width={16} height={16} color="#0D0D0D" aria-hidden />} toggle={btn("GOAT", () => setUi({ mode: "bots" }))} back={btn("Back", () => history.back())} forward={btn("Forward", () => history.forward())}
+        <P.ThreadSidebarTop mark={<GoatWordmark data-goat-mark="" width={16} height={16} color="#0D0D0D" style={{ flexShrink: 0 }} aria-hidden />} toggle={btn("GOAT", () => setUi({ mode: "bots" }))} back={btn("Back", () => history.back())} forward={btn("Forward", () => history.forward())}
           bell={plannedProps("notifications")} count={null} />
         {(!snap.state.cardsCaughtUp || snap.fromCache) && <P.UpdatingLine text={snap.connection === "closed" ? "Not connected to GOAT host" : "Updating"} />}
       </>}
@@ -139,14 +140,15 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const snap = useHost();
-  const [hidden, setHidden] = useState<Set<string>>(new Set());
   const outbox = card ? snap.outbox.filter((o) => o.target.threadId === card.id) : [];
   // New content at the end scrolls to the bottom; an older page prepended keeps the reader's place.
   const anchor = useRef<{ first: string | undefined; last: string | undefined; height: number }>({ first: undefined, last: undefined, height: 0 });
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const first = thread.entries[0]?.key, last = thread.entries.at(-1)?.key;
+    // Keys follow what the v1 timeline draws: the log lines, and the streamed text (a growing answer stays in view).
+    const first = view?.lines[0]?.seq.toString();
+    const last = `${view?.lines.at(-1)?.seq ?? 0}:${Object.values(view?.streaming ?? {}).reduce((n, t) => n + t.length, 0)}`;
     const prev = anchor.current;
     if (last !== prev.last) el.scrollTop = el.scrollHeight;
     else if (first !== prev.first) el.scrollTop += el.scrollHeight - prev.height;
@@ -162,9 +164,18 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
   const [newSelection, setNewSelection] = useState<Selection>(DEFAULT_SELECTION);
   const busy = useRef(false);
   const [submitting, setSubmitting] = useState(false);
+  // Needs-you dock (structure/70): the thread's asks are answered in the composer's top drawer; v1's timeline keeps the record.
+  const dock = useComposerDock({ threadId: card?.id ?? null, openRequests: card ? thread.openRequests : [], requestItems: thread.requestItems,
+    hasOlder: thread.hasOlder, draft, setDraft, suspended: editing !== null });
   const submit = async () => {
+    if (busy.current) return;
+    // A question in the dock: Enter answers it (Next question / Submit). Editing a queued message never touches the dock.
+    if (!editing && dock.active === "question") { await dock.beforeSend(); return; }
     const text = draft.trim();
-    if (!text || busy.current) return;
+    if (!text) return;
+    // An open approval is declined only when the message really goes out (not while a model change is pending).
+    if (!editing && card && modelChangePending(card.id)) return;
+    if (!editing && !(await dock.beforeSend())) return;
     busy.current = true; setSubmitting(true);
     try { await submitText(text); } finally { busy.current = false; if (mounted.current) setSubmitting(false); }
   };
@@ -177,8 +188,8 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
     if (card) {
       // While a model change is pending the message stays in the composer (sending would race the change).
       if (modelChangePending(card.id)) return;
-      client.sendMessage({ threadId: card.id }, text, card.followUpMode === "followup" ? "followup" : "steer");
-      setDraft("");
+      client.sendMessage({ threadId: card.id }, text, card.followUpMode === "steer" ? "steer" : "followup");
+      setDraft((d) => (d.trim() === text ? "" : d));
       return;
     }
     const r = await run({ type: "start_thread", kind: "user", title: text.slice(0, 80), modelSelection: newSelection, runtimeMode: "full-access", text });
@@ -223,12 +234,9 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
           {thread.hasOlder && <div {...(btn("Load earlier messages", () => client.readOlder(card.id)) as object)} data-load-older=""
             style={{ color: "#5D5D5DD9", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12.5, padding: "0 0 12px", textAlign: "center" }}>Load earlier messages</div>}
           {view && <V1Boundary style={{ display: "contents" }}>
-            <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={view.streaming} onOpenThread={onStarted}
+            <V1ThreadTimeline threadId={card.id} lines={view.lines} streaming={view.streaming} streamKinds={view.streamKinds} onOpenThread={onStarted}
               renderMessage={(m) => m.role === "user" ? <P.TlUser text={m.text} /> : <P.TlAnswer text={m.text} />} />
           </V1Boundary>}
-          {thread.openRequests.filter((rq) => !hidden.has(rq.requestId)).map((rq) => (
-            <div key={rq.requestId} style={{ paddingBottom: 12 }}><RequestCard threadId={card.id} request={rq} item={thread.requestItems[rq.requestId]} onLoadDetails={thread.hasOlder ? () => client.readOlder(card.id) : undefined} onHide={() => setHidden((h) => new Set(h).add(rq.requestId))} /></div>
-          ))}
           {outbox.map((o) => (
             <div key={o.clientRequestId} data-outbox={o.status}>
               <P.TlUser text={o.text} />
@@ -244,16 +252,17 @@ function ThreadColumn({ card, onStarted }: { card: ThreadCard | null; onStarted:
         </P.Timeline> : null}
       </div>}
       composer={<>
+        {dock.error && <div role="alert" style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>{dock.error}</div>}
         {(error || editing) && <div role={error ? "alert" : undefined} style={{ maxWidth: 672, margin: "0 auto 6px", padding: "0 48px", color: "#5D5D5D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {error ?? <>Editing a queued message · <span {...(btn("Cancel editing", () => { setEditing(null); setDraft(""); }) as object)} style={{ textDecoration: "underline" }}>Cancel</span></>}
         </div>}
-        <P.ThreadComposer banner={banner}
-          input={<textarea className="goat2-input" rows={2} value={draft} placeholder="Ask anything. @ files, $ skills, / commands" aria-label="Message"
-            onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
+        <P.ThreadComposer banner={banner} drawer={dock.drawer}
+          input={<textarea className="goat2-input" rows={2} value={draft} placeholder={dock.placeholder ?? "Ask anything. @ files, $ skills, / commands"} aria-label="Message" disabled={dock.inputDisabled}
+            onChange={(e) => dock.onInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}
             style={{ color: "#0D0D0D", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 14, lineHeight: "22px" }} />}
           plus={plannedProps("attachments")} access={plannedProps("settings-accounts")} spinner={running ? <span data-spin="" style={{ display: "inline-flex" }}><P.ComposerSpinner /></span> : null}
           picker={<ModelChip selection={card ? modelChange.selection ?? DEFAULT_SELECTION : newSelection} onChange={card ? modelChange.change : setNewSelection} label={card?.title ?? "New thread"} error={modelChange.error} applying={card ? modelChange.applying : false} />} effort={plannedProps("runtime-picker-change")}
-          send={sendButton} />
+          send={dock.primary ?? sendButton} />
       </>}
     />
   );

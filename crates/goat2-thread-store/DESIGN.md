@@ -81,6 +81,14 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
    it is not one of the fold keys a checkpoint must have, so older checkpoints stay usable.
    `run.finished.tokenUsage` of the active run sets the card's `contextUsage`; a run that finishes
    without it (including runs settled at a restart) keeps the last value.
+   A steer has its own send boundary: `input.steering {inputId, runId}` (only for a queued input,
+   only into the active run) is synced before the host calls `session.steer` and moves the input to
+   `pendingSteers`. `input.delivered {as: steer}` settles it: accepted -> `steeredInputs`, declined
+   -> front of `queuedInputs` with its original mode, refused -> dropped, unknown -> held behind
+   `resend:<runId>`; a turn delivery for it is refused. `run.finished` (any outcome, so also the
+   restart settlement) moves every pending steer into `resend:<runId>`: a host that dies in the send
+   window gets resend-or-drop, never a second automatic delivery. The status stays `running` in the
+   window; `pendingSteers` is not a required checkpoint fold key.
 3. Not in a run, or when the status changes, or when a run ends, the card is published, card.json and
    the index row are written through, and then thread subscribers are notified. A failed log sync returns the
    error and poisons the thread: nothing is published, and the outcome stays uncertain until a reopen
@@ -139,9 +147,10 @@ map is never held while a thread lock is taken.
    a finished delete sync `threads/` before they clear trash or drop the row, because the row may
    cover an earlier delete whose rename was never synced; a failed sync fails `open` and keeps both.
 4. Settle every active run: its open requests resolve `cancelled`, then `run.finished` is
-   `interrupted` when the run reached the engine (`run.accepted`, an item or request for it, or an
-   accepted turn delivery) and `unknown` otherwise. An unknown run opens request `resend:<runId>`
-   (kind resend) holding its undelivered inputs; it is never re-sent automatically.
+   `interrupted` when the run reached the engine (`run.accepted`, an item or an engine request for
+   it, not a resend request, or an accepted turn delivery) and `unknown` otherwise. An unknown run
+   opens request `resend:<runId>` (kind resend) holding its undelivered inputs; it is never re-sent
+   automatically.
 5. `StartupReport`: threads, index outcome, logs opened, refolded, settled, repaired, abandoned creates,
    removed deletes, corrupt and unsupported threads, per-phase timings.
 
@@ -166,7 +175,14 @@ input.accepted -> queue. input.changed: cancelled -> leaves the queue; text / mo
 queued entry. input.delivered accepted -> leaves the queue (a turn delivery for the active run counts as
 reaching the engine; steer deliveries do not); declined -> stays queued and leaves the run's inputs;
 unknown -> held under `resend:<runId>`. run.finished: run inputs still queued are delivered if the run
-reached the engine, held if the outcome is unknown, else stay queued. request.resolved for a resend
+reached the engine, held if the outcome is unknown or a `resend:<runId>` request is already open,
+else stay queued. Host contract for a run the engine could not start (start failure or a declined
+start): append `request.opened {kind: resend, requestId: resend:<runId>, runId, summary}` and then
+`run.finished {failed}`, with no per-input declined deliveries, so its inputs wait for resend or drop
+instead of staying queued forever. The store refuses a resend request for the active run when it has
+no inputs left to hold, and a turn-declined delivery once that request is open. A resend request
+must use id `resend:<runId>` and name the active run, or repeat one that is already open (the host
+repeats the store's own request after `run.finished {unknown}`). request.resolved for a resend
 request: `resend` puts the held inputs back at the front of the queue, `dropped` discards them.
 child.started / child.reported track running children by id. Status: open request -> needs_you;
 active run -> running; queued inputs -> queued; last run failed -> failed; else idle.

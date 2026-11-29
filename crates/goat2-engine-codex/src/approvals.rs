@@ -168,7 +168,7 @@ pub struct SessionAllowance {
 impl SessionAllowance {
     // GOAT v1 apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts:1150-1170
     pub fn kinds_for(&mut self, mode: RuntimeMode) -> &mut HashSet<ProviderRequestKind> {
-        if self.mode != Some(mode) {
+        if self.mode != Some(mode.clone()) {
             self.kinds.clear();
             self.mode = Some(mode)
         }
@@ -413,7 +413,7 @@ pub mod elicitation {
             for (k, field) in props {
                 let found = options(field).into_iter().find(|(v, _)| {
                     if persist.is_some() {
-                        persistence(v) == Some(o)
+                        persistence(v) == Some(o.clone())
                     } else {
                         once(v) && persistence(v).is_none()
                     }

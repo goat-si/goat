@@ -1,5 +1,5 @@
 // Seam (lane F): replaces v1 apps/web/src/components/chat/V2LifecycleRow.tsx @916b5cc. v1 draws subagent lifecycle rows from environment thread atoms. GOAT 2 children arrive as child.started /
-// child.reported lines (useV1Thread); until the lifecycle row is lifted, a notification row keeps v1's own fallback
+// child.reported lines (seam/goat2/timeline); until the lifecycle row is lifted, a notification row keeps v1's own fallback
 // (the plain work entry row). HandoffTimelineRun is re-exported from the lifted handoff module, as v1 does.
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import type { ReactNode } from "react";

@@ -1519,6 +1519,9 @@ impl Shared {
             let kind = match attachment.kind {
                 ChatAttachmentType::Image => "image",
                 ChatAttachmentType::File => "file",
+                ChatAttachmentType::Unknown(ref kind) => {
+                    return Err(format!("Unsupported attachment type: {kind}"));
+                }
             };
             let context = match resolve(attachment) {
                 Some(path) => format!(
@@ -1659,13 +1662,13 @@ impl Shared {
         let (mode_changed, first_mode_write, model_changed) = {
             let state = self.state.lock().expect("state");
             (
-                state.runtime_mode != Some(settings.runtime_mode),
+                state.runtime_mode != Some(settings.runtime_mode.clone()),
                 state.runtime_mode.is_none(),
                 state.model_selection.as_ref() != Some(&settings.model_selection),
             )
         };
         if mode_changed {
-            self.policy.lock().expect("policy").runtime_mode = settings.runtime_mode;
+            self.policy.lock().expect("policy").runtime_mode = settings.runtime_mode.clone();
             let (modes, config_options) = {
                 let state = self.state.lock().expect("state");
                 (state.modes.clone(), state.config_options.clone())
@@ -1675,7 +1678,10 @@ impl Shared {
                 config_options: &config_options,
                 first_write: first_mode_write,
             };
-            match self.flavor.mode_write(settings.runtime_mode, &context) {
+            match self
+                .flavor
+                .mode_write(settings.runtime_mode.clone(), &context)
+            {
                 ModeWrite::Keep => {}
                 ModeWrite::Unavailable(message) => return Err(message),
                 ModeWrite::SetMode(mode_id) => {
@@ -1701,7 +1707,7 @@ impl Shared {
                     }
                 }
             }
-            self.state.lock().expect("state").runtime_mode = Some(settings.runtime_mode);
+            self.state.lock().expect("state").runtime_mode = Some(settings.runtime_mode.clone());
         }
         if model_changed {
             let setup = {
@@ -2905,7 +2911,7 @@ impl AcpEngineFactory {
             events: events_tx,
             state: Mutex::new(state),
             policy: Mutex::new(RuntimePolicy {
-                runtime_mode: spec.engine.runtime_mode,
+                runtime_mode: spec.engine.runtime_mode.clone(),
                 cwd: Some(spec.engine.cwd.clone()),
                 extra_roots: Vec::new(),
             }),
@@ -3476,7 +3482,7 @@ impl AcpEngineFactory {
         }
         let settings = TurnSettings {
             model_selection: spec.engine.model_selection.clone(),
-            runtime_mode: spec.engine.runtime_mode,
+            runtime_mode: spec.engine.runtime_mode.clone(),
         };
         shared
             .apply_settings(&settings)

@@ -5,7 +5,8 @@
 
 use crate::contract::*;
 
-/// Request id of the resend request for an unknown run.
+/// Request id of a run's resend request: an unknown run, an unknown or pending steer, or a run
+/// the engine could not start.
 pub fn resend_request_id(run: &RunId) -> RequestId {
     RequestId::new(format!("resend:{}", run.as_str()))
 }
@@ -20,7 +21,7 @@ pub fn initial(
 ) -> (ThreadCard, Fold) {
     let card = ThreadCard {
         id: id.clone(),
-        kind: created.kind,
+        kind: created.kind.clone(),
         title: clamp_chars(&created.title, CARD_TITLE_MAX_CHARS),
         project_id: created.project_id.clone(),
         bot_id: created.bot_id.clone(),
@@ -31,7 +32,7 @@ pub fn initial(
         needs_you: None,
         latest_answer_excerpt: String::new(),
         children: ChildCounts::default(),
-        follow_up_mode: created.follow_up_mode,
+        follow_up_mode: created.follow_up_mode.clone(),
         archived_at: None,
         updated_at: at.to_owned(),
         epoch: epoch.clone(),
@@ -47,6 +48,11 @@ pub fn initial(
 fn take_queued(fold: &mut Fold, id: &InputId) -> Option<QueuedInput> {
     let pos = fold.queued_inputs.iter().position(|q| &q.input_id == id)?;
     Some(fold.queued_inputs.remove(pos))
+}
+
+fn take_pending_steer(fold: &mut Fold, id: &InputId) -> Option<QueuedInput> {
+    let pos = fold.pending_steers.iter().position(|q| &q.input_id == id)?;
+    Some(fold.pending_steers.remove(pos))
 }
 
 /// Index of the hold for `run`, creating it and its `resend` request if needed.
@@ -92,6 +98,13 @@ fn is_active(fold: &Fold, run: &RunId) -> bool {
 pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
+        // The steer send boundary: the input leaves the queue and waits in pendingSteers until
+        // input.delivered {as: steer} settles it or its run ends (then it is held for resend).
+        LogEvent::InputSteering(e) => {
+            if let Some(input) = take_queued(fold, &e.input_id) {
+                fold.pending_steers.push(input);
+            }
+        }
         LogEvent::ThreadChanged(e) => {
             if let Some(title) = &e.title {
                 card.title = clamp_chars(title, CARD_TITLE_MAX_CHARS);
@@ -99,11 +112,11 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             if let Some(selection) = &e.model_selection {
                 card.engine.model_selection = selection.clone();
             }
-            if let Some(mode) = e.runtime_mode {
-                card.engine.runtime_mode = mode;
+            if let Some(mode) = &e.runtime_mode {
+                card.engine.runtime_mode = mode.clone();
             }
-            if let Some(mode) = e.follow_up_mode {
-                card.follow_up_mode = mode;
+            if let Some(mode) = &e.follow_up_mode {
+                card.follow_up_mode = mode.clone();
             }
             if let Some(archived_at) = &e.archived_at {
                 card.archived_at = archived_at.clone();
@@ -113,6 +126,7 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             fold.counters.inputs += 1;
             let known = fold.queued_inputs.iter().any(|q| q.input_id == e.input_id)
                 || fold.steered_inputs.iter().any(|q| q.input_id == e.input_id)
+                || fold.pending_steers.iter().any(|q| q.input_id == e.input_id)
                 || fold
                     .held_inputs
                     .iter()
@@ -121,7 +135,7 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 fold.queued_inputs.push(QueuedInput {
                     input_id: e.input_id.clone(),
                     text: e.text.clone(),
-                    mode: e.mode,
+                    mode: e.mode.clone(),
                     source: e.from.clone(),
                     attachments: e.attachments.clone(),
                 });
@@ -138,8 +152,8 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 if let Some(text) = &e.text {
                     fold.queued_inputs[pos].text = text.clone();
                 }
-                if let Some(mode) = e.mode {
-                    fold.queued_inputs[pos].mode = mode;
+                if let Some(mode) = &e.mode {
+                    fold.queued_inputs[pos].mode = mode.clone();
                 }
                 if let Some(to) = e.position {
                     let item = fold.queued_inputs.remove(pos);
@@ -150,7 +164,11 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         }
         LogEvent::InputDelivered(e) => match e.outcome {
             DeliveryOutcome::Accepted => {
-                let taken = take_queued(fold, &e.input_id);
+                let taken = if e.delivered_as == DeliveredAs::Steer {
+                    take_pending_steer(fold, &e.input_id).or_else(|| take_queued(fold, &e.input_id))
+                } else {
+                    take_queued(fold, &e.input_id)
+                };
                 // An accepted steer is kept until the next run.started: the engine can still
                 // cancel it, and then it comes back as a followup (owner decision 2026-11-29).
                 if e.delivered_as == DeliveredAs::Steer
@@ -158,12 +176,22 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 {
                     fold.steered_inputs.push(input);
                 }
-                if e.delivered_as == DeliveredAs::Turn && is_active(fold, &e.run_id) {
+                if e.delivered_as != DeliveredAs::Steer && is_active(fold, &e.run_id) {
                     fold.active_run_reached_engine = true;
                 }
             }
             DeliveryOutcome::Declined => {
                 fold.active_run_input_ids.retain(|id| id != &e.input_id);
+                // Declined in its send window: back to the FRONT of the queue with its original
+                // mode, where it was before input.steering took it out.
+                let pending = if e.delivered_as == DeliveredAs::Steer {
+                    take_pending_steer(fold, &e.input_id)
+                } else {
+                    None
+                };
+                if let Some(input) = pending {
+                    fold.queued_inputs.insert(0, input);
+                }
                 // Declined while still queued: it stays queued. Declined after the engine had
                 // accepted it (a cancelled steer): back to the END of the queue as a followup,
                 // like v1 re-dispatching the same message (Orchestrator.ts:5004-5030).
@@ -183,10 +211,20 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 // Fails closed: the input leaves the queue and is never retried.
                 fold.active_run_input_ids.retain(|id| id != &e.input_id);
                 take_queued(fold, &e.input_id);
+                if e.delivered_as == DeliveredAs::Steer {
+                    take_pending_steer(fold, &e.input_id);
+                }
             }
-            DeliveryOutcome::Unknown => {
+            DeliveryOutcome::KnownUnknown | DeliveryOutcome::Unknown(_) => {
                 fold.active_run_input_ids.retain(|id| id != &e.input_id);
-                if let Some(input) = take_queued(fold, &e.input_id) {
+                // Only a steer outcome settles a pending steer; a turn (or an unknown 'as', folded
+                // as a turn) leaves it in its send window for its own outcome or the run's end.
+                let taken = if e.delivered_as == DeliveredAs::Steer {
+                    take_pending_steer(fold, &e.input_id).or_else(|| take_queued(fold, &e.input_id))
+                } else {
+                    take_queued(fold, &e.input_id)
+                };
+                if let Some(input) = taken {
                     let i = ensure_resend(fold, &e.run_id);
                     fold.held_inputs[i].inputs.push(input);
                 }
@@ -221,7 +259,11 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
             }
         }
         LogEvent::RequestOpened(e) => {
-            if e.run_id.as_ref().is_some_and(|run| is_active(fold, run)) {
+            // An engine request is evidence the run reached the engine; the host's own resend
+            // request (start failure, unknown steer) is not.
+            if e.kind != RequestKind::Resend
+                && e.run_id.as_ref().is_some_and(|run| is_active(fold, run))
+            {
                 fold.active_run_reached_engine = true;
             }
             if !fold
@@ -253,11 +295,20 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     card.context_usage = Some(usage.clone());
                 }
                 let run_inputs = std::mem::take(&mut fold.active_run_input_ids);
+                // The host opens resend:<runId> just before run.finished when the engine could not
+                // start the run (start failure or a declined start): nothing reached the engine, so
+                // the inputs wait for the person's resend or drop instead of staying queued forever.
+                let resend_open = fold
+                    .open_requests
+                    .iter()
+                    .any(|r| r.request_id == resend_request_id(&e.run_id));
                 if fold.active_run_reached_engine {
                     for id in &run_inputs {
                         take_queued(fold, id);
                     }
-                } else if e.outcome == RunOutcome::Unknown {
+                } else if matches!(e.outcome, RunOutcome::KnownUnknown | RunOutcome::Unknown(_))
+                    || resend_open
+                {
                     let held: Vec<QueuedInput> = run_inputs
                         .iter()
                         .filter_map(|id| take_queued(fold, id))
@@ -265,12 +316,19 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     let i = ensure_resend(fold, &e.run_id);
                     fold.held_inputs[i].inputs.extend(held);
                 }
-                if e.outcome == RunOutcome::Unknown {
+                if matches!(e.outcome, RunOutcome::KnownUnknown | RunOutcome::Unknown(_)) {
                     ensure_resend(fold, &e.run_id);
+                }
+                // Steers still in their send window may have reached the engine: held for the
+                // person to resend or drop, never delivered again by themselves.
+                if !fold.pending_steers.is_empty() {
+                    let pending = std::mem::take(&mut fold.pending_steers);
+                    let i = ensure_resend(fold, &e.run_id);
+                    fold.held_inputs[i].inputs.extend(pending);
                 }
                 fold.active_run_id = None;
                 fold.active_run_reached_engine = false;
-                fold.last_run_outcome = Some(e.outcome);
+                fold.last_run_outcome = Some(e.outcome.clone());
             }
         }
         LogEvent::ChildStarted(e) => {
@@ -305,7 +363,7 @@ pub fn refresh_status(card: &mut ThreadCard, fold: &Fold) {
     if let Some(request) = fold.open_requests.last() {
         card.status = ThreadStatus::NeedsYou;
         card.needs_you = Some(NeedsYou {
-            kind: request.kind,
+            kind: request.kind.clone(),
             summary: clamp_chars(&request.summary, NEEDS_YOU_SUMMARY_MAX_CHARS),
         });
         return;

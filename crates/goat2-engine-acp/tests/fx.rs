@@ -385,7 +385,7 @@ async fn subagent_call_reports_child_progress() {
                 title,
                 progress,
                 ..
-            } if subagent_id == "sub-1" => Some((*status, title.clone(), progress.clone())),
+            } if subagent_id == "sub-1" => Some((status.clone(), title.clone(), progress.clone())),
             _ => None,
         })
         .collect();
@@ -405,7 +405,9 @@ async fn subagent_call_reports_child_progress() {
                     prompt,
                     result,
                     ..
-                } if subagent_id == "sub-1" => Some((item.status, prompt.clone(), result.clone())),
+                } if subagent_id == "sub-1" => {
+                    Some((item.status.clone(), prompt.clone(), result.clone()))
+                }
                 _ => None,
             },
             _ => None,
