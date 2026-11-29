@@ -635,9 +635,12 @@ impl Host {
             .map(|(_, start)| start)
             .collect();
         let mut groups: Vec<i32> = pending.into_values().flatten().collect();
+        // Aborted starts are waited on below too: a start task holds a Host clone.
+        let mut aborted: Vec<tokio::task::AbortHandle> = Vec::new();
         for start in stuck {
             if let Some(task) = start.task {
                 task.abort();
+                aborted.push(task);
             }
             groups.extend(start.group);
         }
@@ -655,8 +658,27 @@ impl Host {
             }
         }
         self.engine_groups_changed();
-        for task in self.inner.tasks.lock().expect("tasks").drain(..) {
+        let tasks: Vec<_> = self.inner.tasks.lock().expect("tasks").drain(..).collect();
+        for task in &tasks {
             task.abort();
+        }
+        aborted.extend(tasks);
+        // An aborted task drops its Host clone (and, with the last one, the store lock) only
+        // when the runtime polls it again; the flush below may finish without yielding, so wait
+        // for them (bounded) and a caller can reopen the data folder right after (P3-T: 4 of 722
+        // reopens in the same runtime found the store still locked). A task aborted while it
+        // awaits spawn_blocking reports finished while that blocking closure may still hold the
+        // store until it returns.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while aborted.iter().any(|task| !task.is_finished()) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let unfinished = aborted.iter().filter(|task| !task.is_finished()).count();
+        if unfinished > 0 {
+            tracing::warn!(
+                unfinished,
+                "shutdown: aborted tasks still running after 2 s; the store may stay locked"
+            );
         }
         self.inner.actors.lock().expect("actors").clear();
         // The search backfill holds the store one thread at a time; stop and join it so it never
@@ -1354,5 +1376,47 @@ fn new_live() -> LiveThread {
     LiveThread {
         tx: broadcast::channel(1024).0,
         streaming: Vec::new(),
+    }
+}
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    /// Holds a Host clone and drops it slowly, as an aborted actor or flusher still being torn
+    /// down does.
+    struct SlowDrop(#[allow(dead_code)] Host);
+    impl Drop for SlowDrop {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    /// P3-T: shutdown returned while an aborted task still held a Host clone (and the store
+    /// lock), so reopening the data folder right after could find it locked. Fails on the old
+    /// shutdown (count 2), passes once shutdown waits for its aborted tasks.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_returns_after_its_aborted_tasks_dropped_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let stall = StallRecorder::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            stall,
+        )
+        .unwrap();
+        let guard = SlowDrop(host.clone());
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        });
+        host.track(&task);
+        host.shutdown().await;
+        assert_eq!(
+            Arc::strong_count(&host.inner),
+            1,
+            "an aborted task still holds the host"
+        );
     }
 }

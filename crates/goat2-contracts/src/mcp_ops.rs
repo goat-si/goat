@@ -33,6 +33,16 @@ impl<'de> Deserialize<'de> for GitRefName {
         Ok(Self(s.to_owned()))
     }
 }
+impl GitRefName {
+    /// The name as the wire decoder reads it (ASCII whitespace trimmed, non-empty), or `None`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let s = raw.trim_matches(|c: char| c == ' ' || ('\u{9}'..='\u{d}').contains(&c));
+        (!s.is_empty()).then(|| Self(s.to_owned()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 crate::open_enum! { pub enum McpThreadStatus => McpThreadStatusKnown { Idle => "idle", Preparing => "preparing", Queued => "queued", Starting => "starting", Running => "running", Waiting => "waiting", Completed => "completed", Interrupted => "interrupted", Failed => "failed", Cancelled => "cancelled", RolledBack => "rolled_back", } }
 crate::open_enum! { pub enum WorktreeMcpFailureCode { CapabilityDenied => "capability_denied", ThreadNotFound => "thread_not_found", ProjectNotFound => "project_not_found", AlreadyInWorktree => "already_in_worktree", HandoffInProgress => "handoff_in_progress", InvalidRequest => "invalid_request", OperationFailed => "operation_failed", ThreadCredentialRequired => "thread_credential_required", } }
 crate::open_enum! { pub enum WorktreeSetupStatus { Started => "started", NoScript => "no-script", Skipped => "skipped", Failed => "failed", } }

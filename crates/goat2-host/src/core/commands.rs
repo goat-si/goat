@@ -1180,29 +1180,27 @@ fn provider_change(
     let current = card.engine.provider_instance_id.to_string();
     let wanted = selection.instance_id.to_string();
     if wanted == current {
+        // G9c: a model another provider lists and this instance does not would run under the
+        // wrong driver too; ids nobody lists (custom models) stay allowed.
+        if let Some(other) = host
+            .inner
+            .providers
+            .model_elsewhere(&current, &selection.model)
+        {
+            let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
+                ("bot", "Create a new bot")
+            } else {
+                ("thread", "Start a new thread")
+            };
+            let (own, theirs) = provider_names(host, &current, &other);
+            return Err(command_error(
+                Reason::InvalidRequest,
+                format!("This {thing} runs on {own}. {replacement} to use {theirs}."),
+            ));
+        }
         return Ok(None);
     }
-    let providers = &host.inner.providers;
-    let (from_instance, to_instance) = (providers.instance(&current), providers.instance(&wanted));
-    let driver = |instance: &Option<ProviderInstance>, id: &str| {
-        instance
-            .as_ref()
-            .map_or_else(|| id.to_owned(), |i| i.driver.clone())
-    };
-    let (from, to) = (
-        driver(&from_instance, &current),
-        driver(&to_instance, &wanted),
-    );
-    // Two instances of one driver: "Codex (Account 2)" by the name given in Settings > Providers,
-    // else by id; the driver's default instance (id = driver) is just "Codex".
-    let label = |instance: &Option<ProviderInstance>, id: &str, driver: &str| {
-        let shown = driver_display_name(driver);
-        match instance.as_ref().and_then(|i| i.display_name.as_deref()) {
-            Some(name) => format!("{shown} ({name})"),
-            None if id == driver => shown.to_owned(),
-            None => format!("{shown} ({id})"),
-        }
-    };
+    let to_instance = host.inner.providers.instance(&wanted);
     // The store's own condition (lane C, goat2_contracts_g9): no input and no run yet, and no
     // engine session recorded.
     let fold = host.inner.store.fold(thread_id);
@@ -1229,25 +1227,42 @@ fn provider_change(
     } else {
         ("thread", "Start a new thread")
     };
-    let message = if from == to {
-        format!(
-            "This {thing} runs on {}. {replacement} to use {}.",
-            label(&from_instance, &current, &from),
-            label(&to_instance, &wanted, &to)
-        )
-    } else {
-        format!(
-            "This {thing} runs on {}. {replacement} to use {}.",
-            driver_display_name(&from),
-            driver_display_name(&to)
-        )
-    };
+    let (own, theirs) = provider_names(host, &current, &wanted);
+    let message = format!("This {thing} runs on {own}. {replacement} to use {theirs}.");
     Err(command_error(Reason::InvalidRequest, message))
+}
+
+/// How the provider lock names two instances: by driver ("Codex", "Claude") when the drivers
+/// differ; two instances of one driver by the name given in Settings > Providers ("Codex
+/// (Account 2)"), else by id, the driver's default instance (id = driver) as just "Codex".
+pub(crate) fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
+    let instance = |id: &str| host.inner.providers.instance(id);
+    let (own_i, other_i) = (instance(own), instance(other));
+    let driver = |i: &Option<ProviderInstance>, id: &str| {
+        i.as_ref()
+            .map_or_else(|| id.to_owned(), |i| i.driver.clone())
+    };
+    let (own_d, other_d) = (driver(&own_i, own), driver(&other_i, other));
+    if own_d != other_d {
+        return (
+            driver_display_name(&own_d).to_owned(),
+            driver_display_name(&other_d).to_owned(),
+        );
+    }
+    let label = |i: &Option<ProviderInstance>, id: &str, d: &str| {
+        let shown = driver_display_name(d);
+        match i.as_ref().and_then(|i| i.display_name.as_deref()) {
+            Some(name) => format!("{shown} ({name})"),
+            None if id == d => shown.to_owned(),
+            None => format!("{shown} ({id})"),
+        }
+    };
+    (label(&own_i, own, &own_d), label(&other_i, other, &other_d))
 }
 
 /// v1 PROVIDER_DISPLAY_NAMES (packages/contracts/src/model.ts:196 @916b5ccc1b2); other kinds
 /// show as their slug.
-fn driver_display_name(driver: &str) -> &str {
+pub(crate) fn driver_display_name(driver: &str) -> &str {
     match driver {
         "antigravity" => "Antigravity",
         "codex" => "Codex",

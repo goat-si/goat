@@ -22,4 +22,5 @@ pub mod store;
 pub mod terminal;
 pub mod thread_actions;
 pub mod util;
+pub mod vcs_refs;
 pub mod ws;

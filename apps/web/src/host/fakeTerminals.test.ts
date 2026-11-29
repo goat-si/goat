@@ -217,7 +217,7 @@ it("dedupes only terminal open, and lets repeated list and close see the current
   expect((await close(other.terminalId)).value).toEqual({ accepted: true });
   expect((await close(terminal.terminalId)).value).toEqual({ accepted: true });
   expect((await client.command({ type: "terminal_list", threadId: open.threadId }, id)).value?.terminals)
-    .toEqual([{ ...terminal, live: false }, { ...other, live: false }]);
+    .toEqual([]);
   const ended = await new Promise<FrameOf<TerminalFrame, "terminal_exited">>((resolve) => {
     const stop = client.watchTerminal(terminal.terminalId, grid, (frame) => {
       if (frame.type === "terminal_exited") {

@@ -5,10 +5,12 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { TERMINAL_INPUT_OVERFLOW } from "./wire.ts";
 import type { ClientFrame, CommandBody, CommandResult, HostFrame, HostSettings, InputModeKnown, LogLine, TerminalCursor, TerminalFrame } from "./wire.ts";
 import type { ProviderCommandBody, ServerProviderEntry } from "../providers/wire.ts";
-import type { Project } from "@goat2/contracts-rs";
+import type { CommandError, Project, VcsListRefsResult } from "@goat2/contracts-rs";
 
 /** The host's projects (subscribe_projects): the live list, or the host's refusal while its projects module is a lane. */
 export type ProjectsFeed = { readonly projects: ReadonlyArray<Project>; readonly unavailable: string | null };
+/** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
+export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsResult } | { readonly ok: false; readonly error: CommandError };
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */
@@ -439,6 +441,15 @@ export class HostClient {
 
   terminalList(threadId: string) {
     return this.command({ type: "terminal_list", threadId });
+  }
+
+  /** A folder's git branches and remote-tracking refs (list_refs, lane R-REF): v1 VcsListRefsInput fields in
+   * (cwd, query, cursor, limit, refKind, includeMatchingRemoteRefs, refresh), v1 VcsListRefsResult out. A folder outside
+   * any repository answers isRepo: false. Every call reads the repository again. */
+  async listRefs(input: Omit<CommandBody<"list_refs">, "type">): Promise<ListRefsAnswer> {
+    const result = await this.command({ type: "list_refs", ...input });
+    if (result.ok && result.value?.listRefs) return { ok: true, value: result.value.listRefs };
+    return { ok: false, error: result.error ?? { code: "internal", reason: "internal", message: "The host answered list_refs without refs.", retryable: false } };
   }
 
   async terminalClose(terminalId: string) {

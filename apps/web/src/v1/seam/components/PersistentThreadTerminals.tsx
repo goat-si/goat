@@ -24,6 +24,7 @@ import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../term
 import { MAX_TERMINALS_PER_GROUP } from "../../types";
 import { setTerminalsVisible } from "../state/terminal";
 import { adoptDrawerTerminalIds, terminalLabelsOf as labelsOf, useThreadTerminals } from "../state/threadTerminals";
+import "../goat2/terminal/terminalPanel.css";
 import {
   TerminalMoveAction, moveDrawerTerminalToPanel, movePanelTerminalToDrawer, usePanelTerminalIds, useReconcilePanelTerminals,
 } from "../goat2/terminal/terminalMove";

@@ -6,6 +6,7 @@ import type { ConnectionState, Transport } from "./transport.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
+import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
 import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
@@ -21,6 +22,9 @@ export interface FakeWorld {
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
   providers?: FakeProviders;
+  /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
+   * for a folder outside a repository. */
+  refs?: Record<string, FakeRepo>;
 }
 export interface FakeOptions {
   /** "never": the socket stays connecting (send-first scenes). */
@@ -237,7 +241,8 @@ export class FakeHost implements Transport {
       this.openTerminal(frame);
       return;
     }
-    if (frame.type === "terminal_list" || frame.type === "terminal_close") {
+    // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
+    if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "list_refs") {
       this.emit({ ...this.run(frame), reqId: frame.reqId });
       return;
     }
@@ -327,6 +332,11 @@ export class FakeHost implements Transport {
       case "terminal_close":
         return this.terminals.close(frame.terminalId) ? this.ok({ accepted: true })
           : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
+      case "list_refs": {
+        const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, ...input } = frame;
+        if (!frame.cwd.startsWith("/")) return this.fail("invalid_request", "cwd must be an absolute path");
+        return this.ok({ listRefs: listFakeRefs(this.world.refs?.[frame.cwd], input) });
+      }
       case "send_input": {
         if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
         const t = this.world.threads[frame.threadId];

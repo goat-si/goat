@@ -678,6 +678,15 @@
       ],
       "type": "string"
     },
+    "VcsRefKind": {
+      "description": "v1 `VcsListRefsInput.refKind` (git.ts:151). Closed: an unknown kind is refused.",
+      "enum": [
+        "all",
+        "local",
+        "remote"
+      ],
+      "type": "string"
+    },
     "WorkspaceStrategy": {
       "description": "Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is\nworktreePath ?? root. Omitted worktree defaults are selected by the host.",
       "oneOf": [
@@ -1806,6 +1815,65 @@
         "reqId",
         "clientRequestId",
         "terminalId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after\nthe ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`\nwith `listRefs`. A folder outside any Git repository, or one that does not exist, answers\n`isRepo: false` with no refs. A read: every frame is answered afresh, never replayed.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cursor": {
+          "description": "Index of the first ref to return: a previous answer's `nextCursor`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includeMatchingRemoteRefs": {
+          "description": "Keep `origin/x` next to a local `x` (v1 drops it by default).",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "refKind": {
+          "$ref": "#/$defs/VcsRefKind"
+        },
+        "refresh": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "list_refs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
       ],
       "type": "object"
     },

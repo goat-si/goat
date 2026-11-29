@@ -1176,6 +1176,17 @@
             }
           ]
         },
+        "listRefs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VcsListRefsResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of list_refs."
+        },
         "mcpCallTool": {
           "anyOf": [
             {
@@ -7612,6 +7623,92 @@
       "required": [
         "kind",
         "text"
+      ],
+      "type": "object"
+    },
+    "VcsListRefsResult": {
+      "description": "v1 `VcsListRefsResult` (git.ts:295-303). A folder that is not in a Git repository (or does not\nexist) answers `isRepo: false` with no refs.",
+      "properties": {
+        "hasPrimaryRemote": {
+          "type": "boolean"
+        },
+        "isAtRepositoryRoot": {
+          "type": "boolean"
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "description": "The `cursor` of the next page, `null` on the last page.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/VcsRef"
+          },
+          "type": "array"
+        },
+        "totalCount": {
+          "description": "Refs matching the kind and query, across all pages.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "refs",
+        "isRepo",
+        "hasPrimaryRemote",
+        "nextCursor",
+        "totalCount"
+      ],
+      "type": "object"
+    },
+    "VcsRef": {
+      "description": "v1 `VcsRef` (git.ts:84-94): one local branch or remote-tracking ref.",
+      "properties": {
+        "current": {
+          "type": "boolean"
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "isRemote": {
+          "type": "boolean"
+        },
+        "name": {
+          "$ref": "#/$defs/GitRefName",
+          "description": "`dev` for a local branch, `origin/dev` for a remote-tracking ref."
+        },
+        "remoteName": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "upstreamRef": {
+          "$ref": "#/$defs/GitRefName",
+          "description": "Full Git ref of a local branch's upstream, for example `refs/remotes/origin/feature`."
+        },
+        "worktreePath": {
+          "description": "The worktree this branch is checked out in (the asking checkout's root for the current\nbranch), `null` when none.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "current",
+        "isDefault",
+        "worktreePath"
       ],
       "type": "object"
     },

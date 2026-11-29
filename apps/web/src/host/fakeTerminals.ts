@@ -71,6 +71,9 @@ export class FakeTerminals {
   private terminals = new Map<string, Terminal>();
   private views = new Map<string, View>();
   private stopped = new Set<string>();
+  /** Terminals a person closed: goat2-host removes their record and history from the core (terminal.rm), so the
+   * thread's list no longer has them; a terminal that ended on its own stays listed, not live. */
+  private removed = new Set<string>();
   /** Stopped terminals a new view asked for while input was still queued (goat2-host terminal/ws.rs `resume`). */
   private resume = new Set<string>();
   private frames: TerminalFrame[] = [];
@@ -100,12 +103,14 @@ export class FakeTerminals {
   }
 
   list(threadId: string) {
-    return [...this.terminals.values()].map((terminal) => terminal.summary).filter((terminal) => terminal.threadId === threadId);
+    return [...this.terminals.values()].map((terminal) => terminal.summary)
+      .filter((terminal) => terminal.threadId === threadId && !this.removed.has(terminal.terminalId));
   }
 
   close(terminalId: string) {
     const terminal = this.terminals.get(terminalId);
     if (!terminal) return false;
+    this.removed.add(terminalId);
     if (terminal.summary.live) {
       if (terminal.attach.end) {
         terminal.attach.end.follow = { type: "final", reason: "killed" };
