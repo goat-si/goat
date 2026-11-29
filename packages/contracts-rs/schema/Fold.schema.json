@@ -693,6 +693,13 @@
           "minLength": 1,
           "type": "string"
         },
+        "itemOrdinal": {
+          "description": "`TurnItem.ordinal` of the same latest item that sets `itemId`, `runId` and `lastSeq`, so\na client can order a live item of the same run (which has an ordinal but no log seq)\nagainst this snapshot. The thread-store fold sets it on insert and on every update, also\nwhen that item's id is left out for being out of bound. Absent in entries folded before\nthis field: the order against a live item is then unknown. Null is invalid.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
         "lastAt": {
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
           "type": "string"
@@ -2493,7 +2500,7 @@
       "description": "Outcome of the last finished run, for the `failed` status after later events."
     },
     "nativeAgents": {
-      "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, runId, status, title, task, model, childThreadId\nand last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThis fold is carried in card.json and checkpoints, not the startup card index; the store\nrestores it on first touch. Old data reads empty with nativeAgentsFrom absent. Tracking\nstarts at the applied seq when first folded by the implementing store, or 1 for new threads. UI history\nis partial if nativeAgentsFrom is absent or > 1, or nativeAgentsTruncated > 0.",
+      "description": "Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):\nnative history, keyed by (driver, subagentId). Each item.completed, including late\nitems after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,\nchildThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's\nnon-terminal entries become interrupted.\nKeep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.\nThe history lives in the in-memory fold and card.json, not the startup card index; the store\nrestores it on first touch. A checkpoint line may carry it (stores up to lane A's\ncheckpoint change) or leave it out; readers take the history from the fold, card.json or\nthread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint\nwithout it tracks from the next folded line (nativeAgentsFrom = that seq). Old data reads empty with nativeAgentsFrom absent. Tracking\nstarts at the applied seq when first folded by the implementing store, or 1 for new threads. UI history\nis partial if nativeAgentsFrom is absent or > 1, or nativeAgentsTruncated > 0.",
       "items": {
         "$ref": "#/$defs/NativeAgentSummary"
       },
@@ -2534,7 +2541,7 @@
       "type": "array"
     },
     "runningChildIds": {
-      "description": "Children started and not yet reported; `card.children.running` is its length.",
+      "description": "Children started and not yet reported: the host's record of unreported children (restart\nreporting). Since goat2 9f5e8d8 `card.children` is derived from the child cards, not from this.",
       "items": {
         "$ref": "#/$defs/ThreadId"
       },

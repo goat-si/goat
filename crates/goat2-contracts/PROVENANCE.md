@@ -10,6 +10,8 @@ GOAT 2-only persisted fold and caught-up snapshot: v1 projected subagents from i
 
 C5-10 adds optional `itemId` (latest TurnItem id) and `firstItemId` (the item that created the entry) to `NativeAgentSummary`, GOAT 2-only, at P3-A's request (goat2_agents_view) so checkpoint-only history can match a request's `itemId`/`parentItemId` and a live `item_started` to the same item without assuming `subagentId` equals an item id. Intermediate items of one subagent are not kept (a list would multiply the 256-entry bound); both are absent in entries folded before this field and bounded like `subagentId`. The thread-store fold sets them in the same slice (lane A commit c03333c492e: itemId on every update, firstItemId when the entry is created, an out-of-bound id left absent).
 
+C5-13 adds optional `itemOrdinal` to `NativeAgentSummary` at P3-A's request (goat2_agents_view): `TurnItem.ordinal` of the same latest item as `itemId`, so a live item of the same run (ordinal but no log seq) can be ordered against a snapshot whose completed line is outside loaded history; chosen over a get_turn_item lookup, which can scan the whole log. GOAT 2-only; the fold sets it on insert and update, also when the item id is left out; absent in older entries (order unknown).
+
 ## R-C2 machine routing (v1 `916b5ccc1b2`)
 
 - `ThreadCard.machine`, `DecisionItem.machine`, thread frame origins, machine commands and `MeshCache` are GOAT 2 adaptations from the private PRD [mesh design](https://goat2.lidgeai.com/prd/mesh-design), section “goat2-host 그물 모듈”. Absent machine means this host; the store strips it before writing card.json. The mesh cache is disk-only.

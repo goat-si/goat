@@ -1789,7 +1789,9 @@ pub enum HostFrame {
         sub_id: String,
         thread_id: ThreadId,
         cursor: ThreadCursor,
-        /// Snapshot/resync replaces native history in full; live updates use existing item and run frames.
+        /// Snapshot/resync replaces native history in full, exactly as of `cursor` (never newer, so
+        /// a resumed and a fresh subscription see the same list for the same cursor); live updates
+        /// use the existing item and run frames.
         #[serde(
             default,
             skip_serializing_if = "Vec::is_empty",

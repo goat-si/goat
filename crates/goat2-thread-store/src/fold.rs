@@ -142,6 +142,7 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
         entry.last_seq = line.seq;
         entry.last_at = line.at.clone();
         entry.item_id = item_id;
+        entry.item_ordinal = Some(e.item.ordinal);
         return;
     }
     fold.native_agents.push(NativeAgentSummary {
@@ -154,6 +155,7 @@ fn note_native_agent(card: &ThreadCard, fold: &mut Fold, line: &LogLine, e: &Ite
         model: None,
         item_id: item_id.clone(),
         first_item_id: item_id,
+        item_ordinal: Some(e.item.ordinal),
         child_thread_id: child_thread_id.clone(),
         first_seq: line.seq,
         last_seq: line.seq,

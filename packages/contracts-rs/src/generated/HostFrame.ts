@@ -56,7 +56,9 @@ machine?: MachineRef, subId: string, threadId: ThreadId, usage: ThreadTokenUsage
  */
 machine?: MachineRef, subId: string, threadId: ThreadId, cursor: ThreadCursor,
 /**
- * Snapshot/resync replaces native history in full; live updates use existing item and run frames.
+ * Snapshot/resync replaces native history in full, exactly as of `cursor` (never newer, so
+ * a resumed and a fresh subscription see the same list for the same cursor); live updates
+ * use the existing item and run frames.
  */
 nativeAgents?: Array<NativeAgentSummary>, nativeAgentsTruncated?: number, nativeAgentsFrom?: number, } | { "type": "agent_cursor",
 /**

@@ -401,3 +401,48 @@ fn an_append_as_first_touch_folds_onto_the_restored_history() {
         assert_eq!(written["card"]["id"], "t", "{case}");
     }
 }
+
+// C5-13: itemOrdinal follows the latest updating item (insert and update), and is set even when
+// that item's id is too long for the contract and left out.
+#[test]
+fn native_agent_ordinal_follows_the_latest_item_even_without_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("t", "/w"))
+        .unwrap();
+    let with_ordinal = |id: &str, ordinal: u32, status: &str| {
+        let LogEvent::ItemCompleted(mut e) = agent("r1", id, "a1", status, "task") else {
+            unreachable!()
+        };
+        e.item.ordinal = ordinal;
+        LogEvent::ItemCompleted(e)
+    };
+    store
+        .append(
+            &t,
+            vec![
+                input("i1", "x"),
+                started("r1", &["i1"]),
+                accepted("r1"),
+                with_ordinal("it1", 4, "completed"),
+            ],
+        )
+        .unwrap();
+    let (agents, _, _) = native(&store, "t");
+    assert_eq!(agents[0].item_ordinal, Some(4));
+    let long_id = "i".repeat(257);
+    store
+        .append(&t, vec![with_ordinal(&long_id, 9, "failed")])
+        .unwrap();
+    let (agents, _, _) = native(&store, "t");
+    assert_eq!(
+        agents[0].item_id, None,
+        "an id over 256 UTF-16 units is left out"
+    );
+    assert_eq!(agents[0].item_ordinal, Some(9), "the ordinal is still set");
+    assert_eq!(agents[0].first_item_id, Some(ItemId::new("it1")));
+    let (_, replayed) = replay(dir.path(), "t");
+    assert_eq!(replayed, store.fold(&t).unwrap().unwrap());
+}

@@ -88,7 +88,8 @@ startingInputIds?: Array<InputId>,
  */
 openRequests: Array<RequestOpened>,
 /**
- * Children started and not yet reported; `card.children.running` is its length.
+ * Children started and not yet reported: the host's record of unreported children (restart
+ * reporting). Since goat2 9f5e8d8 `card.children` is derived from the child cards, not from this.
  */
 runningChildIds: Array<ThreadId>,
 /**
@@ -98,12 +99,15 @@ lastRunOutcome: RunOutcome | null, counters: FoldCounters,
 /**
  * Store contract (implemented by the thread-store fold, goat2 2e8997e5efd):
  * native history, keyed by (driver, subagentId). Each item.completed, including late
- * items after run.finished, updates itemId, runId, status, title, task, model, childThreadId
- * and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's
+ * items after run.finished, updates itemId, itemOrdinal, runId, status, title, task, model,
+ * childThreadId and last seq/at; firstItemId and first seq/at stay fixed. On run.finished the run's
  * non-terminal entries become interrupted.
  * Keep the newest 256 by lastSeq; count evictions saturating in nativeAgentsTruncated.
- * This fold is carried in card.json and checkpoints, not the startup card index; the store
- * restores it on first touch. Old data reads empty with nativeAgentsFrom absent. Tracking
+ * The history lives in the in-memory fold and card.json, not the startup card index; the store
+ * restores it on first touch. A checkpoint line may carry it (stores up to lane A's
+ * checkpoint change) or leave it out; readers take the history from the fold, card.json or
+ * thread_caught_up, never from a checkpoint line, and a store that resumes from a checkpoint
+ * without it tracks from the next folded line (nativeAgentsFrom = that seq). Old data reads empty with nativeAgentsFrom absent. Tracking
  * starts at the applied seq when first folded by the implementing store, or 1 for new threads. UI history
  * is partial if nativeAgentsFrom is absent or > 1, or nativeAgentsTruncated > 0.
  */

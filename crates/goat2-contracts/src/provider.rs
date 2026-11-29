@@ -495,10 +495,11 @@ pub struct ServerProviderEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub install: Option<ProviderInstallState>,
-    /// Wire-only latest engine-reported usage, never persisted. At this version no producer exists,
-    /// so the host sends it absent. Lane E2's EngineEvent::ProviderUsage and Host::provider_usage
-    /// (goat2 9514279a23d clears account_id), plus lane B's Codex driver, fill it in their slices.
-    /// The host publishes the entire providers frame on changes; account identifiers stay off wire.
+    /// Wire-only latest engine-reported usage for this instance, never persisted; absent until an
+    /// engine reports (EngineEvent::ProviderUsage; drivers that never report leave it absent). The
+    /// host keeps the latest snapshot per account in memory and serves it here with account_id
+    /// cleared (goat2 d85eb094216). The host publishes the entire providers frame on changes;
+    /// account identifiers stay off the wire.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
