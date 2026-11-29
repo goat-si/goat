@@ -42,3 +42,5 @@ State: `real` = has working code, `stub` = placeholder, `legacy` = superseded, t
 | `crates/goat2-host/src/worktree/` | Rust | runs the `git` program (no libgit2); owns the managed folder `<data dir>/worktrees` (override `worktreesDirectory`); create/remove/list, start-from-origin fetch, preparation log, setup script, preflight; card wiring after C5 | P5-W |
 | `crates/goat2-host/src/terminal/` | Rust | terminals in herdr-core `hc` (bundled pinned `hc`, labels `goat2.thread` / `goat2.data`; touches only its own labelled terminals) | P3-T |
 | `packages/agent-cursor` | TS | one cursor spec (`cursorSpec.json`, theme `goat.default`), goat-cu cursor-motion port (vendored MIT source), v1 cursor ordering on `AgentCursorSnapshot`; no runtime deps | P3-K |
+
+| `apps/web/src/notifications/` | TS | thread notification coordinator over cards, prefs, dock badge; no notification for the thread being viewed (71 I-11) | P5-N |
