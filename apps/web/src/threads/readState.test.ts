@@ -15,6 +15,8 @@ describe("thread read state without host read state", () => {
     expect(isThreadUnread(card(), null, marks({ firstSeen: { t: "Done." } }))).toBe(false);
     expect(isThreadUnread(card({ latestAnswerExcerpt: "New answer." }), null, marks({ firstSeen: { t: "Done." } }))).toBe(true);
     expect(isThreadUnread(card(), null, marks())).toBe(false); // not seen yet
+    // First seen after the first sync, already answered: its answer is news.
+    expect(isThreadUnread(card(), null, marks({ firstSeen: { t: "" } }))).toBe(true);
   });
 });
 

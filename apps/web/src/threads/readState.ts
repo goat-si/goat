@@ -5,7 +5,9 @@
 //   the thread is read, also when another client read it. Only a read here that has not reached the host yet (nothing
 //   happened since, same position) overrides its flag.
 // - Without host read state, a thread is unread when a new answer arrived after this client read it, or, if it never
-//   read it here, after it first saw it (the excerpt changed). Renames, pins and other card updates never make a thread
+//   read it here, after it first saw it (the excerpt changed). Threads present at this client's first full sync are
+//   seen with the answer they had (history is not news); a thread first seen later is seen with no answer, so the answer
+//   it arrives with is unread (ThreadMode records these baselines). Renames, pins and other card updates never make a thread
 //   unread. Limit of this fallback: a new answer with the same excerpt as the last one is not noticed.
 // The open thread is read.
 export interface ReadPosition {

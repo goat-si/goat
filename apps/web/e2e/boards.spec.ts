@@ -367,6 +367,19 @@ test("a read attempted while disconnected does not hide host unread after reconn
   expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
 });
 
+test("without host read state, a thread that first appears already answered is unread; earlier threads are not", async ({ page }) => {
+  await open(page, "1NEM-1");
+  // Threads present at the first sync (t-cron, t-copy) are history: not unread.
+  for (const id of ["t-cron", "t-copy"]) {
+    const font = await page.locator('[data-sidebar-row="goat2-local:' + id + '"] span[dir]').first().evaluate((el) => getComputedStyle(el).fontWeight).catch(() => "absent");
+    expect(font).not.toBe("600");
+  }
+  await addChildCard(page, { id: "t-new", title: "Arrived finished", parent: null, status: "idle", latestAnswerExcerpt: "Here is the result." });
+  const row = page.locator('[data-sidebar-row="goat2-local:t-new"]').and(page.getByTestId("sidebar-row-card"));
+  await expect(row).toBeVisible(); // in Priority (the Threads fold is closed)
+  expect(await row.locator("span[dir]").evaluate((el) => getComputedStyle(el).fontWeight)).toBe("600");
+});
+
 test("Mark all as read takes unread finished threads out of Priority", async ({ page }) => {
   await open(page, "1NEM-1");
   await addChildCard(page, { id: "t-done", title: "Finished elsewhere", parent: null, status: "idle", latestAnswerExcerpt: "", unread: true });

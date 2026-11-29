@@ -112,16 +112,23 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     }
     return out;
   }, [snap.cards, ui.readPositions, ui.firstSeenAnswers, ui.hostReadState, ui.threadId]);
-  // readState.ts: a card flagged unread shows the host keeps read state; until then, remember the answer each thread
-  // had when first seen here (the fallback's baseline for threads never opened here).
+  // readState.ts: a card flagged unread shows the host keeps read state. Until then, the fallback's baseline per thread:
+  // threads present at this client's first full sync keep the answer they had then (history is not news); a thread that
+  // first appears later starts from no answer, so the answer it arrives with is unread.
   useEffect(() => {
     const cards = Object.values(snap.cards);
     if (!ui.hostReadState && cards.some((c) => c.unread === true)) { setUi({ hostReadState: true }); return; }
     if (ui.hostReadState) return;
+    const firstSync = !ui.readBaselineDone;
+    if (firstSync && !(snap.cardsCaughtUp && !snap.fromCache)) return;
     const seen = ui.firstSeenAnswers ?? {};
     const fresh = cards.filter((c) => c.kind !== "bot" && seen[c.id] === undefined && ui.readPositions?.[c.id] === undefined);
-    if (fresh.length > 0) setUi((s) => ({ firstSeenAnswers: { ...s.firstSeenAnswers, ...Object.fromEntries(fresh.map((c) => [c.id, c.latestAnswerExcerpt])) } }));
-  }, [snap.cards, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, setUi]);
+    if (fresh.length === 0 && !firstSync) return;
+    setUi((st) => ({
+      readBaselineDone: true,
+      firstSeenAnswers: { ...st.firstSeenAnswers, ...Object.fromEntries(fresh.map((c) => [c.id, firstSync ? c.latestAnswerExcerpt : ""])) },
+    }));
+  }, [snap.cards, snap.cardsCaughtUp, snap.fromCache, ui.hostReadState, ui.firstSeenAnswers, ui.readPositions, ui.readBaselineDone, setUi]);
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const command = (body: Parameters<typeof client.command>[0], what: string) => {
     setSidebarError(null);
