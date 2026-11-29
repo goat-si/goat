@@ -177,8 +177,9 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   // release rows (v1 markPriorityRead); a released row that ranks again can be held again.
   const holds = useRef(new Map<string, EnvironmentThreadShell["settledOverride"]>());
   const releasedKeys = useRef(new Set<string>());
-  // Rows whose read is in flight stay released even while the host still ranks them unread.
-  const readingKeys = useRef(new Set<string>());
+  // Rows a read plan released stay released until every read of that plan has settled (their folded children may still
+  // rank them while being read); a failed read restores its row through markPriorityRead.
+  const releasingKeys = useRef(new Map<string, number>());
   const [, setReleaseVersion] = useState(0);
   const rankOf = new Map<string, ThreadPriorityRank>();
   const pinned: EnvironmentThreadShell[] = [];
@@ -187,7 +188,7 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
   for (const thread of fold.roots) {
     const key = keyOf(thread);
     const lifted = liftedPriorityRank(ownRank(thread), fold.liftByKey.get(key));
-    if (lifted !== null && !readingKeys.current.has(key)) releasedKeys.current.delete(key);
+    if (lifted !== null && !releasingKeys.current.has(key)) releasedKeys.current.delete(key);
     const rank = holdThreadPriorityRank({ rank: lifted, key, settledOverride: thread.settledOverride, holds: holds.current, released: releasedKeys.current.has(key) });
     const isPinned = thread.pinnedAt != null;
     const section = resolveThreadListSection({ snoozed: false, settled: !isPinned && rank === null, pinned: isPinned, priority: rank !== null });
@@ -344,7 +345,8 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
     }),
   );
   const runRead = (plan: ThreadPriorityReadPlan<EnvironmentThreadShell>) => {
-    for (const thread of plan.markRead) readingKeys.current.add(keyOf(thread));
+    const counts = releasingKeys.current;
+    for (const key of plan.releaseKeys) counts.set(key, (counts.get(key) ?? 0) + 1);
     void markPriorityRead({
       plan,
       release: (keys) => {
@@ -355,11 +357,13 @@ export function ThreadSidebarList(props: ThreadSidebarListProps) {
         releasedKeys.current.delete(key);
         setReleaseVersion((v) => v + 1);
       },
-      visit: async (thread) => {
-        const ok = await props.onMarkRead(thread.id as string);
-        readingKeys.current.delete(keyOf(thread));
-        return ok ? "visited" : "failed";
-      },
+      visit: async (thread) => ((await props.onMarkRead(thread.id as string)) ? "visited" : "failed"),
+    }).finally(() => {
+      for (const key of plan.releaseKeys) {
+        const n = (counts.get(key) ?? 1) - 1;
+        if (n > 0) counts.set(key, n); else counts.delete(key);
+      }
+      setReleaseVersion((v) => v + 1);
     });
   };
   const menuThread = menu ? shells.find((t) => keyOf(t) === menu.key) : undefined;

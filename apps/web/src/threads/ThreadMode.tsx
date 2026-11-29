@@ -15,7 +15,7 @@ import { plannedProps } from "../planned/Planned.tsx";
 import type { UiState } from "../ui-state/uiState.ts";
 import { replaceNextPlace } from "../ui-state/history.ts";
 import { needsYouCount } from "../requests/needsYouCount.ts";
-import { isThreadUnread } from "./readState.ts";
+import { ReadVisits, isThreadUnread, type ReadPosition } from "./readState.ts";
 import { duration } from "../lib/format.ts";
 import { useComposerDock } from "../requests/useDock.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
@@ -56,28 +56,30 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
   const sidebarWidth = useThreadSidebarWidth({ insetLeft: TITLEBAR_LEFT - RAIL, railWidth: RAIL, bellCount: bellCount });
   const client = useClient();
   const [sidebarError, setSidebarError] = useState<string | null>(null);
-  // Reading a thread (readState.ts): this client's marks, and the host's (mark_read). A host without read state refuses
-  // as unavailable and the local marks stand; any other refusal restores the previous local marks (unless a newer visit
-  // replaced them) so the row comes back.
+  // Reading a thread (readState.ts): this client's read position, and the host's (mark_read). A host without read state
+  // refuses as unavailable and the local position stands; any other refusal restores the last confirmed position (only
+  // the newest visit's refusal does, ReadVisits) and returns false, so v1's markPriorityRead brings the row back.
+  const uiRef = useRef(ui);
+  uiRef.current = ui;
+  const visits = useRef(new ReadVisits<ReadPosition>()).current;
+  const setPosition = (id: string, position: ReadPosition | undefined) =>
+    setUi((s) => {
+      const readPositions = { ...s.readPositions };
+      if (position === undefined) delete readPositions[id]; else readPositions[id] = position;
+      return { readPositions };
+    });
   const markRead = async (id: string): Promise<boolean> => {
     const card = snap.cards[id];
-    const at = new Date().toISOString();
-    const prevMark = ui.readMarks[id];
-    const prevAnswer = ui.readAnswers?.[id];
-    setUi((s) => ({ readMarks: { ...s.readMarks, [id]: at }, ...(card ? { readAnswers: { ...s.readAnswers, [id]: card.latestAnswerExcerpt } } : {}) }));
+    setUi((s) => ({ readMarks: { ...s.readMarks, [id]: new Date().toISOString() } }));
     if (!card) return true;
+    const position: ReadPosition = { seq: card.appliedSeq, excerpt: card.latestAnswerExcerpt };
+    const gen = visits.begin(id, uiRef.current.readPositions?.[id]);
+    setPosition(id, position);
     const r = await client.command({ type: "mark_read", threadId: id, seq: card.appliedSeq });
-    if (r.ok) return true;
-    if (r.error?.code === "unavailable") return true;
-    setUi((s) => {
-      if (s.readMarks[id] !== at) return {};
-      const readMarks = { ...s.readMarks };
-      const readAnswers = { ...s.readAnswers };
-      if (prevMark === undefined) delete readMarks[id]; else readMarks[id] = prevMark;
-      if (prevAnswer === undefined) delete readAnswers[id]; else readAnswers[id] = prevAnswer;
-      return { readMarks, readAnswers };
-    });
-    return false;
+    const confirmed = r.ok || r.error?.code === "unavailable";
+    const next = visits.settle(id, gen, confirmed, position);
+    if (next.restore) setPosition(id, next.position);
+    return confirmed;
   };
   // The open thread is read whichever way it was opened (sidebar, link, history, worker panel): marked when it opens
   // (again once its card arrives) and when the person leaves it, so what arrived while it was open is read too.
@@ -97,11 +99,11 @@ export function ThreadMode({ ui, setUi, rail, lights, stamp, toggleSidebar }: {
     const out: Record<string, ThreadCard> = {};
     for (const c of Object.values(snap.cards)) {
       if (c.kind === "bot" || c.archivedAt) continue;
-      const unread = isThreadUnread(c, ui.threadId, ui.readAnswers ?? {});
+      const unread = isThreadUnread(c, ui.threadId, ui.readPositions ?? {});
       out[c.id] = unread === (c.unread ?? false) ? c : { ...c, unread };
     }
     return out;
-  }, [snap.cards, ui.readAnswers, ui.threadId]);
+  }, [snap.cards, ui.readPositions, ui.threadId]);
   // Pin, unpin and rename answer with command_result; a refusal shows under the sidebar's top.
   const command = (body: Parameters<typeof client.command>[0], what: string) => {
     setSidebarError(null);

@@ -327,6 +327,29 @@ test("a refused read brings its row back to Priority", async ({ page }) => {
   await expect(row.and(page.getByTestId("sidebar-row-card"))).toBeVisible();
 });
 
+for (const action of ["Mark all as read", "Clear read threads"] as const) {
+  test("with a slow host, " + action + " takes a launcher lifted by two unread children out of Priority", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.clock.setFixedTime(new Date(2026, 10, 28, 15, 41, 0));
+    await page.goto("/?fake=1NEM-1&latency=400");
+    await expect(page.getByTestId("sidebar-priority-header")).toBeVisible({ timeout: 10000 });
+    for (const id of ["t-kid1", "t-kid2"]) {
+      await addChildCard(page, { id, title: id, parent: { threadId: "t-copy", byItemId: "it-launch" }, status: "idle", latestAnswerExcerpt: "Done.", unread: true });
+    }
+    const parent = page.locator('[data-sidebar-row="goat2-local:t-copy"]').and(page.getByTestId("sidebar-row-card"));
+    await expect(parent).toBeVisible(); // lifted into Priority (the Threads fold is closed)
+    if (action === "Mark all as read") {
+      await page.getByLabel("Priority actions").click();
+      await page.getByRole("menuitem", { name: action }).click();
+    } else {
+      await page.getByRole("button", { name: action }).click();
+    }
+    await expect.poll(() => received(page, "mark_read").then((f) => [...new Set(f.map((x) => String(x.threadId)).filter((id) => id.startsWith("t-kid")))].sort())).toEqual(["t-kid1", "t-kid2"]);
+    await page.waitForTimeout(1200); // both slow reads settle
+    await expect(parent).toHaveCount(0);
+  });
+}
+
 test("the Threads fold is collapsed by default and keeps its open state", async ({ page }) => {
   await open(page, "1NEM-1");
   const toggle = page.getByTestId("sidebar-settled-shelf-toggle");
