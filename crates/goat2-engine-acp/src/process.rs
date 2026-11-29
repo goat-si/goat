@@ -289,6 +289,50 @@ impl std::fmt::Display for ExitSummary {
 /// The shortest time a group gets between TERM and KILL on an ordinary stop.
 const TERM_MIN: Duration = Duration::from_millis(100);
 
+/// What is known about the group, shared with its [GroupKiller]s. The leader is reaped only
+/// while this lock is held or while `reaping` is set, so a holder of the lock knows whether
+/// the group's id may already belong to someone else.
+#[derive(Default)]
+struct GroupState {
+    reaped: Option<ExitStatus>,
+    /// The group is empty with its leader reaped: never signal this pgid again (it could be reused).
+    gone: bool,
+    /// An owner's `wait` that may reap the leader is in flight.
+    reaping: bool,
+    /// A [GroupKiller] asked for a kill while a reap was in flight; that wait does it.
+    kill_requested: bool,
+}
+
+/// Kills a child's process group without access to the [ChildProcess] (another task may hold it
+/// while it waits on the agent's stderr or stops it gracefully).
+#[derive(Clone)]
+pub struct GroupKiller {
+    pid: u32,
+    state: Arc<Mutex<GroupState>>,
+    wake: Arc<tokio::sync::Notify>,
+}
+
+impl GroupKiller {
+    /// KILL the whole group now. Nothing is sent once the leader was reaped (its id may belong to
+    /// a new group); while a wait that may reap it is in flight, that wait sends the KILL.
+    pub fn kill(&self) {
+        let mut state = self.state.lock().expect("group state");
+        if state.gone || state.reaped.is_some() {
+            return;
+        }
+        #[cfg(unix)]
+        if !state.reaping {
+            if !unix::signal_group(self.pid, Signal::Kill) {
+                state.gone = true;
+            }
+            return;
+        }
+        state.kill_requested = true;
+        drop(state);
+        self.wake.notify_one();
+    }
+}
+
 /// A running child that owns its process group.
 pub struct ChildProcess {
     pid: u32,
@@ -299,8 +343,8 @@ pub struct ChildProcess {
     /// Turns true when the agent's stderr reached end of file.
     stderr_closed: tokio::sync::watch::Receiver<bool>,
     kill_grace: Duration,
-    reaped: Option<ExitStatus>,
-    group_gone: bool,
+    group: Arc<Mutex<GroupState>>,
+    kill_wake: Arc<tokio::sync::Notify>,
 }
 
 impl ChildProcess {
@@ -405,13 +449,97 @@ impl ChildProcess {
             stderr_tail,
             stderr_closed,
             kill_grace: launch.kill_grace,
-            reaped: None,
-            group_gone: false,
+            group: Arc::default(),
+            kill_wake: Arc::default(),
         })
     }
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// A handle that kills the group without this value (see [GroupKiller]).
+    pub fn killer(&self) -> GroupKiller {
+        GroupKiller {
+            pid: self.pid,
+            state: Arc::clone(&self.group),
+            wake: Arc::clone(&self.kill_wake),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, GroupState> {
+        self.group.lock().expect("group state")
+    }
+
+    fn reaped(&self) -> Option<ExitStatus> {
+        self.state().reaped
+    }
+
+    /// Reap the leader if it exited, under the state lock.
+    fn try_reap(&mut self) {
+        let mut state = self.group.lock().expect("group state");
+        if state.reaped.is_none()
+            && let Ok(Some(status)) = self.child.try_wait()
+        {
+            state.reaped = Some(status);
+        }
+    }
+
+    /// Wait for the leader to exit (and reap it), at most until `until`; a [GroupKiller]'s kill
+    /// asked meanwhile is sent here, before the leader can have been reaped.
+    async fn wait_leader(
+        &mut self,
+        until: Option<tokio::time::Instant>,
+    ) -> io::Result<Option<ExitStatus>> {
+        enum Woke {
+            Exited(io::Result<ExitStatus>),
+            Killed,
+            Expired,
+        }
+        loop {
+            {
+                let mut state = self.group.lock().expect("group state");
+                if let Some(status) = state.reaped {
+                    return Ok(Some(status));
+                }
+                state.reaping = true;
+            }
+            let killed = self.kill_wake.notified();
+            let expired = async {
+                match until {
+                    Some(until) => tokio::time::sleep_until(until).await,
+                    None => std::future::pending().await,
+                }
+            };
+            // Biased: a poll of `wait` that reaps returns at once, so another branch winning
+            // means the leader is not reaped.
+            let woke = tokio::select! {
+                biased;
+                status = self.child.wait() => Woke::Exited(status),
+                () = killed => Woke::Killed,
+                () = expired => Woke::Expired,
+            };
+            let mut state = self.group.lock().expect("group state");
+            state.reaping = false;
+            match woke {
+                Woke::Exited(Ok(status)) => {
+                    state.reaped = Some(status);
+                    return Ok(Some(status));
+                }
+                Woke::Exited(Err(error)) => return Err(error),
+                Woke::Killed | Woke::Expired => {}
+            }
+            if std::mem::take(&mut state.kill_requested) && !state.gone {
+                #[cfg(unix)]
+                if !unix::signal_group(self.pid, Signal::Kill) {
+                    state.gone = true;
+                }
+                let _ = self.child.start_kill();
+            }
+            if matches!(woke, Woke::Expired) {
+                return Ok(None);
+            }
+        }
     }
 
     /// Take the child's stdin (once).
@@ -427,12 +555,8 @@ impl ChildProcess {
     /// Wait for the child (the group leader) to exit; its group may still hold members, which
     /// [Self::shutdown] or Drop end.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
-        if let Some(status) = self.reaped {
-            return Ok(status);
-        }
-        let status = self.child.wait().await?;
-        self.reaped = Some(status);
-        Ok(status)
+        let status = self.wait_leader(None).await?;
+        Ok(status.expect("waits without a deadline"))
     }
 
     /// Wait, at most `limit`, until the agent's stderr is closed (it exited), so an error built
@@ -458,11 +582,7 @@ impl ChildProcess {
     pub async fn shutdown(&mut self) -> ExitSummary {
         let deadline = tokio::time::Instant::now() + self.kill_grace;
         self.stdin.take();
-        if self.reaped.is_none()
-            && let Ok(Ok(status)) = tokio::time::timeout_at(deadline, self.child.wait()).await
-        {
-            self.reaped = Some(status);
-        }
+        let _ = self.wait_leader(Some(deadline)).await;
         let term_until = deadline.max(tokio::time::Instant::now() + TERM_MIN);
         self.end_group(term_until).await
     }
@@ -507,11 +627,11 @@ impl ChildProcess {
     pub fn group_alive(&self) -> bool {
         #[cfg(unix)]
         {
-            !self.group_gone && unix::group_alive(self.pid)
+            !self.state().gone && unix::group_alive(self.pid)
         }
         #[cfg(not(unix))]
         {
-            self.reaped.is_none()
+            self.reaped().is_none()
         }
     }
 
@@ -521,24 +641,17 @@ impl ChildProcess {
             signalled = true;
             self.signal_group(Signal::Term);
             while self.group_alive() && tokio::time::Instant::now() < deadline {
-                if self.reaped.is_none()
-                    && let Ok(Some(status)) = self.child.try_wait()
-                {
-                    self.reaped = Some(status);
-                }
+                self.try_reap();
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             if self.group_alive() {
                 self.signal_group(Signal::Kill);
             }
         }
-        if self.reaped.is_none() {
+        if self.reaped().is_none() {
             let _ = self.child.start_kill();
-            if let Ok(Ok(status)) =
-                tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await
-            {
-                self.reaped = Some(status);
-            }
+            let until = tokio::time::Instant::now() + Duration::from_secs(1);
+            let _ = self.wait_leader(Some(until)).await;
         }
         // KILLed members can linger for a moment before the system reaps them; callers (and the
         // host's leftover-group check) rely on the group being gone once this returns.
@@ -549,28 +662,30 @@ impl ChildProcess {
         // With the leader reaped, an empty group stays empty and its pgid is free for the system
         // to hand to a new group (another session's agent): never signal it again, Drop included.
         // While the leader is unreaped (a zombie) its pid cannot be reused, so no mark is needed.
-        if self.reaped.is_some() && !self.group_alive() {
-            self.group_gone = true;
+        if self.reaped().is_some() && !self.group_alive() {
+            self.state().gone = true;
         }
         ExitSummary {
-            status: self.reaped,
+            status: self.reaped(),
             signalled,
         }
     }
 
     fn signal_group(&mut self, signal: Signal) {
-        if self.group_gone {
+        let mut state = self.group.lock().expect("group state");
+        if state.gone {
             return;
         }
         #[cfg(unix)]
         {
             if !unix::signal_group(self.pid, signal) {
                 // ESRCH: the group is empty; never signal this pgid again (it could be reused).
-                self.group_gone = true;
+                state.gone = true;
             }
         }
         #[cfg(not(unix))]
         {
+            drop(state);
             let _ = signal;
             let _ = self.child.start_kill();
         }
@@ -580,6 +695,9 @@ impl ChildProcess {
 impl Drop for ChildProcess {
     fn drop(&mut self) {
         self.signal_group(Signal::Kill);
+        // Reaped from now on by tokio's orphan reaper, outside the state lock: a GroupKiller
+        // must not signal this id again.
+        self.state().gone = true;
     }
 }
 
@@ -735,7 +853,7 @@ mod tests {
         let mut child = ChildProcess::spawn(&exited).unwrap();
         child.shutdown().await;
         assert!(
-            child.group_gone,
+            child.group.lock().unwrap().gone,
             "an exited, reaped group must be marked gone"
         );
 
@@ -744,7 +862,7 @@ mod tests {
         let summary = child.terminate_group().await;
         assert!(summary.signalled);
         assert!(
-            child.group_gone,
+            child.group.lock().unwrap().gone,
             "a killed, reaped group must be marked gone"
         );
     }

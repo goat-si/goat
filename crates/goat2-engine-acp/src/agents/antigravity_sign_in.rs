@@ -103,10 +103,19 @@ pub fn start(
             flow.verifying_with(CHECKING);
             // Takes the profile's check over: a background check still running ends without effect.
             // Held so that cancel, logout or the sign-in timeout (which abort this task) give it up.
-            let hold = accounts
+            let mut hold = accounts
                 .recheck(&profile)
                 .and_then(|claim| hold_catalog(&factory, &config, &runtime.executable, claim));
-            let checked = catalog_check(&factory, &config, &runtime.executable).await;
+            // Waits until a run it took over has stopped; a newer sign-in's run may hold it now.
+            let current = match hold.as_mut() {
+                Some(hold) => hold.start_run().await,
+                None => true,
+            };
+            let checked = if current {
+                catalog_check(&factory, &config, &runtime.executable).await
+            } else {
+                Err(FAILED.to_owned())
+            };
             if let Some(hold) = hold {
                 // A refresh that asked for another check while this one ran starts it.
                 hold.end(checked.clone());

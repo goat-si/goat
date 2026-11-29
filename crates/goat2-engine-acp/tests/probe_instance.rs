@@ -722,7 +722,8 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
     check_started("the sign-in's catalog check starts").await;
 
     factory.auth_cancel(&instance, &flow_id).await.unwrap();
-    heard.changed().await; // the given-up check's row changed
+    let changed = tokio::time::timeout(guard, heard.changed());
+    changed.await.expect("hang guard"); // the given-up check's row changed
     let refresh = goat2_engine_api::ProbeOptions::default().with_refresh_models(true);
     let checking = factory
         .probe_instance_with(&instance, &refresh)
@@ -745,7 +746,8 @@ async fn a_cancelled_sign_in_check_leaves_refresh_working() {
         .await
         .expect("the second check waits on its gate")
         .unwrap();
-    heard.changed().await;
+    let changed = tokio::time::timeout(guard, heard.changed());
+    changed.await.expect("hang guard");
     let starts = std::fs::read_to_string(&count).unwrap();
     assert_eq!(
         starts, "x\nx\n",
