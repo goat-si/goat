@@ -88,7 +88,7 @@ Dev Claude turn left).
 | P3-W right panel | `goat2_sidebar` · `~/Developer/goat2_sidebar` | mac-studio | P3-C (e701739) + lane F thread view (03c48d8, ca9776b) | `mcp:b5205b7a-8265-4cb0-aebc-53ff30b424ce (mac-studio)` |
 | P3-R timeline additions | `goat2_timeline_render` · `~/Developer/goat2_timeline_render` | mac-studio | P3-C (e701739) + lane F thread view (03c48d8, ca9776b) | `mcp:2bda242e-c993-474d-841f-b3e0ebf8a9a5 (mac-studio)` |
 | P5-S search | `goat2_search` · `~/Developer/goat2_search` | macbookpro2 | P5-T | `mcp:9d29b771-2047-4e02-864c-39bf878ab90a (macbookpro2)` |
-| P5-K fork + merge back | `goat2_fork` · `~/Developer/goat2_fork` | mac-studio | P5-W | not launched |
+| P5-K fork + merge back | `goat2_fork` (GOAT-managed) | pen-cc-05 (token-free, Kimi+Terra) | P5-W (stacked start) | `mcp:bf508493-b06d-45ef-a008-10fe5e6425f9` |
 | P5-U coding UI | `goat2_coding_ui` · `~/Developer/goat2_coding_ui` | mac-studio | lane F thread view + P5-T | `mcp:37539ee4-23a9-43d7-99a8-d5a4c3d24d98 (mac-studio)` |
 | P5-N notifications | `goat2_notifications` · `~/Developer/goat2_notifications` | mac-studio | P5-T | `mcp:92401bc1-9ebc-4a67-a194-57032d5326e4` (lidge) |
 | P3-F files | `goat2_files` · `~/Developer/goat2_files` | lidge (moved from macbookpro2: full, 2026-11-29 18:30) | P3-W tab frame | `mcp:708a240a-48e7-42c5-8b9b-54acd0482eaf` (lidge) |
@@ -96,10 +96,10 @@ Dev Claude turn left).
 | P3-B built-in browser | `goat2_browser` · `~/Developer/goat2_browser` | mac-studio | P3-W + P3-K | `mcp:6b3202be-1bc9-4975-acd6-0f30445a5fee (mac-studio)` |
 | R-E Fleet / Machines UI | `goat2_fleet_ui` (GOAT-managed worktree) | macbookpro2 (moved from mac-studio, at its 5-lane cap) | R-C | `mcp:57d1f727-1465-4a7c-b0f9-38b5bd055c7d` (launched 2026-11-29 23:05 KST) |
 | R-D mesh (+ `pen/` import) | `goat2_mesh` (GOAT-managed worktree) | macbookpro2 | R-C + R-L | `mcp:4073ee0a-8b12-4f33-8b43-b74e2d5fd6d3` (launched 2026-11-29 23:05 KST) |
-| P3-S `screen_run` + engines | `goat2_screen_run` · `~/Developer/goat2_screen_run` | macbookpro2 | P3-B + P3-V | not launched |
-| P3-A agents list | `goat2_agents_view` · `~/Developer/goat2_agents_view` | mac-studio | P3-R + P3-W | not launched |
-| P3-G forge + PR + commit/push | `goat2_forge` · `~/Developer/goat2_forge` | macbookpro2 | P3-D + P3-V | not launched |
-| P5-M MCP for coding | `goat2_mcp_coding` · `~/Developer/goat2_mcp_coding` | juns-macbook-pro | P5-P + P5-W + P5-T | not launched |
+| P3-S `screen_run` + engines | `goat2_screen_run` (GOAT-managed) | pen-linux (token-free, Kimi+Terra) | P3-V (stacked start) | `mcp:80222149-8438-4918-a885-1062c290653d` |
+| P3-A agents list | `goat2_agents_view` (GOAT-managed) | macbookair (token-free, TS only, Kimi+Terra) | P3-R (stacked start) | `mcp:ddb294b5-e194-487f-bcc1-099c83c2aa3c` |
+| P3-G forge + PR + commit/push | `goat2_forge` (GOAT-managed) | pen-linux (token-free, Kimi+Terra) | P3-V (stacked start) | `mcp:4d3aff6d-a228-44fa-a4fa-7a610c16438d` |
+| P5-M MCP for coding | `goat2_mcp_coding` (GOAT-managed) | pen-cc-04 (token-free, Kimi+Terra) | P5-P + P5-W (stacked start) | `mcp:14365884-aedf-4acd-b0bb-8e36904c12b3` |
 | P3-U computer use | `goat2_computer_use` · `~/Developer/goat2_computer_use` | macbookpro2 | P3-S + P3-K | not launched |
 | R-A Pen 2 direct paths | `goat2_pen2` (GOAT-managed worktree) | lidge (moved from macbookpro2: at its 4-lane cap, 2026-11-30 01:30) | R-D `pen/` import (50c231b) | `mcp:197e65c5-2e19-4ee3-b26e-257fd5659fd9` (lidge, launched 2026-11-30 01:35 KST) |
 | R-B relay | `goat2_relay` (GOAT-managed worktree) | lidge (moved from mac-studio: over its 5-lane cap, 2026-11-30 01:30) | R-D `pen/` import (50c231b) + R-0 (4d66879, numbers in PRD part4/relay-measure) | `mcp:59cd6da8-3bda-4e8d-b31f-889ffaec9461` (lidge, launched 2026-11-30 01:35 KST) |
@@ -126,3 +126,6 @@ Dev Claude turn left).
 | P2-U one provider CLI + updater | `goat2_provider_program` (GOAT-managed) | mac-studio | now | `mcp:2492e7f3-cc75-48fe-a0d9-0bff1efcdd04` |
 
 | R-REF list_refs (contract + host vcs_refs + HostClient) | `goat2_list_refs` (GOAT-managed) | lidge | now | `mcp:e6c12f49-42ea-4a7b-b64f-107f2f130e9a` |
+
+
+Token-free lane machines (owner 2026-11-30, PART1): pen-linux, pen-cc-01..05, macmini, macbookair; git through the lidge relay (`~/goat2-relay`, systemd user unit goat2-relay-fetch).
