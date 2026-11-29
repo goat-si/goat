@@ -14,6 +14,8 @@
 
 pub mod rules;
 pub(crate) mod timers;
+pub mod title;
+pub mod title_prompt;
 
 #[cfg(test)]
 mod tests;

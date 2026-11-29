@@ -1,0 +1,761 @@
+//! Thread title regeneration on the fake engine (P5-T title job, src/thread_actions/title.rs;
+//! lane C C5-7 regenerate_thread_title; v1 ThreadTitleRegenerationService.ts).
+
+use std::time::{Duration, Instant};
+
+use goat2_contracts::{
+    ClientFrame, ModelSelection, ThreadCard, ThreadId, ThreadKind, TitleRegenerationOutcome,
+    TitleSource,
+};
+use goat2_host::api::WsHost;
+use goat2_host::core::{Host, HostOptions};
+use goat2_host::engine::fake::{FakeCall, FakeEngine, FakeScript};
+use goat2_host::stall::StallRecorder;
+use goat2_host::store::LaneAStore;
+use goat2_host::thread_actions::title::{
+    ALREADY_PENDING, GENERATION_FAILED, NO_MESSAGES, TIMED_OUT,
+};
+
+struct T {
+    host: Host,
+    fake: FakeEngine,
+    _dir: tempfile::TempDir,
+}
+
+async fn open(deadline: Duration) -> T {
+    open_in(tempfile::tempdir().unwrap(), deadline).await
+}
+
+/// A host on `dir`, starting with the threads the store settled at open (a restart).
+async fn open_in(dir: tempfile::TempDir, deadline: Duration) -> T {
+    let (store, report) = LaneAStore::open(dir.path()).unwrap();
+    let settled: Vec<ThreadId> = report
+        .settled
+        .iter()
+        .map(|s| ThreadId::new(s.thread_id.clone()))
+        .collect();
+    let fake = FakeEngine::new(FakeScript::default());
+    let opts = HostOptions {
+        title_deadline: deadline,
+        memory_sample: Duration::from_secs(3600),
+        auto_settle_after: None,
+        ..HostOptions::new(
+            dir.path().to_path_buf(),
+            1,
+            "ui-token".into(),
+            "/tmp".into(),
+        )
+    };
+    let host = Host::open(
+        opts,
+        std::sync::Arc::new(store),
+        std::sync::Arc::new(fake.clone()),
+        StallRecorder::open(dir.path()).unwrap(),
+    )
+    .unwrap();
+    host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+    host.start(&settled).await.unwrap();
+    T {
+        host,
+        fake,
+        _dir: dir,
+    }
+}
+
+async fn eventually(what: &str, f: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn start_thread(t: &T, key: &str, text: Option<&str>) -> ThreadId {
+    t.host
+        .command(ClientFrame::StartThread {
+            machine: None,
+            req_id: format!("r-{key}"),
+            client_request_id: key.into(),
+            kind: ThreadKind::User,
+            title: Some(key.into()),
+            bot_id: None,
+            parent: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "test-model".into(),
+                options: None,
+            }),
+            runtime_mode: None,
+            cwd: Some("/tmp".into()),
+            text: text.map(str::to_owned),
+            mode: None,
+            side_chat_of: None,
+            workspace_strategy: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap()
+}
+
+fn card(t: &T, id: &ThreadId) -> ThreadCard {
+    t.host.store().card(id).unwrap()
+}
+
+fn regenerate_frame(key: &str, id: &ThreadId) -> ClientFrame {
+    serde_json::from_value(serde_json::json!({
+        "type": "regenerate_thread_title", "reqId": "r", "clientRequestId": key, "threadId": id
+    }))
+    .unwrap()
+}
+
+/// A thread with one finished run: the person's message and the fake's answer.
+async fn answered_thread(t: &T, key: &str) -> ThreadId {
+    let id = start_thread(t, key, Some("the sidebar flickers when I switch threads")).await;
+    eventually("the run finishes", || {
+        card(t, &id).latest_run_completed_at.is_some()
+    })
+    .await;
+    id
+}
+
+fn outcome(t: &T, id: &ThreadId) -> Option<(TitleRegenerationOutcome, Option<String>)> {
+    card(t, id)
+        .last_title_regeneration
+        .map(|r| (r.outcome, r.message))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn regenerate_renames_from_the_thread_with_the_background_model() {
+    let t = open(Duration::from_secs(10)).await;
+    let id = answered_thread(&t, "renames").await;
+    t.fake.set_text_answer(
+        Some(Ok(serde_json::json!({"title": "Sidebar Flicker on Thread Switch", "needsRefinement": false}))),
+        Duration::from_millis(200),
+    );
+    t.host
+        .command(regenerate_frame("regen-1", &id))
+        .await
+        .unwrap();
+    // The request is on the card when the command answers (lane C: pending before command_result).
+    assert!(card(&t, &id).title_regeneration.is_some());
+    eventually("the completion", || outcome(&t, &id).is_some()).await;
+    let done = card(&t, &id);
+    assert_eq!(
+        outcome(&t, &id),
+        Some((TitleRegenerationOutcome::Renamed, None))
+    );
+    assert_eq!(done.title, "Sidebar Flicker on Thread Switch");
+    assert_eq!(done.title_source, Some(TitleSource::Auto));
+    assert!(done.title_regeneration.is_none());
+    // v1's default background model and effort, the thread's messages and its previous title.
+    let call = t
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            FakeCall::GenerateText {
+                thread_id,
+                model,
+                reasoning_effort,
+                prompt,
+            } => Some((thread_id, model, reasoning_effort, prompt)),
+            _ => None,
+        })
+        .expect("generate_text called");
+    assert_eq!(call.0.as_ref(), Some(&id));
+    assert_eq!(call.1, "gpt-6-luna");
+    assert_eq!(call.2.as_deref(), Some("low"));
+    assert!(
+        call.3
+            .starts_with("Regenerate the title for an existing GOAT thread"),
+        "{}",
+        call.3
+    );
+    assert!(
+        call.3.contains("The previous title was \"renames\"."),
+        "{}",
+        call.3
+    );
+    assert!(
+        call.3.contains(
+            "Thread contents:\nUSER:\nthe sidebar flickers when I switch threads\n\nASSISTANT:\n"
+        ),
+        "{}",
+        call.3
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_request_is_refused_while_the_first_runs_and_a_rename_meanwhile_wins() {
+    let t = open(Duration::from_secs(10)).await;
+    let id = answered_thread(&t, "pending").await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Generated Title", "needsRefinement": false}),
+        )),
+        Duration::from_millis(400),
+    );
+    t.host
+        .command(regenerate_frame("regen-a", &id))
+        .await
+        .unwrap();
+    let refused = t
+        .host
+        .command(regenerate_frame("regen-b", &id))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.reason, "not_allowed");
+    assert_eq!(refused.message, ALREADY_PENDING);
+    // The person renames while the model works: their title stays.
+    let rename: ClientFrame = serde_json::from_value(serde_json::json!({
+        "type": "rename_thread", "reqId": "r", "clientRequestId": "rename", "threadId": id, "title": "My Own Title"
+    }))
+    .unwrap();
+    t.host.command(rename).await.unwrap();
+    eventually("the completion", || outcome(&t, &id).is_some()).await;
+    assert_eq!(
+        outcome(&t, &id),
+        Some((TitleRegenerationOutcome::Unchanged, None))
+    );
+    assert_eq!(card(&t, &id).title, "My Own Title");
+    assert!(card(&t, &id).title_regeneration.is_none());
+    // Once done, a new request is taken.
+    t.host
+        .command(regenerate_frame("regen-c", &id))
+        .await
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failures_are_fixed_sentences_on_the_card_never_thread_errors() {
+    let t = open(Duration::from_millis(300)).await;
+    let id = answered_thread(&t, "failures").await;
+    let status = card(&t, &id).status;
+
+    // A driver error (its text stays in the host log).
+    t.fake
+        .set_text_answer(Some(Err("codex: secret detail".into())), Duration::ZERO);
+    t.host.command(regenerate_frame("f-1", &id)).await.unwrap();
+    eventually("failed", || outcome(&t, &id).is_some()).await;
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some(GENERATION_FAILED.into())
+        ))
+    );
+
+    // An answer that does not match the schema.
+    t.fake
+        .set_text_answer(Some(Ok(serde_json::json!({"title": 7}))), Duration::ZERO);
+    t.host.command(regenerate_frame("f-2", &id)).await.unwrap();
+    eventually("failed again", || {
+        card(&t, &id).title_regeneration.is_none()
+            && card(&t, &id)
+                .last_title_regeneration
+                .as_ref()
+                .is_some_and(|r| r.request_id.as_str() != "")
+    })
+    .await;
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some(GENERATION_FAILED.into())
+        ))
+    );
+
+    // The deadline.
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Late", "needsRefinement": false}),
+        )),
+        Duration::from_secs(3),
+    );
+    t.host.command(regenerate_frame("f-3", &id)).await.unwrap();
+    eventually("timed out", || {
+        card(&t, &id).title_regeneration.is_none()
+            && outcome(&t, &id).is_some_and(|(_, m)| m.as_deref() == Some(TIMED_OUT))
+    })
+    .await;
+    assert_eq!(card(&t, &id).title, "failures");
+    assert_eq!(
+        card(&t, &id).status,
+        status,
+        "a title failure never touches the thread's status"
+    );
+
+    // A model answering "New thread" or the same title changes nothing.
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "New thread", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.host.command(regenerate_frame("f-4", &id)).await.unwrap();
+    eventually("unchanged", || {
+        card(&t, &id).title_regeneration.is_none()
+            && outcome(&t, &id).is_some_and(|(o, _)| o == TitleRegenerationOutcome::Unchanged)
+    })
+    .await;
+    assert_eq!(card(&t, &id).title, "failures");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_without_messages_or_a_provider_without_text_generation_fails_plainly() {
+    let t = open(Duration::from_secs(10)).await;
+    let empty = start_thread(&t, "empty", None).await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "X", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.host
+        .command(regenerate_frame("e-1", &empty))
+        .await
+        .unwrap();
+    eventually("failed", || outcome(&t, &empty).is_some()).await;
+    assert_eq!(
+        outcome(&t, &empty),
+        Some((TitleRegenerationOutcome::Failed, Some(NO_MESSAGES.into())))
+    );
+
+    let id = answered_thread(&t, "unsupported").await;
+    t.fake.set_text_answer(None, Duration::ZERO);
+    t.host.command(regenerate_frame("u-1", &id)).await.unwrap();
+    eventually("failed", || outcome(&t, &id).is_some()).await;
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some(GENERATION_FAILED.into())
+        ))
+    );
+
+    let missing = t
+        .host
+        .command(regenerate_frame("m-1", &ThreadId::new("thr_missing")))
+        .await
+        .unwrap_err();
+    assert_eq!(missing.reason, "thread_not_found");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn titles_run_one_at_a_time_and_never_hold_up_a_thread_start() {
+    let t = open(Duration::from_secs(10)).await;
+    let a = answered_thread(&t, "first").await;
+    let b = answered_thread(&t, "second").await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Generated", "needsRefinement": false}),
+        )),
+        Duration::from_millis(2_000),
+    );
+    let started = Instant::now();
+    t.host.command(regenerate_frame("one-a", &a)).await.unwrap();
+    t.host.command(regenerate_frame("one-b", &b)).await.unwrap();
+    // A new thread starts and finishes its run while the titles are generating.
+    let c = answered_thread(&t, "third").await;
+    assert!(
+        started.elapsed() < Duration::from_millis(600),
+        "the run waited for a title"
+    );
+    assert!(card(&t, &c).title_regeneration.is_none());
+    eventually("both titles", || {
+        outcome(&t, &a).is_some() && outcome(&t, &b).is_some()
+    })
+    .await;
+    assert!(
+        started.elapsed() >= Duration::from_millis(1200),
+        "the two generations overlapped"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_pending_at_a_restart_ends_once_as_failed() {
+    // Lane C C5-7: the store settles a pending request at the next start; the host writes no
+    // second completion and the job that was in flight is gone.
+    let t = open(Duration::from_secs(60)).await;
+    let id = answered_thread(&t, "restart").await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Never Written", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    // Held until after the restart.
+    t.fake.hold_text();
+    t.host
+        .command(regenerate_frame("restart-1", &id))
+        .await
+        .unwrap();
+    assert!(card(&t, &id).title_regeneration.is_some());
+    eventually("generation started", || {
+        t.fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::GenerateText { .. }))
+    })
+    .await;
+    t.host.shutdown().await;
+    let T {
+        host,
+        fake: old_fake,
+        _dir: dir,
+    } = t;
+    drop(host);
+    let t = open_in(dir, Duration::from_secs(60)).await;
+    // The old generation's answer arrives only now: its job ended with its host, so nothing is
+    // written.
+    old_fake.release_text();
+    let after = card(&t, &id);
+    assert!(after.title_regeneration.is_none());
+    assert_eq!(after.title, "restart");
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some("The host restarted before the title was generated.".into())
+        ))
+    );
+    // Give a stray job time to write after the release, then count the completions: exactly one.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let completions = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .filter(|l| matches!(&l.event, goat2_contracts::LogEvent::ThreadChanged(c) if c.last_title_regeneration.is_some()))
+        .count();
+    assert_eq!(completions, 1);
+}
+
+fn frame(v: serde_json::Value) -> ClientFrame {
+    serde_json::from_value(v).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_context_follows_delivery_with_queued_edits_and_without_cancelled_inputs() {
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let id = start_thread(&t, "order", Some("first ask")).await;
+    eventually("run 1", || {
+        card(&t, &id).status == goat2_contracts::ThreadStatus::Running
+    })
+    .await;
+    let send = |key: &str, text: &str| {
+        frame(
+            serde_json::json!({"type": "send_input", "reqId": "r", "clientRequestId": key,
+            "threadId": id, "text": text, "mode": "followup"}),
+        )
+    };
+    t.host.command(send("q-2", "second ask")).await.unwrap();
+    t.host.command(send("q-3", "dropped ask")).await.unwrap();
+    let queued = t.host.store().fold(&id).unwrap().queued_inputs;
+    assert_eq!(queued.len(), 2);
+    let (second, dropped) = (queued[0].input_id.clone(), queued[1].input_id.clone());
+    t.host
+        .command(frame(
+            serde_json::json!({"type": "edit_queued", "reqId": "r", "clientRequestId": "e-2",
+            "threadId": id, "inputId": second, "text": "second ask (edited)"}),
+        ))
+        .await
+        .unwrap();
+    t.host
+        .command(frame(
+            serde_json::json!({"type": "cancel_queued", "reqId": "r", "clientRequestId": "c-3",
+            "threadId": id, "inputId": dropped}),
+        ))
+        .await
+        .unwrap();
+    assert!(t.fake.finish_turn(&id, "first answer"));
+    eventually("run 2", || {
+        t.host.store().fold(&id).unwrap().queued_inputs.is_empty()
+            && card(&t, &id).status == goat2_contracts::ThreadStatus::Running
+    })
+    .await;
+    assert!(t.fake.finish_turn(&id, "second answer"));
+    eventually("idle", || {
+        card(&t, &id).status != goat2_contracts::ThreadStatus::Running
+    })
+    .await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Ordered", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.host
+        .command(regenerate_frame("order-1", &id))
+        .await
+        .unwrap();
+    eventually("done", || outcome(&t, &id).is_some()).await;
+    let prompt = t
+        .fake
+        .calls()
+        .into_iter()
+        .find_map(|c| match c {
+            FakeCall::GenerateText { prompt, .. } => Some(prompt),
+            _ => None,
+        })
+        .unwrap();
+    assert!(
+        prompt.contains("Thread contents:\nUSER:\nfirst ask\n\nASSISTANT:\nfirst answer\n\nUSER:\nsecond ask (edited)\n\nASSISTANT:\nsecond answer"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("dropped ask"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_back_to_the_old_title_while_the_job_runs_still_wins() {
+    let t = open(Duration::from_secs(10)).await;
+    let id = answered_thread(&t, "back").await;
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "Generated", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.fake.hold_text();
+    t.host.command(regenerate_frame("b-1", &id)).await.unwrap();
+    for (key, title) in [("r-b", "Something Else"), ("r-a", "back")] {
+        t.host
+            .command(frame(
+                serde_json::json!({"type": "rename_thread", "reqId": "r", "clientRequestId": key,
+                "threadId": id, "title": title}),
+            ))
+            .await
+            .unwrap();
+    }
+    t.fake.release_text();
+    eventually("done", || outcome(&t, &id).is_some()).await;
+    assert_eq!(
+        outcome(&t, &id),
+        Some((TitleRegenerationOutcome::Unchanged, None))
+    );
+    assert_eq!(card(&t, &id).title, "back");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panicking_generation_settles_as_failed_and_an_orphaned_request_is_settled_by_the_next() {
+    let t = open(Duration::from_secs(10)).await;
+    let id = answered_thread(&t, "panic").await;
+    t.fake.panic_text(true);
+    t.host.command(regenerate_frame("p-1", &id)).await.unwrap();
+    eventually("settled", || outcome(&t, &id).is_some()).await;
+    assert_eq!(
+        outcome(&t, &id),
+        Some((
+            TitleRegenerationOutcome::Failed,
+            Some(GENERATION_FAILED.into())
+        ))
+    );
+    assert!(card(&t, &id).title_regeneration.is_none());
+    t.fake.panic_text(false);
+
+    // A pending request whose job is gone (as when its completion could not be saved) does not
+    // block the next one: it is settled as failed in the new request's write.
+    let orphan = goat2_contracts::RequestId::new("title_orphan");
+    t.host
+        .store()
+        .append(
+            &id,
+            vec![goat2_contracts::LogEvent::ThreadChanged(Box::new(
+                goat2_contracts::ThreadChanged {
+                    title_regeneration: Some(goat2_contracts::TitleRegeneration {
+                        request_id: orphan.clone(),
+                        started_at: "2026-11-30T00:00:00.000Z".into(),
+                    }),
+                    ..Default::default()
+                },
+            ))],
+        )
+        .unwrap();
+    t.fake.set_text_answer(
+        Some(Ok(
+            serde_json::json!({"title": "After Orphan", "needsRefinement": false}),
+        )),
+        Duration::ZERO,
+    );
+    t.host.command(regenerate_frame("p-2", &id)).await.unwrap();
+    eventually("renamed", || card(&t, &id).title == "After Orphan").await;
+    let settled: Vec<_> = t
+        .host
+        .store()
+        .read_after(&id, 0)
+        .unwrap()
+        .into_iter()
+        .filter_map(|l| match l.event {
+            goat2_contracts::LogEvent::ThreadChanged(c) => c.last_title_regeneration,
+            _ => None,
+        })
+        .filter(|r| r.request_id == orphan)
+        .collect();
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].outcome, TitleRegenerationOutcome::Failed);
+}
+
+/// The unbounded reference for the bounded read: every line forward, delivery order.
+fn all_messages(
+    t: &T,
+    id: &ThreadId,
+) -> Vec<goat2_host::thread_actions::title_prompt::TitleMessage> {
+    use goat2_contracts::{DeliveryOutcome, InputSource, LogEvent, TurnItemBody};
+    use goat2_host::thread_actions::title_prompt::{Role, TitleMessage};
+    let mut out = Vec::new();
+    let mut queued = std::collections::HashMap::new();
+    for line in t.host.store().read_after(id, 0).unwrap() {
+        match line.event {
+            LogEvent::InputAccepted(i) if i.from == InputSource::User => {
+                queued.insert(i.input_id, i.text);
+            }
+            LogEvent::InputChanged(c) => {
+                if let (Some(t), Some(text)) = (queued.get_mut(&c.input_id), c.text) {
+                    *t = text;
+                }
+            }
+            LogEvent::InputDelivered(d) if d.outcome == DeliveryOutcome::Accepted => {
+                if let Some(text) = queued.remove(&d.input_id) {
+                    out.push(TitleMessage {
+                        role: Role::User,
+                        text,
+                        attachments: vec![],
+                    });
+                }
+            }
+            LogEvent::ItemCompleted(done) => {
+                if let TurnItemBody::AssistantMessage {
+                    text,
+                    streaming: false,
+                    ..
+                } = done.item.body
+                {
+                    out.push(TitleMessage {
+                        role: Role::Assistant,
+                        text,
+                        attachments: vec![],
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_thread_is_read_in_a_few_pages_and_titled_as_from_the_whole_log() {
+    use goat2_host::thread_actions::title::title_messages;
+    use goat2_host::thread_actions::title_prompt::format_thread_title_context;
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let id = start_thread(&t, "long", Some("first ask: the sidebar flickers")).await;
+    let running = |t: &T| card(t, &id).status == goat2_contracts::ThreadStatus::Running;
+    eventually("run 0", || {
+        t.fake
+            .finish_turn(&id, &format!("answer 0 {}", "a".repeat(3_000)))
+    })
+    .await;
+    for i in 1..=600 {
+        eventually("idle", || !running(&t)).await;
+        t.host
+            .command(serde_json::from_value(serde_json::json!({"type": "send_input", "reqId": "r",
+                "clientRequestId": format!("ask-{i}"), "threadId": id, "text": format!("ask {i}: {}", "y".repeat(40)), "mode": "followup"})).unwrap())
+            .await
+            .unwrap();
+        eventually("run", || {
+            t.fake
+                .finish_turn(&id, &format!("answer {i} {}", "x".repeat(3_000)))
+        })
+        .await;
+    }
+    eventually("idle", || !running(&t)).await;
+    let end = card(&t, &id).applied_seq + 1;
+    let store = t.host.store().clone();
+    let mut pages = 0;
+    let bounded = title_messages(
+        |before, limit| {
+            pages += 1;
+            store.read_page(&id, before, limit)
+        },
+        |blob| store.read_blob(&id, blob),
+        end,
+    )
+    .unwrap();
+    let reference = all_messages(&t, &id);
+    assert_eq!(
+        format_thread_title_context(&bounded),
+        format_thread_title_context(&reference)
+    );
+    assert!(
+        format_thread_title_context(&bounded).contains("USER:\nfirst ask: the sidebar flickers")
+    );
+    let total_pages = (end as usize).div_ceil(512);
+    assert!(pages < total_pages, "read {pages} of {total_pages} pages");
+    assert!(bounded.len() < reference.len());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_bounded_read_matches_the_full_build_for_blank_padded_and_empty_answers_and_short_pages()
+ {
+    use goat2_host::thread_actions::title::title_messages;
+    use goat2_host::thread_actions::title_prompt::format_thread_title_context;
+    let t = open(Duration::from_secs(10)).await;
+    t.fake.set_script(FakeScript {
+        auto_finish: false,
+        ..FakeScript::default()
+    });
+    let id = start_thread(&t, "odd", Some("first ask: the sidebar flickers")).await;
+    let running = |t: &T| card(t, &id).status == goat2_contracts::ThreadStatus::Running;
+    // An answer padded with more than 8 000 blank units on each side.
+    let padded = format!("{}real answer{}", " ".repeat(9_000), " ".repeat(9_000));
+    eventually("run 0", || t.fake.finish_turn(&id, &padded)).await;
+    // Many runs whose answers are empty: the formatter drops them, so they must not end the scan.
+    for i in 1..=300 {
+        eventually("idle", || !running(&t)).await;
+        t.host
+            .command(serde_json::from_value(serde_json::json!({"type": "send_input", "reqId": "r",
+                "clientRequestId": format!("odd-{i}"), "threadId": id, "text": format!("ask {i}: {}", "y".repeat(40)), "mode": "followup"})).unwrap())
+            .await
+            .unwrap();
+        eventually("run", || t.fake.finish_turn(&id, "")).await;
+    }
+    eventually("idle", || !running(&t)).await;
+    let end = card(&t, &id).applied_seq + 1;
+    let store = t.host.store().clone();
+    let reference = format_thread_title_context(&all_messages(&t, &id));
+    assert!(reference.contains("ASSISTANT:\nreal answer"), "{reference}");
+    let bounded = title_messages(
+        |b, l| store.read_page(&id, b, l),
+        |blob| store.read_blob(&id, blob),
+        end,
+    )
+    .unwrap();
+    assert_eq!(format_thread_title_context(&bounded), reference);
+    // A store page cut short by its byte limit (here: at most 7 lines per read) leaves no gap.
+    let short = title_messages(
+        |b, l| {
+            let (mut lines, more) = store.read_page(&id, b, l)?;
+            let cut = lines.len().saturating_sub(7);
+            let more = more || cut > 0;
+            lines.drain(..cut);
+            Ok((lines, more))
+        },
+        |blob| store.read_blob(&id, blob),
+        end,
+    )
+    .unwrap();
+    assert_eq!(format_thread_title_context(&short), reference);
+}

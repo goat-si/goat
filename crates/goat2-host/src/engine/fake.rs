@@ -100,10 +100,25 @@ pub enum FakeCall {
     Shutdown {
         thread_id: ThreadId,
     },
+    /// EngineFactory::generate_text (a title job).
+    GenerateText {
+        thread_id: Option<ThreadId>,
+        model: String,
+        reasoning_effort: Option<String>,
+        prompt: String,
+    },
 }
 
 #[derive(Default)]
 struct Shared {
+    /// What generate_text answers (None: Unsupported, Some(Err): a driver error) and how long
+    /// it takes.
+    text_answer: Option<Result<serde_json::Value, String>>,
+    text_delay: Duration,
+    /// While set, generate_text waits for a permit before answering ([FakeEngine::hold_text]).
+    text_hold: Option<Arc<tokio::sync::Semaphore>>,
+    /// generate_text panics (a driver bug).
+    text_panic: bool,
     script: FakeScript,
     calls: Vec<FakeCall>,
     turn_results: HashMap<ThreadId, VecDeque<TurnStartResult>>,
@@ -212,6 +227,36 @@ impl FakeEngine {
 
     pub fn set_script(&self, script: FakeScript) {
         self.shared.lock().expect("fake").script = script;
+    }
+
+    /// What generate_text answers from now on (None: Unsupported, Some(Err): a driver error),
+    /// and how long it takes.
+    pub fn set_text_answer(
+        &self,
+        answer: Option<Result<serde_json::Value, String>>,
+        delay: Duration,
+    ) {
+        let mut shared = self.shared.lock().expect("fake");
+        shared.text_answer = answer;
+        shared.text_delay = delay;
+    }
+
+    /// Hold every generate_text call until [FakeEngine::release_text].
+    pub fn hold_text(&self) {
+        self.shared.lock().expect("fake").text_hold =
+            Some(Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    /// Let held generate_text calls answer.
+    pub fn release_text(&self) {
+        if let Some(hold) = self.shared.lock().expect("fake").text_hold.take() {
+            hold.add_permits(tokio::sync::Semaphore::MAX_PERMITS / 2);
+        }
+    }
+
+    /// Make generate_text panic (true) or answer again (false).
+    pub fn panic_text(&self, panic: bool) {
+        self.shared.lock().expect("fake").text_panic = panic;
     }
 
     pub fn calls(&self) -> Vec<FakeCall> {
@@ -603,6 +648,38 @@ struct FakeSession {
 
 #[async_trait]
 impl EngineFactory for FakeEngine {
+    async fn generate_text(
+        &self,
+        _target: &crate::engine::ProviderTarget,
+        request: goat2_engine_api::TextGenerationRequest,
+    ) -> Result<serde_json::Value, EngineError> {
+        let (answer, delay, hold, panic) = {
+            let mut shared = self.shared.lock().expect("fake");
+            shared.calls.push(FakeCall::GenerateText {
+                thread_id: request.thread_id.clone(),
+                model: request.model.clone(),
+                reasoning_effort: request.reasoning_effort.clone(),
+                prompt: request.prompt.clone(),
+            });
+            (
+                shared.text_answer.clone(),
+                shared.text_delay,
+                shared.text_hold.clone(),
+                shared.text_panic,
+            )
+        };
+        assert!(!panic, "fake generate_text panic");
+        if let Some(hold) = hold {
+            let _ = hold.acquire().await;
+        }
+        tokio::time::sleep(delay).await;
+        match answer {
+            None => Err(EngineError::Unsupported("generate_text".into())),
+            Some(Ok(value)) => Ok(value),
+            Some(Err(message)) => Err(EngineError::Transport(message)),
+        }
+    }
+
     async fn auth_logout(
         &self,
         target: &crate::engine::ProviderTarget,

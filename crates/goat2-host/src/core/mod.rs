@@ -10,7 +10,7 @@ pub mod commands;
 pub mod mcp_ops;
 pub mod sched;
 pub mod settle;
-mod side_chat;
+pub(crate) mod side_chat;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -60,6 +60,9 @@ pub struct HostOptions {
     pub max_starts: usize,
     pub max_children: usize,
     pub idle_stop: Duration,
+    /// How long a title job may take (v1 OwnedEffectDeadline.generateTitle: 120 s; tests shorten
+    /// it).
+    pub title_deadline: Duration,
     pub collect_window: Duration,
     pub child_coalesce: Duration,
     pub memory_limit_bytes: u64,
@@ -111,6 +114,7 @@ impl HostOptions {
             max_starts: MAX_CONCURRENT_STARTS,
             max_children: MAX_CHILDREN_PER_BOT,
             idle_stop: Duration::from_secs(ENGINE_IDLE_STOP_SECS),
+            title_deadline: crate::thread_actions::title::TITLE_DEADLINE,
             collect_window: Duration::from_millis(COLLECT_WINDOW_MS),
             child_coalesce: Duration::from_millis(CHILD_WAKE_COALESCE_MS),
             memory_limit_bytes: ENGINE_GROUP_MEMORY_LIMIT_BYTES,
@@ -266,6 +270,12 @@ struct StreamingText {
 pub(crate) struct Inner {
     pub opts: HostOptions,
     pub store: Arc<dyn ThreadStore>,
+    /// Title generations at once (thread_actions/title.rs): one, apart from the run start slots
+    /// so a slow title never holds up a thread's start.
+    pub title_jobs: Arc<tokio::sync::Semaphore>,
+    /// Threads with a title job running (thread_actions/title.rs): a pending request whose job is
+    /// gone (its completion could not be saved) is settled by the next request.
+    pub title_running: Mutex<std::collections::HashSet<ThreadId>>,
     pub sched: Arc<Scheduler>,
     pub pressure: Arc<crate::pressure::Monitor>,
     pressure_now: tokio::sync::watch::Sender<crate::pressure::Snapshot>,
@@ -441,6 +451,8 @@ impl Host {
         ));
         let host = Self {
             inner: Arc::new(Inner {
+                title_jobs: Arc::new(tokio::sync::Semaphore::new(1)),
+                title_running: Mutex::new(Default::default()),
                 sched: Scheduler::new(opts.max_runs, opts.max_starts),
                 pressure: Arc::new(crate::pressure::Monitor::new(
                     opts.pressure_settings.clone(),

@@ -1031,10 +1031,11 @@ async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> 
             archived,
             ..
         } => archive_thread(host, &thread_id, archived).map_err(Refused::from),
-        Command::RegenerateThreadTitle { .. } => Err(Refused::passing(
-            Reason::NotAvailable,
-            "Title regeneration is not available yet.",
-        )),
+        // P5-T: v1 thread.title.regenerate; the answer records the request (lane C C5-7).
+        Command::RegenerateThreadTitle { thread_id, .. } => {
+            host.regenerate_thread_title(&thread_id).await?;
+            Ok(thread_value(&thread_id))
+        }
         Command::RenameThread {
             thread_id, title, ..
         } => change(
