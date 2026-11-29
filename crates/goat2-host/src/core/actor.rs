@@ -1560,10 +1560,20 @@ impl Actor {
                         .unwrap()
                         .get(&self.id)
                         .cloned();
+                    let extras = self
+                        .host
+                        .inner
+                        .workspace_extras
+                        .lock()
+                        .unwrap()
+                        .get(&self.id)
+                        .cloned()
+                        .unwrap_or_default();
                     let request = crate::worktree::wiring::request(
                         &self.host.inner.opts,
                         &workspace,
                         strategy,
+                        extras,
                     );
                     let tx = self.tx.clone();
                     tokio::spawn(async move {

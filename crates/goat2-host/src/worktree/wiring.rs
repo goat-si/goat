@@ -9,7 +9,7 @@ use goat2_contracts::{
     WorktreePreparation,
 };
 
-use super::prepare::{PreparationFailure, PrepareRequest, Prepared, strategy_of};
+use super::prepare::{PreparationFailure, PrepareExtras, PrepareRequest, Prepared, strategy_of};
 use crate::core::HostOptions;
 
 /// The engine config a session starts with: its folder is the worktree when the thread has one
@@ -33,12 +33,51 @@ pub fn workspace_changed(workspace: ThreadWorkspace) -> LogEvent {
     }))
 }
 
+/// Records a new thread's workspace before its first input, so the actor prepares it before the
+/// first run (`start_thread`, MCP `thread.start`, a fork). The strategy is kept first: a card
+/// seen `preparing` without one was interrupted by a host stop.
+pub(crate) fn record_workspace(
+    host: &crate::core::Host,
+    card: &ThreadCard,
+    strategy: WorkspaceStrategy,
+) -> crate::store::StoreResult<()> {
+    record_workspace_with(host, card, strategy, PrepareExtras::default())
+}
+
+/// [`record_workspace`] with what the contract's strategy does not carry ([`PrepareExtras`]).
+pub(crate) fn record_workspace_with(
+    host: &crate::core::Host,
+    card: &ThreadCard,
+    strategy: WorkspaceStrategy,
+    extras: PrepareExtras,
+) -> crate::store::StoreResult<()> {
+    let workspace =
+        super::prepare::initial_workspace(std::path::Path::new(&card.engine.cwd), &strategy);
+    if workspace.preparation.is_some() {
+        if extras != PrepareExtras::default() {
+            host.inner
+                .workspace_extras
+                .lock()
+                .unwrap()
+                .insert(card.id.clone(), extras);
+        }
+        host.inner
+            .workspace_strategies
+            .lock()
+            .unwrap()
+            .insert(card.id.clone(), strategy);
+    }
+    host.append(&card.id, vec![workspace_changed(workspace)])?;
+    Ok(())
+}
+
 /// The preparation request for a thread's stored workspace. The strategy kept at
 /// `start_thread` is used when there is one; after a restart the card's fields stand for it.
 pub fn request(
     opts: &HostOptions,
     workspace: &ThreadWorkspace,
     strategy: Option<WorkspaceStrategy>,
+    extras: PrepareExtras,
 ) -> Result<PrepareRequest, PreparationFailure> {
     let strategy = strategy.or_else(|| strategy_of(workspace)).ok_or_else(|| PreparationFailure {
         error: "This thread's workspace cannot be prepared again: its worktree settings are not known."
@@ -61,6 +100,7 @@ pub fn request(
         worktrees_directory: String::new(),
         home: std::env::var_os("HOME").map(PathBuf::from),
         shell: super::setup_script::default_shell(),
+        extras,
     })
 }
 

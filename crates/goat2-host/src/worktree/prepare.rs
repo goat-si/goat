@@ -44,6 +44,16 @@ pub struct PrepareRequest {
     pub worktrees_directory: String,
     pub home: Option<PathBuf>,
     pub shell: PathBuf,
+    pub extras: PrepareExtras,
+}
+
+/// What a start adds that the contract's [`WorkspaceStrategy`] does not carry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrepareExtras {
+    /// A fork's pinned snapshot of the source's uncommitted changes
+    /// (`refs/goat/snapshots/fork-<uuid>`, P5-K), applied in the new worktree under the creation
+    /// lock.
+    pub carry_snapshot: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +204,17 @@ fn git_reason(reason: GitFailureReason) -> (PreparationFailureReason, bool) {
 /// Prepares the workspace. Never retries by itself (PRD §4): a failure waits for Retry.
 pub async fn prepare(git: &Git, req: &PrepareRequest) -> Result<Prepared, PreparationFailure> {
     let log = Log(Arc::new(Mutex::new(PreparationLog::new())));
+    if req.extras.carry_snapshot.is_some() {
+        // Carrying a fork's uncommitted changes needs P5-K's create_worktree support; until it
+        // is in, the start fails with the reason instead of silently leaving the changes behind.
+        return Err(PreparationFailure {
+            error: "This host build cannot carry uncommitted changes into a new worktree yet."
+                .into(),
+            can_retry: false,
+            reason: PreparationFailureReason::InvalidInput,
+            log: None,
+        });
+    }
     match &req.strategy {
         WorkspaceStrategy::Root { .. } => Ok(Prepared {
             workspace: initial_workspace(&req.project_root, &req.strategy),
