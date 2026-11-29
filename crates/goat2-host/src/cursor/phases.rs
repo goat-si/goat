@@ -7,7 +7,8 @@
 //! from the earlier owner. `ScreenTargetRef` is v1 `packages/contracts/src/screenCode.ts:157-165`;
 //! it stays host-internal (the wire carries only the snapshot).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{AgentCursorOwner, AgentCursorPhase, AgentCursorSnapshot, RunId};
@@ -132,13 +133,74 @@ fn fresh(r: &ScreenTargetRef, ended: bool) -> State {
     }
 }
 
-/// Where events go. Called after the state change is complete. Through [`ScreenCursorPhases::track`]
-/// and [`ScreenCursorPhases::shared`] it runs after the shared lock is released, so a sink may call
-/// back into the same phases object. Two threads can therefore deliver events out of order; every
-/// surface keeps only the highest sequence per owner (`packages/agent-cursor` `acceptsCursorState`,
-/// v1 `CursorStateOrdering.ts:16-39`), so order is restored where it is drawn. A sink should not
-/// panic (push to a channel); a panic while a guard is already unwinding is caught and dropped.
+/// Where events go. A sink should not panic (push to a channel); a panic while a guard is already
+/// unwinding is caught and that one event dropped.
 pub type CursorSink = Arc<dyn Fn(CursorPhaseEvent) + Send + Sync>;
+
+/// Hands events to the sink one at a time, in the order the state changes happened. Events are
+/// queued while the state is locked (so queue order is sequence order across threads) and delivered
+/// after the lock is released, by whichever caller is not already delivering. A sink that calls back
+/// into the phases object queues its events behind the current one instead of deadlocking, and no
+/// report can overtake an earlier one (so a late event from an earlier owner never re-shows a
+/// cursor the host has since hidden).
+struct Dispatch {
+    sink: CursorSink,
+    queue: Mutex<VecDeque<CursorPhaseEvent>>,
+    draining: AtomicBool,
+}
+
+/// Clears the draining flag even when the sink panics, so later events still flow.
+struct DrainFlag<'a>(&'a AtomicBool);
+
+impl Drop for DrainFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl Dispatch {
+    fn new(sink: CursorSink) -> Self {
+        Self {
+            sink,
+            queue: Mutex::default(),
+            draining: AtomicBool::new(false),
+        }
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<CursorPhaseEvent>> {
+        self.queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn push(&self, event: CursorPhaseEvent) {
+        self.queue().push_back(event);
+    }
+
+    fn drain(&self) {
+        loop {
+            if self.draining.swap(true, Ordering::AcqRel) {
+                return; // another caller, or an outer frame of this one, delivers it
+            }
+            let flag = DrainFlag(&self.draining);
+            loop {
+                let next = self.queue().pop_front();
+                let Some(event) = next else { break };
+                if std::thread::panicking() {
+                    let sink = &self.sink;
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(event)));
+                } else {
+                    (self.sink)(event);
+                }
+            }
+            drop(flag);
+            // An event queued between the last pop and clearing the flag would otherwise wait.
+            if self.queue().is_empty() {
+                return;
+            }
+        }
+    }
+}
 
 /// Host-owned phase port (v1 `ScreenCursorPhases`). A guest can request a host call but cannot
 /// publish cursor state.
@@ -146,7 +208,7 @@ pub struct ScreenCursorPhases {
     targets: HashMap<TargetKey, State>,
     terminal_generations: HashMap<TargetKey, u64>,
     turn_generations: HashMap<TurnKey, (String, u64)>,
-    publish: CursorSink,
+    dispatch: Arc<Dispatch>,
 }
 
 /// The next event of a state: bumps its sequence. Callers finish every map update first.
@@ -182,13 +244,14 @@ impl ScreenCursorPhases {
             targets: HashMap::new(),
             terminal_generations: HashMap::new(),
             turn_generations: HashMap::new(),
-            publish: Arc::new(publish),
+            dispatch: Arc::new(Dispatch::new(Arc::new(publish))),
         }
     }
 
     fn send(&self, event: Option<CursorPhaseEvent>) {
         if let Some(event) = event {
-            (self.publish)(event);
+            self.dispatch.push(event);
+            self.dispatch.drain();
         }
     }
 
@@ -230,14 +293,9 @@ impl ScreenCursorPhases {
         self.send(event);
     }
 
-    /// Like [`Self::host_call_started`] but returns the event instead of publishing it (for
-    /// [`Self::shared`]). The direct methods publish synchronously and suit a phases object that
-    /// is not shared behind a mutex.
-    pub fn started_event(
-        &mut self,
-        r: &ScreenTargetRef,
-        call: CallKey,
-    ) -> Option<CursorPhaseEvent> {
+    /// [`Self::host_call_started`] returning its event; shared callers reach it through
+    /// [`CursorOps`]. The direct methods deliver synchronously and suit an unshared phases object.
+    fn started_event(&mut self, r: &ScreenTargetRef, call: CallKey) -> Option<CursorPhaseEvent> {
         let tkey = turn_key(r);
         let active = self.turn_generations.get(&tkey).cloned();
         let state = self.state(r)?;
@@ -267,12 +325,8 @@ impl ScreenCursorPhases {
         self.send(event);
     }
 
-    /// [`Self::host_call_settled`] returning its event (see [`Self::started_event`]).
-    pub fn settled_event(
-        &mut self,
-        r: &ScreenTargetRef,
-        call: &CallKey,
-    ) -> Option<CursorPhaseEvent> {
+    /// [`Self::host_call_settled`] returning its event (see [`CursorOps`]).
+    fn settled_event(&mut self, r: &ScreenTargetRef, call: &CallKey) -> Option<CursorPhaseEvent> {
         let state = self.targets.get_mut(&target_key(r))?;
         if state.ended || state.ref_generation != r.generation {
             return None;
@@ -294,12 +348,8 @@ impl ScreenCursorPhases {
         self.send(event);
     }
 
-    /// [`Self::end_cell`] returning its event (see [`Self::started_event`]).
-    pub fn end_cell_event(
-        &mut self,
-        r: &ScreenTargetRef,
-        cell_id: &str,
-    ) -> Option<CursorPhaseEvent> {
+    /// [`Self::end_cell`] returning its event (see [`CursorOps`]).
+    fn end_cell_event(&mut self, r: &ScreenTargetRef, cell_id: &str) -> Option<CursorPhaseEvent> {
         let state = self.targets.get_mut(&target_key(r))?;
         if state.ended || state.ref_generation != r.generation {
             return None;
@@ -326,8 +376,8 @@ impl ScreenCursorPhases {
         self.send(event);
     }
 
-    /// [`Self::ended`] returning its event (see [`Self::started_event`]).
-    pub fn ended_event(
+    /// [`Self::ended`] returning its event (see [`CursorOps`]).
+    fn ended_event(
         &mut self,
         r: &ScreenTargetRef,
         reason: CursorHideReason,
@@ -351,21 +401,6 @@ impl ScreenCursorPhases {
         Some(next_event(&mut state, phase, Some(reason)))
     }
 
-    /// Run one operation on shared phases and publish its event after the lock is released, e.g.
-    /// `ScreenCursorPhases::shared(&p, |p| p.ended_event(&target, CursorHideReason::Takeover))`.
-    pub fn shared(
-        phases: &Arc<Mutex<Self>>,
-        op: impl FnOnce(&mut Self) -> Option<CursorPhaseEvent>,
-    ) {
-        let (event, publish) = {
-            let mut locked = lock(phases);
-            (op(&mut locked), locked.publish.clone())
-        };
-        if let Some(event) = event {
-            publish(event);
-        }
-    }
-
     /// v1 `finishTurn`: forget every target of a finished turn.
     pub fn finish_turn(&mut self, run_id: &str, turn_id: &str) {
         let same = |run: &str, turn: &str| run == run_id && turn == turn_id;
@@ -376,34 +411,89 @@ impl ScreenCursorPhases {
             .retain(|(_, run, turn, _), _| !same(run, turn));
     }
 
+    /// Run one operation on shared phases; its event is delivered after the lock is released, e.g.
+    /// `ScreenCursorPhases::shared(&p, |ops| ops.ended(&target, CursorHideReason::Takeover))`. The
+    /// closure only sees [`CursorOps`], which returns events and cannot publish under the lock.
+    pub fn shared(
+        phases: &Arc<Mutex<Self>>,
+        op: impl FnOnce(&mut CursorOps<'_>) -> Option<CursorPhaseEvent>,
+    ) {
+        let dispatch = {
+            let mut locked = lock(phases);
+            let event = op(&mut CursorOps(&mut locked));
+            if let Some(event) = event {
+                locked.dispatch.push(event);
+            }
+            locked.dispatch.clone()
+        };
+        dispatch.drain();
+    }
+
     /// v1 `track` (`ScreenCursorPhases.ts:116-121`): start the call now and settle it when the
     /// returned guard drops, so a call that fails, panics or is cancelled (its future dropped) still
-    /// settles, as v1's `Effect.ensuring` does. The lock is released before the sink runs and the
-    /// guard exists before the start event is published, so a panicking sink still settles the call.
-    /// Contract: do not hold the `phases` mutex yourself when the guard drops.
+    /// settles, as v1's `Effect.ensuring` does. The guard exists before the start event is
+    /// delivered, so a panicking sink still settles the call. A call the host refused (ended
+    /// generation, stale ref, or the same call already in flight) gets an inert guard, so dropping
+    /// it never settles another guard's call. Do not hold the `phases` mutex when the guard drops.
     pub fn track(phases: &Arc<Mutex<Self>>, r: &ScreenTargetRef, call: CallKey) -> HostCallGuard {
-        let (event, publish) = {
+        let (armed, dispatch) = {
             let mut locked = lock(phases);
-            (
-                locked.started_event(r, call.clone()),
-                locked.publish.clone(),
-            )
+            let event = locked.started_event(r, call.clone());
+            let armed = event.is_some();
+            if let Some(event) = event {
+                locked.dispatch.push(event);
+            }
+            (armed, locked.dispatch.clone())
         };
         let guard = HostCallGuard {
             phases: phases.clone(),
             target: r.clone(),
             call,
+            armed,
         };
-        if let Some(event) = event {
-            publish(event);
-        }
+        dispatch.drain();
         guard
     }
 }
 
+/// The operations [`ScreenCursorPhases::shared`] may run: each returns its event instead of
+/// publishing it.
+pub struct CursorOps<'a>(&'a mut ScreenCursorPhases);
+
+impl CursorOps<'_> {
+    pub fn started(&mut self, r: &ScreenTargetRef, call: CallKey) -> Option<CursorPhaseEvent> {
+        self.0.started_event(r, call)
+    }
+
+    pub fn settled(&mut self, r: &ScreenTargetRef, call: &CallKey) -> Option<CursorPhaseEvent> {
+        self.0.settled_event(r, call)
+    }
+
+    pub fn end_cell(&mut self, r: &ScreenTargetRef, cell_id: &str) -> Option<CursorPhaseEvent> {
+        self.0.end_cell_event(r, cell_id)
+    }
+
+    pub fn ended(
+        &mut self,
+        r: &ScreenTargetRef,
+        reason: CursorHideReason,
+    ) -> Option<CursorPhaseEvent> {
+        self.0.ended_event(r, reason)
+    }
+
+    pub fn finish_turn(&mut self, run_id: &str, turn_id: &str) {
+        self.0.finish_turn(run_id, turn_id);
+    }
+
+    pub fn generation_of(&self, r: &ScreenTargetRef, call: Option<&CallKey>) -> u64 {
+        self.0.generation_of(r, call)
+    }
+}
+
 fn lock(phases: &Mutex<ScreenCursorPhases>) -> std::sync::MutexGuard<'_, ScreenCursorPhases> {
-    // Sinks never run under this lock and each transition completes before its event is built, so a
-    // poisoned lock still holds consistent state; keep serving cursor updates.
+    // The shared paths (track, the guard, shared) never run the sink under this lock, and each
+    // transition completes before its event is built, so a poisoned lock still holds consistent
+    // state; keep serving cursor updates.
     phases
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -414,25 +504,22 @@ pub struct HostCallGuard {
     phases: Arc<Mutex<ScreenCursorPhases>>,
     target: ScreenTargetRef,
     call: CallKey,
+    armed: bool,
 }
 
 impl Drop for HostCallGuard {
     fn drop(&mut self) {
-        let (event, publish) = {
-            let mut locked = lock(&self.phases);
-            (
-                locked.settled_event(&self.target, &self.call),
-                locked.publish.clone(),
-            )
-        };
-        let Some(event) = event else { return };
-        if std::thread::panicking() {
-            // A second panic while unwinding would abort the process; the state is already settled,
-            // so a failing sink only loses this one event.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| publish(event)));
-        } else {
-            publish(event);
+        if !self.armed {
+            return;
         }
+        let dispatch = {
+            let mut locked = lock(&self.phases);
+            if let Some(event) = locked.settled_event(&self.target, &self.call) {
+                locked.dispatch.push(event);
+            }
+            locked.dispatch.clone()
+        };
+        dispatch.drain();
     }
 }
 
@@ -670,8 +757,48 @@ mod tests {
         })));
         cell.set(p.clone()).ok();
         let r = target("target", 1);
-        ScreenCursorPhases::shared(&p, |p| p.started_event(&r, 1.into()));
-        ScreenCursorPhases::shared(&p, |p| p.ended_event(&r, CursorHideReason::Takeover));
+        ScreenCursorPhases::shared(&p, |ops| ops.started(&r, 1.into()));
+        ScreenCursorPhases::shared(&p, |ops| ops.ended(&r, CursorHideReason::Takeover));
         assert_eq!(*seen.lock().unwrap(), ["thinking", "yielded"]);
+    }
+    #[test]
+    fn a_refused_duplicate_track_never_settles_the_original_call() {
+        let (p, events) = recorder(|e| phase(e).to_owned());
+        let p = Arc::new(Mutex::new(p));
+        let r = target("target", 1);
+        let original = ScreenCursorPhases::track(&p, &r, 1.into());
+        // Same call already in flight: refused, so its guard is inert.
+        drop(ScreenCursorPhases::track(&p, &r, 1.into()));
+        assert_eq!(*events.lock().unwrap(), ["thinking"]);
+        assert_eq!(lock(&p).generation_of(&r, Some(&1.into())), 1);
+        drop(original);
+        assert_eq!(*events.lock().unwrap(), ["thinking", "resting"]);
+    }
+
+    #[test]
+    fn an_event_raised_inside_the_sink_is_delivered_after_the_current_one() {
+        let cell: Arc<std::sync::OnceLock<Arc<Mutex<ScreenCursorPhases>>>> = Arc::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (back, out) = (cell.clone(), seen.clone());
+        let r = target("target", 1);
+        let inner = r.clone();
+        let p = Arc::new(Mutex::new(ScreenCursorPhases::new(move |e| {
+            if e.snapshot.phase == AgentCursorPhase::Thinking {
+                // Hide from inside the sink, before this event is recorded.
+                ScreenCursorPhases::shared(back.get().unwrap(), |ops| {
+                    ops.ended(&inner, CursorHideReason::Takeover)
+                });
+            }
+            out.lock().unwrap().push(format!(
+                "{}:{}",
+                e.snapshot.phase.as_str(),
+                e.snapshot.identity.sequence
+            ));
+        })));
+        cell.set(p.clone()).ok();
+        drop(ScreenCursorPhases::track(&p, &r, 1.into()));
+        // Delivered in sequence order: the nested hide waits for the thinking event to finish, and
+        // the guard's settle is a no-op on the ended generation.
+        assert_eq!(*seen.lock().unwrap(), ["thinking:1", "yielded:2"]);
     }
 }
