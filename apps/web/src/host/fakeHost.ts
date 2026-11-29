@@ -98,6 +98,7 @@ export class FakeHost implements Transport {
   private settingsSubs = new Set<string>();
   private projectSubs = new Set<string>();
   private hostStatusSubs = new Set<string>();
+  private fleetSubs = new Set<string>();
   private settings: HostSettings = { goatBotAlerts: "needs_you" };
   readonly terminals = new FakeTerminals({
     schedule: (run) => this.schedule(run),
@@ -124,7 +125,7 @@ export class FakeHost implements Transport {
   close() { this.closed = true; this.drop(); }
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.terminals.resetConnection();
+    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -178,6 +179,7 @@ export class FakeHost implements Transport {
         this.settingsSubs.delete(frame.subId);
         this.projectSubs.delete(frame.subId);
         this.hostStatusSubs.delete(frame.subId);
+        this.fleetSubs.delete(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
       case "subscribe_inbox":
@@ -197,6 +199,13 @@ export class FakeHost implements Transport {
           pressure: { level: "ok", since, reasons: [], loadPerCore: null, eventLoopDelayMs: null },
           disk: { level: "ok", since, availableBytes: 0, totalBytes: 0 },
           admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null } });
+        return;
+      }
+      case "subscribe_fleet": {
+        this.fleetSubs.add(frame.subId);
+        this.emit({ type: "fleet", subId: frame.subId, snapshot: { machines: [
+          { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" } },
+        ] } });
         return;
       }
       case "subscribe_projects":

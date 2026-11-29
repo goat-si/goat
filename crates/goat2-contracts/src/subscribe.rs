@@ -82,6 +82,12 @@ pub enum ResetReason {
     rename_all_fields = "camelCase"
 )]
 pub enum ClientFrame {
+    /// Subscribe to the entire live fleet snapshot, on subscribe and on change.
+    #[serde(deserialize_with = "closed_subscribe_fleet")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeFleet {
+        sub_id: String,
+    },
     SubscribeProviders {
         sub_id: String,
     },
@@ -1186,6 +1192,11 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    /// Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.
+    Fleet {
+        sub_id: String,
+        snapshot: crate::FleetSnapshot,
+    },
     /// Whole, live, non-persisted host status snapshot.
     HostStatus {
         sub_id: String,
@@ -1429,6 +1440,7 @@ macro_rules! closed_frame {
     };
 }
 
+closed_frame!(closed_subscribe_fleet, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_retry_thread, (String, String, ThreadId), {

@@ -1,0 +1,637 @@
+//! Part 4 machine, fleet and mesh contracts. HostJsonFile is disk-only.
+use crate::{HostAdmission, HostDiskPressure, HostPressure};
+use schemars::JsonSchema;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use ts_rs::TS;
+
+crate::open_enum! { pub enum MachineState { Online => "online", GoatOff => "goat_off", Offline => "offline", Blocked => "blocked", UpdateNeeded => "update_needed", } }
+crate::open_enum! { pub enum DirectRoute { Lan => "lan", Tailscale => "tailscale", } }
+crate::open_enum! { pub enum MachinePath { Direct => "direct", Relay => "relay", } }
+crate::open_enum! { pub enum MemberRole { Machine => "machine", Vm => "vm", Phone => "phone", Web => "web", Witness => "witness", } }
+crate::open_enum! { pub enum HostOwner { App => "app", Service => "service", } }
+crate::open_enum! { pub enum FleetAlertKind { Connection => "connection", Unreadable => "unreadable", Reach => "reach", ChildSetup => "child_setup", IdleBilling => "idle_billing", Responsive => "responsive", Storage => "storage", Strays => "strays", } }
+crate::open_enum! { pub enum FleetAlertTone { Destructive => "destructive", Warning => "warning", Muted => "muted", } }
+crate::open_enum! { pub enum FleetAlertActionKind { Retry => "retry", Compact => "compact", CleanUp => "clean_up", MemorySettings => "memory_settings", Storage => "storage", CloudMachines => "cloud_machines", } }
+
+fn clean(value: &str) -> Option<&str> {
+    let v = value.trim_matches(crate::serde_util::is_ecmascript_whitespace);
+    if v.is_empty()
+        || v.encode_utf16().count() > 256
+        || v.chars().any(char::is_control)
+        || v.contains(['\u{2028}', '\u{2029}'])
+    {
+        None
+    } else {
+        Some(v)
+    }
+}
+fn read_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid text"))?;
+    clean(&s)
+        .map(str::to_owned)
+        .ok_or_else(|| serde::de::Error::custom("invalid text"))
+}
+fn write_text<S: Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
+    let s = clean(s).ok_or_else(|| serde::ser::Error::custom("invalid text"))?;
+    ser.serialize_str(s)
+}
+
+fn valid_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && s.bytes()
+            .enumerate()
+            .all(|(i, b)| b.is_ascii_alphanumeric() || (i > 0 && matches!(b, b'.' | b'_' | b'-')))
+}
+fn read_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d).map_err(|_| serde::de::Error::custom("invalid machine id"))?;
+    if valid_id(&s) {
+        Ok(s)
+    } else {
+        Err(serde::de::Error::custom("invalid machine id"))
+    }
+}
+fn write_id<S: Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
+    if valid_id(s) {
+        ser.serialize_str(s)
+    } else {
+        Err(serde::ser::Error::custom("invalid machine id"))
+    }
+}
+fn read_load<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    let v = Option::<f64>::deserialize(d)?;
+    if v.is_some_and(|v| !v.is_finite() || v < 0.0) {
+        Err(serde::de::Error::custom("invalid load"))
+    } else {
+        Ok(v)
+    }
+}
+fn write_load<S: Serializer>(v: &Option<f64>, s: S) -> Result<S::Ok, S::Error> {
+    if v.is_some_and(|v| !v.is_finite() || v < 0.0) {
+        Err(serde::ser::Error::custom("invalid load"))
+    } else {
+        v.serialize(s)
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineRef {
+    #[serde(deserialize_with = "read_id", serialize_with = "write_id")]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    )]
+    pub node_id: String,
+    #[serde(deserialize_with = "read_text", serialize_with = "write_text")]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(
+            pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029][^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+        )
+    )]
+    pub name: String,
+}
+impl<'de> Deserialize<'de> for MachineRef {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            #[serde(deserialize_with = "read_id", serialize_with = "write_id")]
+            node_id: String,
+            #[serde(deserialize_with = "read_text", serialize_with = "write_text")]
+            name: String,
+        }
+        let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid MachineRef"))?;
+        Ok(Self {
+            node_id: r.node_id,
+            name: r.name,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MachineStatus {
+    pub machine: MachineRef,
+    pub state: MachineState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub path: Option<MachinePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub direct_route: Option<DirectRoute>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::serde_util::rfc3339_opt"
+    )]
+    #[ts(optional = nullable, as="Option<String>")]
+    #[schemars(with="Option<String>", regex(pattern=crate::serde_util::RFC3339_PATTERN))]
+    pub last_seen_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub version: Option<String>,
+}
+impl<'de> Deserialize<'de> for MachineStatus {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            machine: MachineRef,
+            state: MachineState,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            path: Option<MachinePath>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            direct_route: Option<DirectRoute>,
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                with = "crate::serde_util::rfc3339_opt"
+            )]
+            last_seen_at: Option<String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            version: Option<String>,
+        }
+        let r =
+            Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid MachineStatus"))?;
+        Ok(Self {
+            machine: r.machine,
+            state: r.state,
+            path: r.path,
+            direct_route: r.direct_route,
+            last_seen_at: r.last_seen_at,
+            version: r.version,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostSample {
+    pub cpu_percent: u32,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub memory_used_bytes: u64,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub memory_total_bytes: u64,
+    #[serde(deserialize_with = "read_load", serialize_with = "write_load")]
+    #[schemars(with = "crate::serde_util::Nullable<f64>", range(min = 0.0))]
+    pub load_per_core: Option<f64>,
+    pub disk: HostDiskPressure,
+    #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+    #[schemars(with = "crate::serde_util::Nullable<u32>")]
+    pub max_threads: Option<u32>,
+    pub heavy_slots: u32,
+    pub pressure: HostPressure,
+    pub admission: HostAdmission,
+}
+impl<'de> Deserialize<'de> for HostSample {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            cpu_percent: u32,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            memory_used_bytes: u64,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            memory_total_bytes: u64,
+            #[serde(deserialize_with = "read_load", serialize_with = "write_load")]
+            load_per_core: Option<f64>,
+            disk: HostDiskPressure,
+            #[serde(deserialize_with = "crate::serde_util::required_nullable")]
+            max_threads: Option<u32>,
+            heavy_slots: u32,
+            pressure: HostPressure,
+            admission: HostAdmission,
+        }
+        let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid HostSample"))?;
+        Ok(Self {
+            cpu_percent: r.cpu_percent,
+            memory_used_bytes: r.memory_used_bytes,
+            memory_total_bytes: r.memory_total_bytes,
+            load_per_core: r.load_per_core,
+            disk: r.disk,
+            max_threads: r.max_threads,
+            heavy_slots: r.heavy_slots,
+            pressure: r.pressure,
+            admission: r.admission,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FleetMachine {
+    pub status: MachineStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub sample: Option<HostSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub cached: Option<bool>,
+}
+impl<'de> Deserialize<'de> for FleetMachine {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            status: MachineStatus,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            sample: Option<HostSample>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            cached: Option<bool>,
+        }
+        let r =
+            Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetMachine"))?;
+        Ok(Self {
+            status: r.status,
+            sample: r.sample,
+            cached: r.cached,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FleetSnapshot {
+    pub machines: Vec<FleetMachine>,
+}
+impl<'de> Deserialize<'de> for FleetSnapshot {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            machines: Vec<FleetMachine>,
+        }
+        let r =
+            Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetSnapshot"))?;
+        Ok(Self {
+            machines: r.machines,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FleetAlert {
+    pub kind: FleetAlertKind,
+    pub tone: FleetAlertTone,
+    pub machine: MachineRef,
+    pub key: String,
+    pub label: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub action: Option<FleetAlertAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub lines: Option<Vec<String>>,
+}
+impl<'de> Deserialize<'de> for FleetAlert {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            kind: FleetAlertKind,
+            tone: FleetAlertTone,
+            machine: MachineRef,
+            key: String,
+            label: String,
+            detail: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            action: Option<FleetAlertAction>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            lines: Option<Vec<String>>,
+        }
+        let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetAlert"))?;
+        Ok(Self {
+            kind: r.kind,
+            tone: r.tone,
+            machine: r.machine,
+            key: r.key,
+            label: r.label,
+            detail: r.detail,
+            action: r.action,
+            lines: r.lines,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FleetAlertAction {
+    pub kind: FleetAlertActionKind,
+    pub environment_id: String,
+}
+impl<'de> Deserialize<'de> for FleetAlertAction {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            kind: FleetAlertActionKind,
+            environment_id: String,
+        }
+        let r = Raw::deserialize(d)
+            .map_err(|_| serde::de::Error::custom("invalid FleetAlertAction"))?;
+        Ok(Self {
+            kind: r.kind,
+            environment_id: r.environment_id,
+        })
+    }
+}
+
+/// Compact fixed-field summary: even maximal u32 values serialize well below 256 UTF-8 bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FleetSummary {
+    pub waiting: u32,
+    pub running: u32,
+    pub goat_running: bool,
+}
+impl<'de> Deserialize<'de> for FleetSummary {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            waiting: u32,
+            running: u32,
+            goat_running: bool,
+        }
+        let r =
+            Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid FleetSummary"))?;
+        Ok(Self {
+            waiting: r.waiting,
+            running: r.running,
+            goat_running: r.goat_running,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MeshHello {
+    #[schemars(range(min = 1))]
+    pub protocol_version: u32,
+    #[schemars(range(min = 1))]
+    pub min_protocol_version: u32,
+    #[schemars(with = "Vec<MeshText>", length(max = 64))]
+    pub capabilities: Vec<String>,
+    #[schemars(with = "MeshText")]
+    pub host_version: String,
+}
+
+// Schema-only wrapper: serde normalizes the underlying strings in MeshHello.
+#[derive(JsonSchema)]
+#[allow(dead_code)]
+struct MeshText(
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(
+            pattern = r"^[^\x00-\x1f\x7f-\x9f\u2028\u2029]*[^\s\x00-\x1f\x7f-\x9f\u2028\u2029][^\x00-\x1f\x7f-\x9f\u2028\u2029]*$"
+        )
+    )]
+    String,
+);
+fn clean_mesh_text(value: &str) -> Option<&str> {
+    if value.chars().any(char::is_control) || value.contains(['\u{2028}', '\u{2029}']) {
+        None
+    } else {
+        clean(value)
+    }
+}
+impl<'de> Deserialize<'de> for MeshHello {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            protocol_version: u32,
+            min_protocol_version: u32,
+            capabilities: Vec<String>,
+            host_version: String,
+        }
+        let r = Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid mesh hello"))?;
+        if r.protocol_version == 0
+            || r.min_protocol_version == 0
+            || r.min_protocol_version > r.protocol_version
+            || r.capabilities.len() > 64
+            || r.capabilities.iter().any(|x| clean_mesh_text(x).is_none())
+            || clean_mesh_text(&r.host_version).is_none()
+        {
+            return Err(serde::de::Error::custom("invalid mesh hello"));
+        }
+        Ok(Self {
+            protocol_version: r.protocol_version,
+            min_protocol_version: r.min_protocol_version,
+            capabilities: r
+                .capabilities
+                .iter()
+                .map(|s| clean_mesh_text(s).unwrap().to_owned())
+                .collect(),
+            host_version: clean_mesh_text(&r.host_version).unwrap().to_owned(),
+        })
+    }
+}
+/// Disk-only token-bearing record. Never put this on a wire frame.
+#[derive(Clone, PartialEq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostJsonFile {
+    pub pid: u32,
+    #[schemars(range(min = -2147483648, max = 2147483647))]
+    pub pgid: i32,
+    pub port: u16,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub token: Option<String>,
+    #[serde(default)]
+    #[ts(optional, as = "Option<String>")]
+    pub instance: String,
+    #[serde(default = "default_owner")]
+    #[ts(optional, as = "Option<HostOwner>")]
+    pub owner: HostOwner,
+    #[serde(default)]
+    #[ts(optional, as = "Option<String>")]
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub identity: Option<String>,
+    #[serde(default)]
+    #[ts(optional, as = "Option<Vec<HostEngineGroup>>")]
+    pub engine_groups: Vec<HostEngineGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub owner_id: Option<String>,
+    #[serde(default, with = "crate::serde_util::safe_u64")]
+    #[ts(optional, as = "Option<u64>")]
+    #[schemars(with = "u64")]
+    pub started_at_ms: u64,
+    #[serde(default)]
+    #[ts(optional, as = "Option<String>")]
+    pub data_dir: String,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+impl<'de> Deserialize<'de> for HostJsonFile {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            pid: u32,
+            pgid: i32,
+            port: u16,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            generation: u64,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            token: Option<String>,
+            #[serde(default)]
+            instance: String,
+            #[serde(default = "default_owner")]
+            owner: HostOwner,
+            #[serde(default)]
+            version: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            identity: Option<String>,
+            #[serde(default)]
+            engine_groups: Vec<HostEngineGroup>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            owner_id: Option<String>,
+            #[serde(default, with = "crate::serde_util::safe_u64")]
+            started_at_ms: u64,
+            #[serde(default)]
+            data_dir: String,
+            #[serde(flatten)]
+            extra: std::collections::BTreeMap<String, serde_json::Value>,
+        }
+        let r =
+            Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid HostJsonFile"))?;
+        Ok(Self {
+            pid: r.pid,
+            pgid: r.pgid,
+            port: r.port,
+            generation: r.generation,
+            token: r.token,
+            instance: r.instance,
+            owner: r.owner,
+            version: r.version,
+            identity: r.identity,
+            engine_groups: r.engine_groups,
+            owner_id: r.owner_id,
+            started_at_ms: r.started_at_ms,
+            data_dir: r.data_dir,
+            extra: r.extra,
+        })
+    }
+}
+
+fn default_owner() -> HostOwner {
+    HostOwner::App
+}
+impl std::fmt::Debug for HostJsonFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostJsonFile(<redacted>)")
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HostEngineGroup {
+    #[schemars(range(min = -2147483648, max = 2147483647))]
+    pub pgid: i32,
+    pub identity: String,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+}
+impl<'de> Deserialize<'de> for HostEngineGroup {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            pgid: i32,
+            identity: String,
+            #[serde(flatten)]
+            extra: std::collections::BTreeMap<String, serde_json::Value>,
+        }
+        let r =
+            Raw::deserialize(d).map_err(|_| serde::de::Error::custom("invalid HostEngineGroup"))?;
+        Ok(Self {
+            pgid: r.pgid,
+            identity: r.identity,
+            extra: r.extra,
+        })
+    }
+}
+
+/// A line of server-owner.log, never a wire frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServerOwnerLogLine {
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub generation: u64,
+    pub owner: String,
+    pub instance: String,
+    pub pid: u32,
+    #[serde(with = "crate::serde_util::safe_u64")]
+    #[ts(as = "u64")]
+    #[schemars(with = "u64")]
+    pub started_at_ms: u64,
+}
+impl<'de> Deserialize<'de> for ServerOwnerLogLine {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            #[serde(with = "crate::serde_util::safe_u64")]
+            generation: u64,
+            owner: String,
+            instance: String,
+            pid: u32,
+            #[serde(with = "crate::serde_util::safe_u64")]
+            started_at_ms: u64,
+        }
+        let r = Raw::deserialize(d)
+            .map_err(|_| serde::de::Error::custom("invalid ServerOwnerLogLine"))?;
+        Ok(Self {
+            generation: r.generation,
+            owner: r.owner,
+            instance: r.instance,
+            pid: r.pid,
+            started_at_ms: r.started_at_ms,
+        })
+    }
+}
+
+impl Serialize for MeshHello {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        if self.protocol_version == 0
+            || self.min_protocol_version == 0
+            || self.min_protocol_version > self.protocol_version
+            || self.capabilities.len() > 64
+            || self
+                .capabilities
+                .iter()
+                .any(|x| clean_mesh_text(x).is_none())
+            || clean_mesh_text(&self.host_version).is_none()
+        {
+            return Err(serde::ser::Error::custom("invalid mesh hello"));
+        }
+        let mut out = serializer.serialize_struct("MeshHello", 4)?;
+        out.serialize_field("protocolVersion", &self.protocol_version)?;
+        out.serialize_field("minProtocolVersion", &self.min_protocol_version)?;
+        let capabilities: Vec<&str> = self
+            .capabilities
+            .iter()
+            .map(|s| clean_mesh_text(s).unwrap())
+            .collect();
+        out.serialize_field("capabilities", &capabilities)?;
+        out.serialize_field("hostVersion", clean_mesh_text(&self.host_version).unwrap())?;
+        out.end()
+    }
+}

@@ -12,6 +12,18 @@ fn roundtrip<T: DeserializeOwned + Serialize>(value: Value) -> Result<Value, Str
 
 fn decode(root: &str, value: Value) -> Result<Value, String> {
     match root {
+        "direct_route" => roundtrip::<DirectRoute>(value),
+        "host_engine_group" => roundtrip::<HostEngineGroup>(value),
+        "machine_ref" => roundtrip::<MachineRef>(value),
+        "machine_status" => roundtrip::<MachineStatus>(value),
+        "host_sample" => roundtrip::<HostSample>(value),
+        "fleet_machine" => roundtrip::<FleetMachine>(value),
+        "fleet_snapshot" => roundtrip::<FleetSnapshot>(value),
+        "fleet_alert" => roundtrip::<FleetAlert>(value),
+        "fleet_summary" => roundtrip::<FleetSummary>(value),
+        "mesh_hello" => roundtrip::<MeshHello>(value),
+        "host_json_file" => roundtrip::<HostJsonFile>(value),
+        "server_owner_log_line" => roundtrip::<ServerOwnerLogLine>(value),
         "log_line" => roundtrip::<LogLine>(value),
         "log_event" => roundtrip::<LogEvent>(value),
         "log_header" => roundtrip::<LogHeader>(value),
@@ -106,6 +118,18 @@ fn schema(root: &str) -> Value {
         };
     }
     match root {
+        "direct_route" => s!(DirectRoute),
+        "host_engine_group" => s!(HostEngineGroup),
+        "machine_ref" => s!(MachineRef),
+        "machine_status" => s!(MachineStatus),
+        "host_sample" => s!(HostSample),
+        "fleet_machine" => s!(FleetMachine),
+        "fleet_snapshot" => s!(FleetSnapshot),
+        "fleet_alert" => s!(FleetAlert),
+        "fleet_summary" => s!(FleetSummary),
+        "mesh_hello" => s!(MeshHello),
+        "host_json_file" => s!(HostJsonFile),
+        "server_owner_log_line" => s!(ServerOwnerLogLine),
         "log_line" => s!(LogLine),
         "log_event" => s!(LogEvent),
         "log_header" => s!(LogHeader),

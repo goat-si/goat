@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "A line of server-owner.log, never a wire frame.",
+  "properties": {
+    "generation": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "instance": {
+      "type": "string"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "pid": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "started_at_ms": {
+      "format": "uint64",
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "generation",
+    "owner",
+    "instance",
+    "pid",
+    "started_at_ms"
+  ],
+  "title": "ServerOwnerLogLine",
+  "type": "object"
+}

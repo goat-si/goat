@@ -790,6 +790,24 @@
   "description": "Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by\n`command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays\nits result).",
   "oneOf": [
     {
+      "additionalProperties": false,
+      "description": "Subscribe to the entire live fleet snapshot, on subscribe and on change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_fleet",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "subId": {
           "type": "string"
