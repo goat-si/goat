@@ -492,6 +492,52 @@ describe("GhosttyTerminalSurface visibility", () => {
     );
   }
 
+  it.each([true, false])("yields while encoding a large paste (bracketed: %s)", async (bracketed) => {
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    surface.write(bracketed ? "\x1b[?2004h" : "\x1b[?2004l");
+    const head = "x".repeat(128 * 1024 - 1);
+    const text = head + "😀\ufeff\r\n\x1b[201~\0\x7f";
+    const encode = vi.spyOn(GhosttyTerminalCore.prototype, "encodePaste");
+
+    paste(surface, text);
+    expect(harness.onData.mock.calls.length).toBe(0);
+    expect(encode.mock.calls.length).toBe(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(encode).toHaveBeenCalledTimes(1);
+    expect(encode.mock.calls[0]![0]).toBe(head);
+    key(surface, "z", "KeyZ");
+    surface.write(bracketed ? "\x1b[?2004l" : "\x1b[?2004h");
+    const next = surface.pasteFromClipboard(async () => "next\n");
+    expect(harness.onData).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(20);
+    await next;
+    const body = head + `😀\ufeff${bracketed ? "\r\n" : "\r\r"} [201~  `;
+    expect(harness.onData.mock.calls.flat()).toEqual([
+      bracketed ? `\x1b[200~${body}\x1b[201~` : body,
+      "z",
+      bracketed ? "next\r" : "\x1b[200~next\n\x1b[201~",
+    ]);
+  });
+
+  it("cancels an in-progress paste and subsequent input on dispose", async () => {
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+    const encode = vi.spyOn(GhosttyTerminalCore.prototype, "encodePaste");
+    const pendingPaste = surface.pasteFromClipboard(async () => "x".repeat(256 * 1024));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(encode).toHaveBeenCalledTimes(1);
+    key(surface, "z", "KeyZ");
+    expect(harness.onData).not.toHaveBeenCalled();
+
+    surface.dispose();
+    await vi.advanceTimersByTimeAsync(20);
+    await pendingPaste;
+    expect(encode).toHaveBeenCalledTimes(1);
+    expect(harness.onData).not.toHaveBeenCalled();
+  });
+
   it.each(["native", "clipboard"])("pastes once when %s arrives first", async (first) => {
     const harness = createHarness();
     const read = Promise.resolve("echo hi");

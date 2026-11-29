@@ -247,7 +247,7 @@ per-(thread, process generation) MCP tokens, stall recorder (stall.rs), engine g
 ## apps/web/src/v1: GOAT v1 lift (lanes F and P2-M, 2026-11-29)
 
 Source: goat-si/goat `origin/dev` 916b5ccc1b2. Layout: v1 `apps/web/src/<X>` -> `apps/web/src/v1/<X>`, v1 `packages/<pkg>/src/<Y>` -> `apps/web/src/v1/packages/<pkg>/src/<Y>`.
-Every lifted file is **verbatim** (byte-identical, imports included). The exact file list is `scripts/v1-lift.d/*.txt` (base.txt and providers.txt P2-M, timeline.txt, markdown.txt, contracts.txt, sidebar.txt and composer.txt lane F, terminal.txt P3-T; sidebar.txt also carries the structure/72 thread sidebar closure) plus the pure modules `scripts/v1-lift.py` lifts transitively (AUTO_LIFT); `python3 scripts/v1-lift.py --check` fails if any lifted file differs from v1. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
+Lifted files are **verbatim** (byte-identical, imports included) by default. The exact file list is `scripts/v1-lift.d/*.txt` (base.txt and providers.txt P2-M, timeline.txt, markdown.txt, contracts.txt, sidebar.txt and composer.txt lane F, terminal.txt P3-T; sidebar.txt also carries the structure/72 thread sidebar closure) plus the pure modules `scripts/v1-lift.py` lifts transitively (AUTO_LIFT). Owner-approved in-place adaptations record a SHA-256 in the lane's lift list. `python3 scripts/v1-lift.py --check` verifies each file against its pinned v1 bytes or its recorded adaptation. Regeneration preserves and checks those adaptations. Imports that leave the lift set resolve to the bridges below through `src/v1/aliases.json` (generated) or one-line re-export files at the mirrored path.
 
 Lanes F and P2-M lift 912 files (the table below) after the provider sign-in terminal moved to a seam. P3-T's renderer and drawer bring the combined inventory to 970 files; some terminal dependencies were already in lane F's lift.
 
@@ -501,7 +501,7 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | `apps/web/src/v1/terminal-links.ts` | `apps/web/src/terminal-links.ts` | verbatim |
 | `apps/web/src/v1/terminal/ghostty/README.md` | `apps/web/src/terminal/ghostty/README.md` | verbatim |
 | `apps/web/src/v1/terminal/ghostty/core.test.ts` | `apps/web/src/terminal/ghostty/core.test.ts` | verbatim |
-| `apps/web/src/v1/terminal/ghostty/core.ts` | `apps/web/src/terminal/ghostty/core.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/core.ts` | `apps/web/src/terminal/ghostty/core.ts` | Adapted for the large-paste budget (owner decision 2026-11-29). The chunk caller can hold the bracketed-paste mode fixed while reusing the pinned WASM encoder. |
 | `apps/web/src/v1/terminal/ghostty/fonts/LICENSE` | `apps/web/src/terminal/ghostty/fonts/LICENSE` | verbatim |
 | `apps/web/src/v1/terminal/ghostty/fonts/SymbolsNerdFontMono-Regular.woff2` | `apps/web/src/terminal/ghostty/fonts/SymbolsNerdFontMono-Regular.woff2` | verbatim |
 | `apps/web/src/v1/terminal/ghostty/keyCodes.test.ts` | `apps/web/src/terminal/ghostty/keyCodes.test.ts` | verbatim |
@@ -512,8 +512,8 @@ Each seam file's header states the v1 path it replaces and why; the summary is t
 | `apps/web/src/v1/terminal/ghostty/renderer.ts` | `apps/web/src/terminal/ghostty/renderer.ts` | verbatim |
 | `apps/web/src/v1/terminal/ghostty/runtime.ts` | `apps/web/src/terminal/ghostty/runtime.ts` | verbatim |
 | `apps/web/src/v1/terminal/ghostty/runtimeAbi.test.ts` | `apps/web/src/terminal/ghostty/runtimeAbi.test.ts` | verbatim |
-| `apps/web/src/v1/terminal/ghostty/surface.test.ts` | `apps/web/src/terminal/ghostty/surface.test.ts` | verbatim |
-| `apps/web/src/v1/terminal/ghostty/surface.ts` | `apps/web/src/terminal/ghostty/surface.ts` | verbatim |
+| `apps/web/src/v1/terminal/ghostty/surface.test.ts` | `apps/web/src/terminal/ghostty/surface.test.ts` | Adapted. Adds deterministic checks for yielding, bracketed and unbracketed paste bytes across a Unicode boundary, subsequent keys and pastes, and disposal. |
+| `apps/web/src/v1/terminal/ghostty/surface.ts` | `apps/web/src/terminal/ghostty/surface.ts` | Adapted for the large-paste budget (owner decision 2026-11-29). Up to 128 Ki UTF-16 code units use the synchronous v1 encoder. Larger pastes yield between surrogate-safe chunks and hand off one complete encoded write with a single outer bracket pair when enabled. Surface input waits behind that write. Disposing before handoff cancels the remaining encoding and queued surface input. |
 | `apps/web/src/v1/terminal/ghostty/surfaceFont.ts` | `apps/web/src/terminal/ghostty/surfaceFont.ts` | verbatim |
 | `apps/web/src/v1/terminal/ghostty/surfaceGeometry.ts` | `apps/web/src/terminal/ghostty/surfaceGeometry.ts` | verbatim |
 | `apps/web/src/v1/terminal/ghostty/surfaceLinks.test.ts` | `apps/web/src/terminal/ghostty/surfaceLinks.test.ts` | verbatim |
@@ -554,7 +554,8 @@ Drawer performance audit, with paths relative to `apps/web/src/v1/`:
 - `components/ThreadTerminalDrawer.tsx:522–524,665–689,947–970` has one imperative session subscription, one theme observer and one initial fit timer per mounted viewport. `terminal/ghostty/surface.ts:483,726,1112,1359,1416,1804,1889` registers the locale listener and the resize, composition, selection, link, synchronized-render and cursor timers. `panelAnimations.ts:62` has one exit timer for the drawer presence. There is no terminal-output polling.
 - `packages/client-runtime/src/state/terminalOutput.ts:59,232–234` and `packages/contracts/src/terminal.ts:6` cap replay at 1,024 retained chunks and 512 KiB per terminal. The seam holds the current replay and last published state while hidden. `terminal/ghostty/surface.ts:527–552,1762–1778` suppresses painting when hidden and still parses calls to `write`. The seam withholds output notifications while hidden and publishes the bounded state on reveal. Chromium verifies that hidden output appears on reveal.
 - `components/ThreadTerminalDrawer.tsx:1535–1565` writes a style on pointer movement and persists the height on pointer release. A local headless Chromium probe of a 60-step drag sampled 60 frame intervals, with a 16.7 ms median and a 16.8 ms maximum.
-- The host client queues input in bounded chunks and yields between batches. A local Chromium probe of a 10 MiB paste with fake-host echo recorded about 364 ms in paste dispatch and a 377 ms worst timer gap. This exceeds the 50 ms budget. `terminal/ghostty/surface.ts:975,1097` calls the pinned encoder synchronously, and `terminal/ghostty/core.ts:557–597` encodes the entire paste in WASM before the transport sees it.
+- The initial Chromium audit recorded about 364 ms in paste dispatch and a 377 ms worst timer gap for a 10 MiB paste with fake-host echo. The surface encoded the entire paste synchronously before the host client could queue it.
+- The follow-up used headless Chromium 159.0.8154.6, the real drawer, and fake-host echo in three fresh pages per version. Each run dispatched a 10 MiB ASCII paste followed by a typed key, with a 4 ms interval sampling the event loop until two animation frames after the fake host received the key. Paste dispatch went from 206.1–208.7 ms to 0.4–1.8 ms. The worst observed timer gap went from 222.0 ms to 18.0 ms against the 50 ms budget. With chunking, the browser dispatched the key after 6.3–6.8 ms. The fake host received the entire paste before the key in all runs. Elapsed time to receive the key went from 399–407 ms to 743–783 ms as encoding yielded between chunks.
 
 ### Build wiring for the lifted tree (P2-M for lanes F and P2-M; devlog 070 Revision A2 and audit-3 residuals)
 

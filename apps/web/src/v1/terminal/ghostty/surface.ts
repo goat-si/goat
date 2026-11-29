@@ -38,6 +38,9 @@ const CONTENT_PADDING = 4;
 const MIN_SCROLLBAR_THUMB_HEIGHT = 18;
 const CURSOR_BLINK_INTERVAL_MS = 500;
 const TERMINAL_LINK_HOVER_DELAY_MS = 250;
+const PASTE_CHUNK_CODE_UNITS = 128 * 1024;
+const PASTE_START_LENGTH = "\x1b[200~".length;
+const PASTE_END_LENGTH = "\x1b[201~".length;
 /** End an unterminated synchronized update instead of freezing the last frame. */
 const SYNCHRONIZED_OUTPUT_RENDER_TIMEOUT_MS = 500;
 export interface GhosttyTerminalFont {
@@ -382,6 +385,8 @@ export class GhosttyTerminalSurface {
   // Chromium can deliver native paste after the clipboard read resolves.
   // Suppress its duplicate only for the current shortcut gesture.
   private pasteShortcutGesture: { code: string; readText: string } | null = null;
+  private pendingInput: Promise<void> | null = null;
+  private cancelPasteYield: (() => void) | null = null;
   private copyShortcutToken = 0;
   private clearSelectionAfterCopy = false;
   private primedCopySelection = "";
@@ -754,8 +759,72 @@ export class GhosttyTerminalSurface {
     if (this.disposed || this.pasteShortcutToken !== token || !isCurrent()) return;
     this.pasteShortcutToken += 1;
     if (text.length === 0) return;
-    const encoded = this.core.encodePaste(text);
-    if (encoded.length > 0) this.options.onData(encoded);
+    return this.sendPaste(text, true);
+  }
+
+  private sendPaste(text: string, skipEmpty = false): Promise<void> | void {
+    if (text.length <= PASTE_CHUNK_CODE_UNITS) {
+      const encoded = this.core.encodePaste(text);
+      if (!skipEmpty || encoded.length > 0) return this.sendInput(encoded);
+      return;
+    }
+    // Freeze the mode at acceptance, even if PTY output changes it between chunks.
+    const bracketed = this.core.isBracketedPaste();
+    return this.queueInput(async () => {
+      const chunks: string[] = [];
+      for (let start = 0; start < text.length;) {
+        // Start in a new task and give the browser another input and paint opportunity
+        // between chunks. Timers also allow the paste to finish in a background tab.
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 0);
+          this.cancelPasteYield = () => {
+            window.clearTimeout(timer);
+            resolve();
+          };
+        });
+        this.cancelPasteYield = null;
+        if (this.disposed) return;
+
+        let end = Math.min(start + PASTE_CHUNK_CODE_UNITS, text.length);
+        const last = text.charCodeAt(end - 1);
+        if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
+        const encoded = this.core.encodePaste(text.slice(start, end), bracketed);
+        if (encoded.length === 0) {
+          if (!skipEmpty) this.options.onData("");
+          return;
+        }
+        // Keep libghostty's byte transformations and the single outer bracket pair.
+        chunks.push(
+          bracketed
+            ? encoded.slice(
+                start === 0 ? 0 : PASTE_START_LENGTH,
+                end === text.length ? undefined : -PASTE_END_LENGTH,
+              )
+            : encoded,
+        );
+        start = end;
+      }
+      // Hand off one complete paste to the existing transport queue. Disposing
+      // during encoding cannot leave the PTY with a partial bracketed paste.
+      this.options.onData(chunks.join(""));
+    });
+  }
+
+  private sendInput(data: string): Promise<void> | void {
+    if (this.pendingInput === null) this.options.onData(data);
+    else return this.queueInput(() => this.options.onData(data));
+  }
+
+  private queueInput(send: () => void | Promise<void>): Promise<void> {
+    const sent = (this.pendingInput ?? Promise.resolve()).then(() => {
+      if (!this.disposed) return send();
+    });
+    const tail = sent.catch(() => { /* The sender still receives the failure. */ });
+    this.pendingInput = tail;
+    void tail.then(() => {
+      if (this.pendingInput === tail) this.pendingInput = null;
+    });
+    return sent;
   }
 
   // The terminal selection is the only browser-readable PRIMARY-like buffer.
@@ -836,6 +905,7 @@ export class GhosttyTerminalSurface {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.cancelPasteYield?.();
     this.clearHoveredLink();
     this.stopObservingResize();
     this.stopObservingI18n();
@@ -972,7 +1042,7 @@ export class GhosttyTerminalSurface {
             this.pasteShortcutToken += 1;
             if (text.length === 0) return;
             if (this.pasteShortcutGesture === gesture) gesture.readText = text;
-            this.options.onData(this.core.encodePaste(text));
+            return this.sendPaste(text);
           },
           () => {},
         );
@@ -985,7 +1055,7 @@ export class GhosttyTerminalSurface {
     this.encodedKeyCodes.add(event.code);
     event.preventDefault();
     event.stopPropagation();
-    this.options.onData(data);
+    this.sendInput(data);
   };
 
   private readonly onKeyUp = (event: KeyboardEvent) => {
@@ -1007,7 +1077,7 @@ export class GhosttyTerminalSurface {
     if (data.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
-    this.options.onData(data);
+    this.sendInput(data);
   };
 
   // A release elsewhere must not leave a press for a later app shortcut to inherit.
@@ -1040,7 +1110,7 @@ export class GhosttyTerminalSurface {
     if (this.focused === focused) return;
     this.focused = focused;
     const data = this.core.encodeFocus(focused);
-    if (data.length > 0) this.options.onData(data);
+    if (data.length > 0) this.sendInput(data);
   }
 
   private readonly onDevicePixelRatioChange = () => {
@@ -1094,7 +1164,7 @@ export class GhosttyTerminalSurface {
     // The native paste won the race with actual text; a pending clipboard read
     // must not double. An empty native paste leaves the read as the only path.
     this.pasteShortcutToken += 1;
-    this.options.onData(this.core.encodePaste(data));
+    void this.sendPaste(data);
   };
 
   private readonly onCompositionStart = () => {
@@ -1106,7 +1176,7 @@ export class GhosttyTerminalSurface {
   private readonly onCompositionEnd = (event: CompositionEvent) => {
     this.composing = false;
     const data = this.input.value || event.data;
-    if (data.length > 0) this.options.onData(data);
+    if (data.length > 0) this.sendInput(data);
     this.input.value = "";
     this.compositionInputToSuppress = data;
     this.compositionSuppressionTimer = window.setTimeout(() => {
@@ -1125,7 +1195,7 @@ export class GhosttyTerminalSurface {
       return;
     }
     this.clearCompositionInputSuppression();
-    if (data.length > 0) this.options.onData(data);
+    if (data.length > 0) this.sendInput(data);
     this.input.value = "";
   };
 
@@ -1553,7 +1623,7 @@ export class GhosttyTerminalSurface {
     }
     if (this.core.isAlternateScreen()) {
       // Alternate screens have no scrollback; send arrow keys like xterm.
-      this.options.onData(terminalWheelArrowData(rows, this.core.isApplicationCursorKeys()));
+      this.sendInput(terminalWheelArrowData(rows, this.core.isApplicationCursorKeys()));
       return;
     }
     this.scrollViewport(rows);
@@ -2065,7 +2135,7 @@ export class GhosttyTerminalSurface {
     });
     const resolution = resolveTerminalMouseData(action, data, this.lastMouseMotionData);
     this.lastMouseMotionData = resolution.nextMotionData;
-    if (resolution.send) this.options.onData(data);
+    if (resolution.send) this.sendInput(data);
   }
 
   private synchronizeMouseTrackingState(): boolean {

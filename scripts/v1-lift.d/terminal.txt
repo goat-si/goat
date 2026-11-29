@@ -1,11 +1,14 @@
 # P3-T: Ghostty rendering, assets, and drawer helpers from the pinned GOAT v1 tree.
 dir:apps/web/src/terminal/ghostty
+# P3-T large paste adaptation (owner decision 2026-11-29, docs/PROVENANCE.md).
+adapted:apps/web/src/terminal/ghostty/core.ts 18cb6334b4fb6f2f0140638c2001fedc118a99fc86d93267a635cfa33703080a
+adapted:apps/web/src/terminal/ghostty/surface.ts fa73f4afbddaea5554164c7bbccdcd6ea1a3acee9b9db9964adb5391ab1fe1b4
+adapted:apps/web/src/terminal/ghostty/surface.test.ts 59d03bed5f02c3a8ea0bee1cde82019fe448e31e461ac3bc930719662ec48d6b
 apps/web/src/terminal/ghostty/core.test.ts
 apps/web/src/terminal/ghostty/keyCodes.test.ts
 apps/web/src/terminal/ghostty/renderer.test.ts
 apps/web/src/terminal/ghostty/renderer.browser.test.ts
 apps/web/src/terminal/ghostty/runtimeAbi.test.ts
-apps/web/src/terminal/ghostty/surface.test.ts
 apps/web/src/terminal/ghostty/surfaceLinks.test.ts
 apps/web/src/components/terminalDrawerLayout.ts
 apps/web/src/components/terminal/closingTerminals.ts
