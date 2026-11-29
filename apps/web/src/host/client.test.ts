@@ -131,4 +131,24 @@ describe("client + fake host", () => {
     expect(JSON.stringify(fake.received)).toContain("OPENAI_API_KEY");
     expect(JSON.stringify(fake.received)).toContain("homePath");
   });
+  it("pins, reorders and unpins a thread with v1 semantics", async () => {
+    const { client, fake } = setup();
+    await tick(5);
+    const card = () => fake.world.threads["t-main"]!.card;
+    expect((await client.command({ type: "pin_thread", threadId: "t-main", orderKey: "a0" })).ok).toBe(true);
+    const pinnedAt = card().pinnedAt;
+    expect(pinnedAt).toBeTruthy();
+    expect(card().pinOrderKey).toBe("a0");
+    // Pinning again changes nothing (v1 keeps the time and key).
+    await client.command({ type: "pin_thread", threadId: "t-main", orderKey: "a9" });
+    expect(card().pinOrderKey).toBe("a0");
+    expect(card().pinnedAt).toBe(pinnedAt);
+    await client.command({ type: "reorder_pinned_thread", threadId: "t-main", orderKey: "a1" });
+    expect(card().pinOrderKey).toBe("a1");
+    await client.command({ type: "unpin_thread", threadId: "t-main" });
+    expect("pinnedAt" in card()).toBe(false);
+    expect("pinOrderKey" in card()).toBe(false);
+    const missing = await client.command({ type: "unpin_thread", threadId: "nope" });
+    expect(missing.error?.reason).toBe("thread_not_found");
+  });
 });

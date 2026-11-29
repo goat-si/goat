@@ -166,6 +166,16 @@ pub struct ThreadCard {
     /// v1 `archivedAt`: when the thread was archived (`thread.changed {archivedAt}`), else `null`.
     /// Archived cards stay in the index.
     pub archived_at: Option<String>,
+    /// v1 `pinnedAt` (orchestrationV2.ts:474): when the thread was pinned (`thread.changed
+    /// {pinnedAt}`), RFC 3339 UTC; omitted when not pinned. Host state, not UI state (owner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pinned_at: Option<String>,
+    /// v1 `pinOrderKey` (orchestrationV2.ts:476): the client's sort key for the pinned section
+    /// (drag order); omitted when unset. Cleared on unpin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pin_order_key: Option<String>,
     /// RFC 3339 UTC timestamp.
     pub updated_at: String,
     /// Generation of this thread's `goat.jsonl`.
