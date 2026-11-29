@@ -2025,6 +2025,7 @@ mod tests {
                     text: "w".repeat(40 * 1024),
                     attachments: Vec::new(),
                     client_request_id: "large".into(),
+                    starts_run: false,
                 })],
             )
             .unwrap();

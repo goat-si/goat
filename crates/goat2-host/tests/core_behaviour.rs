@@ -1,6 +1,8 @@
 //! Host core behaviour on the fake engine: caps, follow-up modes, Stop, child wake, restart
 //! settlement, MCP caller rules, memory limit, command dedupe.
 
+#[path = "core_behaviour/send_idle.rs"]
+mod send_idle;
 #[path = "core_behaviour/side_chat.rs"]
 mod side_chat;
 
@@ -872,6 +874,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                         text: "maybe sent".into(),
                         attachments: vec![],
                         client_request_id: "held-1".into(),
+                        starts_run: false,
                     })],
                 )
                 .unwrap();
@@ -1615,6 +1618,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                             text: "second result".into(),
                             attachments: vec![],
                             client_request_id: format!("child:{child}:run_b"),
+                            starts_run: false,
                         }),
                     ],
                 )

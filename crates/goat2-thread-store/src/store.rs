@@ -695,7 +695,28 @@ impl Store {
             if !matches!(slot.health, Health::Ready) {
                 continue;
             }
+            // Inputs admitted to start (startsRun) whose run never started: the start died with
+            // the host. They stay queued; a store-written input.changed withdraws each admission
+            // so live, replay and restart agree.
+            let withdrawn: Vec<LogEvent> = slot
+                .fold
+                .starting_input_ids
+                .iter()
+                .map(|id| {
+                    LogEvent::InputChanged(InputChanged {
+                        input_id: id.clone(),
+                        text: None,
+                        mode: None,
+                        cancelled: None,
+                        position: None,
+                        starts_run: Some(false),
+                    })
+                })
+                .collect();
             let Some(run_id) = slot.fold.active_run_id.clone() else {
+                if !withdrawn.is_empty() {
+                    store.append_locked(&mut slot, withdrawn)?;
+                }
                 continue;
             };
             let outcome = if slot.fold.active_run_reached_engine {
@@ -720,6 +741,7 @@ impl Store {
                     })
                 })
                 .collect();
+            events.extend(withdrawn);
             events.push(LogEvent::RunFinished(RunFinished {
                 stopped_by: None,
                 run_id: run_id.clone(),
@@ -1304,7 +1326,7 @@ impl Store {
             for slot in &entries {
                 {
                     let slot = lock(slot);
-                    let active = slot.fold.active_run_id.is_some();
+                    let active = needs_startup_check(&slot.fold);
                     writes.push((slot.card.clone(), active, card_doc(&slot.card, &slot.fold)?));
                 }
             }
@@ -1366,7 +1388,7 @@ impl Store {
                         detail: format!("line {seq}: type {kind:?} v {v}"),
                     });
                 }
-                if slot.fold.active_run_id.is_some() && matches!(slot.health, Health::Ready) {
+                if needs_startup_check(&slot.fold) && matches!(slot.health, Health::Ready) {
                     // Settlement appends and persists this thread right after recovery.
                     slot.stale = true;
                 } else {
@@ -1600,7 +1622,7 @@ impl Store {
         }
         let doc = card_doc(&slot.card, &slot.fold)?;
         atomic_write(&slot.dir.join(CARD_FILE), doc.as_bytes(), false)?;
-        let active = slot.fold.active_run_id.is_some();
+        let active = needs_startup_check(&slot.fold);
         {
             let mut shared = lock(&self.shared);
             shared.index.upsert(&[(&slot.card, active, active, doc)])?;
@@ -1949,8 +1971,36 @@ impl Store {
                 if fold.queued_inputs.iter().any(|q| q.input_id == e.input_id) {
                     return invalid(format!("input {} is already queued", e.input_id));
                 }
+                // The resend hold is in the log; the Stop hold, the run slot and the collect
+                // window are host rules the store cannot see.
+                if e.starts_run
+                    && fold
+                        .open_requests
+                        .iter()
+                        .any(|r| r.kind == RequestKind::Resend)
+                {
+                    return invalid(format!(
+                        "startsRun: input {} cannot start while a resend request is open",
+                        e.input_id
+                    ));
+                }
             }
             LogEvent::InputChanged(e) => {
+                match e.starts_run {
+                    Some(true) => {
+                        return invalid(format!(
+                            "startsRun: true on input.changed for {} is reserved",
+                            e.input_id
+                        ));
+                    }
+                    Some(false) if !fold.starting_input_ids.contains(&e.input_id) => {
+                        return invalid(format!(
+                            "startsRun: false for input {} which is not starting",
+                            e.input_id
+                        ));
+                    }
+                    _ => {}
+                }
                 let Some(pos) = fold
                     .queued_inputs
                     .iter()
@@ -3050,4 +3100,10 @@ pub mod testing {
     pub fn delete_thread_stopping_after_rename(store: &Store, id: &ThreadId) -> Result<()> {
         store.delete_thread_inner(id, true)
     }
+}
+
+/// A row startup must reopen: a run is active, or an input was admitted to start a run that may
+/// never have started (settlement withdraws it).
+fn needs_startup_check(fold: &Fold) -> bool {
+    fold.active_run_id.is_some() || !fold.starting_input_ids.is_empty()
 }

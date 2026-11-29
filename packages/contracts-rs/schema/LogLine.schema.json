@@ -733,6 +733,13 @@
           },
           "type": "array"
         },
+        "startingInputIds": {
+          "description": "Queued inputs the host admitted to start the next run right away (`input.accepted`\n`startsRun`), in acceptance order. Invariant: always a subset of `queuedInputs`; an id\nleaves this list with `input.changed` `startsRun: false` or `cancelled`, the `run.started`\nthat carries it, and every transition that takes it out of `queuedInputs` (steering, a\nresend hold, its `input.delivered`). The store's restart settlement withdraws the ones\nwhose run never started with `input.changed` `startsRun: false` lines. Omitted when empty;\ncheckpoints written before this field read as empty.",
+          "items": {
+            "$ref": "#/$defs/InputId"
+          },
+          "type": "array"
+        },
         "steeredInputs": {
           "description": "Steers the engine accepted that are not settled yet (see the steer rules above). Omitted\nwhen empty; checkpoints written before this field read as empty.",
           "items": {
@@ -957,6 +964,10 @@
           "$ref": "#/$defs/InputMode",
           "description": "The mode the sender asked for. What reached the engine is in `input.delivered`."
         },
+        "startsRun": {
+          "description": "The host admitted this input to start the thread's next run right away: no active run\n(or the active run already has a Stop sent and only waits for the engine's answer), no\nStop hold, no resend hold, no collect window, and run admission open. A UI shows it as\nthe start of the next run, never as a queued message. Withdrawn by `input.changed`\n`startsRun: false` when that start does not happen now; confirmed by the `run.started`\nthat carries it. Omitted when false (lines written before it read as false = queued).",
+          "type": "boolean"
+        },
         "text": {
           "type": "string"
         }
@@ -971,7 +982,7 @@
       "type": "object"
     },
     "InputChanged": {
-      "description": "`input.changed`: a person edited an input that is still queued (`edit_queued`,\n`cancel_queued`, `reorder_queued`, `promote_to_steer`). Only the changed fields are present.",
+      "description": "`input.changed`: a person edited an input that is still queued (`edit_queued`,\n`cancel_queued`, `reorder_queued`, `promote_to_steer`), or the host withdrew its admission to\nstart (`startsRun: false`). Only the changed fields are present.",
       "properties": {
         "cancelled": {
           "description": "`cancel_queued`: the input leaves the queue and is never delivered.",
@@ -1001,6 +1012,13 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "startsRun": {
+          "description": "`false`: the host withdrew `input.accepted.startsRun`; the start it was admitted for does\nnot happen now (a Stop inside the start window, the run waiting for a slot, the session's\nterminal UI holding it) and the input waits in the queue. Only `false` is written.",
+          "type": [
+            "boolean",
             "null"
           ]
         },

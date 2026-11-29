@@ -115,6 +115,10 @@ struct Shared {
     unknown_continuations: bool,
     /// How long start_continuation takes before it answers.
     continuation_delay: Duration,
+    /// When set, interrupt is recorded but the engine does not answer until
+    /// [FakeEngine::release_interrupts] (a Stop the engine has not acknowledged yet).
+    hold_interrupts: bool,
+    held_interrupts: Vec<(ThreadId, String)>,
     senders: HashMap<ThreadId, mpsc::UnboundedSender<EngineEvent>>,
     active_turn: HashMap<ThreadId, String>,
     rss: HashMap<ThreadId, u64>,
@@ -271,6 +275,32 @@ impl FakeEngine {
     /// Make start_continuation answer Unknown (no answer from the engine).
     pub fn unknown_continuations(&self, unknown: bool) {
         self.shared.lock().expect("fake").unknown_continuations = unknown;
+    }
+
+    /// Hold every later interrupt: the turn keeps running until [FakeEngine::release_interrupts].
+    pub fn hold_interrupts(&self, hold: bool) {
+        self.shared.lock().expect("fake").hold_interrupts = hold;
+    }
+
+    /// Answer the held interrupts of a thread: each turn finishes as interrupted.
+    pub fn release_interrupts(&self, thread_id: &ThreadId) -> usize {
+        let mut shared = self.shared.lock().expect("fake");
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut shared.held_interrupts)
+            .into_iter()
+            .partition(|(t, _)| t == thread_id);
+        shared.held_interrupts = rest;
+        for (thread, turn) in &mine {
+            if shared.active_turn.get(thread).map(String::as_str) == Some(turn.as_str()) {
+                shared.active_turn.remove(thread);
+                if let Some(tx) = shared.senders.get(thread) {
+                    let _ = tx.send(EngineEvent::TurnFinished {
+                        turn_id: turn.clone(),
+                        outcome: TurnOutcome::Interrupted,
+                    });
+                }
+            }
+        }
+        mine.len()
     }
 
     /// Make start_continuation take `delay` before it answers.
@@ -861,6 +891,12 @@ impl EngineSession for FakeSession {
             });
             let active =
                 shared.active_turn.get(&self.thread_id).map(String::as_str) == Some(turn_id);
+            if active && shared.hold_interrupts {
+                shared
+                    .held_interrupts
+                    .push((self.thread_id.clone(), turn_id.to_owned()));
+                return Ok(());
+            }
             if active {
                 shared.active_turn.remove(&self.thread_id);
             }

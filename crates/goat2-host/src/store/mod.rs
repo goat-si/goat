@@ -415,6 +415,7 @@ mod tests {
                                     text: "x".into(),
                                     attachments: vec![],
                                     client_request_id: format!("k_{w}_{i}"),
+                                    starts_run: false,
                                 })],
                             )
                             .unwrap();

@@ -101,6 +101,7 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
                 mode: None,
                 cancelled: None,
                 position: Some(0),
+                starts_run: None,
             })],
         )
         .unwrap();
@@ -518,4 +519,81 @@ fn usage_fold_agrees_with_replay_and_checkpoint_restart() {
     drop(store);
     let (store, _) = open(dir.path());
     assert_eq!(store.card(&id).unwrap().unwrap().context_usage, Some(usage));
+}
+
+#[test]
+fn an_input_admitted_to_start_is_starting_until_its_run_starts_or_the_host_withdraws_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = open(dir.path());
+    let t = tid("s");
+    store
+        .create_thread(Some(t.clone()), created("starting", "/w"))
+        .unwrap();
+    let starting = |id: &str| {
+        let LogEvent::InputAccepted(mut a) = input(id, id) else {
+            unreachable!()
+        };
+        a.starts_run = true;
+        LogEvent::InputAccepted(a)
+    };
+    let withdraw = |id: &str| {
+        LogEvent::InputChanged(InputChanged {
+            input_id: InputId::new(id),
+            text: None,
+            mode: None,
+            cancelled: None,
+            position: None,
+            starts_run: Some(false),
+        })
+    };
+    let ids = |store: &goat2_thread_store::Store| -> Vec<String> {
+        store
+            .fold(&t)
+            .unwrap()
+            .unwrap()
+            .starting_input_ids
+            .iter()
+            .map(|i| i.to_string())
+            .collect()
+    };
+    // A plain accept stays queued; one admitted to start is starting and still queued.
+    store
+        .append(&t, vec![input("q", "q"), starting("a")])
+        .unwrap();
+    assert_eq!(ids(&store), ["a"]);
+    assert_eq!(store.fold(&t).unwrap().unwrap().queued_inputs.len(), 2);
+    // The run that carries it ends the starting state.
+    store.append(&t, vec![started("r1", &["a"])]).unwrap();
+    assert!(ids(&store).is_empty());
+    store
+        .append(&t, vec![finished("r1", RunOutcome::Completed)])
+        .unwrap();
+    // Withdrawn (a Stop in the start window): queued again, no longer starting.
+    store.append(&t, vec![starting("b")]).unwrap();
+    assert_eq!(ids(&store), ["b"]);
+    store.append(&t, vec![withdraw("b")]).unwrap();
+    assert!(ids(&store).is_empty());
+    assert!(
+        store
+            .fold(&t)
+            .unwrap()
+            .unwrap()
+            .queued_inputs
+            .iter()
+            .any(|q| q.input_id.as_str() == "b")
+    );
+    // Cancelled while starting.
+    store.append(&t, vec![starting("c")]).unwrap();
+    let mut cancel = withdraw("c");
+    if let LogEvent::InputChanged(e) = &mut cancel {
+        e.starts_run = None;
+        e.cancelled = Some(true);
+    }
+    store.append(&t, vec![cancel]).unwrap();
+    assert!(ids(&store).is_empty());
+    // A replay folds the same; the line keeps the flag, the field is omitted when false.
+    assert_eq!(replay(dir.path(), "s").1, store.fold(&t).unwrap().unwrap());
+    let text = log_text(dir.path(), "s");
+    assert_eq!(text.matches("\"startsRun\":true").count(), 3, "{text}");
+    assert_eq!(text.matches("\"startsRun\":false").count(), 1, "{text}");
 }

@@ -38,6 +38,9 @@ export interface FakeOptions {
   latency?: number;
   /** Delay between demo run steps, ms. */
   runStepMs?: number;
+  /** Delay between an idle send's input.accepted (startsRun) and its run.started, ms: the engine start window the real
+   * host has (permit + process start). 0 starts in the same tick. */
+  startDelayMs?: number;
   now?: () => string;
 }
 
@@ -122,7 +125,7 @@ export class FakeHost implements Transport {
 
   constructor(world: FakeWorld, opts: FakeOptions = {}) {
     this.world = world;
-    this.opts = { connect: "open", latency: 0, runStepMs: 400, now: () => new Date().toISOString(), ...opts };
+    this.opts = { connect: "open", latency: 0, runStepMs: 400, startDelayMs: 0, now: () => new Date().toISOString(), ...opts };
     if (this.opts.connect === "open") setTimeout(() => this.setState("open"), 0);
   }
 
@@ -420,8 +423,13 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         if (this.tuiHolds(t.card.id)) return this.fail("not_allowed", TUI_HOLDS);
         const inputId = `in-${frame.clientRequestId}`;
-        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}) });
-        if (!this.activeRun(t)) this.startDemoRun(t, [inputId]);
+        // As the host: with no active run and nothing older waiting the input is admitted to start the next run
+        // (startsRun); a person's input runs alone, so behind a run or a start in flight it waits in the queue.
+        const startsRun = !this.activeRun(t) && !this.starts.has(t.card.id) && this.queued(t).length === 0;
+        this.append(t, { type: "input.accepted", inputId, from: { kind: "user" }, mode: frame.mode, text: frame.text, clientRequestId: frame.clientRequestId, ...(frame.attachments ? { attachments: frame.attachments.map(({ blob, ...attachment }) => ({ ...attachment, ...(blob == null ? {} : { blob }) })) } : {}), ...(startsRun ? { startsRun: true as const } : {}) });
+        if (startsRun) this.admitStart(t, inputId);
+        // A send releases a held queue (host: Stop hold): the oldest waiting input runs first.
+        else if (!this.activeRun(t) && !this.starts.has(t.card.id)) this.startDemoRun(t, [this.queued(t)[0]!]);
         else this.touch(t, {});
         return this.ok({ threadId: t.card.id, inputId });
       }
@@ -452,6 +460,13 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const run = this.activeRun(t);
         if (run) this.append(t, { type: "run.finished", runId: run, outcome: "interrupted", reason: "Stopped" });
+        // A Stop inside the start window: the start does not happen, the inputs wait (host: input.changed startsRun false).
+        const pending = this.starts.get(t.card.id);
+        if (pending) {
+          clearTimeout(pending.timer);
+          this.starts.delete(t.card.id);
+          for (const id of pending.inputIds) this.append(t, { type: "input.changed", inputId: id, startsRun: false });
+        }
         // Every run.finished stamps latestRunCompletedAt, as the host's card fold does (goat2-thread-store fold.rs).
         this.touch(t, { status: "idle", ...(run ? { latestRunCompletedAt: this.opts.now(), latestRunOutcome: "interrupted" } : {}) });
         return this.ok({ threadId: t.card.id });
@@ -485,8 +500,12 @@ export class FakeHost implements Transport {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const q = this.queued(t);
-        if (frame.inputIds.length !== q.length || frame.inputIds.some((id) => !q.includes(id))) return this.fail("not_queued", "The queue changed; reload it.");
-        frame.inputIds.forEach((id, position) => { if (q[position] !== id) this.append(t, { type: "input.changed", inputId: id, position }); });
+        // As the host (actor.rs Reorder): screens list only waiting inputs, so an input starting the next run that the
+        // reorder does not name keeps its place at the front.
+        const starting = (this.starts.get(t.card.id)?.inputIds ?? []).filter((id) => q.includes(id) && !frame.inputIds.includes(id));
+        const order = [...starting, ...frame.inputIds];
+        if (order.length !== q.length || order.some((id) => !q.includes(id))) return this.fail("not_queued", "The queue changed; reload it.");
+        order.forEach((id, position) => { if (q[position] !== id) this.append(t, { type: "input.changed", inputId: id, position }); });
         this.touch(t, {});
         return this.ok({ threadId: t.card.id });
       }
@@ -743,8 +762,26 @@ export class FakeHost implements Transport {
     }
     return q;
   }
+  /** Idle sends waiting out the start window, per thread. */
+  private starts = new Map<string, { inputIds: string[]; timer: ReturnType<typeof setTimeout> }>();
+  private admitStart(t: FakeThread, inputId: string) {
+    const delay = this.opts.startDelayMs ?? 0;
+    if (delay <= 0) { this.startDemoRun(t, [inputId]); return; }
+    const entry = { inputIds: [inputId], timer: setTimeout(() => {
+      if (this.starts.get(t.card.id) !== entry) return;
+      this.starts.delete(t.card.id);
+      // Only what is still waiting (another command may have started or cancelled it).
+      const still = entry.inputIds.filter((id) => this.queued(t).includes(id));
+      if (still.length && !this.activeRun(t)) this.startDemoRun(t, still);
+    }, delay) };
+    this.starts.set(t.card.id, entry);
+    this.touch(t, { status: "queued" });
+  }
   /** A demo run: honest about having no engine. */
   private startDemoRun(t: FakeThread, inputIds: string[]) {
+    // Any run start consumes a pending delayed start of this thread.
+    const pending = this.starts.get(t.card.id);
+    if (pending) { clearTimeout(pending.timer); this.starts.delete(t.card.id); }
     const runId = `run-${t.lines.length + 1}-${t.card.id}`;
     this.append(t, { type: "run.started", runId, inputIds, generation: 1, engineRef: null });
     this.touch(t, { status: "running" });

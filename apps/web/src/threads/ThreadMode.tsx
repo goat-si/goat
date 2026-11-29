@@ -333,7 +333,12 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const snap = useHostSelector((s) => ({ outbox: s.outbox, connection: s.connection }));
   const outbox = useMemo(() => (card ? snap.outbox.filter((o) => o.target.threadId === card.id) : []), [snap.outbox, card?.id]);
-  const pending = useMemo(() => outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })), [outbox]);
+  // Unlogged messages (outbox) and messages the host admitted to start the next run render as v1's optimistic user
+  // message; only inputs the host reports waiting go to the Queued banner (v1 queued_turn, composerTurnPlan.ts:47-50).
+  const pending = useMemo(() => [
+    ...thread.starting.map((s) => ({ id: s.clientRequestId, text: s.text, createdAt: s.at })),
+    ...outbox.map((o) => ({ id: o.clientRequestId, text: o.text, createdAt: o.createdAt })),
+  ], [outbox, thread.starting]);
   const run = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
     const r = await client.command(body);
@@ -528,6 +533,7 @@ function ThreadColumn({ card, onStarted, sideChatOf, empty, onSideCommand, notic
             cwd={card.engine.cwd} awaitingUser={dock.active === "approval" ? "approval" : dock.active === "question" ? "input" : null}
             history={{ hasOlder: thread.hasOlder, loading: view.pageReqId !== null, onLoadOlder: () => client.readOlder(card.id) }}
             pending={pending}
+            starting={thread.starting.length > 0}
             // The outbox's own status (no v1 counterpart): one quiet line per unlogged message under v1's rows.
             footer={outbox.length > 0 ? <div className="mx-auto flex w-full max-w-3xl flex-col gap-1 px-5 pb-3">{outbox.map((o) => (
               <div key={o.clientRequestId} data-outbox={o.status} className="flex justify-end gap-2 text-muted-foreground text-xs">
