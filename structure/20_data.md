@@ -57,3 +57,7 @@ v1 names on persisted shapes (lane C `c276326`, owner-approved R1–R8): card `l
 acceptAlways | decline | cancel`; decision option `consequence` required; `input.delivered` outcome adds `refused`.
 
 - `<dataDir>/search.sqlite` (P5-S, 2026-11-29): thread search index. Cache only (FTS5 trigram), rebuildable from the thread folders; per-thread `indexedSeq` compared with the card's `appliedSeq`. Rebuilt in the background after the first cards frame, most recently updated threads first, paused under host pressure, resumable.
+
+## Keyed MCP state (E2, P5-M, P5-K, 2026-11-30)
+
+`<dataDir>/mcp-keys/` (E2 `crates/goat2-host/src/mcp/keys.rs`, private permissions, hourly prune, memory-only on Windows) is the one host-wide keyed-outcome store. Namespaces: keyed MCP outcomes (24 h); coding MCP approval/delete state (P5-M: owner-approved `needs_human` deletes, no new data file, no new log event kind); merge-back receipts (P5-K, pending its final shape). Not thread history.
