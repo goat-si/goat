@@ -632,3 +632,110 @@ async fn antigravity_signs_in_from_settings_with_the_cli_code() {
     assert_eq!(ready.models.len(), 2);
     assert!(heard.ids().iter().any(|id| id == "antigravity"));
 }
+
+/// Review 2 of refresh_models (P2): cancelling a settings sign-in while its catalog check runs
+/// gives that check up, so a refresh afterwards starts a new one (before, the check stayed
+/// running under the aborted sign-in's claim and every refresh only queued behind it). The
+/// runtime reports each catalog start on a FIFO, then waits on a FIFO of that start's own (so
+/// the release reaches only the new check): nothing sleeps.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cancelled_sign_in_check_leaves_refresh_working() {
+    use goat2_contracts::{ProviderAuthPhase, ProviderAuthResponse};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let started = dir.path().join("started");
+    let gate = |n: usize| dir.path().join(format!("gate{n}"));
+    for fifo in [started.clone(), gate(1), gate(2)] {
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    // The agy CLI: its --login runs at once; catalog check n reports its start, then waits.
+    let agy = dir.path().join("agy");
+    let count = dir.path().join("count");
+    std::fs::write(
+        &agy,
+        format!(
+            "#!/bin/sh\ncase \" $* \" in *\" --login \"*) exec '{MOCK}' \"$@\";; esac\necho x >> '{c}'\nn=$(wc -l < '{c}' | tr -d ' ')\necho start > '{}'\nread line < '{}'$n\nexec '{MOCK}' \"$@\"\n",
+            started.display(),
+            dir.path().join("gate").display(),
+            c = count.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let state = dir.path().join("signed-in");
+    let (factory, _, heard) = catalog_factory_with(
+        agy.to_str().unwrap(),
+        dir.path(),
+        &[
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_ANTIGRAVITY_LOGIN_STATE", state.to_str().unwrap()),
+        ],
+    );
+    let guard = std::time::Duration::from_secs(20);
+    // Returns once a catalog check has started the runtime (it blocks until this reads).
+    let check_started = |what: &'static str| {
+        let fifo = started.clone();
+        let (done, read) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(std::fs::read_to_string(fifo).unwrap());
+        });
+        async move {
+            tokio::time::timeout(guard, read)
+                .await
+                .expect(what)
+                .unwrap();
+        }
+    };
+    let instance = ProviderTarget {
+        instance_id: ProviderInstanceId::new("antigravity"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let started_flow = factory.auth_start(&instance, None, tx).await.unwrap();
+    let flow_id = started_flow.flow_id.clone().unwrap();
+    loop {
+        let update = tokio::time::timeout(guard, rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if update.phase == ProviderAuthPhase::Waiting {
+            break;
+        }
+    }
+    let code = ProviderAuthResponse::Credentials {
+        values: BTreeMap::from([("code".to_owned(), "4/mock-code".to_owned())]),
+    };
+    factory
+        .auth_respond(&instance, &flow_id, &flow_id, code)
+        .await
+        .unwrap();
+    check_started("the sign-in's catalog check starts").await;
+
+    factory.auth_cancel(&instance, &flow_id).await.unwrap();
+    heard.changed().await; // the given-up check's row changed
+    let refresh = goat2_engine_api::ProbeOptions::default().with_refresh_models(true);
+    let checking = factory
+        .probe_instance_with(&instance, &refresh)
+        .await
+        .unwrap();
+    assert_eq!(
+        checking.message.as_deref(),
+        Some(goat2_engine_acp::probe::antigravity::CHECKING_MESSAGE),
+        "{checking:?}"
+    );
+    check_started("the refresh starts a new catalog check").await;
+    std::fs::write(gate(2), "go\n").unwrap();
+    heard.changed().await;
+    let ready = factory.probe().await.unwrap();
+    assert_eq!(ready.status, ServerProviderState::Ready, "{ready:?}");
+    assert_eq!(ready.auth.status, ServerProviderAuthStatus::Authenticated);
+}

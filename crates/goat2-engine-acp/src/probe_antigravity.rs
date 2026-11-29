@@ -344,27 +344,54 @@ fn start_catalog(
 /// Run the profile's claimed catalog check in the background, then each run a refresh queued
 /// meanwhile ([crate::agents::antigravity_account::AntigravityAccounts::end_catalog]); the host
 /// hears the instance changed after each. The caller holds `claim` and a tokio runtime; once a
-/// sign-in takes the claim over, the loop stops after its current run.
+/// sign-in takes the claim over, the checks stop after the current run. The task holds the claim
+/// in a [crate::agents::antigravity_account::CatalogHold], so a task dropped mid-check gives it up.
 pub(crate) fn spawn_catalog_checks(
     factory: AcpEngineFactory,
     config: ProbeConfig,
     runtime: PathBuf,
     claim: crate::agents::antigravity_account::CatalogClaim,
 ) {
-    let Some(accounts) = factory.flavor().antigravity_accounts() else {
+    let Some(hold) = hold_catalog(&factory, &config, &runtime, claim) else {
         return;
     };
-    let profile = factory.flavor().account_profile();
     tokio::spawn(async move {
-        loop {
-            let outcome = catalog_check(&factory, &config, &runtime).await;
-            let again = accounts.end_catalog(&profile, claim, outcome);
+        // The claim was handed here outside the profiles lock: a sign-in that took the check
+        // over since runs its own check, so this run starts no session.
+        if !hold.is_current() {
+            return;
+        }
+        let outcome = catalog_check(&factory, &config, &runtime).await;
+        hold.end(outcome);
+        if let Some(accounts) = factory.flavor().antigravity_accounts() {
             accounts.notify(&instance_of(&factory, &config));
-            if !again {
-                break;
-            }
         }
     });
+}
+
+/// Hold `claim` for a task running the profile's check with `runtime`; a refresh queued behind
+/// it runs as a new background check ([spawn_catalog_checks]). None: not an Antigravity flavor.
+pub(crate) fn hold_catalog(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    runtime: &Path,
+    claim: crate::agents::antigravity_account::CatalogClaim,
+) -> Option<crate::agents::antigravity_account::CatalogHold> {
+    let accounts = factory.flavor().antigravity_accounts()?;
+    let (next, next_config, next_runtime) = (factory.clone(), config.clone(), runtime.to_owned());
+    Some(accounts.hold(
+        factory.flavor().account_profile(),
+        instance_of(factory, config),
+        claim,
+        Box::new(move |claim| {
+            spawn_catalog_checks(
+                next.clone(),
+                next_config.clone(),
+                next_runtime.clone(),
+                claim,
+            );
+        }),
+    ))
 }
 
 /// The instance a probe or sign-in is for (the driver's default instance without one).
@@ -732,5 +759,57 @@ mod tests {
         let outcome = check_catalog(factory, spec, timeout).await;
         assert_eq!(outcome, Err(REFRESH_TIMED_OUT.to_owned()));
         assert_eq!(started.elapsed(), timeout);
+    }
+
+    /// Pool review of 58fbfdc75a (P1): a refresh queued behind a check is handed to a new task
+    /// when the check ends or its holder is aborted; a sign-in's recheck between that handoff and
+    /// the task's first step takes the check over, so the task starts no session and the sign-in
+    /// keeps the check. The current-thread runtime runs the spawned task only once the test
+    /// awaits, which places the recheck in that gap without a sleep.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_rerun_a_sign_in_took_over_before_it_ran_starts_no_session() {
+        use crate::agents::antigravity::{Antigravity, AntigravityInstallation, AntigravityLaunch};
+        use crate::agents::antigravity_account::CatalogCheck;
+        use crate::agents::antigravity_auth::AntigravityProfile;
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agy");
+        executable(&agent, b"#!/bin/sh\nexit 1\n");
+        let flavor = Antigravity {
+            launch: Some(AntigravityLaunch {
+                installation: AntigravityInstallation::external(agent.clone()),
+                profile: AntigravityProfile::new(&dir.path().join("profile"), "true".into()),
+                runtime_temp_directory: None,
+                base_env: Some(Default::default()),
+            }),
+            ..Default::default()
+        };
+        let factory = AcpEngineFactory::new(std::sync::Arc::new(flavor));
+        let accounts = factory.flavor().antigravity_accounts().unwrap();
+        let profile = factory.flavor().account_profile();
+        let (seen, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        accounts.watch_check_starts(seen);
+        for aborted in [false, true] {
+            let claim = accounts.request_catalog(&profile).expect("starts");
+            assert_eq!(accounts.request_catalog(&profile), None); // a refresh queued behind it
+            let hold = hold_catalog(&factory, &ProbeConfig::default(), &agent, claim).unwrap();
+            if aborted {
+                drop(hold);
+            } else {
+                hold.end(Ok(()));
+            }
+            let sign_in = accounts.recheck(&profile).expect("kept");
+            let (rerun, current) = starts.recv().await.expect("the rerun task runs");
+            assert_ne!(rerun, claim, "aborted: {aborted}");
+            assert!(
+                !current,
+                "aborted: {aborted}: the superseded rerun started a session"
+            );
+            assert_eq!(accounts.catalog(&profile), CatalogCheck::Running);
+            // The sign-in still holds the check; its end leaves it done with nothing queued.
+            assert_eq!(accounts.end_catalog(&profile, sign_in, Ok(())), None);
+            assert_eq!(accounts.catalog(&profile), CatalogCheck::Done);
+            assert!(starts.try_recv().is_err());
+        }
     }
 }

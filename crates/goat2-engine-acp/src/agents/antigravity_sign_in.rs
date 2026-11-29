@@ -28,7 +28,7 @@ use super::antigravity_auth::{AuthorizationUrlKind, login_response, parse_author
 use crate::engine::AcpEngineFactory;
 use crate::flavor::ObservedAccount;
 use crate::probe::antigravity::{
-    RuntimeError, catalog_check, instance_of, runtime_and_command, spawn_catalog_checks,
+    RuntimeError, catalog_check, hold_catalog, instance_of, runtime_and_command,
 };
 
 /// v1 AntigravityAuth.ts:49.
@@ -102,18 +102,14 @@ pub fn start(
             // v1 onAuthenticated -> publishCatalog: a session confirms the account and its models.
             flow.verifying_with(CHECKING);
             // Takes the profile's check over: a background check still running ends without effect.
-            let claim = accounts.recheck(&profile);
+            // Held so that cancel, logout or the sign-in timeout (which abort this task) give it up.
+            let hold = accounts
+                .recheck(&profile)
+                .and_then(|claim| hold_catalog(&factory, &config, &runtime.executable, claim));
             let checked = catalog_check(&factory, &config, &runtime.executable).await;
-            if let Some(claim) = claim
-                && accounts.end_catalog(&profile, claim, checked.clone())
-            {
-                // A refresh asked for another check while this one ran.
-                spawn_catalog_checks(
-                    factory.clone(),
-                    config.clone(),
-                    runtime.executable.clone(),
-                    claim,
-                );
+            if let Some(hold) = hold {
+                // A refresh that asked for another check while this one ran starts it.
+                hold.end(checked.clone());
             }
             accounts.notify(&instance_of(&factory, &config));
             match (checked, factory.flavor().observed_account()) {
