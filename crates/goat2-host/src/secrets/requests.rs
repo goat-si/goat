@@ -1310,6 +1310,17 @@ impl SecretRequests {
     }
 }
 
+/// Reads a password-manager reference through the one process-wide read gate (v1
+/// `withSecretReadAdmission`, `secretResolver.ts:16-48`): eight reads at a time, up to 128 waiting,
+/// more are refused; a caller dropped while it waits frees its place. Every vault read in the host
+/// goes through here (secure-input answers and other lanes' credential references alike).
+pub async fn read_reference(
+    reader: &dyn ReferenceReader,
+    reference: &SecretReference,
+) -> Result<SecretValue, ()> {
+    shared_admission().read(reader, reference).await
+}
+
 /// The provider read gate every service in this process shares (v1 `secretResolver.ts:11-14`:
 /// module-level `activeReads` / `waitingReads`).
 fn shared_admission() -> Arc<ReadAdmission> {

@@ -11,6 +11,7 @@
 //! values.
 
 pub mod authenticator;
+pub mod one_password;
 /// The single redaction ruleset (crates/goat2-secret-redaction over packages/secret-redaction).
 pub use goat2_secret_redaction as redact;
 pub mod requests;
@@ -19,9 +20,10 @@ pub mod store;
 #[cfg(test)]
 mod tests;
 
+pub use one_password::OnePasswordReader;
 pub use requests::{
     Clock, FillTarget, LedgerError, LedgerRequest, LoginDelivery, LoginItem, ReferenceReader,
     SECRET_REF_TTL_MS, SecretRef, SecretRequestError, SecretRequestLedger, SecretRequests,
-    SecretValue, UseError, normalize_secret_origin, system_clock,
+    SecretValue, UseError, normalize_secret_origin, read_reference, system_clock,
 };
 pub use store::{FileSecretStore, SecretStore, StoreError};
