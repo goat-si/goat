@@ -19,8 +19,9 @@
 //!   `paletteSearch.ts` at `916b5ccc1b2`, see [rules]): an FTS5 trigram table for tokens of three or
 //!   more characters, a scan of the newest 20,000 messages for two-character Korean / Chinese /
 //!   Japanese words, short tokens only narrowing, one best message per thread, threads newest
-//!   first, 240-character snippets. Message rowids follow recency (appends above everything, a
-//!   backfilled thread below the newer ones), which the newest-first limits rely on.
+//!   first, 240-character snippets. A message's rowid is derived from its own time
+//!   ([alloc_rowid]), so rowid order is message recency whichever path wrote the row (append,
+//!   catch-up, backfill), which v1's newest-first limits rely on.
 
 pub mod backfill;
 mod query;
@@ -185,6 +186,10 @@ pub struct SearchIndex {
     /// Mirrors meta `complete`.
     complete: AtomicBool,
     backfill: Mutex<backfill::State>,
+    /// The background backfill: stop flag, its wake-up and its thread, joined at host shutdown.
+    stop: AtomicBool,
+    wake: (Mutex<()>, std::sync::Condvar),
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -303,6 +308,20 @@ impl SearchIndex {
         // them from appliedSeq. No fsync on the append path.
         write.pragma_update(None, "synchronous", "OFF")?;
         write.busy_timeout(std::time::Duration::from_secs(5))?;
+        // A file that has the meta table but lost another table is not trusted: recreating
+        // only the lost table would leave `complete` set over an empty one.
+        let tables: HashSet<String> = {
+            let mut stmt = write.prepare("SELECT name FROM sqlite_master")?;
+            stmt.query_map([], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        if tables.contains("meta")
+            && ["threads", "messages", "message_search"]
+                .iter()
+                .any(|t| !tables.contains(*t))
+        {
+            return Err(SearchError::Schema("a table is missing".into()));
+        }
         write.execute_batch(SCHEMA)?;
         let version: Option<String> = write
             .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
@@ -332,6 +351,9 @@ impl SearchIndex {
             read: Mutex::new(read),
             complete: AtomicBool::new(complete.as_deref() == Some("1")),
             backfill: Mutex::new(backfill::State::default()),
+            stop: AtomicBool::new(false),
+            wake: (Mutex::new(()), std::sync::Condvar::new()),
+            worker: Mutex::new(None),
         })
     }
 
@@ -373,12 +395,18 @@ impl SearchIndex {
     ) -> SearchResult<usize> {
         let mut conn = lock(&self.write);
         let tx = conn.transaction()?;
-        // Checked under the index lock, which a delete's [SearchIndex::remove] also takes after
-        // the store deleted the thread: a write racing a delete never leaves its rows behind.
-        if store.last_seq(id).is_none() {
-            delete_thread_rows(&tx, id.as_str())?;
-            tx.commit()?;
-            return Ok(0);
+        // Checked against the live thread under the index lock, which a delete's
+        // [SearchIndex::remove] also takes after the store deleted the thread: a write racing a
+        // delete never leaves its rows behind, and a delayed write of an older epoch (the thread
+        // was deleted and made again under the same id) changes nothing.
+        match store.thread_epoch(id) {
+            None => {
+                delete_thread_rows(&tx, id.as_str())?;
+                tx.commit()?;
+                return Ok(0);
+            }
+            Some(live) if live != card.epoch => return Ok(0),
+            Some(_) => {}
         }
         let mut row = read_row(&tx, id.as_str())?;
         if row.as_ref().is_some_and(|r| r.epoch != card.epoch.as_str()) {
@@ -464,11 +492,20 @@ impl SearchIndex {
         }
         for card in &cards {
             let row = rows.get(card.id.as_str());
-            if !complete
-                && row
-                    .is_none_or(|(epoch, _, missing)| *missing > 0 || epoch != card.epoch.as_str())
-            {
-                report.not_indexed += 1;
+            let lacking =
+                row.is_none_or(|(epoch, _, missing)| *missing > 0 || epoch != card.epoch.as_str());
+            if lacking {
+                if !complete {
+                    report.not_indexed += 1;
+                    continue;
+                }
+                // A complete index lacking a thread (a failed backfill read, a crash between a
+                // create and its index write): read it whole once.
+                report.read += 1;
+                if let Err(why) = self.backfill_thread(store, card) {
+                    report.failed += 1;
+                    tracing::warn!(thread = %card.id, %why, "search index catch-up failed");
+                }
                 continue;
             }
             if row.is_some_and(|(epoch, seq, _)| {
@@ -508,9 +545,32 @@ impl SearchIndex {
             tx.commit()?;
         }
         self.reset_backfill();
-        while self.backfill_step(store, &backfill::NoPressure, usize::MAX)? != Step::Done {}
+        while self.backfill_step(store, &backfill::NoPressure, usize::MAX)? == Step::More {}
         Ok(lock(&self.backfill).progress)
     }
+}
+
+/// A message rowid from its time: milliseconds × 1024 plus the first free slot, so rowid order
+/// is message order across threads and paths (append, catch-up, backfill).
+fn alloc_rowid(conn: &Connection, at: &str) -> SearchResult<i64> {
+    let base = parse_ms(at).unwrap_or_else(|| chrono::Utc::now().timestamp_millis()) * 1024;
+    let taken: Option<i64> = conn.query_row(
+        "SELECT max(rowid) FROM messages WHERE rowid >= ?1 AND rowid < ?1 + 1024",
+        [base],
+        |r| r.get(0),
+    )?;
+    let mut rowid = taken.map_or(base, |t| t + 1);
+    // A millisecond with 1,024 messages spills into the next ones.
+    while conn
+        .query_row("SELECT 1 FROM messages WHERE rowid = ?1", [rowid], |_| {
+            Ok(())
+        })
+        .optional()?
+        .is_some()
+    {
+        rowid += 1;
+    }
+    Ok(rowid)
 }
 
 /// What one log line does to the index.
@@ -609,11 +669,23 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: Vec<Op>) -> Sear
     for op in ops {
         match op {
             Op::Accept { id, text } => {
+                let exists = tx
+                    .query_row(
+                        "SELECT 1 FROM messages WHERE thread_id = ?1 AND message_id = ?2",
+                        params![thread, id],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if exists {
+                    continue;
+                }
+                let rowid = alloc_rowid(tx, at)?;
                 tx.execute(
-                    "INSERT OR IGNORE INTO messages
-                       (thread_id, message_id, role, created_at, text, indexed)
-                     VALUES (?1, ?2, 'user', ?3, ?4, 0)",
-                    params![thread, id, at, text],
+                    "INSERT INTO messages
+                       (rowid, thread_id, message_id, role, created_at, text, indexed)
+                     VALUES (?1, ?2, ?3, 'user', ?4, ?5, 0)",
+                    params![rowid, thread, id, at, text],
                 )?;
             }
             Op::Edit { id, text } => {
@@ -649,12 +721,13 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: Vec<Op>) -> Sear
             }
             Op::Finished { id, role, text } => {
                 delete_message(tx, thread, &id)?;
+                let rowid = alloc_rowid(tx, at)?;
                 tx.execute(
-                    "INSERT INTO messages (thread_id, message_id, role, created_at, text, indexed)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 1)",
-                    params![thread, id, role, at, text],
+                    "INSERT INTO messages
+                       (rowid, thread_id, message_id, role, created_at, text, indexed)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1)",
+                    params![rowid, thread, id, role, at, text],
                 )?;
-                let rowid = tx.last_insert_rowid();
                 tx.execute(
                     "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                     params![rowid, text],
@@ -702,6 +775,18 @@ impl SearchIndex {
             .prepare("SELECT rowid FROM messages WHERE thread_id = ?1 ORDER BY rowid")
             .unwrap();
         stmt.query_map([thread], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// Every message's time, in rowid order (tests).
+    pub(crate) fn times_in_rowid_order(&self) -> Vec<String> {
+        let conn = lock(&self.write);
+        let mut stmt = conn
+            .prepare("SELECT created_at FROM messages ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()

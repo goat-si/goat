@@ -392,6 +392,8 @@ struct Counting {
     reads: Mutex<HashMap<String, usize>>,
     order: Mutex<Vec<String>>,
     total: AtomicUsize,
+    /// A thread whose reads fail.
+    fail: Mutex<Option<String>>,
 }
 
 impl Counting {
@@ -401,6 +403,7 @@ impl Counting {
             reads: Mutex::new(HashMap::new()),
             order: Mutex::new(Vec::new()),
             total: AtomicUsize::new(0),
+            fail: Mutex::new(None),
         }
     }
     fn count(&self, id: &ThreadId) {
@@ -456,6 +459,9 @@ impl ThreadStore for Counting {
     }
     fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
         self.count(id);
+        if self.fail.lock().unwrap().as_deref() == Some(id.as_str()) {
+            return Err(crate::store::StoreError::ThreadMissing(id.to_string()));
+        }
         self.inner.read_after(id, after)
     }
     fn read_page(
@@ -946,6 +952,9 @@ fn bench_10k_threads() {
             if result.truncated { " (truncated)" } else { "" }
         );
         worst = worst.max(times[4]);
+        if query == "kestrel" || query == "결제" {
+            assert!(result.total > 0, "{query} must find threads");
+        }
     }
     println!("worst {:.1} ms", worst.as_secs_f64() * 1000.0);
     assert!(
@@ -983,7 +992,8 @@ impl ThreadStore for NoReads {
         unreachable!()
     }
     fn thread_epoch(&self, _: &ThreadId) -> Option<Epoch> {
-        None
+        // Every thread lives, in the epoch the benchmark gives its cards.
+        Some(Epoch::from("e"))
     }
     fn last_seq(&self, _: &ThreadId) -> Option<u64> {
         // Every thread exists.
@@ -1004,4 +1014,272 @@ impl ThreadStore for NoReads {
     fn flush(&self) -> StoreResult<()> {
         Ok(())
     }
+}
+
+// ---- review round 1 on ab68b06f5b ----
+
+#[test]
+fn review_1_a_prompt_delivered_while_the_backfill_reads_its_thread_is_kept() {
+    let mut w = World::new();
+    let q = w.thread("q", "q", None);
+    w.store()
+        .append(&q, vec![input("late", "queued shearwater call")])
+        .unwrap();
+    // The index file is lost; the queued input is in the log only.
+    w.store = None;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
+    }
+    let index = w.open();
+    index.catch_up(&**w.store().inner()).unwrap();
+    // The backfill reads the thread, then the input runs before it commits.
+    let snapshot = w.store().inner().read_after(&q, 0).unwrap();
+    w.store()
+        .append(&q, vec![run_started("r9", &["late"]), run_finished("r9")])
+        .unwrap();
+    let card = w.store().card(&q).unwrap();
+    index
+        .backfill_commit(&**w.store().inner(), &card, snapshot)
+        .unwrap();
+    assert_eq!(w.find("shearwater"), vec!["q".to_owned()]);
+    let step = index
+        .backfill_step(&**w.store().inner(), &super::backfill::NoPressure, 8)
+        .unwrap();
+    assert_eq!(step, super::Step::Done);
+    assert_eq!(w.find("shearwater"), vec!["q".to_owned()]);
+}
+
+#[test]
+fn review_3_rowids_stay_in_message_time_order_when_an_old_thread_was_updated_last() {
+    let mut w = World::new();
+    let old = w.thread("old", "old", None);
+    for n in 0..5 {
+        w.say(&old, &format!("old note {n}"), Some("ok"));
+    }
+    let new = w.thread("new", "new", None);
+    w.say(&new, "새 검색 기능", Some("확인했습니다"));
+    // The old thread is updated last (renamed), so the backfill reads it first.
+    w.store().append(&old, vec![title("old renamed")]).unwrap();
+    w.store = None;
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(w.dir.path().join(format!("{}{suffix}", super::FILE_NAME)));
+    }
+    let index = w.open();
+    let counting = Counting::new(w.store().inner().clone());
+    index.catch_up(&counting).unwrap();
+    index
+        .backfill_step(&counting, &super::backfill::NoPressure, 8)
+        .unwrap();
+    assert_eq!(counting.order(), vec!["old".to_owned(), "new".to_owned()]);
+    let times = index.times_in_rowid_order();
+    let mut sorted = times.clone();
+    sorted.sort();
+    assert_eq!(times, sorted, "rowid order is message time order");
+    assert_eq!(w.find("검색"), vec!["new".to_owned()]);
+    drop(counting);
+}
+
+#[test]
+fn review_4_a_thread_that_fails_to_read_keeps_the_index_incomplete_until_it_is_read() {
+    let mut w = world_with_lost_index();
+    {
+        let counting = Counting::new(w.store().inner().clone());
+        *counting.fail.lock().unwrap() = Some("b".into());
+        w.index().catch_up(&counting).unwrap();
+        let step = w
+            .index()
+            .backfill_step(&counting, &super::backfill::NoPressure, 8)
+            .unwrap();
+        assert_eq!(step, super::Step::More, "one retry");
+        let step = w
+            .index()
+            .backfill_step(&counting, &super::backfill::NoPressure, 8)
+            .unwrap();
+        assert_eq!(step, super::Step::Stalled);
+        assert!(!w.index().is_complete());
+        assert_eq!(
+            w.index().progress(),
+            Some(super::Progress {
+                indexed: 2,
+                total: 3
+            })
+        );
+    }
+    // The next start finds it again.
+    let index = w.open();
+    let counting = Counting::new(w.store().inner().clone());
+    let report = index.catch_up(&counting).unwrap();
+    assert_eq!(report.not_indexed, 1);
+    index
+        .backfill_step(&counting, &super::backfill::NoPressure, 8)
+        .unwrap();
+    assert_eq!(counting.order(), vec!["b".to_owned()]);
+    assert!(index.is_complete());
+    assert_eq!(w.find("lapwing"), vec!["b".to_owned()]);
+    drop(counting);
+}
+
+#[test]
+fn review_4_a_lost_table_recreates_the_file_as_incomplete() {
+    let mut w = World::new();
+    let t = w.thread("t", "t", None);
+    w.say(&t, "a curlew", None);
+    w.index().catch_up(&**w.store().inner()).unwrap();
+    let path = w.index().path().to_owned();
+    w.store = None;
+    {
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        raw.execute_batch("DROP TABLE message_search").unwrap();
+    }
+    let index = w.open();
+    assert!(!index.is_complete());
+    let counting = Counting::new(w.store().inner().clone());
+    index.catch_up(&counting).unwrap();
+    index
+        .backfill_step(&counting, &super::backfill::NoPressure, 8)
+        .unwrap();
+    assert_eq!(w.find("curlew"), vec!["t".to_owned()]);
+    drop(counting);
+}
+
+/// A store whose next read waits until the test lets it go.
+struct Blocking {
+    inner: Arc<dyn ThreadStore>,
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl ThreadStore for Blocking {
+    fn index_epoch(&self) -> Epoch {
+        self.inner.index_epoch()
+    }
+    fn create(&self, id: &ThreadId, created: ThreadCreated) -> StoreResult<Appended> {
+        self.inner.create(id, created)
+    }
+    fn append(&self, id: &ThreadId, events: Vec<LogEvent>) -> StoreResult<Appended> {
+        self.inner.append(id, events)
+    }
+    fn card(&self, id: &ThreadId) -> Option<ThreadCard> {
+        self.inner.card(id)
+    }
+    fn fold(&self, id: &ThreadId) -> Option<Fold> {
+        self.inner.fold(id)
+    }
+    fn cards(&self) -> Vec<ThreadCard> {
+        self.inner.cards()
+    }
+    fn cards_after(&self, after: Option<&CardCursor>) -> CardsAfter {
+        self.inner.cards_after(after)
+    }
+    fn delete(&self, id: &ThreadId) -> StoreResult<()> {
+        self.inner.delete(id)
+    }
+    fn thread_epoch(&self, id: &ThreadId) -> Option<Epoch> {
+        self.inner.thread_epoch(id)
+    }
+    fn last_seq(&self, id: &ThreadId) -> Option<u64> {
+        self.inner.last_seq(id)
+    }
+    fn read_after(&self, id: &ThreadId, after: u64) -> StoreResult<Vec<LogLine>> {
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.release.lock().unwrap().recv();
+        self.inner.read_after(id, after)
+    }
+    fn read_page(
+        &self,
+        id: &ThreadId,
+        before: u64,
+        limit: usize,
+    ) -> StoreResult<(Vec<LogLine>, bool)> {
+        self.inner.read_page(id, before, limit)
+    }
+    fn read_blob(&self, id: &ThreadId, blob: &BlobRef) -> StoreResult<Vec<u8>> {
+        self.inner.read_blob(id, blob)
+    }
+    fn latest_checkpoint_seq(&self, id: &ThreadId) -> StoreResult<Option<u64>> {
+        self.inner.latest_checkpoint_seq(id)
+    }
+    fn flush(&self) -> StoreResult<()> {
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn review_5_stop_joins_a_backfill_reading_a_thread_and_the_store_reopens() {
+    let mut w = world_with_lost_index();
+    w.index().catch_up(&**w.store().inner()).unwrap();
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let blocking: Arc<dyn ThreadStore> = Arc::new(Blocking {
+        inner: w.store().inner().clone(),
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+    });
+    let index = w.index().clone();
+    index.start_backfill(
+        Arc::downgrade(&blocking),
+        Arc::new(super::backfill::NoPressure),
+    );
+    entered.recv().unwrap();
+    // The host drops its store while a read is in flight, then shuts down.
+    let stopper = {
+        let index = index.clone();
+        std::thread::spawn(move || index.stop_backfill())
+    };
+    release.send(()).unwrap();
+    stopper.join().unwrap();
+    drop(blocking);
+    drop(index);
+    w.store = None;
+    // Nothing holds the store lock any more.
+    w.open();
+}
+
+#[test]
+fn review_5_stop_wakes_a_paused_backfill() {
+    let w = world_with_lost_index();
+    w.index().catch_up(&**w.store().inner()).unwrap();
+    let store: Arc<dyn ThreadStore> = w.store().inner().clone();
+    let pressure = Arc::new(Switch(std::sync::atomic::AtomicBool::new(false)));
+    w.index().start_backfill(Arc::downgrade(&store), pressure);
+    w.index().stop_backfill();
+    assert!(!w.index().is_complete());
+}
+
+#[test]
+fn review_6_a_delayed_write_of_an_older_epoch_changes_nothing() {
+    let mut w = World::new();
+    let t = w.thread("t", "first life", None);
+    let stale = w
+        .store()
+        .inner()
+        .append(&t, vec![title("stale petrel")])
+        .unwrap();
+    w.store().delete(&t).unwrap();
+    let again = w.thread("t", "second life", None);
+    w.say(&again, "a new gannet", None);
+    let first_epoch = stale.card.epoch.clone();
+    assert_ne!(Some(first_epoch), w.store().thread_epoch(&t), "a new epoch");
+    w.index().appended(&**w.store().inner(), &t, &stale);
+    assert!(w.find("petrel").is_empty());
+    assert_eq!(w.find("second"), vec!["t".to_owned()]);
+    assert_eq!(w.find("gannet"), vec!["t".to_owned()]);
+}
+
+#[test]
+fn review_7_two_latin_letters_find_titles_as_v1_match_threads() {
+    let w = World::new();
+    w.thread("a", "Fix CI flake", None);
+    w.thread("b", "decision log", None);
+    let mut got = w.find("CI");
+    got.sort();
+    // v1 matchThreads is a plain substring, ASCII case ignored ("ci" in "decision" too).
+    assert_eq!(got, vec!["a".to_owned(), "b".to_owned()]);
+    let hit = w.search(SearchRequest {
+        query: "ci".into(),
+        limit: 50,
+        ..SearchRequest::default()
+    });
+    assert!(hit.iter().all(|m| m.source == ThreadSearchSource::Title));
+    assert!(w.find("c").is_empty());
 }

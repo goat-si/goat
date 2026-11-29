@@ -87,6 +87,10 @@ async fn upgrade(
         .on_upgrade(move |socket| connection(socket, app))
 }
 type Tx = mpsc::UnboundedSender<Value>;
+/// Not a frame: tells the socket writer to call [WsHost::cards_caught_up] once every frame queued
+/// before it was written to the socket (a write failure ends the connection first, so it never
+/// fires for frames that did not go out). Frames are objects, so this string never collides.
+const AFTER_CARDS_SENT: &str = "\u{0}goat2:after-cards-caught-up";
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     match serde_json::to_value(frame) {
         Ok(v) => {
@@ -210,7 +214,11 @@ async fn connection(socket: WebSocket, app: App) {
                     _ => {}
                 }
             }
-            value = rx.recv() => { let Some(value)=value else { break }; if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
+            value = rx.recv() => {
+                let Some(value)=value else { break };
+                if value.as_str() == Some(AFTER_CARDS_SENT) { app.host.cards_caught_up(); continue; }
+                if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; }
+            }
             Some(value) = terminal_rx.recv() => { if sink.send(Message::Text(value.to_string().into())).await.is_err() { break; } }
             _ = timer.tick() => {
                 let silence=last_seen.elapsed().saturating_sub(Duration::from_millis(app.host.stalled_ms_since(last_seen)));
@@ -335,7 +343,8 @@ async fn cards(host: Arc<dyn WsHost>, tx: Tx, sub_id: String, after: Option<Card
             },
         },
     );
-    host.cards_caught_up();
+    // The writer calls cards_caught_up once these frames are on the socket.
+    let _ = tx.send(Value::String(AFTER_CARDS_SENT.into()));
     loop {
         match rx.recv().await {
             Ok(CardUpdate::Changed(card)) if seen.fresh(&card.id, card.card_seq) => {
@@ -670,6 +679,7 @@ mod tests {
         terminals: Option<Arc<crate::terminal::TerminalService>>,
         /// Calls of [WsHost::cards_caught_up].
         caught_up: std::sync::atomic::AtomicUsize,
+        caught_up_signal: tokio::sync::Notify,
     }
     #[async_trait]
     impl WsHost for Fake {
@@ -679,6 +689,7 @@ mod tests {
         fn cards_caught_up(&self) {
             self.caught_up
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.caught_up_signal.notify_one();
         }
         fn store(&self) -> Arc<dyn ThreadStore> {
             self.store.clone()
@@ -770,6 +781,7 @@ mod tests {
             stalled_ms: std::sync::atomic::AtomicU64::new(0),
             terminals,
             caught_up: std::sync::atomic::AtomicUsize::new(0),
+            caught_up_signal: tokio::sync::Notify::new(),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -927,8 +939,9 @@ mod tests {
         assert_eq!(reset["reason"], "thread_missing");
     }
 
-    /// P5-S: background work held back from start-up (the search backfill) starts only once a
-    /// cards subscription sent its first frames, every card then `cards_caught_up`.
+    /// P5-S: background work held back from start-up (the search backfill) starts only once the
+    /// socket writer has written a cards subscription's first frames (every card, then
+    /// `cards_caught_up`); queueing them is not enough.
     #[tokio::test]
     async fn cards_caught_up_is_signalled_after_the_first_cards_frames() {
         use std::sync::atomic::Ordering::SeqCst;
@@ -938,8 +951,9 @@ mod tests {
         write(&mut ws, json!({"type":"subscribe_cards","subId":"c"})).await;
         assert_eq!(read(&mut ws).await["type"], "card_changed");
         assert_eq!(read(&mut ws).await["type"], "cards_caught_up");
-        // The cards task queues the frames, then signals without awaiting in between, so on
-        // this single-threaded test runtime the signal is in before the client reads them.
+        tokio::time::timeout(Duration::from_secs(2), host.caught_up_signal.notified())
+            .await
+            .expect("signalled once the frames were written");
         assert_eq!(host.caught_up.load(SeqCst), 1);
     }
 
