@@ -63,7 +63,9 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
    reset. `run.started` is the send boundary: the host sends to the engine only after `append`
    returns. Only finished items are appended: `item.completed` with a non-terminal status (idle,
    pending, running, waiting) or a body still `streaming` is refused, so streaming deltas stay in
-   memory and never become per-token syncs. Durability is per thread (its own lock and file); on Apple
+   memory and never become per-token syncs. One exception: an `approval_request` or
+   `user_input_request` card with status `waiting` is accepted, because the card is final content
+   and its open or answered state lives in `request.opened` / `request.resolved`. Durability is per thread (its own lock and file); on Apple
    the drive cache flush is shared across threads by group commit (`src/syncgroup.rs`: plain `fsync`
    of the file, then one `F_FULLFSYNC` that started after it); elsewhere `sync_data`. Measured with
    `examples/append_bench.rs` on an M5 Max: 3.8 ms per append for one thread; 20 threads appending at
