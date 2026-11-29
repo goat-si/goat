@@ -1,6 +1,6 @@
 //! Durable approval intents. Call these blocking methods from a blocking worker.
-#![allow(dead_code)] // The actor seam is owned by lane E.
 use crate::mcp::keys::{KEY_LIFETIME_MS, KeyDomain, KeyStore};
+use goat2_contracts::ThreadId;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,8 +27,80 @@ pub(in crate::mcp) enum Action {
     },
     DeleteProject {
         project_id: String,
-        delete_files: bool,
+        force: bool,
     },
+    RemoveWorktree {
+        target: WorktreeTarget,
+        force: bool,
+        delete_branch: bool,
+        delete_unsaved_branch: bool,
+        guard: WorktreeGuard,
+    },
+}
+/// The sum type makes a path and a thread id mutually exclusive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub(in crate::mcp) enum WorktreeTarget {
+    Path(String),
+    ThreadId(ThreadId),
+}
+/// Facts supplied by the worktree owner, to recheck immediately before execution.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::mcp) struct WorktreeGuard {
+    pub resolved_path: String,
+    pub dirty: bool,
+    pub ahead: u64,
+}
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+fn valid_project_id(id: &str) -> bool {
+    id.len() <= 128
+        && !id.chars().any(char::is_control)
+        && goat2_contracts::ProjectText::parse(id).is_ok_and(|value| value.as_str() == id)
+}
+fn valid_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= 4096 && !path.chars().any(char::is_control)
+}
+impl Action {
+    fn valid(&self) -> bool {
+        match self {
+            Self::DeleteThread { thread_id } => valid_id(thread_id),
+            Self::DeleteProject { project_id, .. } => valid_project_id(project_id),
+            Self::RemoveWorktree { target, guard, .. } => {
+                valid_path(&guard.resolved_path)
+                    && match target {
+                        WorktreeTarget::Path(path) => valid_path(path),
+                        WorktreeTarget::ThreadId(id) => valid_id(id.as_str()),
+                    }
+            }
+        }
+    }
+    fn target(&self) -> &str {
+        match self {
+            Self::DeleteThread { thread_id } => thread_id,
+            Self::DeleteProject { project_id, .. } => project_id,
+            Self::RemoveWorktree {
+                target: WorktreeTarget::Path(path),
+                ..
+            } => path,
+            Self::RemoveWorktree {
+                target: WorktreeTarget::ThreadId(id),
+                ..
+            } => id.as_str(),
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,6 +175,7 @@ pub(in crate::mcp) struct Record {
     pub domain_key: String,
     pub request_id: String,
     pub generation: String,
+    pub caller_thread_id: ThreadId,
     pub caller_digest: String,
     pub caller_kind: CallerKind,
     pub path_digest: String,
@@ -124,6 +197,20 @@ pub(in crate::mcp) enum Error {
     Stale,
     InvalidTransition,
     TooLarge,
+    InvalidInput,
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Storage(error) => write!(f, "approval storage: {error}"),
+            Self::NotFound => f.write_str("approval not found"),
+            Self::Conflict => f.write_str("approval key conflict"),
+            Self::Stale => f.write_str("stale approval"),
+            Self::InvalidTransition => f.write_str("invalid approval transition"),
+            Self::TooLarge => f.write_str("approval payload too large"),
+            Self::InvalidInput => f.write_str("invalid approval input"),
+        }
+    }
 }
 impl From<rusqlite::Error> for Error {
     fn from(value: rusqlite::Error) -> Self {
@@ -184,6 +271,7 @@ pub(in crate::mcp) struct Intent<'a> {
     pub args: &'a Value,
     pub action: Action,
 }
+#[allow(dead_code)] // Lane E owns the host integration.
 pub(in crate::mcp) fn admit(
     store: &KeyStore,
     intent: Intent<'_>,
@@ -200,6 +288,9 @@ pub(in crate::mcp) fn admit(
     if encode(&action)?.len() > 4096 {
         return Err(Error::TooLarge);
     }
+    if !valid_id(caller) || !action.valid() {
+        return Err(Error::InvalidInput);
+    }
     let caller_digest = store.digest(&json!(caller));
     let path_digest = store.digest(&json!(path));
     let key_digest = store.digest(&json!(key));
@@ -214,7 +305,7 @@ pub(in crate::mcp) fn admit(
         } else {
             let generation = uuid::Uuid::new_v4().to_string();
             let request_id = store.digest(&json!([generation,caller_digest,path_digest,key_digest,args_digest]));
-            let r = Record { domain_key: domain_key.clone(), request_id, generation, caller_digest, caller_kind, path_digest, key_digest, args_digest: args_digest.clone(), action, state: State::Pending, result: None, created_at: now, updated_at: now, version: 0, boot: store.boot().to_owned() };
+            let r = Record { domain_key: domain_key.clone(), request_id, generation, caller_thread_id: ThreadId::new(caller), caller_digest, caller_kind, path_digest, key_digest, args_digest: args_digest.clone(), action, state: State::Pending, result: None, created_at: now, updated_at: now, version: 0, boot: store.boot().to_owned() };
             tx.execute("INSERT INTO approval_intents (domain_key,request_id,args_digest,state,boot,terminal_at,record) VALUES (?1,?2,?3,?4,?5,NULL,?6)", params![r.domain_key,r.request_id,r.args_digest,r.state.name(),r.boot,encode(&r)?])?;
             Ok(r)
         };
@@ -222,6 +313,7 @@ pub(in crate::mcp) fn admit(
     })?
 }
 /// Compare generation and version as well as state; stale snapshots never make progress.
+#[allow(dead_code)] // Lane E owns the host integration.
 pub(in crate::mcp) fn transition(
     store: &KeyStore,
     expected: &Record,
@@ -245,13 +337,10 @@ pub(in crate::mcp) fn transition(
             return Ok(Err(Error::NotFound));
         };
         recover(&tx, &mut r, store.boot(), now)?;
-        let target = match &r.action {
-            Action::DeleteThread { thread_id } => thread_id,
-            Action::DeleteProject { project_id, .. } => project_id,
-        };
+        let target = r.action.target();
         let outcome = if result
             .as_ref()
-            .is_some_and(|value| &value.target_id != target)
+            .is_some_and(|value| value.target_id != target)
         {
             Err(Error::InvalidTransition)
         } else if r.generation != expected.generation
@@ -273,6 +362,7 @@ pub(in crate::mcp) fn transition(
         Ok(outcome)
     })?
 }
+#[allow(dead_code)] // Lane E owns the host integration.
 pub(in crate::mcp) fn lookup(store: &KeyStore, domain: &str, now: i64) -> Result<Record, Error> {
     store.with_db(|db| {
         let tx = db.transaction()?;
@@ -284,13 +374,14 @@ pub(in crate::mcp) fn lookup(store: &KeyStore, domain: &str, now: i64) -> Result
         Ok(r.ok_or(Error::NotFound))
     })?
 }
+#[allow(dead_code)] // Lane E owns the host integration.
 pub(in crate::mcp) fn enumerate(store: &KeyStore, now: i64) -> Result<Vec<Record>, Error> {
     store
         .with_db(|db| {
             let tx = db.transaction()?;
             let rows = {
                 let mut stmt =
-                    tx.prepare("SELECT record FROM approval_intents ORDER BY domain_key")?;
+                    tx.prepare("SELECT record FROM approval_intents WHERE state IN ('pending','approved','executing','unknown') ORDER BY domain_key")?;
                 let values = stmt
                     .query_map([], |r| r.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -382,7 +473,6 @@ mod tests {
                 for row in rows {
                     let data = format!("{row:?}");
                     assert!(!data.contains("raw-key"));
-                    assert!(!data.contains("caller-secret"));
                     assert!(!data.contains("thread.delete"));
                     assert!(!data.contains("\"x\""));
                 }
@@ -489,6 +579,7 @@ mod tests {
         let store = KeyStore::open(dir.path(), 0).unwrap();
         store.with_db(|db| {
             db.execute("INSERT INTO mcp_keys VALUES ('old_thread','old_path','old_key','digest','running','old',NULL,123)", [])?;
+            db.execute("CREATE TABLE operation_cancel (id TEXT, digest TEXT, state TEXT, boot TEXT, expires_at INTEGER)", [])?;
             db.execute("INSERT INTO operation_cancel VALUES ('cancel','digest','unknown','old',0)", [])?;
             db.execute("DROP TABLE approval_intents", [])?;
             Ok(())
@@ -579,7 +670,7 @@ mod tests {
             lookup(&store, &first.domain_key, KEY_LIFETIME_MS + 1).unwrap(),
             first
         );
-        assert_eq!(enumerate(&store, KEY_LIFETIME_MS + 1).unwrap().len(), 1);
+        assert!(enumerate(&store, KEY_LIFETIME_MS + 1).unwrap().is_empty());
     }
     #[test]
     fn concurrent_principals_and_transition_claims() {
@@ -619,6 +710,182 @@ mod tests {
                 .filter(|r| matches!(r, Err(Error::Stale)))
                 .count(),
             7
+        );
+    }
+    #[test]
+    fn recovery_enumerates_only_open_records_with_caller_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeyStore::open(dir.path(), 0).unwrap();
+        let pending = admit_one(&store, "caller_one", "secret_key_1", 1, 0).unwrap();
+        let running = admit_one(&store, "caller_two", "secret_key_2", 1, 0).unwrap();
+        let running = transition(&store, &running, State::Approved, None, 1).unwrap();
+        let running = transition(&store, &running, State::Executing, None, 2).unwrap();
+        let terminal = admit_one(&store, "caller_three", "secret_key_3", 1, 0).unwrap();
+        transition(&store, &terminal, State::Rejected, None, 1).unwrap();
+        drop(store);
+        let store = KeyStore::open(dir.path(), 3).unwrap();
+        let rows = enumerate(&store, 3).unwrap();
+        assert_eq!(rows.len(), 2);
+        let a = rows
+            .iter()
+            .find(|r| r.domain_key == pending.domain_key)
+            .unwrap();
+        assert_eq!(a.caller_thread_id.as_str(), "caller_one");
+        assert_eq!(a.caller_digest, store.digest(&json!("caller_one")));
+        let b = rows
+            .iter()
+            .find(|r| r.domain_key == running.domain_key)
+            .unwrap();
+        assert_eq!(b.caller_thread_id.as_str(), "caller_two");
+        assert_eq!(b.caller_digest, store.digest(&json!("caller_two")));
+        assert_eq!(b.state, State::Unknown);
+        assert_eq!(
+            lookup(&store, &terminal.domain_key, 3).unwrap().state,
+            State::Rejected
+        );
+    }
+    #[test]
+    fn worktree_actions_are_bounded_and_preserve_guard_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KeyStore::open(dir.path(), 0).unwrap();
+        let guard = WorktreeGuard {
+            resolved_path: "/repo/worktree".into(),
+            dirty: true,
+            ahead: 4,
+        };
+        let action = Action::RemoveWorktree {
+            target: WorktreeTarget::ThreadId(ThreadId::new("thread_1")),
+            force: true,
+            delete_branch: true,
+            delete_unsaved_branch: false,
+            guard: guard.clone(),
+        };
+        let input = |action| Intent {
+            caller: "caller",
+            caller_kind: CallerKind::User,
+            path: "worktree.remove",
+            key: "key",
+            args: &serde_json::Value::Null,
+            action,
+        };
+        let row = admit(&store, input(action.clone()), 0).unwrap();
+        assert_eq!(row.action, action);
+        drop(store);
+        let store = KeyStore::open(dir.path(), 1).unwrap();
+        assert_eq!(lookup(&store, &row.domain_key, 1).unwrap().action, action);
+        let path_action = Action::RemoveWorktree {
+            target: WorktreeTarget::Path("/repo/worktree".into()),
+            force: false,
+            delete_branch: false,
+            delete_unsaved_branch: false,
+            guard,
+        };
+        assert!(matches!(
+            admit(&store, input(path_action), 1),
+            Err(Error::Conflict)
+        ));
+        for bad in ["", ".hidden", "../escape", "bad space", "é"] {
+            let bad_action = Action::DeleteThread {
+                thread_id: bad.into(),
+            };
+            assert!(matches!(
+                admit(&store, input(bad_action), 1),
+                Err(Error::InvalidInput)
+            ));
+            assert!(matches!(
+                admit_one(&store, bad, "key", 1, 1),
+                Err(Error::InvalidInput)
+            ));
+        }
+        assert!(matches!(
+            admit_one(&store, &"a".repeat(129), "key", 1, 1),
+            Err(Error::InvalidInput)
+        ));
+        let bad_path = Action::RemoveWorktree {
+            target: WorktreeTarget::Path("bad\npath".into()),
+            force: false,
+            delete_branch: false,
+            delete_unsaved_branch: false,
+            guard: WorktreeGuard {
+                resolved_path: "/repo".into(),
+                dirty: false,
+                ahead: 0,
+            },
+        };
+        assert!(matches!(
+            admit(&store, input(bad_path), 1),
+            Err(Error::InvalidInput)
+        ));
+        let malformed = json!({"kind":"remove_worktree", "target":{"kind":"path","value":"/repo", "thread_id":"other"},"force":false,"delete_branch":false,"delete_unsaved_branch":false,"guard":{"resolved_path":"/repo","dirty":false,"ahead":0}});
+        assert!(serde_json::from_value::<Action>(malformed).is_err());
+    }
+    #[test]
+    fn project_deletion_is_only_a_record_and_has_no_filesystem_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        std::fs::write(repo.join("kept"), b"keep").unwrap();
+        let store = KeyStore::open(dir.path(), 0).unwrap();
+        let action = Action::DeleteProject {
+            project_id: "project_1".into(),
+            force: true,
+        };
+        assert!(serde_json::from_value::<Action>(json!({"kind":"delete_project","project_id":"project_1","force":true,"delete_files":true})).is_err());
+        let r = admit(
+            &store,
+            Intent {
+                caller: "caller",
+                caller_kind: CallerKind::User,
+                path: "project.delete",
+                key: "private_key",
+                args: &json!({}),
+                action,
+            },
+            0,
+        )
+        .unwrap();
+        let r = transition(&store, &r, State::Approved, None, 1).unwrap();
+        let r = transition(&store, &r, State::Executing, None, 2).unwrap();
+        transition(&store, &r, State::Succeeded, None, 3).unwrap();
+        assert_eq!(std::fs::read(repo.join("kept")).unwrap(), b"keep");
+    }
+    #[test]
+    fn concurrent_same_key_different_actions_conflict() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(KeyStore::open(dir.path(), 0).unwrap());
+        let barrier = Arc::new(Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let s = store.clone();
+                let b = barrier.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    let action = Action::DeleteProject {
+                        project_id: format!("project_{}", i % 2),
+                        force: false,
+                    };
+                    admit(
+                        &s,
+                        Intent {
+                            caller: "caller",
+                            caller_kind: CallerKind::User,
+                            path: "project.delete",
+                            key: "secret",
+                            args: &json!({}),
+                            action,
+                        },
+                        0,
+                    )
+                })
+            })
+            .collect();
+        let rows: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(rows.iter().filter(|r| r.is_ok()).count(), 4);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| matches!(r, Err(Error::Conflict)))
+                .count(),
+            4
         );
     }
 }
