@@ -206,8 +206,9 @@ struct Service {
     host: Arc<dyn McpHost>,
     /// Keyed calls of this host start that are still running or just answered (waiters).
     reservations: Reservations,
-    /// Keyed outcomes kept across restarts.
-    keys: Keys,
+    /// Keyed outcomes kept across restarts, for a host that has no store of its own (tests);
+    /// otherwise each keyed call asks the host, so a store that opens later is used (review P2).
+    own_keys: Keys,
 }
 
 /// v1 `settlementOf` (envelope.ts:393-408 @916b5ccc1b2): what happens to a keyed call's key.
@@ -305,10 +306,10 @@ pub fn router(host: Arc<dyn McpHost>) -> Router {
     let server = Service {
         host: host.clone(),
         reservations: Arc::new(Mutex::new(HashMap::new())),
-        keys: host
-            .keys()
-            .unwrap_or_else(|| keys::open_handle(host.data_dir()))
-            .0,
+        own_keys: match host.keys() {
+            Some(_) => Keys::Memory,
+            None => keys::open_handle(host.data_dir()).0,
+        },
     };
     let service = StreamableHttpService::new(
         move || Ok(server.clone()),
@@ -425,6 +426,15 @@ async fn dispatch(
     }
 }
 impl Service {
+    /// The keyed-outcome store for one keyed call: the host's (reopened by the host if it
+    /// was unavailable), else this router's own.
+    fn keys(&self) -> Keys {
+        match self.host.keys() {
+            Some(handle) => handle.0,
+            None => self.own_keys.clone(),
+        }
+    }
+
     async fn call(&self, grant: McpGrant, path: &str, args: Value) -> SurfaceResult {
         let Some(e) = entry(path) else {
             return SurfaceResult::err(
@@ -548,7 +558,9 @@ impl Service {
             let path = path.to_owned();
             tokio::spawn(async move {
                 // An earlier start may have kept this key's outcome.
-                let early = match &svc.keys {
+                // One store for the whole call: the reservation and the settlement.
+                let keys = svc.keys();
+                let early = match &keys {
                     Keys::Memory => None,
                     Keys::Unavailable => Some(storage_failed()),
                     Keys::Durable(store) => {
@@ -579,7 +591,7 @@ impl Service {
                 // replays what this call did. If that write fails, the caller still gets the
                 // outcome (as v1, ToolAdmission.ts settle: logged, receipt abandoned) and the
                 // row stays running, which a later start reads as outcome_unknown.
-                let kept = match &svc.keys {
+                let kept = match &keys {
                     Keys::Durable(store) => {
                         let (store, k, r) = (store.clone(), key.clone(), result.clone());
                         let written = tokio::task::spawn_blocking(move || match settle {

@@ -8,11 +8,16 @@ struct Fake {
     calls: AtomicUsize,
     /// Some: keyed outcomes are kept under this dir (as the host's data dir).
     dir: Option<std::path::PathBuf>,
+    /// Some: the host's own keyed store, asked on every keyed call (as Host::keys).
+    keys: std::sync::Mutex<Option<keys::KeysHandle>>,
 }
 #[async_trait]
 impl McpHost for Fake {
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.dir.clone()
+    }
+    fn keys(&self) -> Option<keys::KeysHandle> {
+        self.keys.lock().unwrap().clone()
     }
     fn grant(&self, token: &str) -> Option<McpGrant> {
         match token {
@@ -408,6 +413,29 @@ async fn an_unavailable_keyed_store_refuses_keyed_calls() {
     assert_eq!(r["error"]["reason"], "storage_failed", "{r}");
     assert_eq!(r["error"]["retryable"], true);
     assert_eq!(host.calls.load(Ordering::SeqCst), 0, "nothing ran");
+}
+
+/// Keys-domains review P2: the router asks the host for its store on every keyed call, so a
+/// store that opens after the router was built is used (the host reopens an unavailable one).
+#[cfg(not(windows))] // keyed outcomes are memory-only on Windows (lane E)
+#[tokio::test]
+async fn the_router_uses_the_hosts_store_once_it_opens() {
+    let (url, host) = serve().await;
+    *host.keys.lock().unwrap() = Some(keys::KeysHandle(keys::Keys::Unavailable));
+    let keyed =
+        |id: &str| json!({"path":"thread.start","args":{"task":"one","clientRequestId":id}});
+    let r = call(&url, "good", "goat_call", keyed("k")).await;
+    assert_eq!(r["error"]["reason"], "storage_failed", "{r}");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 0, "nothing ran");
+    let dir = tempfile::tempdir().unwrap();
+    *host.keys.lock().unwrap() = Some(keys::open_handle(Some(dir.path().to_path_buf())));
+    let r = call(&url, "good", "goat_call", keyed("k")).await;
+    assert_eq!(r["status"], "ok", "{r}");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    assert!(
+        dir.path().join("mcp-keys").join("mcp-keys.sqlite").exists(),
+        "kept durably"
+    );
 }
 
 /// Review r2 P1 (v1 settlementOf): an internal failure that may have had effects keeps its key
