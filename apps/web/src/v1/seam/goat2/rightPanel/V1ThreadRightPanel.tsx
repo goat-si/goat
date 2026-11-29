@@ -9,11 +9,15 @@
 //   overlays the window controls (ChatRightPanel.tsx drops layoutControls inline; WorkspaceTitlebarControls).
 // - A surface whose page has not landed yet shows a Planned shell naming what it will do (structure/60_planned.md);
 //   each lane (P3-B browser, P3-T terminal, P3-F files, P3-D diff, P3-G pull requests) replaces its shell. The side chat
-//   tab draws P3-T's V1SideChatSurface, passed in by the thread view (sideChat).
+//   tabs draw P3-T's V1SideChatSurface, passed in by the thread view (sideChat).
 // - Availability follows v1's rules in GOAT 2 terms: a workspace folder stands in for v1's active project, the
 //   browser/device need nothing more. The two pull request surfaces are not offered until GOAT 2 threads carry pull
 //   requests (P3-G adds them back): v1's disabled reasons ("This thread's branch has no pull request yet") would state
 //   something GOAT 2 does not know (review finding on 34b31a17), so they use v1's offeredSurfaces filter instead.
+// - P3-T side chat tabs (PRD part3/side-chat.md): a "side-chat:<threadId>" surface draws sideChat(threadId), and
+//   closing one (its x, the tab menu's close others / to the right / all) goes through onCloseSideChats, which archives
+//   the side chat (asking first when it has a conversation) before its tab goes; other tabs close as in v1.
+//   onOpenSideChatThread opens a side chat as a full thread (for P3-W's tab menu item "Open as a full thread").
 import { scopedThreadKey, scopeThreadRef } from "@goat/client-runtime/environment";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat/shared/keybindings";
 import { nextTerminalId } from "@goat/shared/terminalLabels";
@@ -81,9 +85,16 @@ export interface V1ThreadRightPanelProps {
   readonly cwd: string | null;
   /** The row the panel shares with the chat column (v1 workspaceLayoutElement): caps the panel's width. */
   readonly container: HTMLElement | null;
-  /** The side chat tab's page (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
-  readonly sideChat?: ReactNode;
+  /** The page of a side chat tab, by side thread id (P3-T's V1SideChatSurface); null when the thread offers no side chat (v1 draws nothing). */
+  readonly sideChat?: ((threadId: string) => ReactNode) | null;
+  /** P3-T: closes side chat tabs (archives their side chats); without it they close as any tab. */
+  readonly onCloseSideChats?: (threadIds: readonly string[]) => void;
+  /** P3-T: opens a side chat as a full thread (the tab menu's "Open as a full thread", P3-W). */
+  readonly onOpenSideChatThread?: (threadId: string) => void;
 }
+
+const sideChatThreadId = (surface: RightPanelSurface): string | null =>
+  surface.kind === "side-chat" && "threadId" in surface ? surface.threadId : null;
 
 export function useThreadRightPanel(threadId: string | null) {
   const ref = useMemo(() => rightPanelThreadRef(threadId), [threadId]);
@@ -168,11 +179,27 @@ function PresentRightPanel(
       />
     </div>
   ) : null;
+  const activeSideChat = activeSurface ? sideChatThreadId(activeSurface) : null;
+  // v1's singleton side-chat surface never shows here: useSideChats reconciles it away (P3-T).
   const content = activeSurface === null ? null : activeSurface.kind === "side-chat" ? (
-    props.sideChat ? <div data-right-panel="side-chat" className="flex min-h-0 flex-1 flex-col">{props.sideChat}</div> : null
+    props.sideChat && activeSideChat !== null
+      ? <div data-right-panel="side-chat" className="flex min-h-0 flex-1 flex-col">{props.sideChat(activeSideChat)}</div>
+      : null
   ) : (
     <PlannedSurface surface={activeSurface} />
   );
+  // P3-T: side chat tabs among the closed ones are archived (onCloseSideChats removes each tab once its side chat is);
+  // the others close with v1's own actions.
+  const closeSurfaces = (closed: readonly RightPanelSurface[], closeOthers: () => void) => {
+    const sideChats = props.onCloseSideChats ? closed.flatMap((surface) => sideChatThreadId(surface) ?? []) : [];
+    if (sideChats.length === 0) {
+      closeOthers();
+      return;
+    }
+    for (const surface of closed) if (sideChatThreadId(surface) === null) store().closeSurface(ref, surface.id);
+    props.onCloseSideChats?.(sideChats);
+  };
+  const indexOf = (surface: RightPanelSurface) => state.surfaces.findIndex((entry) => entry.id === surface.id);
   const tabs = (mode: "inline" | "sheet") => (
     <RightPanelTabs
       mode={mode}
@@ -191,10 +218,12 @@ function PresentRightPanel(
       terminalLabelsById={NO_TERMINAL_LABELS}
       onActivate={(surface) => store().activateSurface(ref, surface.id)}
       onRenameDevice={(surfaceId, title) => store().renameDevice(ref, surfaceId, title)}
-      onCloseSurface={(surface) => store().closeSurface(ref, surface.id)}
-      onCloseOtherSurfaces={(surface) => store().closeOtherSurfaces(ref, surface.id)}
-      onCloseSurfacesToRight={(surface) => store().closeSurfacesToRight(ref, surface.id)}
-      onCloseAllSurfaces={() => store().closeAllSurfaces(ref)}
+      onCloseSurface={(surface) => closeSurfaces([surface], () => store().closeSurface(ref, surface.id))}
+      onCloseOtherSurfaces={(surface) =>
+        closeSurfaces(state.surfaces.filter((entry) => entry.id !== surface.id), () => store().closeOtherSurfaces(ref, surface.id))}
+      onCloseSurfacesToRight={(surface) =>
+        closeSurfaces(state.surfaces.slice(indexOf(surface) + 1), () => store().closeSurfacesToRight(ref, surface.id))}
+      onCloseAllSurfaces={() => closeSurfaces(state.surfaces, () => store().closeAllSurfaces(ref))}
       onMoveSurface={(surfaceId, toIndex) => store().moveSurface(ref, surfaceId, toIndex)}
       onCopyFilePath={(relativePath) => void navigator.clipboard?.writeText(relativePath)}
       onAddBrowser={() => store().openBrowser(ref, null)}
