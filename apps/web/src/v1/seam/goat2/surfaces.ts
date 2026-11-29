@@ -31,6 +31,7 @@ import type { ReviewCommentContext } from "../../reviewCommentContext";
 import { V1BotMarkdown as BotMarkdown } from "./BotMarkdown.tsx";
 import { v1Notifications as notificationKit } from "./notifications.ts";
 import { NotificationSettingsScreen as NotificationScreen } from "./NotificationSettingsScreen.tsx";
+import { FleetScreen, FleetSidebar } from "./fleet/FleetScreen.tsx";
 
 export const V1Boundary: typeof Api.V1Boundary = Boundary;
 export const V1Fixture: typeof Api.V1Fixture = Fixture;
@@ -71,6 +72,8 @@ export const reviewComments: typeof Api.reviewComments = {
 };
 export const v1Notifications: typeof Api.v1Notifications = notificationKit;
 export const NotificationSettingsScreen: typeof Api.NotificationSettingsScreen = NotificationScreen;
+export const V1FleetScreen: typeof Api.V1FleetScreen = FleetScreen;
+export const V1FleetSidebar: typeof Api.V1FleetSidebar = FleetSidebar;
 
 // The host's entries are validated where they enter v1 (toServerProvider decodes with v1's ServerProvider schema),
 // so the boundary accepts the plain GOAT 2 shape.

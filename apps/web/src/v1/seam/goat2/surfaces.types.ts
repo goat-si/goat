@@ -487,3 +487,25 @@ export declare const reviewComments: {
   /** A queue row's or outbox line's text: the typed text and "N line comments". */
   readonly summary: (message: string) => string;
 };
+
+/** Fleet (lane R-E, Paper M7): the header, Table | Analysis tabs, v1's FleetGraph and the Machines table, over the host's fleet feed. */
+export type V1FleetTab = "table" | "analysis";
+export declare const V1FleetScreen: ComponentType<{
+  readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
+  readonly unavailable: string | null;
+  readonly live: boolean;
+  readonly tab: V1FleetTab;
+  readonly onTab: (tab: V1FleetTab) => void;
+  readonly selectedMachineId: string | null;
+  readonly onSelectMachine: (machineId: string | null) => void;
+  readonly onOpenSettings: () => void;
+}>;
+/** The Machines sidebar beside Fleet (Paper M7): search, Overview, This Mac, Your machines, Cloud, Machine settings…. */
+export declare const V1FleetSidebar: ComponentType<{
+  readonly snapshot: import("@goat2/contracts-rs").FleetSnapshot | null;
+  readonly live: boolean;
+  readonly unavailable?: string | null;
+  readonly selectedMachineId: string | null;
+  readonly onSelectMachine: (machineId: string | null) => void;
+  readonly onOpenSettings: () => void;
+}>;
