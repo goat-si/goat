@@ -90,7 +90,7 @@ Dev Claude turn left).
 | P5-S search | `goat2_search` · `~/Developer/goat2_search` | macbookpro2 | P5-T | `mcp:9d29b771-2047-4e02-864c-39bf878ab90a (macbookpro2)` |
 | P5-K fork + merge back | `goat2_fork` · `~/Developer/goat2_fork` | mac-studio | P5-W | not launched |
 | P5-U coding UI | `goat2_coding_ui` · `~/Developer/goat2_coding_ui` | mac-studio | lane F thread view + P5-T | `mcp:37539ee4-23a9-43d7-99a8-d5a4c3d24d98 (mac-studio)` |
-| P5-N notifications | `goat2_notifications` · `~/Developer/goat2_notifications` | mac-studio | P5-T | not launched |
+| P5-N notifications | `goat2_notifications` · `~/Developer/goat2_notifications` | mac-studio | P5-T | `mcp:92401bc1-9ebc-4a67-a194-57032d5326e4` (lidge) |
 | P3-F files | `goat2_files` · `~/Developer/goat2_files` | macbookpro2 | P3-W tab frame | not launched |
 | P3-D diff + checkpoints | `goat2_diff` · `~/Developer/goat2_diff` | macbookpro2 | P3-W tab frame | not launched |
 | P3-B built-in browser | `goat2_browser` · `~/Developer/goat2_browser` | mac-studio | P3-W + P3-K | not launched |
@@ -109,3 +109,14 @@ Dev Claude turn left).
 | P3-D2 / R-G / P5-D parity = lane D | `goat2_parity` | juns-macbook-pro | throughout | lane D thread |
 
 | SQ send-when-idle (Part 1 fix) | `goat2_send_idle` (GOAT-managed worktree) | macbookpro2 | now | `mcp:c1beadb3-bcdc-4b04-9c51-32332ee44358` |
+
+
+## Machines (2026-11-29)
+
+| Machine | What | Cap |
+|---|---|---|
+| juns-macbook-pro | home Mac, GOAT 2 (Dev) runs here, reference corpora `~/Developer/codex` | 3 |
+| mac-studio | 16c/64GB | 5 |
+| macbookpro2 | 15c/48GB | 4 |
+| lidge (Linux x86_64, 16c/32GB, 967 GB free) | Rust host/contracts/engines, web typecheck/vitest/playwright; no macOS-only Electron/computer use; `~/Developer/goat2` is a single-branch clone | 4 |
+| macmini (macmini-ts, 10c/32GB, ~74 GB free, no node/pnpm) | light lanes only (docs, research, parity specs), no merge gates | 1 |

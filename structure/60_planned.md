@@ -59,3 +59,5 @@ Board mapping (lane F): Library tab → `library-memory`; split/grid icon → `m
 | panel-side-chat | planned | right panel tab body until P3-T's side chat (ChatGPT-style, several side chats) lands |
 
 Shells live in `apps/web/src/planned/registry.ts` (P3-W `goat2_sidebar` 34b31a17).
+
+| search | in progress | host index live after P5-S slice 1; UI frame and MCP entry next |

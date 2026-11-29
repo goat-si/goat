@@ -116,7 +116,10 @@ function MenuItem({ children, onClick }: { children: string; onClick: () => void
 function Banner({ e }: { e: ServerProviderEntry }) {
   const s = providerState(e);
   if (s.need !== "sign-in" || !e.enabled) return null;
-  const why = e.probe.auth.action?.message ?? (e.probe.message && e.probe.message !== "Not signed in" ? e.probe.message : null)
+  // A host message that sends the user to provider settings (v1 ACP probes: 'Sign in in provider settings using "…"')
+  // is shown here, on that page, above the Sign in button: it adds nothing, so the board's sentence stands instead.
+  const hostWhy = e.probe.message && e.probe.message !== "Not signed in" && !/provider settings/i.test(e.probe.message) ? e.probe.message : null;
+  const why = e.probe.auth.action?.message ?? hostWhy
     ?? `Sign in so GOAT can run ${titleParts(e).name}.`;
   return (
     <div style={{ alignItems: "center", backgroundColor: "#F4F7FE", borderRadius: 10, display: "flex", gap: 10, marginTop: 10, paddingBlock: 12, paddingInline: 14 }}>
@@ -432,7 +435,8 @@ function DetailsRow({ e, open, onToggle }: { e: ServerProviderEntry; open: boole
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingBlock: 16 }}>
       <LinkButton onClick={onToggle} expanded={open}>
-        <Chevron open={open} /><span style={text(13, INK, 500)}>Details</span><span style={text(12, FAINT)}>{summary}</span>
+        {/* A long program path wraps the summary, never the label. */}
+        <Chevron open={open} /><span style={{ ...text(13, INK, 500), flexShrink: 0, whiteSpace: "nowrap" }}>Details</span><span style={{ ...text(12, FAINT), minWidth: 0, overflowWrap: "anywhere" }}>{summary}</span>
       </LinkButton>
       {open ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingLeft: 22 }}>

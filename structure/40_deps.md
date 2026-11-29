@@ -30,3 +30,6 @@ flowchart BT
 
 
 - `packages/agent-cursor` -> `packages/contracts-rs` (types only). `apps/web` and future phone/recording surfaces -> `packages/agent-cursor`. (P3-K, 2026-11-29)
+
+- `packages/secret-redaction` (P3-V, owner 2026-11-29): the single secret-redaction ruleset as data (`rules.json`: sensitive form fields per v1 PreviewPrivateMode, secret names per v1 inPageFetch SECRET_NAME, token patterns Bearer/Basic, Authorization/Cookie headers, JWT, sk-/ghp_/xox* keys, Luhn-checked card numbers) + a thin TS engine; one shared fixture file both engines must pass. `apps/browser-helper`, `apps/desktop`, `apps/web` -> `packages/secret-redaction`; `crates/goat2-host` (`secrets::redact`) -> `packages/secret-redaction/rules.json` (data only, include_str). No other ruleset; `goat2-engine-codex` scrub moves onto it.
+- `crates/goat2-host` -> `rusqlite` (same bundled SQLite as `goat2-thread-store`), `unicode-normalization`, `unicode-general-category` for the v1 search matcher (P5-S, 2026-11-29).

@@ -26,6 +26,7 @@ fn start_failed_resend(run: &str) -> LogEvent {
         origin: None,
         expires_at: None,
         secret: None,
+        handoff: None,
     })
 }
 

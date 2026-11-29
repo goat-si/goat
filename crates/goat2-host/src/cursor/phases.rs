@@ -25,6 +25,10 @@ pub enum ScreenTargetKind {
 /// v1 `ScreenTargetRef`: one tab or app window a turn acts on, at a target generation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenTargetRef {
+    /// GOAT 2: the thread whose surfaces draw this cursor (v1 passed it beside the event,
+    /// `ScreenCursorPublisher.ts:10-14` ScreenCursorRoute.threadId); the `agent_cursor` frame
+    /// goes to that thread's subscribers.
+    pub thread_id: goat2_contracts::ThreadId,
     pub id: String,
     pub kind: ScreenTargetKind,
     pub environment_id: String,
@@ -64,21 +68,28 @@ pub enum CursorHideReason {
     Private,
     ScreenLocked,
     Ended,
-    /// GOAT 2: the agent turned its cursor off for this run (`set_enabled(false)`; v1 hid it inside
-    /// the helper, `ComputerUseCursorTools.ts:110-120`, without a wire reason).
-    Disabled,
 }
 
 /// What the host publishes: the wire snapshot, plus why it hides (v1 `AgentCursorEvent` show/hide).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CursorPhaseEvent {
+    /// The thread whose surfaces draw it (from the target ref).
+    pub thread_id: goat2_contracts::ThreadId,
     pub snapshot: AgentCursorSnapshot,
     pub hide_reason: Option<CursorHideReason>,
+    /// Whether the native on-screen overlay draws this run's cursor (`screen.cursor.setEnabled`;
+    /// v1 `set_agent_cursor_enabled` toggled only the helper overlay). Panels, mirrors and the phone
+    /// draw every event regardless (owner parity decision 2026-11-29).
+    pub overlay_enabled: bool,
+    /// A toggle of the overlay only, carrying the current snapshot (no new sequence): for the native
+    /// overlay, never sent to the WebSocket surfaces.
+    pub overlay_only: bool,
 }
 
 /// The owner without its sequence (v1 `Omit<AgentCursorOwner, "sequence">`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Owner {
+    thread_id: goat2_contracts::ThreadId,
     environment_id: String,
     run_id: String,
     turn_id: String,
@@ -127,6 +138,7 @@ fn turn_key(r: &ScreenTargetRef) -> TurnKey {
 
 fn owner_of(r: &ScreenTargetRef) -> Owner {
     Owner {
+        thread_id: r.thread_id.clone(),
         environment_id: r.environment_id.clone(),
         run_id: r.run_id.clone(),
         turn_id: r.turn_id.clone(),
@@ -217,6 +229,7 @@ fn next_event(
     state.last_phase = Some(phase.clone());
     let o = &state.owner;
     CursorPhaseEvent {
+        thread_id: o.thread_id.clone(),
         snapshot: AgentCursorSnapshot {
             identity: AgentCursorOwner {
                 environment_id: o.environment_id.clone(),
@@ -232,6 +245,8 @@ fn next_event(
             needs_you: None,
         },
         hide_reason,
+        overlay_enabled: true,
+        overlay_only: false,
     }
 }
 
@@ -385,84 +400,59 @@ impl PhaseState {
     }
 
     /// Whether an event reaches the surfaces: not while its run has the cursor turned off.
-    fn delivers(&self, event: &CursorPhaseEvent) -> bool {
-        !self
+    /// Mark whether the native overlay draws this event's run (every surface gets every event).
+    fn stamp(&self, mut event: CursorPhaseEvent) -> CursorPhaseEvent {
+        event.overlay_enabled = !self
             .disabled_runs
-            .contains(&event.snapshot.identity.run_id.0)
+            .contains(&event.snapshot.identity.run_id.0);
+        event
     }
 
-    /// Turn a run's cursor on or off (v1 `set_agent_cursor_enabled`, ComputerUseCursorTools.ts:
-    /// 101-130). Off: every live target of the run hides now with reason Disabled and later
-    /// transitions are not delivered. On: each live target starts a new generation (surfaces keep a
-    /// hidden cursor down for the rest of its generation, CursorStateOrdering.ts:21-33) with its
-    /// in-flight calls carried over, and shows its current phase again. Returns the events to deliver.
+    /// Turn the run's native on-screen overlay cursor on or off (v1 `set_agent_cursor_enabled`,
+    /// ComputerUseCursorTools.ts:27-30,101-130: "GOAT's own live view keeps showing where you act
+    /// either way"). Only the overlay flag changes: phases, sequences and generations go on, and
+    /// panels, mirrors and the phone keep drawing every event (owner parity decision 2026-11-29).
+    /// Returns overlay-only events carrying each live target's current snapshot.
     fn set_enabled(&mut self, run_id: &str, enabled: bool) -> Vec<CursorPhaseEvent> {
         let currently = !self.disabled_runs.contains(run_id);
         if currently == enabled {
             return Vec::new();
         }
-        let mut events = Vec::new();
-        if !enabled {
-            for state in self.targets.values_mut() {
-                if state.owner.run_id == run_id
-                    && !state.ended
-                    && visible(state.last_phase.as_ref())
-                {
-                    // Keep the phase to show again on enable; the hide only goes to the surfaces.
-                    let shown = state.last_phase.clone();
-                    events.push(next_event(
-                        state,
-                        AgentCursorPhase::Hidden,
-                        Some(CursorHideReason::Disabled),
-                    ));
-                    state.last_phase = shown;
-                }
-            }
+        if enabled {
+            self.disabled_runs.remove(run_id);
+        } else {
             self.disabled_runs.insert(run_id.to_owned());
-            return events;
         }
-        self.disabled_runs.remove(run_id);
-        let mut bumped: Vec<(TurnKey, String, u64)> = Vec::new();
-        for state in self.targets.values_mut() {
-            if state.owner.run_id != run_id || state.ended {
-                continue;
-            }
-            let old = state.owner.generation;
-            state.owner.generation = old + 1;
-            state.sequence = 0;
-            for generation in state.pending.values_mut() {
-                if *generation == old {
-                    *generation = old + 1;
-                }
-            }
-            bumped.push((
-                (
-                    state.owner.environment_id.clone(),
-                    state.owner.run_id.clone(),
-                    state.owner.turn_id.clone(),
-                    ScreenTargetKind::App,
-                ),
-                state.owner.target_id.clone(),
-                state.owner.generation,
-            ));
-            if let Some(phase) = state.last_phase.clone().filter(|p| visible(Some(p))) {
-                events.push(next_event(state, phase, None));
-            }
-        }
-        // Keep the turn's latest generation ahead of every target, so an A -> B switch after the
-        // re-enable still bumps (ScreenCursorPhases.ts:82-91).
-        for ((env, run, turn, _), target, generation) in bumped {
-            for kind in [ScreenTargetKind::App, ScreenTargetKind::Tab] {
-                if let Some(entry) =
-                    self.turn_generations
-                        .get_mut(&(env.clone(), run.clone(), turn.clone(), kind))
-                    && entry.0 == target
-                {
-                    entry.1 = entry.1.max(generation);
-                }
-            }
-        }
-        events
+        // Tell the native overlay at once, with each live target's current snapshot (no new
+        // sequence, nothing for the surfaces): it hides or draws again where the cursor is.
+        self.targets
+            .values()
+            .filter(|s| s.owner.run_id == run_id && !s.ended)
+            .filter_map(|state| {
+                let phase = state.last_phase.clone()?;
+                let o = &state.owner;
+                Some(CursorPhaseEvent {
+                    thread_id: o.thread_id.clone(),
+                    snapshot: AgentCursorSnapshot {
+                        identity: AgentCursorOwner {
+                            environment_id: o.environment_id.clone(),
+                            run_id: RunId::new(o.run_id.clone()),
+                            turn_id: o.turn_id.clone(),
+                            target_id: o.target_id.clone(),
+                            generation: o.generation,
+                            sequence: state.sequence,
+                        },
+                        phase,
+                        point: state.point,
+                        label: None,
+                        needs_you: None,
+                    },
+                    hide_reason: None,
+                    overlay_enabled: enabled,
+                    overlay_only: true,
+                })
+            })
+            .collect()
     }
 
     /// v1 `HelperCursor.view`: enabled for the run, and visible when a live target shows a phase.
@@ -506,20 +496,15 @@ impl PhaseState {
     /// Returns the hides to deliver.
     fn finish_run(&mut self, run_id: &str) -> Vec<CursorPhaseEvent> {
         let mut hides = Vec::new();
-        if !self.disabled_runs.contains(run_id) {
-            for state in self.targets.values_mut() {
-                if state.owner.run_id == run_id
-                    && !state.ended
-                    && visible(state.last_phase.as_ref())
-                {
-                    state.ended = true;
-                    state.pending.clear();
-                    hides.push(next_event(
-                        state,
-                        AgentCursorPhase::Hidden,
-                        Some(CursorHideReason::Ended),
-                    ));
-                }
+        for state in self.targets.values_mut() {
+            if state.owner.run_id == run_id && !state.ended && visible(state.last_phase.as_ref()) {
+                state.ended = true;
+                state.pending.clear();
+                hides.push(next_event(
+                    state,
+                    AgentCursorPhase::Hidden,
+                    Some(CursorHideReason::Ended),
+                ));
             }
         }
         self.disabled_runs.remove(run_id);
@@ -584,9 +569,8 @@ impl ScreenCursorPhases {
             let mut state = self.state();
             match op(&mut state) {
                 Some(event) => {
-                    if state.delivers(&event) {
-                        self.inner.dispatch.push(event);
-                    }
+                    let event = state.stamp(event);
+                    self.inner.dispatch.push(event);
                     true
                 }
                 None => false,
@@ -623,9 +607,9 @@ impl ScreenCursorPhases {
         self.apply(|s| s.ended(r, reason));
     }
 
-    /// Turn the agent cursor of a run on or off (`screen.cursor.setEnabled` in a `screen_run` cell;
-    /// owner decision 2026-11-29: the cursor tools are cell API, not separate MCP tools). It starts
-    /// on. Off hides it everywhere at once; on shows it again where it was.
+    /// Turn the run's native overlay cursor on or off (`screen.cursor.setEnabled` in a `screen_run`
+    /// cell; owner decisions 2026-11-29: cell API, not MCP tools, and like v1 it toggles only the
+    /// on-screen overlay — panels, mirrors and the phone keep showing where the agent acts).
     pub fn set_enabled(&self, run_id: &str, enabled: bool) {
         {
             let mut state = self.state();
@@ -672,9 +656,8 @@ impl ScreenCursorPhases {
         let token = {
             let mut state = self.state();
             state.started(r, call.clone()).map(|event| {
-                if state.delivers(&event) {
-                    self.inner.dispatch.push(event);
-                }
+                let event = state.stamp(event);
+                self.inner.dispatch.push(event);
                 state.call_tokens[&(target_key(r), call.clone())]
             })
         };
@@ -788,6 +771,7 @@ mod tests {
 
     fn target(id: &str, generation: u64) -> ScreenTargetRef {
         ScreenTargetRef {
+            thread_id: goat2_contracts::ThreadId::new("thread"),
             id: id.into(),
             kind: ScreenTargetKind::App,
             environment_id: "environment".into(),
@@ -1099,101 +1083,7 @@ mod tests {
         assert_eq!(tokens(&p), 0);
         drop((old, newer));
     }
-    #[test]
-    fn turning_the_cursor_off_hides_it_now_and_on_shows_it_again_in_a_new_generation() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = events.clone();
-        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
-        let r = target("target", 1);
-        let call = p.track(&r, 1.into()); // thinking, still in flight
-        p.pointed(&r, AgentCursorPoint { fx: 0.5, fy: 0.5 }, false); // drawable from here on
-        assert_eq!(
-            p.view("run"),
-            CursorView {
-                enabled: true,
-                visible: true
-            }
-        );
 
-        p.set_enabled("run", false);
-        p.set_enabled("run", false); // already off: nothing more
-        {
-            let events = events.lock().unwrap();
-            let last = events.last().unwrap();
-            assert_eq!(events.len(), 3);
-            assert_eq!(last.snapshot.phase, AgentCursorPhase::Hidden);
-            assert_eq!(last.hide_reason, Some(CursorHideReason::Disabled));
-            assert_eq!(last.snapshot.identity.generation, 1);
-        }
-        assert_eq!(
-            p.view("run"),
-            CursorView {
-                enabled: false,
-                visible: false
-            }
-        );
-        // Transitions while off are not delivered.
-        p.host_call_started(&r, 2.into());
-        assert_eq!(events.lock().unwrap().len(), 3);
-
-        p.set_enabled("run", true);
-        {
-            let events = events.lock().unwrap();
-            let shown = events.last().unwrap();
-            assert_eq!(shown.snapshot.phase, AgentCursorPhase::Thinking);
-            assert_eq!(
-                (
-                    shown.snapshot.identity.generation,
-                    shown.snapshot.identity.sequence
-                ),
-                (2, 1)
-            );
-        }
-        assert_eq!(
-            p.view("run"),
-            CursorView {
-                enabled: true,
-                visible: true
-            }
-        );
-        // Calls started before the re-enable still settle, in the new generation.
-        p.host_call_settled(&r, &2.into());
-        drop(call);
-        let events = events.lock().unwrap();
-        let last = events.last().unwrap();
-        assert_eq!(last.snapshot.phase, AgentCursorPhase::Resting);
-        assert_eq!(last.snapshot.identity.generation, 2);
-    }
-
-    #[test]
-    fn turning_the_cursor_off_touches_only_that_run() {
-        let (p, events) = recorder(|e| {
-            format!(
-                "{}:{}",
-                e.snapshot.identity.run_id.0,
-                e.snapshot.phase.as_str()
-            )
-        });
-        let mine = target("a", 1);
-        let other = ScreenTargetRef {
-            run_id: "other".into(),
-            ..target("b", 1)
-        };
-        p.host_call_started(&mine, 1.into());
-        p.host_call_started(&other, 1.into());
-        p.set_enabled("run", false);
-        p.host_call_settled(&other, &1.into());
-        assert_eq!(
-            *events.lock().unwrap(),
-            [
-                "run:thinking",
-                "other:thinking",
-                "run:hidden",
-                "other:resting"
-            ]
-        );
-        assert!(p.view("other").enabled);
-    }
     /// The surfaces' acceptance rule (packages/agent-cursor ordering.ts = v1 CursorStateOrdering.ts:16-39).
     fn surface_accepts(previous: Option<&AgentCursorSnapshot>, next: &AgentCursorSnapshot) -> bool {
         let gone = |s: &AgentCursorSnapshot| {
@@ -1218,37 +1108,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn after_toggles_a_newer_ref_still_publishes_above_what_surfaces_hold_and_off_still_hides() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = events.clone();
-        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
-        let first = target("target", 1);
-        p.host_call_started(&first, 1.into());
-        for _ in 0..2 {
-            p.set_enabled("run", false);
-            p.set_enabled("run", true); // shows again at generation 2, then 3
-        }
-        p.host_call_started(&target("target", 2), 2.into()); // a newer ref for the same target
-        p.set_enabled("run", false);
-        // Replay everything through the surface rule: every event is accepted and the cursor ends hidden.
-        let mut held: Option<AgentCursorSnapshot> = None;
-        for event in events.lock().unwrap().iter() {
-            assert!(
-                surface_accepts(held.as_ref(), &event.snapshot),
-                "surface dropped {:?}",
-                event.snapshot
-            );
-            held = Some(event.snapshot.clone());
-        }
-        let last = held.unwrap();
-        assert_eq!(last.phase, AgentCursorPhase::Hidden);
-        assert!(
-            last.identity.generation > 3,
-            "generation {}",
-            last.identity.generation
-        );
-    }
     /// Replays every delivered event through the surface rule; returns the snapshot left on screen.
     fn replay(events: &[CursorPhaseEvent]) -> AgentCursorSnapshot {
         let mut held: Option<AgentCursorSnapshot> = None;
@@ -1261,76 +1120,6 @@ mod tests {
             held = Some(event.snapshot.clone());
         }
         held.expect("some event")
-    }
-
-    #[test]
-    fn a_target_ended_while_off_and_reopened_shows_again_above_the_generation_surfaces_hold() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = events.clone();
-        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
-        p.host_call_started(&target("target", 1), 1.into());
-        for _ in 0..2 {
-            p.set_enabled("run", false);
-            p.set_enabled("run", true); // generation 3 on screen
-        }
-        p.set_enabled("run", false); // hide at generation 3
-        p.ended(&target("target", 1), CursorHideReason::Ended); // removed while off: nothing delivered
-        p.host_call_started(&target("target", 2), 2.into()); // reopened while off
-        p.set_enabled("run", true);
-        let shown = replay(&events.lock().unwrap());
-        assert_eq!(shown.phase, AgentCursorPhase::Thinking);
-        assert!(
-            shown.identity.generation > 3,
-            "generation {}",
-            shown.identity.generation
-        );
-        p.set_enabled("run", false);
-        assert_eq!(
-            replay(&events.lock().unwrap()).phase,
-            AgentCursorPhase::Hidden
-        );
-    }
-
-    #[test]
-    fn a_target_ended_and_reopened_while_on_never_goes_below_the_published_generation() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = events.clone();
-        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
-        p.host_call_started(&target("target", 1), 1.into());
-        p.set_enabled("run", false);
-        p.set_enabled("run", true); // generation 2 on screen
-        p.ended(&target("target", 1), CursorHideReason::Ended); // hidden at generation 2
-        p.host_call_started(&target("target", 2), 2.into()); // a ref generation equal to the published one
-        let shown = replay(&events.lock().unwrap());
-        assert_eq!(shown.phase, AgentCursorPhase::Thinking);
-        assert!(
-            shown.identity.generation > 2,
-            "generation {}",
-            shown.identity.generation
-        );
-    }
-    #[test]
-    fn turning_the_cursor_back_on_shows_it_where_it_was() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let sink = events.clone();
-        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
-        let r = target("target", 1);
-        let point = AgentCursorPoint { fx: 0.25, fy: 0.75 };
-        let _call = p.track(&r, 1.into());
-        p.pointed(&r, point, false);
-        p.set_enabled("run", false);
-        p.set_enabled("run", true);
-        let shown = replay(&events.lock().unwrap());
-        assert_eq!(shown.phase, AgentCursorPhase::Moving);
-        // The surfaces dropped the cursor on the hide; the show must carry the point to draw it again.
-        assert_eq!(shown.point, Some(point));
-        assert_eq!(
-            p.view("run"),
-            CursorView {
-                enabled: true,
-                visible: true
-            }
-        );
     }
 
     #[test]
@@ -1392,6 +1181,153 @@ mod tests {
                 enabled: true,
                 visible: false
             }
+        );
+    }
+    #[test]
+    fn turning_the_overlay_off_changes_only_the_overlay_flag_and_surfaces_keep_every_phase() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        let r = target("target", 1);
+        let other = ScreenTargetRef {
+            run_id: "other".into(),
+            ..target("b", 1)
+        };
+        let call = p.track(&r, 1.into());
+        p.pointed(&r, AgentCursorPoint { fx: 0.25, fy: 0.5 }, false);
+        p.host_call_started(&other, 1.into());
+        let before = events.lock().unwrap().len();
+
+        p.set_enabled("run", false);
+        p.set_enabled("run", false); // already off: nothing more
+        {
+            let events = events.lock().unwrap();
+            assert_eq!(events.len(), before + 1);
+            let toggle = events.last().unwrap();
+            assert!(toggle.overlay_only && !toggle.overlay_enabled);
+            assert_eq!(toggle.snapshot.phase, AgentCursorPhase::Moving);
+            assert_eq!(
+                toggle.snapshot.identity.sequence, 2,
+                "no new sequence for a toggle"
+            );
+        }
+        assert_eq!(
+            p.view("run"),
+            CursorView {
+                enabled: false,
+                visible: false
+            }
+        );
+
+        // Phases go on for the surfaces while the overlay is off; another run is untouched.
+        p.pointed(&r, AgentCursorPoint { fx: 0.75, fy: 0.5 }, false);
+        p.host_call_settled(&other, &1.into());
+        {
+            let events = events.lock().unwrap();
+            let moved = &events[events.len() - 2];
+            assert!(!moved.overlay_only && !moved.overlay_enabled);
+            assert_eq!(
+                moved.snapshot.point,
+                Some(AgentCursorPoint { fx: 0.75, fy: 0.5 })
+            );
+            let others = events.last().unwrap();
+            assert!(others.overlay_enabled && others.snapshot.identity.run_id.0 == "other");
+        }
+
+        p.set_enabled("run", true);
+        assert_eq!(
+            p.view("run"),
+            CursorView {
+                enabled: true,
+                visible: true
+            }
+        );
+        drop(call);
+        let events = events.lock().unwrap();
+        let toggles: Vec<_> = events
+            .iter()
+            .filter(|e| e.overlay_only)
+            .map(|e| e.overlay_enabled)
+            .collect();
+        assert_eq!(toggles, [false, true]);
+        // The surfaces' view: every non-toggle event of this run is accepted, ending on resting.
+        let surface: Vec<_> = events
+            .iter()
+            .filter(|e| !e.overlay_only && e.snapshot.identity.run_id.0 == "run")
+            .cloned()
+            .collect();
+        let held = replay(&surface);
+        assert_eq!(held.phase, AgentCursorPhase::Resting);
+        assert_eq!(held.point, Some(AgentCursorPoint { fx: 0.75, fy: 0.5 }));
+    }
+
+    #[test]
+    fn finishing_a_run_hides_its_cursor_on_the_surfaces_even_with_the_overlay_off() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        let r = target("target", 1);
+        let _call = p.track(&r, 1.into());
+        p.pointed(&r, AgentCursorPoint { fx: 0.5, fy: 0.5 }, false);
+        p.set_enabled("run", false);
+        p.finish_run("run");
+        let events = events.lock().unwrap();
+        let surface: Vec<_> = events.iter().filter(|e| !e.overlay_only).cloned().collect();
+        assert_eq!(replay(&surface).phase, AgentCursorPhase::Hidden);
+    }
+
+    /// Lifts target a's published generation above its ref generation with v1's A -> B -> A bump.
+    fn a_to_b_to_a(p: &ScreenCursorPhases) {
+        p.host_call_started(&target("a", 1), 1.into());
+        p.host_call_started(&target("b", 2), 2.into());
+        p.host_call_started(&target("a", 1), 3.into()); // a now publishes generation 3
+    }
+
+    #[test]
+    fn after_a_to_b_to_a_a_newer_ref_still_publishes_above_what_surfaces_hold() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        a_to_b_to_a(&p);
+        p.host_call_started(&target("a", 2), 4.into()); // a newer ref for a
+        p.ended(&target("a", 2), CursorHideReason::Ended);
+        let a: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.snapshot.identity.target_id == "a")
+            .cloned()
+            .collect();
+        let last = replay(&a);
+        assert_eq!(last.phase, AgentCursorPhase::Hidden);
+        assert!(
+            last.identity.generation > 3,
+            "generation {}",
+            last.identity.generation
+        );
+    }
+
+    #[test]
+    fn a_target_ended_and_reopened_never_goes_below_the_published_generation() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let p = ScreenCursorPhases::new(move |e| sink.lock().unwrap().push(e));
+        a_to_b_to_a(&p);
+        p.ended(&target("a", 1), CursorHideReason::Ended); // hidden at generation 3
+        p.host_call_started(&target("a", 2), 5.into()); // reopened with a ref generation 2
+        let a: Vec<_> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.snapshot.identity.target_id == "a")
+            .cloned()
+            .collect();
+        let shown = replay(&a);
+        assert_eq!(shown.phase, AgentCursorPhase::Thinking);
+        assert!(
+            shown.identity.generation > 3,
+            "generation {}",
+            shown.identity.generation
         );
     }
 }

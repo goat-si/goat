@@ -2099,6 +2099,36 @@
     },
     {
       "additionalProperties": false,
+      "description": "A person takes over the tab or desktop an open `handoff` request holds (lane P3-V stage 0,\nv1 `PreviewHandoffs.ts` opening transition, :341-355). Repeatable and state-free: it writes\nno log line, never replays a cached reply (each call is checked afresh) and changes nothing\nin GOAT 2; its `clientRequestId` is reserved with its arguments, so another command reusing\nit is `idempotency_conflict`. The\nhost routes it to the lane that owns the target; handing the screen back is\n`resolve_request {outcome: accept}`. Answered by `command_result`: ok, or the existing\ncommand reasons: `thread_not_found` (no such thread), `request_not_found` (no such request,\nor one that is no longer open: answered, expired, withdrawn), `invalid_request` (an open\nrequest of another kind), `not_available` (no screen owner in this host build yet).",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "handoff_take_over",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "requestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "properties": {
         "clientRequestId": {
           "type": "string"

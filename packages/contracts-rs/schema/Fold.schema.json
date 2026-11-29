@@ -425,6 +425,90 @@
       ],
       "type": "object"
     },
+    "HandoffTarget": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HandoffTargetKnown"
+        },
+        {
+          "$ref": "#/$defs/HandoffTargetUnknown"
+        }
+      ],
+      "description": "What the request holds (v1 `Target`, `PreviewHandoffs.ts:54-56`). Persisted, so open: a\ntarget kind from a newer build round-trips as [HandoffTarget::Unknown] and is shown generically."
+    },
+    "HandoffTargetKnown": {
+      "description": "The target kinds this build knows.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The agent's browser tab.",
+          "properties": {
+            "kind": {
+              "const": "browser",
+              "type": "string"
+            },
+            "tabId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "tabId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The asking thread's computer use control on this machine.",
+          "properties": {
+            "controlId": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "://"
+              },
+              "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+              "type": "string"
+            },
+            "kind": {
+              "const": "desktop",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "controlId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HandoffTargetUnknown": {
+      "additionalProperties": true,
+      "description": "A target kind from a newer build. Never originated by this build (the store refuses an append\ncarrying one); preserved verbatim through checkpoints and caches like every `Unknown(raw)`\n(3h-1 rule: the newer build that wrote it validated it). Its TypeScript `kind` is branded (as\nthe C5-2b unknown status unions), so a known kind with missing fields cannot pass as unknown.",
+      "properties": {
+        "kind": {
+          "minLength": 1,
+          "not": {
+            "enum": [
+              "browser",
+              "desktop"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
     "HeldInputs": {
       "description": "Inputs held by a `resend` request. `request.resolved` outcome `resend` returns them to the\nfront of `queuedInputs`; `dropped` discards them.",
       "properties": {
@@ -806,6 +890,38 @@
       ],
       "type": "object"
     },
+    "RequestHandoff": {
+      "description": "The value-free card of a `handoff` request: what to do, where, and what is held.\n\nThe host builds `title` and `location` from v1's fixed copy (`PreviewHandoffs.ts:485-523`:\n\"Finish a step in ...\", \"Finish a step on this computer\", \"The agent's browser tab ...\", \"The\ncomputer this environment runs on ...\") and never from page content; a tab title, if used, is\nthe agent's own label. The contract refuses any text containing \"://\", so no URL is ever\nstored; page text in general cannot be detected reliably and is the host's rule.\n\nBounds: `title` 200, `location` 300 and target ids 256, counted by serde in UTF-16 units after\nECMAScript trimming (authoritative); the JSON Schema's `maxLength` counts code points before\ntrimming, the closest bound it can state, so padded or astral text at a bound may differ (the\nresidual accepted in C5-1, C5-2b and host_status).",
+      "properties": {
+        "location": {
+          "maxLength": 300,
+          "minLength": 1,
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/HandoffTarget"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "not": {
+            "pattern": "://"
+          },
+          "pattern": "^[\t\n\u000b\f\r    -     　﻿]*[^\t\n\u000b\f\r    -     　﻿](?:[^\r\n  ]*[^\t\n\u000b\f\r    -     　﻿])?[\t\n\u000b\f\r    -     　﻿]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "title",
+        "location"
+      ],
+      "type": "object"
+    },
     "RequestId": {
       "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
@@ -820,6 +936,7 @@
             "resend",
             "decision",
             "secret",
+            "handoff",
             "usage_limit"
           ],
           "type": "string"
@@ -847,6 +964,17 @@
             "string",
             "null"
           ]
+        },
+        "handoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestHandoff"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Kind `handoff` only, and required there (the store refuses a mismatch): the tab or desktop\nheld and what the person does there. Resolution outcomes: see [crate::handoff_request]."
         },
         "item": {
           "anyOf": [
