@@ -1258,3 +1258,44 @@ test("new thread is v1's draft hero: no project, a chosen project as start_threa
   await expect.poll(() => received(page, "start_thread")).toHaveLength(3);
   expect((await received(page, "start_thread"))[2]!.cwd).toBeUndefined();
 });
+
+test("new thread has v1's BranchToolbar and details card: New worktree goes out as a worktree strategy, refs and scripts say the host cannot yet (owner brief 2026-11-29)", async ({ page }) => {
+  await open(page, "1NEM-1");
+  await page.evaluate(() => {
+    const fake = (window as unknown as { __goat2Fake: { projectSubs: Set<string>; emit: (f: unknown) => void } }).__goat2Fake;
+    const at = "2026-11-29T00:00:00Z";
+    for (const subId of fake.projectSubs) fake.emit({ type: "projects", subId, projects: [{ id: "api-server", title: "api-server", workspaceRoot: "/Users/you/api-server", defaultModelSelection: null, scripts: [], createdAt: at, updatedAt: at, deletedAt: null }] });
+  });
+  await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New thread" }).click();
+  const toolbar = page.locator("[data-new-thread-toolbar]");
+  const card = page.locator("[data-thread-panel-run-context]").locator("xpath=ancestor::*[@data-workspace-area='details'][1]");
+  await expect(toolbar).toContainText("Local");
+  await expect(toolbar).toContainText("Select ref");
+  await expect(card).toContainText("Add project script");
+  await expect(card).toContainText("Select ref");
+  // Select ref: the host lists no refs yet (lane C list_refs); v1's picker shows its empty state (BranchPicker.tsx:194).
+  await toolbar.getByText("Select ref").click();
+  await expect(page.getByRole("status").filter({ hasText: "No refs found." })).toBeVisible();
+  await page.keyboard.press("Escape");
+  // New worktree (v1's workspace menu), then a send: start_thread carries the worktree strategy and the host's answer shows.
+  await toolbar.locator("[data-composer-context-control]").filter({ hasText: "Local" }).first().click();
+  await page.getByRole("menuitemradio", { name: "New worktree" }).click();
+  await expect(toolbar).toContainText("New worktree");
+  await page.getByLabel("Message", { exact: true }).fill("in a worktree");
+  await page.getByLabel("Message", { exact: true }).press("Enter");
+  await expect.poll(() => received(page, "start_thread")).toHaveLength(1);
+  expect((await received(page, "start_thread"))[0]).toMatchObject({ cwd: "/Users/you/api-server", workspaceStrategy: { type: "worktree", baseRef: "HEAD" } });
+  await expect(page.getByRole("alert").filter({ hasText: "Workspace strategy is not available." })).toBeVisible();
+  // Add project script: v1's editor; saving answers with the projects module's reason.
+  await card.getByRole("button", { name: "Add project script" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add Action" });
+  await dialog.getByPlaceholder("Test", { exact: true }).fill("Test");
+  await dialog.getByPlaceholder("bun test", { exact: true }).fill("pnpm test");
+  await dialog.getByRole("button", { name: "Save action" }).click();
+  await expect(page.getByText("Project scripts are not available yet: the projects module is not on this host yet").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  // No project: v1 offers no workspace modes, refs or scripts for the scratch folder.
+  await page.locator("[data-new-thread-hero]").getByRole("button", { name: "or start without a project" }).click();
+  await expect(toolbar).not.toContainText("Select ref");
+  await expect(page.getByText("Add project script")).toHaveCount(0);
+});
