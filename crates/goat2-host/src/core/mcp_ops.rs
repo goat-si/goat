@@ -22,9 +22,10 @@ use super::actor::{InputAck, Msg, NewInput};
 use super::commands::{NewThread, ask, create_thread};
 use super::{ChildOutcome, Host};
 use crate::api::{
-    AskKind, Caller, ErrorCode, Handoff, HandoffWithdrawArgs, HtmlRenderArgs, McpGrant, McpHost,
-    NextCall, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult, ThreadListArgs,
-    ThreadReadArgs, ThreadSendArgs, ThreadStartArgs, ThreadStopArgs, ThreadWaitArgs, UserSendArgs,
+    AskKind, Caller, ErrorCode, Handoff, HandoffObservation, HandoffWithdrawArgs, HtmlRenderArgs,
+    McpGrant, McpHost, NextCall, ReportResultArgs, RequestAskArgs, SurfaceError, SurfaceResult,
+    ThreadListArgs, ThreadReadArgs, ThreadSendArgs, ThreadStartArgs, ThreadStopArgs,
+    ThreadWaitArgs, UserSendArgs,
 };
 use crate::util::new_id;
 
@@ -197,6 +198,83 @@ impl Host {
 
 #[async_trait]
 impl McpHost for Host {
+    async fn handoff_read(
+        &self,
+        thread: &ThreadId,
+        handoff_id: &str,
+    ) -> Result<HandoffObservation, SurfaceError> {
+        let store = self.inner.store.clone();
+        let thread = thread.clone();
+        let request_id = RequestId::new(handoff_id.to_owned());
+        tokio::task::spawn_blocking(move || -> Result<_, Box<SurfaceError>> {
+            if store.fold(&thread).is_some_and(|fold| {
+                fold.open_requests
+                    .iter()
+                    .any(|request| request.request_id == request_id)
+            }) {
+                return Ok(HandoffObservation::Pending);
+            }
+            // No request-id history index exists. Search backwards only after the fold says it is
+            // closed or missing; never ask the actor, which may be busy or have no active run.
+            let mut before = store.last_seq(&thread).unwrap_or(0).saturating_add(1);
+            let mut outcome = None;
+            while before > 1 {
+                let (lines, has_more) = store.read_page(&thread, before, 256).map_err(|_| {
+                    Box::new(SurfaceError::new(
+                        ErrorCode::Unavailable,
+                        "log_unreadable",
+                        "Cannot read the handoff",
+                        true,
+                    ))
+                })?;
+                if lines.is_empty() {
+                    break;
+                }
+                before = lines[0].seq;
+                for line in lines.into_iter().rev() {
+                    match line.event {
+                        LogEvent::RequestResolved(resolved)
+                            if resolved.request_id == request_id && outcome.is_none() =>
+                        {
+                            outcome = Some(resolved.outcome)
+                        }
+                        LogEvent::RequestOpened(opened) if opened.request_id == request_id => {
+                            return Ok(match outcome {
+                                None => HandoffObservation::Pending,
+                                Some(
+                                    goat2_contracts::RequestOutcome::Decline
+                                    | goat2_contracts::RequestOutcome::Cancel
+                                    | goat2_contracts::RequestOutcome::Expired
+                                    | goat2_contracts::RequestOutcome::Withdrawn,
+                                ) => HandoffObservation::Cancelled,
+                                Some(_) => HandoffObservation::Unknown,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                if !has_more {
+                    break;
+                }
+            }
+            Err(Box::new(SurfaceError::new(
+                ErrorCode::NotFound,
+                "not_found",
+                "This thread has no handoff with that id",
+                false,
+            )))
+        })
+        .await
+        .map_err(|_| {
+            SurfaceError::new(
+                ErrorCode::Unavailable,
+                "log_unreadable",
+                "Cannot read the handoff",
+                true,
+            )
+        })?
+        .map_err(|error| *error)
+    }
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         Some(self.inner.opts.data_dir.clone())
     }
