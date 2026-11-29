@@ -26,6 +26,9 @@ use crate::syncgroup::SyncGroup;
 const THREADS_DIR: &str = "threads";
 const CARD_FILE: &str = "card.json";
 const LOCK_FILE: &str = "store.lock";
+/// How long `Store::open` waits for a held `store.lock` before it reports `Locked`.
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 const SUB_CAPACITY: usize = 1024;
 const PAGE_MAX: u32 = 512;
 const HINT_EVERY: u64 = 64;
@@ -364,7 +367,6 @@ impl Shared {
 pub struct Store {
     root: PathBuf,
     opts: StoreOptions,
-    _lock: File,
     slots: RwLock<HashMap<ThreadId, Arc<Mutex<Slot>>>>,
     shared: Mutex<Shared>,
     crashed: std::sync::atomic::AtomicBool,
@@ -384,6 +386,20 @@ pub struct Store {
     compact_pause: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     /// Log syncs share drive cache flushes across threads (Apple group commit).
     sync_group: SyncGroup,
+    /// Declared last so it drops last: the lock is released only after every log file and the
+    /// index connection above have closed.
+    _lock: StoreLock,
+}
+
+/// The held `store.lock`. Dropping it unlocks explicitly before the file closes: a child spawned
+/// by any thread of this process shares the open lock file from fork until exec, and only an
+/// explicit unlock releases the lock while such a copy is still open.
+struct StoreLock(File);
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 fn ms(since: Instant) -> f64 {
@@ -498,11 +514,23 @@ impl Store {
             .truncate(false)
             .write(true)
             .open(root.join(LOCK_FILE))?;
-        match lock_file.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => return Err(StoreError::Locked),
-            Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+        // A lock that goes away within LOCK_WAIT is not a second holder. A child spawned by any
+        // thread shares the open lock file from fork until exec (O_CLOEXEC closes it only at exec):
+        // StoreLock's explicit unlock on drop covers that for a store this process dropped, and the
+        // wait covers a previous process that is still exiting. A real second store is still
+        // refused, LOCK_WAIT later.
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match lock_file.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(LOCK_POLL);
+                }
+                Err(fs::TryLockError::WouldBlock) => return Err(StoreError::Locked),
+                Err(fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
         }
+        let lock_file = StoreLock(lock_file);
         timings.lock_ms = ms(t);
 
         let t = Instant::now();

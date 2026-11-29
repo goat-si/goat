@@ -4,8 +4,10 @@
 // pretends an engine ran: a demo run answers that no engine is connected.
 import type { ConnectionState, Transport } from "./transport.ts";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
+import type { Project } from "@goat2/contracts-rs";
 import type { FakeProviders } from "./fakeProviders.ts";
 import { FakeTerminals } from "./fakeTerminals.ts";
+import { listFakeRefs, type FakeRepo } from "./fakeRefs.ts";
 import { demoFolderExists, demoListing } from "./fakeWorkspace.ts";
 import type { ServerProviderEntry } from "../providers/wire.ts";
 import type {
@@ -21,6 +23,13 @@ export interface FakeWorld {
   threads: Record<string, FakeThread>;
   /** Provider scenes (fakeProviders.ts); without it the host serves an empty provider list and refuses provider commands. */
   providers?: FakeProviders;
+  /** subscribe_projects (P3-T project scripts, demoWorld.ts withProjectScripts): the projects served; none when absent. */
+  projects?: Project[];
+  /** subscribe_projects refused like goat2-host before lane P5-P's projects module (ws/mod.rs not_available). */
+  projectsRefused?: string;
+  /** list_refs: repository folder (absolute) -> its refs. Any other folder answers isRepo: false, as the real host does
+   * for a folder outside a repository. */
+  refs?: Record<string, FakeRepo>;
 }
 export interface FakeOptions {
   /** "never": the socket stays connecting (send-first scenes). */
@@ -89,6 +98,7 @@ export class FakeHost implements Transport {
   private settingsSubs = new Set<string>();
   private projectSubs = new Set<string>();
   private hostStatusSubs = new Set<string>();
+  private fleetSubs = new Set<string>();
   private settings: HostSettings = { goatBotAlerts: "needs_you" };
   readonly terminals = new FakeTerminals({
     schedule: (run) => this.schedule(run),
@@ -115,7 +125,7 @@ export class FakeHost implements Transport {
   close() { this.closed = true; this.drop(); }
   /** Tests: drop the connection (frames in flight are lost). */
   drop() {
-    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.terminals.resetConnection();
+    this.cardSubs.clear(); this.threadSubs.clear(); this.projectSubs.clear(); this.hostStatusSubs.clear(); this.fleetSubs.clear(); this.terminals.resetConnection();
     this.setState("closed");
   }
   reconnect() { this.setState("open"); }
@@ -169,6 +179,7 @@ export class FakeHost implements Transport {
         this.settingsSubs.delete(frame.subId);
         this.projectSubs.delete(frame.subId);
         this.hostStatusSubs.delete(frame.subId);
+        this.fleetSubs.delete(frame.subId);
         return;
       // The demo host has no inbox items or bot attention events; settings are served from memory.
       case "subscribe_inbox":
@@ -190,9 +201,20 @@ export class FakeHost implements Transport {
           admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null } });
         return;
       }
+      case "subscribe_fleet": {
+        this.fleetSubs.add(frame.subId);
+        this.emit({ type: "fleet", subId: frame.subId, snapshot: { machines: [
+          { status: { machine: { nodeId: "demo-local", name: "This device" }, state: "online" } },
+        ] } });
+        return;
+      }
       case "subscribe_projects":
+        if (this.world.projectsRefused !== undefined) {
+          this.emit({ type: "error", subId: frame.subId, code: "not_available", message: this.world.projectsRefused });
+          return;
+        }
         this.projectSubs.add(frame.subId);
-        this.emit({ type: "projects", subId: frame.subId, projects: [] });
+        this.emit({ type: "projects", subId: frame.subId, projects: this.world.projects ?? [] });
         return;
       case "read_page": {
         const t = this.world.threads[frame.threadId];
@@ -201,6 +223,15 @@ export class FakeHost implements Transport {
         this.emit({ type: "page", reqId: frame.reqId, threadId: frame.threadId, lines: page, hasMore: older.length > page.length });
         return;
       }
+      // The demo host has no git folders: the Changes tab shows its "not a git repository" state.
+      case "vcs_diff":
+        this.emit({ type: "vcs_diff", reqId: frame.reqId, threadId: frame.threadId, diff: {
+          scope: frame.scope, state: "not_repository", files: [], totals: { count: 0, additions: 0, deletions: 0 }, turns: [],
+          message: "The demo host has no git folders." } });
+        return;
+      case "vcs_patch":
+        this.emit({ type: "error", reqId: frame.reqId, code: "not_repository", message: "The demo host has no git folders." });
+        return;
       case "subscribe_providers": {
         // Provider scenes serve fakeProviders.ts; a world without one has no provider instances (empty state).
         const subId = frame.subId;
@@ -237,7 +268,8 @@ export class FakeHost implements Transport {
       this.openTerminal(frame);
       return;
     }
-    if (frame.type === "terminal_list" || frame.type === "terminal_close") {
+    // list_refs is a read like the real host's: answered afresh, never kept in the dedupe cache.
+    if (frame.type === "terminal_list" || frame.type === "terminal_close" || frame.type === "list_refs") {
       this.emit({ ...this.run(frame), reqId: frame.reqId });
       return;
     }
@@ -327,6 +359,11 @@ export class FakeHost implements Transport {
       case "terminal_close":
         return this.terminals.close(frame.terminalId) ? this.ok({ accepted: true })
           : this.unavailable("terminal_not_found", "not_found", "No such terminal.");
+      case "list_refs": {
+        const { reqId: _reqId, clientRequestId: _clientRequestId, type: _type, ...input } = frame;
+        if (!frame.cwd.startsWith("/")) return this.fail("invalid_request", "cwd must be an absolute path");
+        return this.ok({ listRefs: listFakeRefs(this.world.refs?.[frame.cwd], input) });
+      }
       case "send_input": {
         if (frame.workspaceStrategy !== undefined) return this.fail("not_available", "Workspace strategy is not available.");
         const t = this.world.threads[frame.threadId];
@@ -578,6 +615,10 @@ export class FakeHost implements Transport {
         return this.unavailable("not_available", "unavailable", "retry_thread is not available in the demo host.");
       case "change_thread_workspace":
       case "handoff_worktree":
+        return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
+      // P3-R serves these in the real host (html-render and McpApp rows); the demo host does not.
+      case "create_asset_url":
+      case "mcp_app_request":
         return this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`);
       case "handoff_take_over":
       {

@@ -582,7 +582,8 @@ impl Monitor {
 }
 
 /// This machine, read as v1's HostResources does: one-minute load per logical core, whole-host
-/// CPU busy over 200 ms, available memory (macOS: free + inactive + speculative pages, as v1
+/// CPU busy over 200 ms (v1 HostResources reads the counters, waits 200 ms, reads them again),
+/// available memory (macOS: free + inactive + speculative pages, as v1
 /// reads vm_stat; Linux: MemAvailable), free space on the data folder's volume, and the host's
 /// own runtime stalls.
 pub struct SystemSampler {
@@ -607,21 +608,39 @@ impl SystemSampler {
     }
 }
 
+/// macOS keeps each CPU tick counter as a 32-bit value, which wraps after weeks of uptime (days
+/// on machines with 100+ cores).
+const TICKS_WRAP_32: bool = cfg!(target_os = "macos");
+
+/// CPU busy between two (idle, total) tick readings, or None when the counters did not move.
+/// `wrap32`: the counters are 32-bit and the difference is taken modulo 2^32.
+fn utilization(prev: (u64, u64), now: (u64, u64), wrap32: bool) -> Option<f64> {
+    let delta = |a: u64, b: u64| {
+        if wrap32 {
+            Some(u64::from((b as u32).wrapping_sub(a as u32)))
+        } else {
+            b.checked_sub(a)
+        }
+    };
+    let idle = delta(prev.0, now.0)?;
+    let total = delta(prev.1, now.1)?;
+    if total == 0 || idle > total {
+        return None;
+    }
+    Some((1.0 - idle as f64 / total as f64).clamp(0.0, 1.0))
+}
+
 impl Sampler for SystemSampler {
     fn sample(&self) -> Sample {
         let cpus = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(0);
-        let before = sys::cpu_ticks();
-        std::thread::sleep(Duration::from_millis(200));
-        let after = sys::cpu_ticks();
-        let cpu_utilization = match (before, after) {
-            (Some((idle0, total0)), Some((idle1, total1))) if total1 > total0 && idle1 >= idle0 => {
-                let busy = 1.0 - (idle1 - idle0) as f64 / (total1 - total0) as f64;
-                Some(busy.clamp(0.0, 1.0))
-            }
-            _ => None,
-        };
+        // Two readings 200 ms apart, as v1 does. The first read being unavailable (no counters
+        // on this platform) skips the wait.
+        let cpu_utilization = sys::cpu_ticks().and_then(|before| {
+            std::thread::sleep(Duration::from_millis(200));
+            utilization(before, sys::cpu_ticks()?, TICKS_WRAP_32)
+        });
         let (disk_available_bytes, disk_total_bytes) = match sys::disk(&self.data_dir) {
             Some((free, total)) => (Some(free), Some(total)),
             None => (None, None),
@@ -678,25 +697,49 @@ mod sys {
 
     #[cfg(target_os = "macos")]
     pub fn cpu_ticks() -> Option<(u64, u64)> {
-        // SAFETY: host_cpu_load_info is plain data; zeroed is a valid value.
-        let mut info: libc::host_cpu_load_info = unsafe { std::mem::zeroed() };
-        let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
-        // SAFETY: info is a host_cpu_load_info and count its size in natural_t units.
-        #[allow(deprecated)]
+        // Per-CPU counters from host_processor_info, summed, as v1 reads them through Node's
+        // os.cpus(). host_statistics(HOST_CPU_LOAD_INFO) is rate limited machine-wide: within
+        // about a second, later calls from any process get cached counters back, so two reads
+        // 200 ms apart were often identical and the reading came back empty.
+        let mut cpus: libc::natural_t = 0;
+        let mut info: libc::processor_info_array_t = std::ptr::null_mut();
+        let mut count: libc::mach_msg_type_number_t = 0;
+        // SAFETY: plain out pointers; on success the kernel allocates info (count integers).
         let kr = unsafe {
-            libc::host_statistics(
+            libc::host_processor_info(
                 host_port(),
-                libc::HOST_CPU_LOAD_INFO,
-                &mut info as *mut _ as libc::host_info_t,
+                libc::PROCESSOR_CPU_LOAD_INFO,
+                &mut cpus,
+                &mut info,
                 &mut count,
             )
         };
-        if kr != libc::KERN_SUCCESS {
+        if kr != libc::KERN_SUCCESS || info.is_null() {
             return None;
         }
-        let t = info.cpu_ticks;
-        let total: u64 = t.iter().map(|v| *v as u64).sum();
-        Some((t[libc::CPU_STATE_IDLE as usize] as u64, total))
+        let states = libc::CPU_STATE_MAX as usize;
+        let len = (cpus as usize) * states;
+        let mut idle = 0u32;
+        let mut total = 0u32;
+        if len <= count as usize {
+            // SAFETY: the kernel returned count integers at info; len <= count.
+            let ticks = unsafe { std::slice::from_raw_parts(info as *const u32, len) };
+            // Each counter is 32-bit and wraps; the sums are kept modulo 2^32 too, and the
+            // sampler takes differences modulo 2^32 (TICKS_WRAP_32).
+            for cpu in ticks.chunks_exact(states) {
+                idle = idle.wrapping_add(cpu[libc::CPU_STATE_IDLE as usize]);
+                total = cpu.iter().fold(total, |sum, v| sum.wrapping_add(*v));
+            }
+        }
+        // SAFETY: info was allocated by the kernel in this task with count integers.
+        unsafe {
+            libc::vm_deallocate(
+                libc::mach_task_self(),
+                info as libc::vm_address_t,
+                (count as usize * std::mem::size_of::<libc::integer_t>()) as libc::vm_size_t,
+            );
+        }
+        (len <= count as usize && cpus > 0).then(|| (u64::from(idle), u64::from(total)))
     }
 
     #[cfg(target_os = "macos")]
@@ -955,6 +998,22 @@ mod tests {
             "{}",
             snap.busy_message()
         );
+    }
+
+    #[test]
+    fn cpu_utilization_takes_32_bit_wrapping_differences() {
+        // Counters that did not move give no reading.
+        assert_eq!(utilization((10, 100), (10, 100), false), None);
+        assert_eq!(utilization((10, 100), (10, 100), true), None);
+        // 30 idle of 120 ticks: 75% busy.
+        assert_eq!(utilization((10, 100), (40, 220), false), Some(0.75));
+        // macOS: idle and total both wrapped past 2^32 between the readings.
+        let (idle0, total0) = (u64::from(u32::MAX - 9), u64::from(u32::MAX - 99));
+        assert_eq!(utilization((idle0, total0), (20, 20), true), Some(0.75));
+        // Without wrapping arithmetic the same readings are refused (counter reset).
+        assert_eq!(utilization((idle0, total0), (20, 20), false), None);
+        // Idle cannot outgrow the total.
+        assert_eq!(utilization((0, 0), (50, 40), false), None);
     }
 
     #[test]

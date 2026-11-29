@@ -424,6 +424,17 @@ impl ChildProcess {
         self.stdout.take()
     }
 
+    /// Wait for the child (the group leader) to exit; its group may still hold members, which
+    /// [Self::shutdown] or Drop end.
+    pub async fn wait(&mut self) -> io::Result<ExitStatus> {
+        if let Some(status) = self.reaped {
+            return Ok(status);
+        }
+        let status = self.child.wait().await?;
+        self.reaped = Some(status);
+        Ok(status)
+    }
+
     /// Wait, at most `limit`, until the agent's stderr is closed (it exited), so an error built
     /// next includes its last words.
     pub async fn wait_stderr_closed(&self, limit: Duration) {

@@ -390,6 +390,26 @@
       ],
       "type": "object"
     },
+    "AssetUrl": {
+      "description": "v1 `AssetCreateUrlResult` (`relativeUrl`, `expiresAt`): a same-origin path on the host's\n127.0.0.1 port with a signed token. Re-mint before `expiresAt` (v1 `makeLongLivedAssetUrlFamily`).",
+      "properties": {
+        "expiresAt": {
+          "description": "Unix time in milliseconds.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "relativeUrl": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "relativeUrl",
+        "expiresAt"
+      ],
+      "type": "object"
+    },
     "AssistantDelivery": {
       "anyOf": [
         {
@@ -1088,6 +1108,17 @@
             "null"
           ]
         },
+        "assetUrl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetUrl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`create_asset_url`: the minted URL."
+        },
         "authState": {
           "anyOf": [
             {
@@ -1144,6 +1175,50 @@
               "type": "null"
             }
           ]
+        },
+        "listRefs": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VcsListRefsResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of list_refs."
+        },
+        "mcpCallTool": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppCallToolResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mcp_app_request` `call_tool`."
+        },
+        "mcpReadResource": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppReadResourceResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mcp_app_request` `read_resource`."
+        },
+        "mcpToolInfo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppToolInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`mcp_app_request` `tool_info`."
         },
         "notes": {
           "anyOf": [
@@ -1695,6 +1770,185 @@
         }
       ]
     },
+    "DiffFileStat": {
+      "description": "One changed file in a Changes tab list (v1 `ReviewDiffFileStat`,\n`packages/contracts/src/review.ts:38-44`). `changeType` is one of v1's `change`,\n`rename-pure`, `rename-changed`, `new`, `deleted` (`reviewFileChangeType`, `:47-62`).",
+      "properties": {
+        "additions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "changeType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deletions": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "previousPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "additions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "DiffList": {
+      "description": "Answer to `vcs_diff`: the file list of one scope, without patches. Patches come one request per\nopened file (`vcs_patch`) between `from` and `to`.",
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/DiffFileStat"
+          },
+          "type": "array"
+        },
+        "from": {
+          "description": "Commit ids to pass to `vcs_patch`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run whose turn is shown (`turn` scope)."
+        },
+        "scope": {
+          "$ref": "#/$defs/DiffScope"
+        },
+        "state": {
+          "$ref": "#/$defs/DiffListState"
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "totals": {
+          "$ref": "#/$defs/CheckpointFileTotals"
+        },
+        "turn": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "turns": {
+          "description": "The thread's turn checkpoints, oldest first.",
+          "items": {
+            "$ref": "#/$defs/TurnCheckpoint"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "scope",
+        "state",
+        "files",
+        "totals",
+        "turns"
+      ],
+      "type": "object"
+    },
+    "DiffListState": {
+      "anyOf": [
+        {
+          "enum": [
+            "ready",
+            "not_repository",
+            "no_checkpoint",
+            "waiting_for_checkpoint",
+            "unavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "DiffPatch": {
+      "description": "Answer to `vcs_patch`: the unified patch of the asked paths, cut at 10,000,000 bytes with v1's\n`\\n\\n[truncated]` marker (`checkpointDiff.ts:8`, `CheckpointDiffQuery.ts:236-267`).",
+      "properties": {
+        "patch": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "patch",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "DiffScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "turn",
+            "thread",
+            "uncommitted",
+            "staged",
+            "unstaged",
+            "branch",
+            "tool-call",
+            "pr"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "DirectRoute": {
+      "anyOf": [
+        {
+          "enum": [
+            "lan",
+            "tailscale"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "EngineConfig": {
       "description": "Engine settings for a thread, with v1 `OrchestrationV2AppThread` field names.",
       "properties": {
@@ -1886,6 +2140,49 @@
       },
       "required": [
         "fileName"
+      ],
+      "type": "object"
+    },
+    "FleetMachine": {
+      "additionalProperties": false,
+      "properties": {
+        "cached": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sample": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HostSample"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/MachineStatus"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "type": "object"
+    },
+    "FleetSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "machines": {
+          "items": {
+            "$ref": "#/$defs/FleetMachine"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "machines"
       ],
       "type": "object"
     },
@@ -2382,6 +2679,73 @@
           "type": "string"
         }
       ]
+    },
+    "HostSample": {
+      "additionalProperties": false,
+      "properties": {
+        "admission": {
+          "$ref": "#/$defs/HostAdmission"
+        },
+        "cpuPercent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "disk": {
+          "$ref": "#/$defs/HostDiskPressure"
+        },
+        "heavySlots": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "loadPerCore": {
+          "format": "double",
+          "minimum": 0.0,
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maxThreads": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memoryTotalBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoryUsedBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pressure": {
+          "$ref": "#/$defs/HostPressure"
+        }
+      },
+      "required": [
+        "cpuPercent",
+        "memoryUsedBytes",
+        "memoryTotalBytes",
+        "loadPerCore",
+        "disk",
+        "maxThreads",
+        "heavySlots",
+        "pressure",
+        "admission"
+      ],
+      "type": "object"
     },
     "HostSettings": {
       "description": "Settings the host applies. Each field has a default, so a file written by an older build reads.",
@@ -2902,6 +3266,165 @@
         "v",
         "seq",
         "at"
+      ],
+      "type": "object"
+    },
+    "MachinePath": {
+      "anyOf": [
+        {
+          "enum": [
+            "direct",
+            "relay"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineRef": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029][^\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]*$",
+          "type": "string"
+        },
+        "nodeId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "MachineState": {
+      "anyOf": [
+        {
+          "enum": [
+            "online",
+            "goat_off",
+            "offline",
+            "blocked",
+            "update_needed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "MachineStatus": {
+      "additionalProperties": false,
+      "properties": {
+        "directRoute": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectRoute"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastSeenAt": {
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/MachineRef"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MachinePath"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/MachineState"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "machine",
+        "state"
+      ],
+      "type": "object"
+    },
+    "McpAppCallToolResult": {
+      "description": "v1 `McpAppCallToolResult`.",
+      "properties": {
+        "_meta": true,
+        "content": {
+          "items": true,
+          "type": "array"
+        },
+        "isError": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "structuredContent": true
+      },
+      "required": [
+        "content"
+      ],
+      "type": "object"
+    },
+    "McpAppReadResourceResult": {
+      "description": "v1 `McpAppReadResourceResult`.",
+      "properties": {
+        "contents": {
+          "items": true,
+          "type": "array"
+        }
+      },
+      "required": [
+        "contents"
+      ],
+      "type": "object"
+    },
+    "McpAppToolInfo": {
+      "description": "v1 `McpAppToolInfo`.",
+      "properties": {
+        "callable": {
+          "type": "boolean"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": true
+      },
+      "required": [
+        "callable",
+        "readOnly"
       ],
       "type": "object"
     },
@@ -6502,6 +7025,51 @@
       ],
       "type": "object"
     },
+    "TurnCheckpoint": {
+      "description": "One turn checkpoint of a thread: turn `0` is the folder before the first run, turn `n` the folder\nwhen run `n` ended (v1 `checkpoint` turn items, `OrchestrationV2Checkpoint`).",
+      "properties": {
+        "capturedAt": {
+          "type": "string"
+        },
+        "files": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CheckpointFileTotals"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn's files against the checkpoint before it (none for turn 0 or a failed capture)."
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "description": "v1 checkpoint status: `ready`, `missing` (the folder cannot be checkpointed), `error`; GOAT 2 adds `running` (reserved when the run started; read as unavailable once the run ended without a capture), `pending` (the run ended and its capture is reserved; read as unavailable once no capture runs for it) and `cancelled` (the capture was still running when the next run started).",
+          "type": "string"
+        },
+        "turn": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turn",
+        "status",
+        "capturedAt"
+      ],
+      "type": "object"
+    },
     "TurnItem": {
       "anyOf": [
         {
@@ -7494,6 +8062,92 @@
       ],
       "type": "object"
     },
+    "VcsListRefsResult": {
+      "description": "v1 `VcsListRefsResult` (git.ts:295-303). A folder that is not in a Git repository (or does not\nexist) answers `isRepo: false` with no refs.",
+      "properties": {
+        "hasPrimaryRemote": {
+          "type": "boolean"
+        },
+        "isAtRepositoryRoot": {
+          "type": "boolean"
+        },
+        "isRepo": {
+          "type": "boolean"
+        },
+        "nextCursor": {
+          "description": "The `cursor` of the next page, `null` on the last page.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/VcsRef"
+          },
+          "type": "array"
+        },
+        "totalCount": {
+          "description": "Refs matching the kind and query, across all pages.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "refs",
+        "isRepo",
+        "hasPrimaryRemote",
+        "nextCursor",
+        "totalCount"
+      ],
+      "type": "object"
+    },
+    "VcsRef": {
+      "description": "v1 `VcsRef` (git.ts:84-94): one local branch or remote-tracking ref.",
+      "properties": {
+        "current": {
+          "type": "boolean"
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "isRemote": {
+          "type": "boolean"
+        },
+        "name": {
+          "$ref": "#/$defs/GitRefName",
+          "description": "`dev` for a local branch, `origin/dev` for a remote-tracking ref."
+        },
+        "remoteName": {
+          "$ref": "#/$defs/GitRefName"
+        },
+        "upstreamRef": {
+          "$ref": "#/$defs/GitRefName",
+          "description": "Full Git ref of a local branch's upstream, for example `refs/remotes/origin/feature`."
+        },
+        "worktreePath": {
+          "description": "The worktree this branch is checked out in (the asking checkout's root for the current\nbranch), `null` when none.",
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "current",
+        "isDefault",
+        "worktreePath"
+      ],
+      "type": "object"
+    },
     "WebSearchResult": {
       "description": "v1 `OrchestrationV2WebSearchResult`.",
       "properties": {
@@ -7890,6 +8544,27 @@
   "description": "Frames the host sends.",
   "oneOf": [
     {
+      "description": "Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/FleetSnapshot"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "fleet",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "snapshot"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Whole, live, non-persisted host status snapshot.",
       "properties": {
         "admission": {
@@ -8262,6 +8937,31 @@
       "type": "object"
     },
     {
+      "description": "A tool item that started and is still running (v1 turn item with status `running`), so its\nrow can show live output (`text_append` with `streamKind` `command_output`). Not stored.\nContract for the forwarding host (not sent yet; P3-R builds the forwarding, owner decision):\nsend it when a tool item starts, resend it for every still-running item on subscribe and\nresync, like streaming text; `item.completed` with the same item id supersedes it (the UI\ndrops the live item).",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/TurnItem"
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "item_started",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "item"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16\ncode units (JavaScript `string.length`) of text already sent for this item; on\nreconnect the host first sends the whole text so far with offset 0. One append never\nsplits a UTF-16 surrogate pair.",
       "properties": {
         "itemId": {
@@ -8337,6 +9037,56 @@
         "threadId",
         "lines",
         "hasMore"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsDiff] (lane P3-D).",
+      "properties": {
+        "diff": {
+          "$ref": "#/$defs/DiffList"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_diff",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "diff"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Answer to [ClientFrame::VcsPatch] (lane P3-D).",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/DiffPatch"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_patch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "patch"
       ],
       "type": "object"
     },

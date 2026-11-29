@@ -28,6 +28,12 @@ struct FakeState {
     tui_runs: Vec<TuiRun>,
     /// How many `terminal.list` calls were answered.
     lists: Option<Arc<tokio::sync::watch::Sender<usize>>>,
+    /// Holds the reply to the next `terminal.get`: tells the first sender once it is held and sends
+    /// the reply when the second is fired, so a test can order two callers exactly.
+    hold_get: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
 }
 
 #[derive(Clone)]
@@ -130,6 +136,20 @@ impl FakeCore {
 
     pub fn refuse_attach(&self, refuse: bool) {
         self.state.lock().unwrap().refuse_attach = refuse;
+    }
+
+    /// Holds the reply to the next `terminal.get` (answered from the state at the time it arrived):
+    /// the first receiver fires once it is held, the reply goes out when the returned sender is fired.
+    pub fn hold_next_get(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        self.state.lock().unwrap().hold_get = Some((held_tx, release_rx));
+        (held_rx, release_tx)
     }
 
     /// The core gives up on a terminal (keep turned off while it waited for a new shell).
@@ -282,7 +302,7 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                     st.event_streams.push((out.clone(), channel));
                     json!({"jsonrpc": "2.0", "id": id, "result": {"channel": channel, "seq": 1, "terminals": []}})
                 }
-                "terminal.get" | "terminal.attach" | "terminal.kill" => {
+                "terminal.get" | "terminal.attach" | "terminal.kill" | "terminal.rm" => {
                     let a = params["terminal"].as_str().unwrap_or_default().to_string();
                     match find(&st, &a) {
                         None => error(&id, "not_found", format!("no terminal {a}")),
@@ -290,6 +310,16 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                             match method {
                                 "terminal.get" => {
                                     json!({"jsonrpc": "2.0", "id": id, "result": st.terminals[i]})
+                                }
+                                // hc 0.1.22 `terminal.rm`: "Remove a finished terminal", refused while live.
+                                "terminal.rm" if st.terminals[i]["state"] == "live" => {
+                                    st.log.push(format!("rm refused {a}"));
+                                    error(&id, "live", format!("{a} is live"))
+                                }
+                                "terminal.rm" => {
+                                    st.log.push(format!("rm {a}"));
+                                    st.terminals.remove(i);
+                                    json!({"jsonrpc": "2.0", "id": id, "result": {"removed": a}})
                                 }
                                 "terminal.attach" if st.refuse_attach => {
                                     st.log.push(format!("attach refused {a}"));
@@ -341,6 +371,24 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                 other => error(&id, "usage", format!("fake core has no {other}")),
             }
         };
+        let hold = if method == "terminal.get" {
+            state.lock().unwrap().hold_get.take()
+        } else {
+            None
+        };
+        if let Some((held, release)) = hold {
+            let out = out.clone();
+            tokio::spawn(async move {
+                let _ = held.send(());
+                let _ = release.await;
+                let _ = out.send(frame::encode(
+                    0,
+                    frame::DATA,
+                    &serde_json::to_vec(&reply).unwrap(),
+                ));
+            });
+            continue;
+        }
         let _ = out.send(frame::encode(
             0,
             frame::DATA,

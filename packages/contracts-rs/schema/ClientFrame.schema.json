@@ -117,6 +117,26 @@
       ],
       "type": "string"
     },
+    "DiffScope": {
+      "anyOf": [
+        {
+          "enum": [
+            "turn",
+            "thread",
+            "uncommitted",
+            "staged",
+            "unstaged",
+            "branch",
+            "tool-call",
+            "pr"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "Epoch": {
       "description": "Generation of a `goat.jsonl` file or of the card index. A UUID string.",
       "type": "string"
@@ -158,6 +178,102 @@
     "ItemId": {
       "description": "A finished item inside a run (TurnItem id).",
       "type": "string"
+    },
+    "McpAppRequestBody": {
+      "description": "One app request, v1 `McpAppCallToolInput` / `McpAppToolInfoInput` / `McpAppReadResourceInput` /\n`McpAppUpdateModelContextInput` without the shared `threadId` / `itemId` target, which the\nframe carries. The host checks the v1 rules (non-blank `name` and `uri`; the producing tool\ncall restricts each app to its source server).",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Answer: `commandValue.mcpCallTool`.",
+          "properties": {
+            "arguments": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "call_tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name",
+            "arguments"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer: `commandValue.mcpToolInfo`.",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "const": "tool_info",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Answer: `commandValue.mcpReadResource`.",
+          "properties": {
+            "op": {
+              "const": "read_resource",
+              "type": "string"
+            },
+            "uri": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "uri"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Replaces the app's prior context for that conversation; no content clears it. Answer: ok.",
+          "properties": {
+            "content": {
+              "items": true,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "conversationThreadId": {
+              "$ref": "#/$defs/ThreadId"
+            },
+            "op": {
+              "const": "update_model_context",
+              "type": "string"
+            },
+            "structuredContent": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "conversationThreadId"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "ModelSelection": {
       "description": "v1 `ModelSelection`: provider instance, model and model options.",
@@ -582,6 +698,15 @@
       ],
       "type": "string"
     },
+    "VcsRefKind": {
+      "description": "v1 `VcsListRefsInput.refKind` (git.ts:151). Closed: an unknown kind is refused.",
+      "enum": [
+        "all",
+        "local",
+        "remote"
+      ],
+      "type": "string"
+    },
     "WorkspaceStrategy": {
       "description": "Existing worktrees map to workspace mode worktree with managed=false; engine.cwd is\nworktreePath ?? root. Omitted worktree defaults are selected by the host.",
       "oneOf": [
@@ -664,6 +789,24 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Frames a client sends: subscriptions, then commands. Every command carries `reqId` (matched by\n`command_result`) and `clientRequestId` (idempotency: the host applies one id once and replays\nits result).",
   "oneOf": [
+    {
+      "additionalProperties": false,
+      "description": "Subscribe to the entire live fleet snapshot, on subscribe and on change.",
+      "properties": {
+        "subId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "subscribe_fleet",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "subId"
+      ],
+      "type": "object"
+    },
     {
       "properties": {
         "subId": {
@@ -1019,6 +1162,70 @@
         "clientRequestId",
         "threadId",
         "itemId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).\nAnswer: `command_result` with `assetUrl`; `not_found` when the thread or attachment is gone.",
+      "properties": {
+        "attachmentId": {
+          "type": "string"
+        },
+        "clientRequestId": {
+          "type": "string"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "create_asset_url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "attachmentId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`\nwith `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a\nrefusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "itemId": {
+          "$ref": "#/$defs/ItemId"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/McpAppRequestBody"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "mcp_app_request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "threadId",
+        "itemId",
+        "request"
       ],
       "type": "object"
     },
@@ -1507,6 +1714,90 @@
       "type": "object"
     },
     {
+      "description": "A thread's changed files for one Changes tab scope, without patches (lane P3-D). Answer:\n`vcs_diff` with the same `reqId`, or `error` naming it. `runId` picks a turn for the `turn`\nscope (the latest when absent). `ignoreWhitespace` defaults to true (v1 `getTurnDiff`).",
+      "properties": {
+        "ignoreWhitespace": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/DiffScope"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "vcs_diff",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "scope"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The patch of some files between two commits a `vcs_diff` answer named (`from`, `to`);\n`paths` are repository-relative, a renamed file lists its old and new path. Answer:\n`vcs_patch` with the same `reqId`, or `error` naming it.",
+      "properties": {
+        "from": {
+          "type": "string"
+        },
+        "ignoreWhitespace": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 2000,
+          "type": "array"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "to": {
+          "type": "string"
+        },
+        "type": {
+          "const": "vcs_patch",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "threadId",
+        "from",
+        "to",
+        "paths"
+      ],
+      "type": "object"
+    },
+    {
       "description": "Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`\n(program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.",
       "properties": {
         "clientRequestId": {
@@ -1646,6 +1937,65 @@
         "reqId",
         "clientRequestId",
         "terminalId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after\nthe ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`\nwith `listRefs`. A folder outside any Git repository, or one that does not exist, answers\n`isRepo: false` with no refs. A read: every frame is answered afresh, never replayed.",
+      "properties": {
+        "clientRequestId": {
+          "type": "string"
+        },
+        "cursor": {
+          "description": "Index of the first ref to return: a previous answer's `nextCursor`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "cwd": {
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "includeMatchingRemoteRefs": {
+          "description": "Keep `origin/x` next to a local `x` (v1 drops it by default).",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.",
+          "format": "uint32",
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).",
+          "maxLength": 256,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "refKind": {
+          "$ref": "#/$defs/VcsRefKind"
+        },
+        "refresh": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "list_refs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "cwd"
       ],
       "type": "object"
     },

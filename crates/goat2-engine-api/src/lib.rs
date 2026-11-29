@@ -199,6 +199,15 @@ pub enum EngineEvent {
         stream_kind: goat2_contracts::ContentStreamKind,
         text: String,
     },
+    /// A tool item started and is still running (status `running`, body without output): Codex
+    /// `item/started`, Claude `tool_use`, ACP `tool_call` pending. Never stored. Contract for the
+    /// forwarding host (P3-R builds it; lane B emits this from Codex `item/started`; until then the host
+    /// drops it): show it live as `HostFrame::ItemStarted` until [EngineEvent::ItemCompleted] with the same
+    /// item id supersedes it. Output streams as [EngineEvent::ContentDelta] (`command_output`).
+    ItemStarted {
+        turn_id: String,
+        item: Box<TurnItem>,
+    },
     /// A finished item.
     ItemCompleted {
         turn_id: String,
@@ -589,8 +598,50 @@ pub trait EngineSession: Send + Sync {
     fn process_group_id(&self) -> Option<i32> {
         None
     }
+    /// The program this session's process was started with, recorded at spawn (no I/O):
+    /// its display path (a path inside an instance's private home is redacted) and the version
+    /// the engine reported when it started. None (default): the driver does not track it. The
+    /// host aggregates it per provider instance for runningPrograms ("N threads still run
+    /// vX · Restart them").
+    fn running_program(&self) -> Option<RunningProgram> {
+        None
+    }
+    /// Whether a process started now would run another program than this session's: the
+    /// identity recorded at spawn (resolved path, canonical path, dev/inode/size/mtime of the
+    /// native target) against a fresh resolve. Cheap and synchronous: file metadata only, no
+    /// process spawn, no version read, nothing awaited. The host calls it right before
+    /// `start_turn` on a reused session whose thread has no active run; on `Stale` it stops the
+    /// session as the idle stop does and starts a new one (resume, new process_generation,
+    /// current provider settings) before the turn. A running turn is never interrupted for it,
+    /// and a steer is unaffected. `Unknown` (default; also when the program cannot be resolved
+    /// now, e.g. mid-update): the host keeps the session.
+    fn program_status(&self) -> ProgramStatus {
+        ProgramStatus::Unknown
+    }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);
+}
+
+/// What [EngineSession::running_program] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningProgram {
+    /// Display path of the program as resolved at spawn (redacted inside a private home).
+    pub path: String,
+    /// The version the engine reported at start (Codex: initialize.userAgent), when known.
+    pub version: Option<String>,
+}
+
+/// [EngineSession::program_status]: whether a new process would run the same program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramStatus {
+    /// A fresh resolve finds the program this session runs.
+    Current,
+    /// A fresh resolve finds another program (updated or replaced): restart before the next
+    /// turn.
+    Stale,
+    /// Cannot tell (the driver does not track it, or the program does not resolve now): keep
+    /// the session.
+    Unknown,
 }
 
 #[cfg(test)]

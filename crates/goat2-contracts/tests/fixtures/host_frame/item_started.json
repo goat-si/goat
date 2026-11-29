@@ -1,0 +1,22 @@
+{
+  "type": "item_started",
+  "subId": "s",
+  "threadId": "t",
+  "item": {
+    "completedAt": null,
+    "id": "item-1",
+    "nativeItemRef": null,
+    "ordinal": 3,
+    "parentItemId": null,
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "runId": "run-1",
+    "startedAt": "2026-11-29T10:00:00Z",
+    "status": "running",
+    "threadId": "t",
+    "title": null,
+    "updatedAt": "2026-11-29T10:00:00Z",
+    "type": "command_execution",
+    "input": "cargo test -p goat2-contracts"
+  }
+}

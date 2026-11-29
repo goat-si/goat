@@ -392,3 +392,125 @@ fn unsupported_steps_are_worker_or_bot_starts_of_thread_scenarios_on_v1_only() {
     });
     LoadedScenario::load(&f.0).unwrap();
 }
+
+/// One edit of a scenario's JSON.
+type Edit = Box<dyn Fn(&mut serde_json::Value)>;
+
+/// The terminal steps and terminal.refused expectations (terminal_frame_bounds): each loader rule
+/// refuses a scenario that breaks it, and the committed scenario loads.
+#[test]
+fn terminal_steps_and_refusals_are_checked() {
+    const T: &str = "terminal_frame_bounds";
+    LoadedScenario::load(&Fixture::of(T).0).unwrap();
+    let cases: Vec<(&str, Edit)> = vec![
+        (
+            "input_empty: thread main is not started by an earlier step",
+            Box::new(|v| {
+                let start = v["steps"].as_array_mut().unwrap().remove(0);
+                v["steps"].as_array_mut().unwrap().push(start);
+            }),
+        ),
+        (
+            "input_empty: terminal must be a core id such as t1",
+            Box::new(|v| v["steps"][1]["terminal"] = "main-shell".into()),
+        ),
+        (
+            "input_empty: terminal must be a core id such as t1",
+            Box::new(|v| v["steps"][1]["terminal"] = "t0".into()),
+        ),
+        (
+            "input_over: repeat must be at least 1",
+            Box::new(|v| v["steps"][2]["repeat"] = 0.into()),
+        ),
+        (
+            "input_over: data is longer than 1048576 UTF-16 units",
+            Box::new(|v| v["steps"][2]["repeat"] = 1_048_577.into()),
+        ),
+        (
+            "input_not_text: malformed names unknown field cols",
+            Box::new(|v| v["steps"][6]["malformed"] = serde_json::json!({"cols": "80"})),
+        ),
+        (
+            "input_not_text: malformed data is a value the field can hold",
+            Box::new(|v| v["steps"][6]["malformed"] = serde_json::json!({"data": "text"})),
+        ),
+        (
+            "resize_cols_text: malformed cols is a value the field can hold",
+            Box::new(|v| v["steps"][11]["malformed"] = serde_json::json!({"cols": 5})),
+        ),
+        // An integer outside u16 is a decode failure to GOAT 2 but a bound to v1.
+        (
+            "resize_cols_text: malformed cols is a value the field can hold",
+            Box::new(|v| v["steps"][11]["malformed"] = serde_json::json!({"cols": 70000})),
+        ),
+        (
+            "open_at_bound_missing_folder: cwd must be a relative path under the run's workspace",
+            Box::new(|v| v["steps"][18]["cwd"] = "/tmp/elsewhere".into()),
+        ),
+        (
+            "open_at_bound_missing_folder: cwd must be a relative path under the run's workspace",
+            Box::new(|v| v["steps"][18]["cwd"] = "../outside".into()),
+        ),
+        (
+            "unknown field cwd",
+            Box::new(|v| v["steps"][1]["cwd"] = "x".into()),
+        ),
+        (
+            "terminal steps go with start steps only, not archive_main",
+            Box::new(|v| {
+                v["steps"].as_array_mut().unwrap().push(
+                    serde_json::json!({"do": "archive", "id": "archive_main", "thread": "main", "archived": true}),
+                )
+            }),
+        ),
+        (
+            "f1: input_typo is not a terminal step",
+            Box::new(|v| v["expect"]["threads"]["main"][0]["step"] = "input_typo".into()),
+        ),
+        (
+            "f1: start_main is not a terminal step",
+            Box::new(|v| v["expect"]["threads"]["main"][0]["step"] = "start_main".into()),
+        ),
+        (
+            "f1: input_empty runs in thread main",
+            Box::new(|v| {
+                v["threads"]["other"] = serde_json::json!({"kind": "user"});
+                let mut event = v["expect"]["threads"]["main"]
+                    .as_array_mut()
+                    .unwrap()
+                    .remove(0);
+                event["thread"] = "other".into();
+                v["expect"]["threads"]["other"] = serde_json::json!([event]);
+            }),
+        ),
+        (
+            "f1: an expectation names its refusal",
+            Box::new(|v| v["expect"]["threads"]["main"][0]["code"] = "other".into()),
+        ),
+        (
+            "f1: terminal differs from the one input_empty names",
+            Box::new(|v| v["expect"]["threads"]["main"][0]["terminal"] = "t2".into()),
+        ),
+        (
+            "f18: terminal differs from the one open_at_bound_missing_folder names",
+            Box::new(|v| v["expect"]["threads"]["main"][17]["terminal"] = "t1".into()),
+        ),
+    ];
+    for (want, change) in cases {
+        let f = Fixture::of(T);
+        f.edit(|v| change(v));
+        f.fails_with(want);
+    }
+    // A scenario with a recording cannot hold terminal steps (the v1 terminal driver has none).
+    let f = Fixture::of(T);
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("scenarios/simple_turn");
+    fs::copy(
+        src.join("transcripts/codex.ndjson"),
+        f.0.join("transcripts/codex.ndjson"),
+    )
+    .unwrap();
+    let simple: serde_json::Value =
+        serde_json::from_slice(&fs::read(src.join("scenario.json")).unwrap()).unwrap();
+    f.edit(|v| v["streams"] = simple["streams"].clone());
+    f.fails_with("terminal steps need a scenario without streams");
+}

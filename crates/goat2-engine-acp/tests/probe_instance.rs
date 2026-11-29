@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goat2_contracts::{
-    EngineConfig, ModelSelection, ProviderInstanceId, RuntimeMode, ServerProviderState,
+    EngineConfig, ModelSelection, ProviderInstanceId, RuntimeMode, ServerProviderAuthStatus,
+    ServerProviderState,
 };
 use goat2_engine_acp::agents::antigravity::{
     Antigravity, AntigravityInstallation, AntigravityLaunch,
@@ -238,4 +239,396 @@ fn an_external_installation_finds_its_harness() {
         Some(PathBuf::from("/opt/agy").join(goat2_engine_acp::agents::antigravity::HARNESS_FILE))
     );
     assert!(!runtime.managed && runtime.version.is_none());
+}
+
+fn antigravity_session(cwd: &Path, home: Option<&Path>, env: &[(&str, &str)]) -> SessionSpec {
+    let mut vars = vec![("GOAT_ACP_ANTIGRAVITY", "1")];
+    vars.extend_from_slice(env);
+    SessionSpec {
+        thread_id: "t".into(),
+        engine: EngineConfig {
+            provider_instance_id: "antigravity".into(),
+            model_selection: ModelSelection {
+                instance_id: "antigravity".into(),
+                model: "default".into(),
+                options: None,
+            },
+            runtime_mode: RuntimeMode::ApprovalRequired,
+            cwd: cwd.to_string_lossy().into_owned(),
+        },
+        resume: None,
+        mcp: McpEndpoint {
+            url: String::new(),
+            bearer_token: String::new(),
+        },
+        host_generation: 1,
+        process_generation: 1,
+        instructions: None,
+        instance: Some(target(Some(launch(Some(MOCK), &vars)), home)),
+    }
+}
+
+/// v1 onSessionStarted (AntigravityProvider.ts:499-560) and checkAntigravityProvider (:428-466):
+/// the probe never starts the runtime, so before any session the account is unchecked; once a
+/// session opened, the row is ready, signed in, with the session's models (the one it opened
+/// with is the default, aliased `antigravity-default`, with its thinking levels).
+#[tokio::test]
+async fn an_antigravity_session_tells_the_probe_the_account_and_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let flavor = antigravity(MOCK, &dir.path().join("profile"));
+    let heard = Heard::listen(&flavor);
+    let factory = AcpEngineFactory::new(Arc::new(flavor));
+    let before = factory.probe().await.unwrap();
+    assert_eq!(before.status, ServerProviderState::Warning, "{before:?}");
+    assert_eq!(before.auth.status, ServerProviderAuthStatus::Unknown);
+    assert!(before.models.is_empty());
+    // The probe started its background catalog check; let it end so the thread session below is
+    // the last word.
+    heard.changed().await;
+
+    let handle = factory
+        .start(antigravity_session(
+            &cwd,
+            None,
+            &[
+                ("GOAT_ACP_ANTIGRAVITY_THOUGHT_LEVEL", "1"),
+                ("GOAT_ACP_AGENT_VERSION", "1.5.15"),
+            ],
+        ))
+        .await
+        .expect("the session starts");
+    handle.session.shutdown().await;
+
+    let after = factory.probe().await.unwrap();
+    assert_eq!(after.status, ServerProviderState::Ready, "{after:?}");
+    assert_eq!(after.auth.status, ServerProviderAuthStatus::Authenticated);
+    assert_eq!(after.auth.label.as_deref(), Some("Google account"));
+    assert_eq!(after.message, None);
+    assert_eq!(after.version.as_deref(), Some("1.5.15"));
+    let slugs: Vec<&str> = after.models.iter().map(|m| m.slug.as_str()).collect();
+    assert_eq!(slugs, ["gemini-test-low", "gemini-test-high"]);
+    let default: Vec<&str> = after
+        .models
+        .iter()
+        .filter(|m| m.is_default == Some(true))
+        .map(|m| m.slug.as_str())
+        .collect();
+    assert_eq!(default.len(), 1, "{:?}", after.models);
+    let default = after
+        .models
+        .iter()
+        .find(|m| m.is_default == Some(true))
+        .unwrap();
+    assert_eq!(
+        default.aliases.as_deref(),
+        Some(&["antigravity-default".to_owned()][..])
+    );
+    let levels = serde_json::to_value(&default.capabilities).unwrap();
+    assert_eq!(
+        levels["optionDescriptors"][0]["id"], "thought_level",
+        "{levels}"
+    );
+}
+
+/// v1 onAuthRequired (AntigravityProvider.ts:687-698, 760): a session that asks for sign-in turns
+/// the row to "Sign in with Google", without models; a second instance's profile keeps its own
+/// state (the default instance's row is untouched).
+#[tokio::test]
+async fn an_antigravity_sign_in_request_tells_the_probe_only_for_that_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("work");
+    let home = dir.path().join("second-home");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let factory = AcpEngineFactory::new(Arc::new(antigravity(MOCK, &dir.path().join("profile"))));
+    let refused = factory
+        .start(antigravity_session(
+            &cwd,
+            Some(&home),
+            &[("GOAT_ACP_ANTIGRAVITY_SESSION_AUTH", "always")],
+        ))
+        .await;
+    assert!(refused.is_err());
+
+    let second = factory
+        .probe_instance(&target(None, Some(&home)))
+        .await
+        .unwrap();
+    assert_eq!(second.status, ServerProviderState::Warning, "{second:?}");
+    assert_eq!(
+        second.auth.status,
+        ServerProviderAuthStatus::Unauthenticated
+    );
+    assert_eq!(
+        second.message.as_deref(),
+        Some(goat2_engine_acp::probe::antigravity::SIGN_IN_MESSAGE)
+    );
+    assert!(second.models.is_empty());
+
+    let first = factory.probe().await.unwrap();
+    assert_eq!(
+        first.auth.status,
+        ServerProviderAuthStatus::Unknown,
+        "{first:?}"
+    );
+}
+
+/// What the host hears from the Antigravity accounts: the instances whose row changed outside a
+/// probe (a background catalog check ended, its outcome already recorded).
+#[derive(Default)]
+struct Heard {
+    ids: std::sync::Mutex<Vec<String>>,
+    changed: tokio::sync::Notify,
+}
+
+impl Heard {
+    fn listen(flavor: &Antigravity) -> Arc<Self> {
+        let heard = Arc::new(Self::default());
+        let sink = heard.clone();
+        flavor.accounts.on_change(Arc::new(move |id: &str| {
+            sink.ids.lock().unwrap().push(id.to_owned());
+            sink.changed.notify_one();
+        }));
+        heard
+    }
+
+    fn ids(&self) -> Vec<String> {
+        self.ids.lock().unwrap().clone()
+    }
+
+    /// Wait for the next change (a notice sent before the wait counts).
+    async fn changed(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(20), self.changed.notified())
+            .await
+            .expect("the background catalog check ends");
+    }
+}
+
+fn catalog_factory(dir: &Path, env: &[(&str, &str)]) -> (AcpEngineFactory, PathBuf, Arc<Heard>) {
+    catalog_factory_with(MOCK, dir, env)
+}
+
+fn catalog_factory_with(
+    executable: &str,
+    dir: &Path,
+    env: &[(&str, &str)],
+) -> (AcpEngineFactory, PathBuf, Arc<Heard>) {
+    let log = dir.join("requests.jsonl");
+    let mut vars = vec![("GOAT_ACP_REQUEST_LOG_PATH", log.to_str().unwrap())];
+    vars.extend_from_slice(env);
+    let flavor = antigravity(executable, &dir.join("profile"));
+    let heard = Heard::listen(&flavor);
+    let factory = AcpEngineFactory::new(Arc::new(flavor)).with_probe_config(ProbeConfig {
+        cwd: Some(dir.to_path_buf()),
+        launch: Some(launch(None, &vars)),
+        ..Default::default()
+    });
+    (factory, log, heard)
+}
+
+/// v1 refreshModels (AntigravityDriver.ts:827-875) as the probe's background check: the first
+/// probe shows "Checking Antigravity availability." at once, a disposable session lists the
+/// account's models, the host hears the instance changed, and later probes show the row ready
+/// without starting the agent again.
+#[tokio::test]
+async fn an_antigravity_probe_lists_the_models_before_any_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (factory, log, heard) = catalog_factory(
+        dir.path(),
+        &[
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_ANTIGRAVITY_THOUGHT_LEVEL", "1"),
+            ("GOAT_ACP_AGENT_VERSION", "1.5.15"),
+        ],
+    );
+    let first = factory.probe().await.unwrap();
+    assert_eq!(first.status, ServerProviderState::Warning, "{first:?}");
+    assert_eq!(
+        first.message.as_deref(),
+        Some(goat2_engine_acp::probe::antigravity::CHECKING_MESSAGE)
+    );
+    heard.changed().await;
+    let ready = factory.probe().await.unwrap();
+    assert_eq!(ready.status, ServerProviderState::Ready, "{ready:?}");
+    assert_eq!(ready.auth.status, ServerProviderAuthStatus::Authenticated);
+    assert_eq!(ready.version.as_deref(), Some("1.5.15"));
+    let slugs: Vec<&str> = ready.models.iter().map(|m| m.slug.as_str()).collect();
+    assert_eq!(slugs, ["gemini-test-low", "gemini-test-high"]);
+    assert_eq!(heard.ids(), ["antigravity"]);
+    for _ in 0..3 {
+        factory.probe().await.unwrap();
+    }
+    let requests = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(requests.matches("\"initialize\"").count(), 1, "{requests}");
+    assert!(requests.contains("\"session/new\""));
+    assert!(!requests.contains("\"session/prompt\""));
+}
+
+/// v1 onAuthRequired during the check: the row says "Sign in with Google", never "unknown".
+#[tokio::test]
+async fn an_antigravity_check_that_needs_sign_in_shows_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (factory, _, heard) = catalog_factory(
+        dir.path(),
+        &[
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_ANTIGRAVITY_SESSION_AUTH", "always"),
+        ],
+    );
+    factory.probe().await.unwrap();
+    heard.changed().await;
+    let row = factory.probe().await.unwrap();
+    assert_eq!(
+        row.auth.status,
+        ServerProviderAuthStatus::Unauthenticated,
+        "{row:?}"
+    );
+    assert_eq!(
+        row.message.as_deref(),
+        Some(goat2_engine_acp::probe::antigravity::SIGN_IN_MESSAGE)
+    );
+    assert!(row.models.is_empty());
+    assert_eq!(heard.ids(), ["antigravity"]);
+}
+
+/// A check that fails says so on the row (v1 REFRESH_FAILED) and is not started again by every
+/// probe.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_antigravity_check_shows_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    // The runtime notes each start, then runs the fake agent (which exits at once).
+    let starts = dir.path().join("starts");
+    let runtime = dir.path().join("counted-runtime");
+    std::fs::write(
+        &runtime,
+        format!(
+            "#!/bin/sh\necho start >> '{}'\nexec '{MOCK}' \"$@\"\n",
+            starts.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (factory, _, heard) = catalog_factory_with(
+        runtime.to_str().unwrap(),
+        dir.path(),
+        &[
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_EXIT_AT_START", "3"),
+        ],
+    );
+    factory.probe().await.unwrap();
+    heard.changed().await;
+    let failed = factory.probe().await.unwrap();
+    assert_eq!(
+        failed.message.as_deref(),
+        Some(goat2_engine_acp::probe::antigravity::REFRESH_FAILED),
+        "{failed:?}"
+    );
+    assert_eq!(failed.status, ServerProviderState::Warning);
+    assert!(failed.installed);
+    // A probe that started the check again would show "Checking" at once (it claims the check
+    // before it spawns it).
+    for _ in 0..3 {
+        let again = factory.probe().await.unwrap();
+        assert_eq!(again.message, failed.message);
+    }
+    assert_eq!(std::fs::read_to_string(&starts).unwrap(), "start\n");
+    assert_eq!(heard.ids(), ["antigravity"]);
+}
+
+/// v1 makeAntigravityAuth with the agy CLI's code login (AntigravityAuth.ts:336-434, 553-583;
+/// AntigravityDriver.ts:508-603): a profile that is not signed in shows "Sign in with Google";
+/// settings sign-in runs `agy acp --login`, shows Google's link with a code field, asks again
+/// for a code that is not one, sends the code, then a session confirms the account and the row is
+/// ready with its models.
+#[tokio::test]
+async fn antigravity_signs_in_from_settings_with_the_cli_code() {
+    use goat2_contracts::{ProviderAuthInteraction, ProviderAuthPhase, ProviderAuthResponse};
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("signed-in");
+    // The agy CLI (by its name) signs in with `--login`.
+    let agy = dir.path().join("agy");
+    std::os::unix::fs::symlink(MOCK, &agy).unwrap();
+    let (factory, _, heard) = catalog_factory_with(
+        agy.to_str().unwrap(),
+        dir.path(),
+        &[
+            ("GOAT_ACP_ANTIGRAVITY", "1"),
+            ("GOAT_ACP_ANTIGRAVITY_LOGIN_STATE", state.to_str().unwrap()),
+        ],
+    );
+    factory.probe().await.unwrap();
+    heard.changed().await;
+    let signed_out = factory.probe().await.unwrap();
+    assert_eq!(
+        signed_out.auth.status,
+        ServerProviderAuthStatus::Unauthenticated,
+        "{signed_out:?}"
+    );
+    assert_eq!(
+        signed_out.message.as_deref(),
+        Some(goat2_engine_acp::probe::antigravity::SIGN_IN_MESSAGE)
+    );
+    assert!(factory.setup().can_authenticate);
+    let instance = ProviderTarget {
+        instance_id: ProviderInstanceId::new("antigravity"),
+        launch: None,
+        home: None,
+        shared_home: None,
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let started = factory.auth_start(&instance, None, tx).await.unwrap();
+    assert_eq!(started.phase, ProviderAuthPhase::Starting);
+    let flow_id = started.flow_id.clone().unwrap();
+    let mut next = async |phase: ProviderAuthPhase| loop {
+        let state = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+            .await
+            .expect("an update")
+            .expect("the flow is open");
+        if state.phase == phase {
+            return state;
+        }
+    };
+    let waiting = next(ProviderAuthPhase::Waiting).await;
+    assert!(
+        waiting
+            .authorization_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://accounts.google.com/o/oauth2/auth?")),
+        "{waiting:?}"
+    );
+    let Some(Some(ProviderAuthInteraction::Credentials { id, fields })) = &waiting.interaction
+    else {
+        panic!("{waiting:?}");
+    };
+    assert_eq!(id, &flow_id);
+    assert_eq!(fields[0].name, "code");
+    let answer = |code: &str| ProviderAuthResponse::Credentials {
+        values: std::collections::BTreeMap::from([("code".to_owned(), code.to_owned())]),
+    };
+    factory
+        .auth_respond(&instance, &flow_id, &flow_id, answer("not a code"))
+        .await
+        .unwrap();
+    let again = next(ProviderAuthPhase::Waiting).await;
+    assert_eq!(
+        again.message.as_deref(),
+        Some("Paste the code from the Antigravity page, or that page's full URL.")
+    );
+    factory
+        .auth_respond(&instance, &flow_id, &flow_id, answer("4/mock-code"))
+        .await
+        .unwrap();
+    let done = next(ProviderAuthPhase::Succeeded).await;
+    assert_eq!(done.phase, ProviderAuthPhase::Succeeded, "{done:?}");
+    assert!(state.exists());
+    let ready = factory.probe().await.unwrap();
+    assert_eq!(ready.status, ServerProviderState::Ready, "{ready:?}");
+    assert_eq!(ready.auth.status, ServerProviderAuthStatus::Authenticated);
+    assert_eq!(ready.models.len(), 2);
+    assert!(heard.ids().iter().any(|id| id == "antigravity"));
 }

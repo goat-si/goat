@@ -73,6 +73,7 @@ async fn inbox_frames_are_refused_until_implemented_and_never_echo_a_secret() {
     let mut all = Vec::new();
 
     for (frame, sub) in [
+        (json!({"type":"subscribe_fleet","subId":"fleet"}), "fleet"),
         (json!({"type":"subscribe_inbox","subId":"inbox"}), "inbox"),
         (
             json!({"type":"subscribe_attention","subId":"att","afterSequence":3}),

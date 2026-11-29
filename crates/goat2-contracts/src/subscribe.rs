@@ -82,6 +82,12 @@ pub enum ResetReason {
     rename_all_fields = "camelCase"
 )]
 pub enum ClientFrame {
+    /// Subscribe to the entire live fleet snapshot, on subscribe and on change.
+    #[serde(deserialize_with = "closed_subscribe_fleet")]
+    #[schemars(extend("additionalProperties" = false))]
+    SubscribeFleet {
+        sub_id: String,
+    },
     SubscribeProviders {
         sub_id: String,
     },
@@ -201,6 +207,28 @@ pub enum ClientFrame {
         client_request_id: String,
         thread_id: ThreadId,
         item_id: ItemId,
+    },
+    /// Mint a URL for one of the thread's attachments (html-render and McpApp frames load it).
+    /// Answer: `command_result` with `assetUrl`; `not_found` when the thread or attachment is gone.
+    #[serde(deserialize_with = "closed_create_asset_url")]
+    #[schemars(extend("additionalProperties" = false))]
+    CreateAssetUrl {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        attachment_id: String,
+    },
+    /// One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`
+    /// with `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a
+    /// refusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.
+    #[serde(deserialize_with = "closed_mcp_app_request")]
+    #[schemars(extend("additionalProperties" = false))]
+    McpAppRequest {
+        req_id: String,
+        client_request_id: String,
+        thread_id: ThreadId,
+        item_id: ItemId,
+        request: crate::mcp_app::McpAppRequestBody,
     },
     RefreshProviders {
         req_id: String,
@@ -333,6 +361,34 @@ pub enum ClientFrame {
         sub_id: String,
         item_id: ItemId,
     },
+    /// A thread's changed files for one Changes tab scope, without patches (lane P3-D). Answer:
+    /// `vcs_diff` with the same `reqId`, or `error` naming it. `runId` picks a turn for the `turn`
+    /// scope (the latest when absent). `ignoreWhitespace` defaults to true (v1 `getTurnDiff`).
+    VcsDiff {
+        req_id: String,
+        thread_id: ThreadId,
+        scope: crate::vcs::DiffScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        run_id: Option<RunId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        ignore_whitespace: Option<bool>,
+    },
+    /// The patch of some files between two commits a `vcs_diff` answer named (`from`, `to`);
+    /// `paths` are repository-relative, a renamed file lists its old and new path. Answer:
+    /// `vcs_patch` with the same `reqId`, or `error` naming it.
+    VcsPatch {
+        req_id: String,
+        thread_id: ThreadId,
+        from: String,
+        to: String,
+        #[schemars(length(max = 2000))]
+        paths: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        ignore_whitespace: Option<bool>,
+    },
     /// Start a terminal for a thread (lane P3-T). `cwd` defaults to the thread's folder, `shell`
     /// (program and arguments) to the machine's shell. Answer: `command_result` with `terminal`.
     TerminalOpen {
@@ -369,6 +425,45 @@ pub enum ClientFrame {
         req_id: String,
         client_request_id: String,
         terminal_id: String,
+    },
+    /// List a folder's Git branches and remote-tracking refs (v1 `vcs.listRefs`; the fields after
+    /// the ids are v1 `VcsListRefsInput`, git.ts:146-157 @ 916b5ccc1b2). Answer: `command_result`
+    /// with `listRefs`. A folder outside any Git repository, or one that does not exist, answers
+    /// `isRepo: false` with no refs. A read: every frame is answered afresh, never replayed.
+    #[serde(deserialize_with = "closed_list_refs")]
+    #[schemars(extend("additionalProperties" = false))]
+    ListRefs {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        /// Case-insensitive substring of the ref name (v1 `filterBranchesForListQuery`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::VcsListRefsQuery")]
+        query: Option<crate::VcsListRefsQuery>,
+        /// Index of the first ref to return: a previous answer's `nextCursor`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "u32")]
+        cursor: Option<u32>,
+        /// Keep `origin/x` next to a local `x` (v1 drops it by default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        include_matching_remote_refs: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "crate::VcsRefKind")]
+        ref_kind: Option<crate::VcsRefKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "bool")]
+        refresh: Option<bool>,
+        /// 1..=200 (v1 `GIT_LIST_BRANCHES_MAX_LIMIT`); 100 when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(with = "u32", range(min = 1, max = 200))]
+        limit: Option<u32>,
     },
     /// Stream a terminal's output: the buffer from `after` (the start when absent or from another
     /// attach), then live `terminal_output`. `cols`/`rows` size the terminal if this is the first view.
@@ -888,6 +983,12 @@ impl ClientFrame {
             | Self::GetTurnItem {
                 client_request_id, ..
             }
+            | Self::CreateAssetUrl {
+                client_request_id, ..
+            }
+            | Self::McpAppRequest {
+                client_request_id, ..
+            }
             | Self::TerminalOpen {
                 client_request_id, ..
             }
@@ -898,6 +999,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::TerminalClose {
+                client_request_id, ..
+            }
+            | Self::ListRefs {
                 client_request_id, ..
             }
             | Self::WorkspaceListEntries {
@@ -1009,6 +1113,26 @@ pub struct CommandValue {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub terminals: Option<Vec<crate::terminal::TerminalSummary>>,
+    /// Result of list_refs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub list_refs: Option<crate::VcsListRefsResult>,
+    /// `create_asset_url`: the minted URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub asset_url: Option<crate::mcp_app::AssetUrl>,
+    /// `mcp_app_request` `call_tool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_call_tool: Option<crate::mcp_app::McpAppCallToolResult>,
+    /// `mcp_app_request` `tool_info`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_tool_info: Option<crate::mcp_app::McpAppToolInfo>,
+    /// `mcp_app_request` `read_resource`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_read_resource: Option<crate::mcp_app::McpAppReadResourceResult>,
     /// `workspace_list_entries`: the folder's children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1068,6 +1192,11 @@ pub struct CommandError {
 )]
 #[allow(clippy::large_enum_variant)] // Keep the established command_result Rust API.
 pub enum HostFrame {
+    /// Entire live fleet snapshot, sent on subscribe and whenever it changes; never stored.
+    Fleet {
+        sub_id: String,
+        snapshot: crate::FleetSnapshot,
+    },
     /// Whole, live, non-persisted host status snapshot.
     HostStatus {
         sub_id: String,
@@ -1161,6 +1290,17 @@ pub enum HostFrame {
         thread_id: ThreadId,
         snapshot: crate::AgentCursorSnapshot,
     },
+    /// A tool item that started and is still running (v1 turn item with status `running`), so its
+    /// row can show live output (`text_append` with `streamKind` `command_output`). Not stored.
+    /// Contract for the forwarding host (not sent yet; P3-R builds the forwarding, owner decision):
+    /// send it when a tool item starts, resend it for every still-running item on subscribe and
+    /// resync, like streaming text; `item.completed` with the same item id supersedes it (the UI
+    /// drops the live item).
+    ItemStarted {
+        sub_id: String,
+        thread_id: ThreadId,
+        item: crate::TurnItem,
+    },
     /// Append-only streaming text for an unfinished item. Not stored. `offset` counts UTF-16
     /// code units (JavaScript `string.length`) of text already sent for this item; on
     /// reconnect the host first sends the whole text so far with offset 0. One append never
@@ -1185,6 +1325,18 @@ pub enum HostFrame {
         thread_id: ThreadId,
         lines: Vec<LogLine>,
         has_more: bool,
+    },
+    /// Answer to [ClientFrame::VcsDiff] (lane P3-D).
+    VcsDiff {
+        req_id: String,
+        thread_id: ThreadId,
+        diff: crate::vcs::DiffList,
+    },
+    /// Answer to [ClientFrame::VcsPatch] (lane P3-D).
+    VcsPatch {
+        req_id: String,
+        thread_id: ThreadId,
+        patch: crate::vcs::DiffPatch,
     },
     Error {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1288,6 +1440,7 @@ macro_rules! closed_frame {
     };
 }
 
+closed_frame!(closed_subscribe_fleet, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_host_status, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_subscribe_projects, String, { sub_id: String }, |r: Raw| r.sub_id);
 closed_frame!(closed_retry_thread, (String, String, ThreadId), {
@@ -1327,6 +1480,65 @@ closed_frame!(closed_unsnooze_thread, (String, String, ThreadId), {
 closed_frame!(closed_set_auto_settle, (String, String, ThreadId, bool), {
     req_id: String, client_request_id: String, thread_id: ThreadId, enabled: bool
 }, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.enabled));
+closed_frame!(closed_create_asset_url, (String, String, ThreadId, String), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, attachment_id: String
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.attachment_id));
+closed_frame!(closed_mcp_app_request, (String, String, ThreadId, ItemId, crate::mcp_app::McpAppRequestBody), {
+    req_id: String, client_request_id: String, thread_id: ThreadId, item_id: ItemId,
+    request: crate::mcp_app::McpAppRequestBody
+}, |r: Raw| (r.req_id, r.client_request_id, r.thread_id, r.item_id, r.request));
+
+type ListRefsFields = (
+    String,
+    String,
+    crate::ProjectText,
+    Option<crate::VcsListRefsQuery>,
+    Option<u32>,
+    Option<bool>,
+    Option<crate::VcsRefKind>,
+    Option<bool>,
+    Option<u32>,
+);
+/// `list_refs` is closed like the frames above, and `limit` must be 1..=200 (v1 git.ts:153-155).
+fn closed_list_refs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ListRefsFields, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Raw {
+        req_id: String,
+        client_request_id: String,
+        cwd: crate::ProjectText,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        query: Option<crate::VcsListRefsQuery>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        cursor: Option<u32>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        include_matching_remote_refs: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        ref_kind: Option<crate::VcsRefKind>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        refresh: Option<bool>,
+        #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")]
+        limit: Option<u32>,
+    }
+    let invalid = || serde::de::Error::custom("invalid client frame");
+    let r = Raw::deserialize(d).map_err(|_| invalid())?;
+    if r.limit
+        .is_some_and(|limit| !(1..=crate::VCS_LIST_REFS_MAX_LIMIT).contains(&limit))
+    {
+        return Err(invalid());
+    }
+    Ok((
+        r.req_id,
+        r.client_request_id,
+        r.cwd,
+        r.query,
+        r.cursor,
+        r.include_matching_remote_refs,
+        r.ref_kind,
+        r.refresh,
+        r.limit,
+    ))
+}
 
 fn valid_snooze_timestamp<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let value = String::deserialize(d)?;

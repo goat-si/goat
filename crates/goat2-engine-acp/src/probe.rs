@@ -91,6 +91,12 @@ pub struct ProbeConfig {
     /// profile (minimaxCodeUsageEnrichment.ts:7-35, round 7 part 8a.2). The host sets it from the
     /// instance settings.
     pub sensitive_env: Vec<String>,
+    /// The provider instance probed (set per instance by [probe_instance]); None: the driver's
+    /// default instance, whose id is the driver kind.
+    pub instance_id: Option<String>,
+    /// v1 Antigravity `managedDirectory` under GOAT 2's own data dir: an active managed release
+    /// there wins over PATH (AntigravityInstallation.ts:290-299).
+    pub antigravity_managed: Option<PathBuf>,
 }
 
 impl Default for ProbeConfig {
@@ -105,6 +111,8 @@ impl Default for ProbeConfig {
             discover_models: Vec::new(),
             antigravity: antigravity::AntigravityProbeSettings::default(),
             sensitive_env: Vec::new(),
+            instance_id: None,
+            antigravity_managed: None,
         }
     }
 }
@@ -276,17 +284,17 @@ pub async fn probe_registry_instance(
     Ok(registry::check_registry_provider_status(&factory, &config, None).await)
 }
 
-fn instance_factory(
+pub(crate) fn instance_factory(
     factory: &crate::engine::AcpEngineFactory,
     target: &goat2_engine_api::ProviderTarget,
 ) -> Result<crate::engine::AcpEngineFactory, goat2_engine_api::EngineError> {
-    let mut factory = factory.for_target(Some(target))?.into_owned();
+    let factory = factory.for_target(Some(target))?.into_owned();
+    let mut config = factory.probe_config().clone();
+    config.instance_id = Some(target.instance_id.to_string());
     if let Some(over) = &target.launch {
-        let mut config = factory.probe_config().clone();
         config.launch = Some(overlay_launch(config.launch.take(), over));
-        factory = factory.with_probe_config(config);
     }
-    Ok(factory)
+    Ok(factory.with_probe_config(config))
 }
 
 /// `over` applied on `base` with the session merge rules of the driver's `launch_for`.

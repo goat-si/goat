@@ -4,6 +4,23 @@ import { demoWorld } from "./demoWorld.ts";
 import { apply, emptyState } from "./store.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
 
+it("serves a one-machine fleet snapshot", async () => {
+  const host = new FakeHost(demoWorld(), { now: () => "2026-01-01T00:00:00Z" });
+  const frames: HostFrame[] = [];
+  host.onFrame((frame) => frames.push(frame));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  host.send({ type: "subscribe_fleet", subId: "fleet" } as unknown as ClientFrame);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const fleet = frames.find((frame) => (frame as { type: string }).type === "fleet") as unknown as
+    { subId: string; snapshot: { machines: { status: { machine: { nodeId: string; name: string }; state: string } }[] } } | undefined;
+  expect(fleet?.subId).toBe("fleet");
+  expect(fleet?.snapshot.machines).toHaveLength(1);
+  expect(fleet?.snapshot.machines[0]?.status).toMatchObject({ state: "online", machine: { nodeId: expect.any(String), name: expect.any(String) } });
+  host.send({ type: "unsubscribe", subId: "fleet" });
+  expect((host as unknown as { fleetSubs: Set<string> }).fleetSubs.has("fleet")).toBe(false);
+  host.close();
+});
+
 it("serves projects and applies thread actions", async () => {
   const host = new FakeHost(demoWorld(), { now: () => "2026-01-01T00:00:00Z" });
   const received: HostFrame[] = [];

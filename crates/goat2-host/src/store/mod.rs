@@ -155,6 +155,11 @@ impl LaneAStore {
     }
 
     /// Open `<data_dir>`: lane A settles runs left active and reports them.
+    ///
+    /// `Store::open` itself waits up to [goat2_thread_store::LOCK_WAIT] for a held `store.lock`
+    /// (a child mid fork/exec briefly shares it) and unlocks explicitly when a store drops, so a
+    /// store dropped a moment ago is not refused while this process spawns children. A real second
+    /// holder (another host) is still refused, `LOCK_WAIT` later.
     pub fn open(data_dir: &Path) -> StoreResult<(Self, StartupReport)> {
         let (store, report) = Store::open(data_dir, StoreOptions::default())?;
         Ok((
@@ -438,5 +443,53 @@ mod tests {
             .collect();
         assert_eq!(in_log.len(), 200);
         assert_eq!(cached, in_log, "the cache follows the log order");
+    }
+    /// A child being spawned shares this process's open files until it execs, the store lock
+    /// included: reopening a just-dropped store must not be refused for it (seen as rare
+    /// Locked / AlreadyRunning failures of tests that reopen a data dir while other tests spawn
+    /// processes). Without Store::open's wait and unlock-on-drop about 7% of these reopens failed.
+    #[cfg(unix)]
+    #[test]
+    fn reopening_a_dropped_store_is_not_refused_while_children_are_spawned() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawner = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut ran = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    let status = std::process::Command::new("true").status();
+                    assert!(status.is_ok_and(|s| s.success()), "a child must really run");
+                    ran += 1;
+                }
+                ran
+            })
+        };
+        let mut refused = 0;
+        for _ in 0..500 {
+            match LaneAStore::open(dir.path()) {
+                Ok((store, _)) => drop(store),
+                Err(StoreError::Locked) => refused += 1,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        let ran = spawner.join().unwrap();
+        assert!(ran > 0, "no child was spawned during the reopens");
+        assert_eq!(refused, 0);
+    }
+
+    /// A store another holder keeps open is still refused, after Store::open's wait.
+    #[test]
+    fn a_held_store_is_still_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_held, _) = LaneAStore::open(dir.path()).unwrap();
+        let started = std::time::Instant::now();
+        assert!(matches!(
+            LaneAStore::open(dir.path()),
+            Err(StoreError::Locked)
+        ));
+        assert!(started.elapsed() >= goat2_thread_store::LOCK_WAIT);
     }
 }

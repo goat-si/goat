@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Compact fixed-field summary: even maximal u32 values serialize well below 256 UTF-8 bytes.",
+  "properties": {
+    "goatRunning": {
+      "type": "boolean"
+    },
+    "running": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "waiting": {
+      "format": "uint32",
+      "maximum": 4294967295,
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "waiting",
+    "running",
+    "goatRunning"
+  ],
+  "title": "FleetSummary",
+  "type": "object"
+}

@@ -586,3 +586,70 @@ fn needs_count_and_request_outcome_are_compared() {
     early.events[4].seq = 5;
     assert!(!compare(&s, &early).passed());
 }
+
+/// Terminal frame bounds: each refusal's step, code and named terminal are compared, in step order,
+/// and a missing or extra refusal fails.
+#[test]
+fn terminal_refusals_are_compared() {
+    use goat2_parity::trace::{TerminalRefusal, TraceEvent};
+    let order: Vec<String> = (1..=18).map(|i| format!("f{i}")).collect();
+    let order: Vec<&str> = order.iter().map(String::as_str).collect();
+    let (s, o) = observed_from("terminal_frame_bounds", &order);
+    assert!(compare(&s, &o).passed(), "{:?}", compare(&s, &o));
+    let edit = |f: &dyn Fn(&mut TraceEvent)| {
+        let mut t = o.clone();
+        f(&mut t.events[0].event);
+        t
+    };
+    // A bound that let the empty input through shows up as the next layer's refusal.
+    let wrong_code = edit(&|e| {
+        if let TraceEvent::TerminalRefused { code, .. } = e {
+            *code = TerminalRefusal::UnknownTerminal;
+        }
+    });
+    assert!(!compare(&s, &wrong_code).passed());
+    let other_terminal = edit(&|e| {
+        if let TraceEvent::TerminalRefused { terminal, .. } = e {
+            *terminal = Some("t2".into());
+        }
+    });
+    assert!(!compare(&s, &other_terminal).passed());
+    // An error frame that does not name its terminal.
+    let unnamed = edit(&|e| {
+        if let TraceEvent::TerminalRefused { terminal, .. } = e {
+            *terminal = None;
+        }
+    });
+    assert!(!compare(&s, &unnamed).passed());
+    // A frame the host did not answer.
+    let mut missing = o.clone();
+    missing.events.remove(0);
+    let report = compare(&s, &missing);
+    assert!(
+        report
+            .mismatches
+            .iter()
+            .any(|m| m.contains("expected 18 events, got 17")),
+        "{report:?}"
+    );
+    // Two answers to one frame.
+    let mut twice = o.clone();
+    twice.events.push(goat2_parity::trace::ObservedEvent {
+        seq: 99,
+        event: o.events[0].event.clone(),
+    });
+    assert!(!compare(&s, &twice).passed());
+    let mut swapped = o.clone();
+    swapped.events[0].seq = 2;
+    swapped.events[1].seq = 1;
+    assert!(!compare(&s, &swapped).passed());
+    // The expectation leaves out the terminal of a frame refused as unreadable: GOAT 2's bad_frame
+    // names none, a v1 RPC failure answers the call that named it.
+    let mut named_bad_frame = o.clone();
+    if let TraceEvent::TerminalRefused { terminal, code, .. } = &mut named_bad_frame.events[5].event
+    {
+        assert_eq!(*code, TerminalRefusal::BadFrame);
+        *terminal = Some("t1".into());
+    }
+    assert!(compare(&s, &named_bad_frame).passed());
+}

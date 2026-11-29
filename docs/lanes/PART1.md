@@ -18,6 +18,12 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - Paper boards follow the same rule: screens are drawn from v1 component code (structure, sizes, colors,
   copy), not re-imagined.
 
+- **Pin exception (owner 2026-11-29 ~22:20 KST, PRD perf.md #14):** these v1 files are lifted from `502ef3875c5`
+  (v1 PR #4028, the multi-machine focus-freeze fix) or later, never from `916b5ccc1b2`: `wakeups.ts`,
+  `desktopWakeups.ts`, `platform.ts`, `shell.ts`, `threadFamilies.ts`, `remoteLauncherFamilies.ts`,
+  `RemoteLauncherReads.tsx`, `threadShell.ts`. PROVENANCE rows for them name the commit. The gap audit flags any
+  copy that matches the 916b5cc version.
+
 ## structure/ (code-structure SSOT)
 - `structure/` on `goat2` is the single source of truth for where code lives and how parts talk
   (map, processes, data, wire, deps, lanes, gaps). Read it before adding a crate, module, frame or dependency.
@@ -165,6 +171,9 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
 - **History restarted 2026-11-29**: public `goat2` began again as one clean commit (`3971402`); the old history and
   every old `goat2*` branch are in the private `goat-si/goat2-archive`. Never push a branch containing old-history
   commits to `goat-si/goat` (move work with `~/Developer/goat2-reset/rebase-lane.sh e7a5c79ecf5d6c14f4e7b19b3ad09bfe8dface31`).
+- **Stale-lock test (owner 2026-11-29):** a dead PID in a lock's `owner` file proves nothing (agent shells exit after
+  every command while the review keeps running). A review lock is stale only if `lsof +D ~/Developer/goat2_review`
+  shows no process AND its `owner` file is older than 30 minutes; write `<lane> <thread id> <date +%s>` into it.
 - The lock is a directory with an `owner` file. **Never `rmdir`/`rm` a lock you did not create** (a failed `mkdir`
   means someone else holds it). Builds never run in `~/Developer/goat2`; lane G builds in its own detached worktree.
 - Never leave an unpushed merge in `~/Developer/goat2` when you release the lock (a later lane would push it

@@ -1,0 +1,17 @@
+{
+  "root": "machine_status",
+  "input": {
+    "machine": {
+      "nodeId": "node-1",
+      "name": " Mac "
+    },
+    "state": "online"
+  },
+  "output": {
+    "machine": {
+      "nodeId": "node-1",
+      "name": "Mac"
+    },
+    "state": "online"
+  }
+}

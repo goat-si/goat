@@ -687,20 +687,23 @@ pub async fn start_with_engine(
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("data dir {}: {e}", data_dir.display()))?;
     let host_json = data_dir.join("host.json");
-    let previous = read_host_json(&host_json);
     let ui_token = cfg.ui_token.clone().unwrap_or_else(crate::util::new_token);
 
     // The store lock comes first: a second host is refused here and signals or writes nothing.
+    // host.json is read only afterwards (P5-S review): opening can wait for a lock a previous
+    // host still held for a moment, and that host may have recorded engine groups meanwhile; the
+    // record read after the lock is the one whose leftovers must be cleaned up.
     let (store, report) = match LaneAStore::open(&data_dir) {
         Ok(opened) => opened,
         Err(crate::store::StoreError::Locked) => {
             return Err(StartError::AlreadyRunning {
                 data_dir,
-                holder: previous,
+                holder: read_host_json(&host_json),
             });
         }
         Err(e) => return Err(format!("thread store: {e}").into()),
     };
+    let previous = read_host_json(&host_json);
     let stall = StallRecorder::open(&data_dir).map_err(|e| format!("stall log: {e}"))?;
     let ticker = stall.spawn_ticker();
     if let Some(previous) = &previous {
@@ -1367,6 +1370,42 @@ mod tests {
 
     fn alive(child: &mut std::process::Child) -> bool {
         child.try_wait().unwrap().is_none()
+    }
+
+    /// Opening the store can wait for a lock the previous host still held for a moment; engine
+    /// groups that host recorded meanwhile are still cleaned up (host.json is read after the lock).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_that_waited_for_the_store_lock_kills_the_leftovers_recorded_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let (held, _) = LaneAStore::open(dir.path()).unwrap();
+        let mut codex = group_named(dir.path(), "codex");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let data = dir.path().to_path_buf();
+        let starting = tokio::spawn(async move { start(fake_cfg(&data, 0)).await });
+        // The new host is waiting for the lock; the old one records its engine group, then goes.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let record = HostJson {
+            pid: 1,
+            pgid: 1,
+            engine_groups: vec![GroupRecord {
+                pgid: codex.id() as i32,
+                identity: process_identity(codex.id() as i32).unwrap(),
+            }],
+            ..HostJson::default()
+        };
+        std::fs::write(
+            dir.path().join("host.json"),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        drop(held);
+        let running = starting.await.unwrap().unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            !alive(&mut codex),
+            "the group recorded while the host waited is killed"
+        );
+        running.shutdown().await;
     }
 
     #[test]

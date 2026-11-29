@@ -16,7 +16,7 @@ fn all_scenarios_load() {
             count += 1;
         }
     }
-    assert_eq!(count, 19);
+    assert_eq!(count, 20);
 }
 #[test]
 fn steer_error_only_outbound_contains_steer() {

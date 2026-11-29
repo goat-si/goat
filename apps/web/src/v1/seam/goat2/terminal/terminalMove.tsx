@@ -7,6 +7,7 @@
 // sidebar's header once there are two or more terminals) with that group's markup, without editing the lifted file.
 // Listed in docs/PROVENANCE.md (P3-T panel move).
 import type { ScopedThreadRef } from "@goat/contracts";
+import { scopedThreadKey } from "@goat/client-runtime/environment";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useShallow } from "zustand/react/shallow";
@@ -16,8 +17,14 @@ import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/po
 import { focusTerminal } from "../../../lib/terminalFocus";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../../terminalUiStateStore";
+import { MAX_TERMINALS_PER_GROUP } from "../../../types";
 
 const NO_IDS: readonly string[] = [];
+
+/** The drawer split a terminal left for a panel tab: its group and the pane before it (null: it was first). */
+type DrawerOrigin = { readonly groupId: string; readonly after: string | null };
+const drawerOrigins = new Map<string, DrawerOrigin>();
+const originKey = (threadRef: ScopedThreadRef, terminalId: string) => `${scopedThreadKey(threadRef)}\0${terminalId}`;
 
 /** The thread's terminal ids that right-panel terminal tabs hold (v1 panelTerminalIds). */
 export function usePanelTerminalIds(threadRef: ScopedThreadRef | null): readonly string[] {
@@ -48,7 +55,13 @@ export function useReconcilePanelTerminals(threadRef: ScopedThreadRef, summaries
  * layout when its last terminal goes (terminalUiStateStore.ts:411-412), height included; a move keeps the height. */
 export function moveDrawerTerminalToPanel(threadRef: ScopedThreadRef, terminalId: string): void {
   const drawer = useTerminalUiStateStore.getState();
-  const { terminalHeight } = selectThreadTerminalUiState(drawer.terminalUiStateByThreadKey, threadRef);
+  const { terminalHeight, terminalGroups } = selectThreadTerminalUiState(drawer.terminalUiStateByThreadKey, threadRef);
+  // A pane of a split remembers its split, so moving it back rejoins it (S13 follow-up 4).
+  const group = terminalGroups.find(({ terminalIds }) => terminalIds.includes(terminalId));
+  if (group && group.terminalIds.length > 1) {
+    const index = group.terminalIds.indexOf(terminalId);
+    drawerOrigins.set(originKey(threadRef, terminalId), { groupId: group.id, after: group.terminalIds[index - 1] ?? null });
+  } else drawerOrigins.delete(originKey(threadRef, terminalId));
   drawer.closeTerminal(threadRef, terminalId);
   drawer.setTerminalHeight(threadRef, terminalHeight);
   useRightPanelStore.getState().openTerminal(threadRef, terminalId);
@@ -56,10 +69,23 @@ export function moveDrawerTerminalToPanel(threadRef: ScopedThreadRef, terminalId
 }
 
 /** Right-panel tab -> drawer: the tab lets the terminal go (the tab closes with its last terminal) and the drawer takes
- * it as a new group, opening the drawer (v1 newTerminal). */
+ * it back into the split it came from when that group is still there with room (after the pane it followed, else at the
+ * end, in the group's direction), otherwise as a new group (v1 newTerminal); either way the drawer opens. */
 export function movePanelTerminalToDrawer(threadRef: ScopedThreadRef, surfaceId: string, terminalId: string): void {
   useRightPanelStore.getState().closeTerminal(threadRef, surfaceId, terminalId);
-  useTerminalUiStateStore.getState().newTerminal(threadRef, terminalId);
+  const key = originKey(threadRef, terminalId);
+  const origin = drawerOrigins.get(key);
+  drawerOrigins.delete(key);
+  const drawer = useTerminalUiStateStore.getState();
+  const { terminalGroups } = selectThreadTerminalUiState(drawer.terminalUiStateByThreadKey, threadRef);
+  const group = origin && terminalGroups.find(({ id }) => id === origin.groupId);
+  if (group && group.terminalIds.length > 0 && group.terminalIds.length < MAX_TERMINALS_PER_GROUP) {
+    // v1's split inserts after the active pane of the active group and sets the group's direction.
+    const anchor = origin.after !== null && group.terminalIds.includes(origin.after) ? origin.after : group.terminalIds.at(-1)!;
+    drawer.setActiveTerminal(threadRef, anchor);
+    if (group.splitDirection === "vertical") drawer.splitTerminalVertical(threadRef, terminalId);
+    else drawer.splitTerminal(threadRef, terminalId);
+  } else drawer.newTerminal(threadRef, terminalId);
   focusTerminal(threadRef, terminalId);
 }
 

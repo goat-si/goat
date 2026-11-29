@@ -19,11 +19,17 @@
 #
 # Post-push check red (only after a fast path) = goat2 is broken by YOUR merge: fix forward at once, first thing.
 # Env: GOAT2_MERGE_DRY=1 -> everything except the goat2 push and lock (uses refs/locks/goat2-merge-dry, push --dry-run).
+#      GOAT2_MERGE_SKIP_TESTS="<test names>" -> owner-waived tests only (named in the commit message).
 #      GOAT2_MERGE_SKIP_GATES=1, GOAT2_MERGE_TEST_BASE=<rev> -> testing this script only; never for a real merge.
 set -uo pipefail
 G() { git -c user.name=JUN -c user.email=jun@lidgeai.com "$@"; }   # author/committer JUN on every machine
 BR=${1:?lane branch}; WHAT=${2:?one-line description}
 DRY=${GOAT2_MERGE_DRY:-}; SKIP=${GOAT2_MERGE_SKIP_GATES:-}
+# Owner test waivers only (named tests, space-separated): GOAT2_MERGE_SKIP_TESTS="mod::tests::a mod::tests::b".
+# Each is passed as `-- --skip <name>` (substring match, so use full paths) and written into the merge commit message.
+WAIVED=${GOAT2_MERGE_SKIP_TESTS:-}
+SKIPARGS=()
+if [ -n "$WAIVED" ]; then SKIPARGS=(--); for t in $WAIVED; do SKIPARGS+=(--skip "$t"); done; fi
 ROOT=$(git rev-parse --show-toplevel) || exit 1
 cd "$ROOT"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "worktree not clean: commit or stash first"; exit 1; }
@@ -43,7 +49,7 @@ gates() {
   pnpm install --frozen-lockfile >/dev/null &&
   cargo fmt --check &&
   cargo clippy --workspace -- -D warnings &&
-  cargo test --workspace &&
+  cargo test --workspace ${SKIPARGS[@]+"${SKIPARGS[@]}"} &&
   pnpm -r typecheck &&
   markers
 }
@@ -59,6 +65,7 @@ lock() {
     fi
     sleep 5
   done
+  git fetch -q origin goat2   # the wait above can take minutes: read goat2 AFTER holding the lock (P3-D/E2 report)
 }
 release() {
   [ -n "$RLV" ] && git push -q --force-with-lease="$RL:$RLV" origin ":$RL" 2>/dev/null
@@ -71,15 +78,19 @@ push_goat2() { if [ -n "$DRY" ]; then git push --dry-run origin HEAD:goat2; else
 git fetch -q origin goat2 "$BR" || { echo "fetch failed (is $BR pushed?)"; exit 1; }
 HEAD_SHA=$(git rev-parse "origin/$BR")
 MSG="$BR: $WHAT (squash of $BR@${HEAD_SHA:0:11})"
+[ -n "$WAIVED" ] && MSG="$MSG
+
+Owner test waiver: skipped $WAIVED"
 
 for round in 1 2 3 4; do
+  git fetch -q origin goat2 || exit 1   # every round starts from the current goat2
   git checkout -q --detach "${GOAT2_MERGE_TEST_BASE:-origin/goat2}" || exit 1
   BASE=$(git rev-parse HEAD)
   if ! git merge --squash -q "origin/$BR" >/dev/null 2>&1; then
     git reset -q --hard; echo "CONFLICT: $BR does not merge cleanly into goat2 $BASE. Merge origin/goat2 into your branch, fix, push, rerun."; exit 1
   fi
   if git diff --cached --quiet; then echo "nothing to merge: $BR is already in goat2"; exit 0; fi
-  G commit -q -m "$MSG" || exit 1
+  G commit -q -m "$(printf "%b" "$MSG")" || exit 1
   CAND=$(git rev-parse HEAD)
   echo "round $round: gating squash $CAND on goat2 $BASE (no lock held)"
   gates || { echo "GATE FAILED on $CAND"; git reset -q --hard "$BASE"; exit 1; }

@@ -346,6 +346,23 @@ impl McpHost for Host {
             };
         }
         // Held until the child's first input made it busy, so parallel starts cannot pass the cap.
+        // G9c: the child runs on this thread's provider instance, so a model id another provider
+        // lists (and this one does not) would run under the wrong driver; refused before any
+        // write. Ids nobody lists (custom models) stay allowed.
+        if let (Some(model), Some(parent)) = (&args.model, self.inner.store.card(&caller.thread_id))
+        {
+            let instance = parent.engine.provider_instance_id.to_string();
+            if let Some(other) = self.inner.providers.model_elsewhere(&instance, model) {
+                let (own, theirs) = crate::core::commands::provider_names(self, &instance, &other);
+                return err(
+                    ErrorCode::InvalidRequest,
+                    "model_provider",
+                    format!(
+                        "This thread runs on {own}, and {model} is a {theirs} model. Omit model to give the child this thread's model."
+                    ),
+                );
+            }
+        }
         let Some(reservation) = self.reserve_child(&caller.thread_id) else {
             return SurfaceResult::err(
                 ErrorCode::ResourceExhausted,

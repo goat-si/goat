@@ -33,7 +33,7 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use tokio::{
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, oneshot},
     task::JoinHandle,
 };
 
@@ -218,6 +218,10 @@ impl Tx {
         }
     }
 }
+/// Changes tab reads (vcs_diff / vcs_patch) one connection may have in flight (v1 review.ts:48 reads 4
+/// patches at once); more are refused with busy.
+const VCS_READS_IN_FLIGHT: usize = 4;
+
 fn send(tx: &Tx, frame: impl serde::Serialize) {
     let Ok(text) = serde_json::to_string(&frame) else {
         // Never the frame content (it can hold sign-in links): only that it was dropped.
@@ -305,12 +309,17 @@ async fn connection(socket: WebSocket, app: App) {
     let tx = Tx::new(raw_tx, app.options.queue_cap_bytes);
     let mut subs: HashMap<String, (JoinHandle<()>, Option<mpsc::UnboundedSender<ItemId>>)> =
         HashMap::new();
+    // This connection's providers subscription ids (see the refresh_providers answer below).
+    let providers_subs: ProvidersFlush = Arc::default();
     let mut last_seen = Instant::now();
     // Terminal output has its own bounded queue: a slow client makes terminal streams wait and catch
     // up from their buffers, never grows this process (lane P3-T).
     let (terminal_tx, mut terminal_rx) =
         mpsc::channel::<Value>(crate::terminal::ws::TERMINAL_FRAMES);
     let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
+    // Changes tab reads in flight on this connection (lane P3-D): at most VCS_READS_IN_FLIGHT, and
+    // each answer waits for the client to read the queue down before it is queued.
+    let vcs_slots = Arc::new(tokio::sync::Semaphore::new(VCS_READS_IN_FLIGHT));
     // Workspace listings and open-folder watches (lane P3-F); their frames share the control channel.
     let mut files_conn = crate::files::ws::Conn::default();
     // Terminal command results and errors: small control frames, never dropped.
@@ -333,10 +342,25 @@ async fn connection(socket: WebSocket, app: App) {
                         let frame = { let mut spawn_sub = |sub_id: String, handle: JoinHandle<()>| { if let Some((old,_)) = subs.insert(sub_id,(handle,None)) { old.abort(); } };
                             let Some(frame) = crate::terminal::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut terminal_conn, &mut spawn_sub) else { continue };
                             match crate::files::ws::handle(frame, &app.host, &terminal_ctrl_tx, &mut files_conn, &mut spawn_sub) { Some(frame) => frame, None => continue } };
+                        // list_refs (lane R-REF) is a git read: answered by the vcs_refs module, outside the command lock.
+                        let frame = match crate::vcs_refs::take_frame(frame) {
+                            Ok((req_id, request)) => { let tx=tx.clone(); tokio::spawn(async move { send(&tx, crate::vcs_refs::reply(req_id, request).await) }); continue; }
+                            Err(frame) => frame,
+                        };
                         if is_command(&frame) {
                             let Some(req_id) = req_id else { error(&tx,None,None,"bad_frame","missing reqId"); continue; };
                             let host=app.host.clone(); let tx=tx.clone();
-                            tokio::spawn(async move { match host.command(frame).await { Ok(value) => send(&tx,HostFrame::command_ok(req_id,value)), Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
+                            // refresh_providers: before the answer, every providers subscription
+                            // this connection has at that moment sends the current list from its
+                            // own task (the only sender of its frames, so a list never arrives
+                            // after a newer one), so the client has it when the answer arrives.
+                            let refresh = matches!(frame, ClientFrame::RefreshProviders { .. }).then(|| providers_subs.clone());
+                            tokio::spawn(async move { match host.command(frame).await {
+                                Ok(value) => {
+                                    if let Some(subs) = refresh { flush_providers(&subs).await; }
+                                    send(&tx,HostFrame::command_ok(req_id,value))
+                                }
+                                Err(e) => send(&tx,HostFrame::command_err(req_id,e)) } });
                             continue;
                         }
                         match frame {
@@ -350,28 +374,55 @@ async fn connection(socket: WebSocket, app: App) {
                                 let host=app.host.clone(); let tx=tx.for_subscription(); let id=sub_id.clone(); let (resync_tx,resync_rx)=mpsc::unbounded_channel(); let coalesce=Coalesce{every:app.options.coalesce,bytes:app.options.coalesce_bytes};
                                 let handle=tokio::spawn(async move { thread(host,tx,id,thread_id,after,resync_rx,coalesce).await }); subs.insert(sub_id,(handle,Some(resync_tx)));
                             }
-                            ClientFrame::Unsubscribe { sub_id } => { if let Some((handle,_))=subs.remove(&sub_id) { handle.abort(); } }
+                            ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().expect("providers subs").remove(&sub_id); if let Some((handle,_))=subs.remove(&sub_id) { handle.abort(); } }
                             ClientFrame::ResyncItem { sub_id, item_id } => { if let Some((_,Some(sender)))=subs.get(&sub_id) { let _=sender.send(item_id); } }
                             ClientFrame::ReadPage { req_id, thread_id, before, limit } => {
                                 if limit > 500 || limit == 0 { error(&tx,None,Some(req_id),"bad_frame","limit must be between 1 and 500"); continue; }
                                 let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
                                     let id=thread_id.clone(); let result=tokio::task::spawn_blocking(move || store.read_page(&id,before,limit as usize)).await;
-                                    // A page the client asked for is a burst: its unread rest does not
-                                    // count against the subscriptions' live frames.
-                                    match result { Ok(Ok((lines,has_more))) => { send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}); tx.burst_done(); } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
+                                    // A page the client asked for is a burst (its unread rest does not
+                                    // count against the subscriptions' live frames) only when the queue
+                                    // had room for one, as for the other bursts: burst_done moves the
+                                    // watermark every subscription shares, so a client asking for pages
+                                    // without reading would otherwise free a full cap each time.
+                                    match result { Ok(Ok((lines,has_more))) => { let room=tx.has_burst_room(); send(&tx,HostFrame::Page {req_id,thread_id,lines,has_more}); if room { tx.burst_done(); } } Ok(Err(e)) => error(&tx,None,Some(req_id),"store_error",e), Err(e) => error(&tx,None,Some(req_id),"store_error",e) }
                                 });
                             }
                             ClientFrame::Pong { .. } => {}
+                            // Changes tab lists and patches (lane P3-D): read-only, outside the command lock.
+                            ClientFrame::VcsDiff { req_id, thread_id, scope, run_id, ignore_whitespace } => {
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = crate::checkpoint::serve_diff(store.as_ref(),&svc,&thread_id,&scope,run_id.as_ref(),ignore_whitespace.unwrap_or(true)).await;
+                                    tx.wait_drained().await;
+                                    match answer { Some(diff) => send(&tx,HostFrame::VcsDiff {req_id,thread_id,diff}), None => error(&tx,None,Some(req_id),"thread_not_found","no such thread") }
+                                    drop(slot);
+                                });
+                            }
+                            ClientFrame::VcsPatch { req_id, thread_id, from, to, paths, ignore_whitespace } => {
+                                let Some(svc)=app.host.checkpoints() else { error(&tx,None,Some(req_id),"not_available","this host serves no diffs"); continue; };
+                                let Ok(slot)=vcs_slots.clone().try_acquire_owned() else { error(&tx,None,Some(req_id),"busy","too many diff reads in flight on this connection"); continue; };
+                                let store=app.host.store(); let tx=tx.clone(); tokio::spawn(async move {
+                                    let answer = crate::checkpoint::serve_patch(store.as_ref(),&svc,&thread_id,&from,&to,&paths,ignore_whitespace.unwrap_or(true)).await;
+                                    tx.wait_drained().await;
+                                    match answer { Ok(patch) => send(&tx,HostFrame::VcsPatch {req_id,thread_id,patch}), Err((code,message)) => error(&tx,None,Some(req_id),code,message) }
+                                    drop(slot);
+                                });
+                            }
                             ClientFrame::SubscribeProviders { sub_id } => {
                                 if let Some((handle,_)) = subs.remove(&sub_id) { handle.abort(); }
+                                let (flush_tx, flush_rx) = mpsc::unbounded_channel();
+                                providers_subs.lock().expect("providers subs").insert(sub_id.clone(), flush_tx);
                                 let rx=app.host.watch_providers(); let tx=tx.for_subscription(); let id=sub_id.clone();
-                                let handle=tokio::spawn(async move { providers(rx,tx,id).await }); subs.insert(sub_id,(handle,None));
+                                let handle=tokio::spawn(async move { providers(rx,tx,id,flush_rx).await }); subs.insert(sub_id,(handle,None));
                             }
                             // Lanes E and P2-E implement these feeds (structure/71 I-1, I-2); until then the
                             // refusal carries the subId so the client can match it.
                             ClientFrame::SubscribeInbox { sub_id }
                             | ClientFrame::SubscribeAttention { sub_id, .. }
                             | ClientFrame::SubscribeProjects { sub_id }
+                             | ClientFrame::SubscribeFleet { sub_id }
                             | ClientFrame::SubscribeSettings { sub_id } => {
                                 error(&tx,Some(sub_id),None,"not_available","this feed is not available yet")
                             }
@@ -412,13 +463,41 @@ async fn connection(socket: WebSocket, app: App) {
     }
 }
 
-/// `subscribe_providers`: the whole list once it exists, then again on every change.
+/// A connection's providers subscriptions by subId: a flush asks the subscription's task to send
+/// the list now if it has not sent the current one yet, and answers once it has.
+type ProvidersFlush =
+    Arc<std::sync::Mutex<HashMap<String, mpsc::UnboundedSender<oneshot::Sender<()>>>>>;
+
+/// Every providers subscription the connection has now sends the current list (also when it did
+/// not change: the web port waits for a providers frame after its refresh request) and this
+/// returns once each has queued it; frames go out in queue order, so before anything sent next.
+/// No timeout: a subscription task only queues a frame (never blocks), and one that ended or
+/// was aborted (unsubscribed, replaced) drops its flush receiver, which ends its wait at once.
+async fn flush_providers(subs: &ProvidersFlush) {
+    let waits: Vec<oneshot::Receiver<()>> = subs
+        .lock()
+        .expect("providers subs")
+        .values()
+        .filter_map(|flush| {
+            let (done, wait) = oneshot::channel();
+            flush.send(done).ok().map(|()| wait)
+        })
+        .collect();
+    for wait in waits {
+        let _ = wait.await;
+    }
+}
+
+/// `subscribe_providers`: the whole list once it exists, then again on every change and on
+/// every flush (refresh_providers, before it answers). This task is the only sender of the
+/// subscription's frames and always sends the newest list, so a list never follows a newer one.
 async fn providers(
     mut rx: tokio::sync::watch::Receiver<crate::providers::ProviderList>,
     tx: Tx,
     sub_id: String,
+    mut flush: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
 ) {
-    loop {
+    let send_current = |rx: &mut tokio::sync::watch::Receiver<crate::providers::ProviderList>| {
         let list = rx.borrow_and_update().clone();
         if let Some(providers) = list {
             send(
@@ -429,8 +508,20 @@ async fn providers(
                 },
             );
         }
-        if rx.changed().await.is_err() {
-            return;
+    };
+    send_current(&mut rx);
+    loop {
+        tokio::select! {
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                send_current(&mut rx);
+            }
+            Some(done) = flush.recv() => {
+                send_current(&mut rx);
+                let _ = done.send(());
+            }
         }
     }
 }
@@ -1164,6 +1255,8 @@ mod tests {
         /// Calls of [WsHost::cards_caught_up].
         caught_up: std::sync::atomic::AtomicUsize,
         caught_up_signal: tokio::sync::Notify,
+        /// The providers list; refresh_providers publishes on it and answers at once.
+        providers: tokio::sync::watch::Sender<crate::providers::ProviderList>,
     }
     #[async_trait]
     impl WsHost for Fake {
@@ -1225,6 +1318,9 @@ mod tests {
         fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
             self.terminals.clone()
         }
+        fn watch_providers(&self) -> tokio::sync::watch::Receiver<crate::providers::ProviderList> {
+            self.providers.subscribe()
+        }
         async fn command(&self, command: Command) -> CommandReply {
             if matches!(command, Command::RenameThread { .. }) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1234,6 +1330,16 @@ mod tests {
                     thread_id: Some("t".into()),
                     ..Default::default()
                 }),
+                Command::RefreshProviders { .. } => {
+                    // Only the first refresh changes the list; later ones find it unchanged
+                    // and must still put a providers frame before their answer.
+                    self.providers.send_if_modified(|list| {
+                        let first = list.is_none();
+                        list.get_or_insert_with(Vec::new);
+                        first
+                    });
+                    Ok(CommandValue::default())
+                }
                 _ => Err(command_error(Reason::NotAllowed, "refused")),
             }
         }
@@ -1276,6 +1382,7 @@ mod tests {
             cursor: crate::cursor::CursorHub::new(),
             caught_up: std::sync::atomic::AtomicUsize::new(0),
             caught_up_signal: tokio::sync::Notify::new(),
+            providers: tokio::sync::watch::channel(None).0,
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -1363,6 +1470,113 @@ mod tests {
         assert_eq!(page["type"], "page");
         assert_eq!(page["lines"].as_array().unwrap().len(), 1);
         assert_eq!(page["hasMore"], false);
+    }
+    #[tokio::test]
+    async fn list_refs_answers_the_folders_refs_or_is_repo_false() {
+        let (dir, _host, url) = setup().await;
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@goat.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-m",
+                "one",
+            ],
+            &["branch", "dev"],
+        ] {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", repo.join(".no-global"))
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_DIR")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+        let mut ws = connect(&url).await;
+        let cwd = repo.to_string_lossy().into_owned();
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l1","clientRequestId":"k1","cwd":cwd}),
+        )
+        .await;
+        let reply = read(&mut ws).await;
+        assert_eq!(
+            (
+                reply["type"].as_str(),
+                reply["reqId"].as_str(),
+                reply["ok"].as_bool()
+            ),
+            (Some("command_result"), Some("l1"), Some(true)),
+            "{reply}"
+        );
+        let list = &reply["value"]["listRefs"];
+        assert_eq!(list["isRepo"], true);
+        assert_eq!(list["hasPrimaryRemote"], false);
+        assert_eq!(list["isAtRepositoryRoot"], true);
+        let names: Vec<_> = list["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["main", "dev"]);
+        assert_eq!(list["refs"][0]["current"], true);
+        assert_eq!(
+            (list["totalCount"].as_u64(), list["nextCursor"].is_null()),
+            (Some(2), true)
+        );
+        // Same clientRequestId, different arguments: a read is answered afresh, never replayed or refused.
+        write(&mut ws, json!({"type":"list_refs","reqId":"l2","clientRequestId":"k1","cwd":cwd,"limit":1,"refKind":"local"})).await;
+        let page = read(&mut ws).await;
+        assert_eq!(
+            page["value"]["listRefs"]["refs"].as_array().unwrap().len(),
+            1,
+            "{page}"
+        );
+        assert_eq!(page["value"]["listRefs"]["nextCursor"], 1);
+        let plain = dir.path().join("missing").to_string_lossy().into_owned();
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l3","clientRequestId":"k3","cwd":plain}),
+        )
+        .await;
+        assert_eq!(
+            read(&mut ws).await,
+            json!({"type":"command_result","reqId":"l3","ok":true,"value":{"listRefs":{"refs":[],"isRepo":false,"hasPrimaryRemote":false,"nextCursor":null,"totalCount":0}}})
+        );
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l4","clientRequestId":"k4","cwd":"relative/repo"}),
+        )
+        .await;
+        let refused = read(&mut ws).await;
+        assert_eq!(
+            (refused["ok"].as_bool(), refused["error"]["reason"].as_str()),
+            (Some(false), Some("invalid_request")),
+            "{refused}"
+        );
+        write(
+            &mut ws,
+            json!({"type":"list_refs","reqId":"l5","clientRequestId":"k5","cwd":cwd,"limit":0}),
+        )
+        .await;
+        let bad = read(&mut ws).await;
+        assert_eq!(
+            (bad["code"].as_str(), bad["message"].as_str()),
+            (Some("bad_frame"), Some("not a valid list_refs frame")),
+            "{bad}"
+        );
     }
     #[tokio::test]
     async fn cards_initial_live_and_epoch_reset() {
@@ -2626,6 +2840,7 @@ mod tests {
             cursor: crate::cursor::CursorHub::new(),
             caught_up: std::sync::atomic::AtomicUsize::new(0),
             caught_up_signal: tokio::sync::Notify::new(),
+            providers: tokio::sync::watch::channel(None).0,
         });
         tokio::spawn(host.cursor.clone().run());
         let listener = super::test_listener();
@@ -2843,6 +3058,42 @@ mod tests {
         assert_eq!((resets, caught_up), (0, 1));
     }
 
+    /// Jun's Dev report ("The host did not send its provider list for the refresh."): the web
+    /// port reads the refresh answer as "the refreshed list is here". The fake publishes the list
+    /// and answers at once; on this single-threaded runtime the command task would send its answer
+    /// before the subscription task runs, unless the answer waits for every providers subscription
+    /// to send the current list first (each subscription's task is the only sender of its frames,
+    /// so a list never arrives after a newer one: item 3 review r2 P1).
+    #[tokio::test]
+    async fn a_refresh_answer_comes_after_the_refreshed_list() {
+        let (_dir, _host, url) = setup().await;
+        let mut ws = connect(&url).await;
+        write(&mut ws, json!({"type":"subscribe_providers","subId":"p"})).await;
+        for round in 0..3 {
+            let req = format!("rf{round}");
+            write(
+                &mut ws,
+                json!({"type":"refresh_providers","reqId":req,"clientRequestId":req}),
+            )
+            .await;
+            let mut before = Vec::new();
+            let answer = loop {
+                let v = read(&mut ws).await;
+                if v["type"] == "command_result" && v["reqId"] == req {
+                    break v;
+                }
+                before.push(v);
+            };
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert!(
+                before.iter().any(|f| f["type"] == "providers"
+                    && f["subId"] == "p"
+                    && f["providers"] == json!([])),
+                "round {round}: no providers frame before the answer: {before:?}"
+            );
+        }
+    }
+
     /// Review round 4 P1: deltas larger than a flush piece went out as bursts without any
     /// bound, so a client that stopped reading queued everything (41 MB at a 64 KB cap).
     #[tokio::test]
@@ -3000,19 +3251,18 @@ mod tests {
         assert!(frames > 1, "sent in pieces");
     }
 
-    // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails.
+    // v1 Manager.ts:2699-2707: a write to an exited session returns quietly; an unknown one fails, and so does
+    // one to a session a person closed (v1 closeSession deletes it, Manager.ts:1912; S13 follow-up 1: the host
+    // removes a closed terminal from the core).
     #[tokio::test]
     async fn typing_into_an_ended_terminal_is_ignored_but_an_unknown_terminal_is_refused() {
         let (core, _dir, url) = terminal_setup().await;
         let mut ws = connect(&url).await;
         let id = open_and_watch(&mut ws).await;
-        write(
-            &mut ws,
-            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
-        )
-        .await;
+        core.finish(&id, "exited", Some(0));
+        core.close_streams(&id, json!({"reason": "exited", "exit_code": 0}));
         let exited = read_until(&mut ws, |f| f["type"] == "terminal_exited").await;
-        assert_eq!(exited["reason"], "killed");
+        assert_eq!(exited["reason"], "exited");
         for frame in [
             json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
             json!({"type":"terminal_resize","terminalId":id,"cols":100,"rows":30}),
@@ -3024,6 +3274,24 @@ mod tests {
         let err = read_until(&mut ws, |f| f["type"] == "error").await;
         assert_eq!(err["code"], "terminal_error");
         assert_eq!(err["message"], "t999: terminal t999 is not attached");
+
+        write(
+            &mut ws,
+            json!({"type":"terminal_close","reqId":"c1","clientRequestId":"k4","terminalId":id}),
+        )
+        .await;
+        let closed = read_until(&mut ws, |f| f["reqId"] == "c1").await;
+        assert_eq!(closed["ok"], true, "{closed}");
+        write(
+            &mut ws,
+            json!({"type":"terminal_input","terminalId":id,"data":"ls\r"}),
+        )
+        .await;
+        let err = read_until(&mut ws, |f| f["type"] == "error").await;
+        assert_eq!(
+            err["message"],
+            format!("{id}: terminal {id} is not attached")
+        );
         assert!(
             !core
                 .log()

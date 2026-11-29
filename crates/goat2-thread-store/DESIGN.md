@@ -9,6 +9,7 @@ v1 rules this crate carries over are listed in `docs/PROVENANCE.md` (section goa
 ```
 <dataDir>/
   store.lock                   exclusive lock (std File::try_lock); a second open fails with Locked
+                               after waiting up to 1 s (a child mid fork/exec briefly shares the lock)
   cards.sqlite                 card index (cache). WAL, synchronous=NORMAL, user_version = 1
   threads/<threadId>/
     goat.jsonl                 header {"v":1,"epoch":uuid}, then one LogLine per line {v, seq, at, type, ...}

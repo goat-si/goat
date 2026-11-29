@@ -719,3 +719,51 @@ fn a_settle_naming_its_run_is_stale_while_anything_is_queued() {
     let plan = decide(&unnamed, &c, &f, &child, NOW).unwrap();
     assert_eq!(plan.cancel_inputs, vec![InputId::from("c")]);
 }
+
+#[test]
+fn the_wake_tracker_keeps_the_newest_card_of_each_thread() {
+    use super::timers::Wakes;
+    let mut c = card();
+    snoozed(&mut c, NOW + 1_000, NOW - 1_000);
+    c.card_seq = 5;
+    c.applied_seq = 10;
+    let mut w = Wakes::default();
+    w.update(std::sync::Arc::new(c.clone()));
+    assert_eq!(w.next_due(), Some(NOW + 1_000));
+    assert!(w.due(NOW).is_empty());
+    assert_eq!(w.due(NOW + 1_000).len(), 1);
+    // An older card (lower cardSeq) arriving late never replaces the newer one.
+    let mut older = c.clone();
+    older.card_seq = 4;
+    older.snoozed_until = None;
+    w.update(std::sync::Arc::new(older));
+    assert_eq!(w.next_due(), Some(NOW + 1_000));
+    // Same cardSeq, higher appliedSeq (a write that changed no card field) is newer.
+    let mut unsnoozed = c.clone();
+    unsnoozed.applied_seq = 11;
+    unsnoozed.snoozed_until = None;
+    w.update(std::sync::Arc::new(unsnoozed));
+    assert_eq!(w.next_due(), None);
+    // A removal older than the newest card is ignored; a newer one clears the thread.
+    w.update(std::sync::Arc::new(c.clone().tap_seq(6, 12)));
+    w.remove(&c.id, 5);
+    assert_eq!(w.next_due(), Some(NOW + 1_000));
+    w.remove(&c.id, 7);
+    assert_eq!(w.next_due(), None);
+    // An archived thread keeps its snooze (v1 archive does): no wake.
+    let mut archived = c.clone().tap_seq(8, 13);
+    archived.archived_at = Some(at(NOW - 10));
+    w.update(std::sync::Arc::new(archived));
+    assert!(w.due(NOW + 1_000).is_empty());
+}
+
+trait TapSeq {
+    fn tap_seq(self, card_seq: u64, applied_seq: u64) -> Self;
+}
+impl TapSeq for ThreadCard {
+    fn tap_seq(mut self, card_seq: u64, applied_seq: u64) -> Self {
+        self.card_seq = card_seq;
+        self.applied_seq = applied_seq;
+        self
+    }
+}

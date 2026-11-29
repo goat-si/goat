@@ -1,0 +1,11 @@
+{
+  "type": "command_result",
+  "reqId": "r",
+  "ok": true,
+  "value": {
+    "assetUrl": {
+      "relativeUrl": "/assets/t/att-1?t=signed",
+      "expiresAt": 1795930000000
+    }
+  }
+}

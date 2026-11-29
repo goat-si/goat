@@ -671,6 +671,44 @@
             "thread"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A terminal frame (named by its step id) was refused. `terminal` is the terminal the refusal names: GOAT 2 error frames start with it, a v1 RPC failure answers the call that named it. Open refusals name none (GOAT 2's terminal_open has no terminal yet).",
+          "properties": {
+            "code": {
+              "$ref": "#/definitions/TerminalRefusal"
+            },
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "terminal.refused"
+              ],
+              "type": "string"
+            },
+            "step": {
+              "type": "string"
+            },
+            "terminal": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "id",
+            "kind",
+            "step",
+            "thread"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1395,6 +1433,192 @@
             "thread"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "do": {
+              "enum": [
+                "terminal_input"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "malformed": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "repeat": {
+              "format": "uint32",
+              "minimum": 0.0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "data",
+            "do",
+            "id",
+            "terminal",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "do": {
+              "enum": [
+                "terminal_resize"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "malformed": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "rows": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cols",
+            "do",
+            "id",
+            "rows",
+            "terminal",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "do": {
+              "enum": [
+                "terminal_subscribe"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "malformed": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "rows": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "terminal": {
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cols",
+            "do",
+            "id",
+            "rows",
+            "terminal",
+            "thread"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "cols": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "do": {
+              "enum": [
+                "terminal_open"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "malformed": {
+              "additionalProperties": true,
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "rows": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "thread": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cols",
+            "do",
+            "id",
+            "rows",
+            "thread"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -1467,6 +1691,18 @@
       ],
       "type": "object"
     },
+    "TerminalRefusal": {
+      "enum": [
+        "input_empty",
+        "input_too_long",
+        "grid_out_of_range",
+        "bad_frame",
+        "unknown_terminal",
+        "cwd_not_found",
+        "other"
+      ],
+      "type": "string"
+    },
     "ThreadDecl": {
       "additionalProperties": false,
       "properties": {
@@ -1530,7 +1766,8 @@
         "command.refused",
         "request.opened",
         "request.resolved",
-        "needs.count"
+        "needs.count",
+        "terminal.refused"
       ],
       "type": "string"
     },

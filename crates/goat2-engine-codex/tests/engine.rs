@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use goat2_contracts::{
     EngineConfig, EngineDriver, EngineRef, InputId, ModelSelection, ProviderInstanceId,
-    RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItemBody,
+    RequestKind, RequestOutcome, RuntimeMode, ThreadId, TurnItemBody, TurnItemStatus,
 };
 use goat2_engine_api::{
     EngineEvent, EngineFactory, EngineHandle, EngineInput, McpEndpoint, RequestAnswer, SessionSpec,
@@ -606,6 +606,162 @@ async fn process_death_closes_open_requests() {
             .await,
         TurnStartResult::Declined { .. }
     ));
+}
+
+#[tokio::test]
+async fn a_start_whose_process_dies_before_turn_start_is_declined() {
+    // The process ends while the start reads its settings: turn/start was never written, so
+    // the start is Declined (nothing sent; the host may retry), never Unknown.
+    let t = load("codex-0.167.0/basic.json");
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("config/read"));
+    entries.push(Entry::RuntimeExit {
+        status: goat2_engine_codex::transcript::ExitKind::Error,
+        error: None,
+    });
+    let t = synthetic("death-while-configuring", entries);
+    let h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    let result = h
+        .session
+        .start_turn(
+            input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+            &settings(RuntimeMode::ApprovalRequired),
+        )
+        .await;
+    assert!(
+        matches!(result, TurnStartResult::Declined { .. }),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_running_command_shows_first_and_its_completion_keeps_id_and_place() {
+    // v1 item/started: a running command is a turn item before Codex asks for approval; its
+    // item/completed (here failed, as recorded) supersedes it with the same id and position.
+    let t = load("codex-0.167.0/approval.json");
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(input("goat-input-1", "Run exactly this shell command once: touch approved.txt  Then reply with exactly: DONE"), &settings(RuntimeMode::ApprovalRequired))
+            .await,
+    );
+    let before = until(&mut h, |e| matches!(e, EngineEvent::RequestOpened { .. })).await;
+    let started: Vec<_> = before
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemStarted { item, .. } => Some(item.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "{before:#?}");
+    let running = &started[0];
+    assert_eq!(running.status, TurnItemStatus::Running);
+    assert_eq!(running.completed_at, None);
+    assert!(matches!(
+        &running.body,
+        TurnItemBody::CommandExecution { input, output: None, output_omitted: None, .. } if input.contains("touch approved.txt")
+    ));
+    let Some(EngineEvent::RequestOpened { key, .. }) = before.last().cloned() else {
+        unreachable!()
+    };
+    h.session
+        .answer_request(
+            &key,
+            RequestAnswer {
+                outcome: RequestOutcome::Accept,
+                text: None,
+                answers: None,
+            },
+        )
+        .await
+        .unwrap();
+    let after = until(&mut h, is_finished).await;
+    let completed: Vec<_> = after
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } => Some(item.clone()),
+            _ => None,
+        })
+        .collect();
+    let command = completed
+        .iter()
+        .find(|i| i.id == running.id)
+        .expect("the command completes with the running item's id");
+    assert_eq!(command.ordinal, running.ordinal);
+    assert_eq!(command.status, TurnItemStatus::Failed);
+    let answer = completed
+        .iter()
+        .find(|i| matches!(i.body, TurnItemBody::AssistantMessage { .. }))
+        .expect("the answer");
+    assert!(answer.ordinal > running.ordinal);
+    // Only tool items show running: the assistant message never had an ItemStarted.
+    assert!(
+        !after
+            .iter()
+            .any(|e| matches!(e, EngineEvent::ItemStarted { .. }))
+    );
+    finish(h).await;
+}
+
+#[tokio::test]
+async fn a_file_change_shows_only_when_done_and_other_turns_show_nothing() {
+    let t = load("codex-0.167.0/basic.json");
+    let thread = recorded_thread(&t);
+    let turn = recorded_turn(&t);
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let started = |item: Value, turn: &str| {
+        emit(
+            json!({"method": "item/started", "params": {"threadId": thread, "turnId": turn, "startedAtMs": 1_795_953_000_000_i64, "item": item}}),
+        )
+    };
+    let file = json!({"type": "fileChange", "id": "fc-1", "changes": [{"path": "a.txt", "kind": {"type": "add"}}], "status": "inProgress"});
+    let mcp = json!({"type": "mcpToolCall", "id": "mcp-1", "server": "clock", "tool": "curr_time", "arguments": {}, "status": "inProgress"});
+    entries.push(started(file, &turn));
+    entries.push(started(json!({"type": "mcpToolCall", "id": "mcp-other", "server": "clock", "tool": "curr_time", "arguments": {}, "status": "inProgress"}), "someone-elses-turn"));
+    entries.push(started(mcp, &turn));
+    // Codex repeats item/started for the same item: the row keeps its place.
+    entries.push(started(json!({"type": "mcpToolCall", "id": "mcp-1", "server": "clock", "tool": "curr_time", "arguments": {}, "status": "inProgress"}), &turn));
+    entries.push(emit(json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "completedAtMs": 1_795_953_001_000_i64, "item": {"type": "mcpToolCall", "id": "mcp-1", "server": "clock", "tool": "curr_time", "arguments": {}, "status": "completed"}}})));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("item-started", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    let events = until(&mut h, is_finished).await;
+    let started: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            EngineEvent::ItemStarted { turn_id, item } => Some((turn_id.clone(), item.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 2, "{events:#?}");
+    assert!(
+        started
+            .iter()
+            .all(|(t, i)| *t == turn && i.id.as_str() == "mcp-1")
+    );
+    assert_eq!(started[0].1.ordinal, started[1].1.ordinal);
+    assert!(
+        matches!(&started[0].1.body, TurnItemBody::DynamicTool { tool_name: Some(n), .. } if n == "clock.curr_time")
+    );
+    let done = events
+        .iter()
+        .find_map(|e| match e {
+            EngineEvent::ItemCompleted { item, .. } if item.id.as_str() == "mcp-1" => {
+                Some(item.clone())
+            }
+            _ => None,
+        })
+        .expect("the tool completes");
+    assert_eq!(done.ordinal, started[0].1.ordinal);
+    assert_eq!(done.status, TurnItemStatus::Completed);
+    finish(h).await;
 }
 
 #[tokio::test]

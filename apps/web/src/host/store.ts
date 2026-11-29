@@ -203,6 +203,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "settings":
     case "projects":
     case "host_status":
+    case "fleet":
       // These feeds belong to their own views; the thread store ignores them.
       return none(state);
     case "ping":

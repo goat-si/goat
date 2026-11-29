@@ -1,0 +1,9 @@
+{
+  "pid": 1,
+  "port": 1234,
+  "generation": 1,
+  "token": "fixture-token",
+  "owner": "app",
+  "version": "1",
+  "unexpected": true
+}

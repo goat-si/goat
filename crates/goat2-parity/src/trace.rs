@@ -54,6 +54,18 @@ string_enum!(RequestKind {
     Secret,
     UsageLimit
 });
+// Why a terminal frame was refused before it reached the terminal core, in product-neutral words
+// (GOAT 2 error frames and command results, v1 RPC payload decode and terminal manager errors).
+// `other` is a refusal the runner could not name; an expectation never holds it.
+string_enum!(TerminalRefusal {
+    InputEmpty,
+    InputTooLong,
+    GridOutOfRange,
+    BadFrame,
+    UnknownTerminal,
+    CwdNotFound,
+    Other
+});
 /// How a request ended, with the host's literals (v1 `ProviderApprovalDecision` for approvals).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +117,8 @@ pub enum TraceKind {
     RequestResolved,
     #[serde(rename = "needs.count")]
     NeedsCount,
+    #[serde(rename = "terminal.refused")]
+    TerminalRefused,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -241,6 +255,17 @@ pub enum TraceEvent {
         thread: String,
         asks: u32,
         resends: u32,
+    },
+    /// A terminal frame (named by its step id) was refused. `terminal` is the terminal the refusal
+    /// names: GOAT 2 error frames start with it, a v1 RPC failure answers the call that named it.
+    /// Open refusals name none (GOAT 2's terminal_open has no terminal yet).
+    #[serde(rename = "terminal.refused")]
+    TerminalRefused {
+        thread: String,
+        step: String,
+        code: TerminalRefusal,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        terminal: Option<String>,
     },
 }
 #[derive(Debug, Clone, PartialEq, Serialize)]

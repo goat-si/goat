@@ -202,6 +202,8 @@ fn digest_of(args: &Value) -> Value {
 
 /// Run one command with the dedupe rule.
 pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
+    // refresh_providers answers within REFRESH_ANSWER_WITHIN of its arrival.
+    let arrived = tokio::time::Instant::now();
     // A secret answer is refused before anything keeps it (dedupe cache, logs): lanes E and P2-E
     // implement delivery (structure/71 I-3). The reply never quotes the answer.
     if matches!(frame, Command::AnswerSecretRequest { .. }) {
@@ -218,6 +220,10 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
             Reason::InvalidRequest,
             "clientRequestId is empty",
         ));
+    }
+    // refresh_providers has its own path: never the command lock (see refresh_command).
+    if matches!(frame, Command::RefreshProviders { .. }) {
+        return refresh_command(host, frame, key, arrived).await;
     }
     let guard = host.inner.command_lock.lock().await;
     let args = dedupe_args(&frame);
@@ -322,11 +328,112 @@ pub(crate) async fn handle(host: &Host, frame: Command) -> CommandReply {
         key: &key,
         answered,
     };
-    let reply = execute(host, frame).await;
+    let reply = execute(host, frame, arrived).await;
     let _guard = match guard {
         Some(guard) => guard,
         None => host.inner.command_lock.lock().await,
     };
+    {
+        let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
+        if dedupe.len() >= DEDUPE_KEEP {
+            dedupe.clear();
+        }
+        dedupe.insert(
+            key.clone(),
+            DedupeEntry {
+                args: Some(args),
+                reply: reply.clone(),
+                rerun: false,
+            },
+        );
+    }
+    finish.answer(reply.clone());
+    reply
+}
+
+/// Serializes refresh_providers' dedupe check and in-flight registration, so two refreshes with
+/// one clientRequestId never both pass the conflict check (item 3 review r7 P2).
+static REFRESH_ADMISSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+enum RefreshAdmission {
+    Reply(Box<CommandReply>),
+    Wait(tokio::sync::watch::Receiver<Option<CommandReply>>),
+    Run(tokio::sync::watch::Sender<Option<CommandReply>>),
+}
+
+/// refresh_providers with the dedupe rules but never the command lock: a command holding that
+/// lock while it awaits an actor must not push the refresh past its answer bound (item 3 reviews
+/// r3 P1, r5-r7; lane E decision). Its cache and in-flight entries use their own mutexes, so
+/// repeats and conflicts work as for any command; a locked command racing a refresh with the
+/// same clientRequestId can both run (accepted: a refresh is idempotent).
+#[allow(clippy::result_large_err)]
+async fn refresh_command(
+    host: &Host,
+    frame: Command,
+    key: String,
+    arrived: tokio::time::Instant,
+) -> CommandReply {
+    let args = dedupe_args(&frame);
+    let conflict = || {
+        Err(command_error(
+            Reason::IdempotencyConflict,
+            "clientRequestId was already used with different arguments",
+        ))
+    };
+    let admission = {
+        let _admit = REFRESH_ADMISSION.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = host.inner.dedupe.lock().expect("dedupe").get(&key).cloned();
+        let mut in_flight = host.inner.in_flight.lock().expect("in flight");
+        match (cached, in_flight.get(&key)) {
+            (Some(entry), _) if entry.args.as_ref().is_some_and(|a| a != &args) => {
+                RefreshAdmission::Reply(Box::new(conflict()))
+            }
+            (Some(entry), _) if !entry.rerun => {
+                RefreshAdmission::Reply(Box::new(entry.reply.map(|mut v| {
+                    v.deduped = Some(true);
+                    v
+                })))
+            }
+            (_, Some(running)) if running.args != args => {
+                RefreshAdmission::Reply(Box::new(conflict()))
+            }
+            (_, Some(running)) => RefreshAdmission::Wait(running.reply.clone()),
+            _ => {
+                let (answered, reply) = tokio::sync::watch::channel(None);
+                in_flight.insert(
+                    key.clone(),
+                    InFlight {
+                        args: args.clone(),
+                        reply,
+                    },
+                );
+                RefreshAdmission::Run(answered)
+            }
+        }
+    };
+    let answered = match admission {
+        RefreshAdmission::Reply(reply) => return *reply,
+        RefreshAdmission::Wait(mut reply) => {
+            let reply = match reply.wait_for(Option::is_some).await {
+                Ok(reply) => reply.clone().expect("checked"),
+                Err(_) => Err(command_error(
+                    Reason::Internal,
+                    "the command did not answer",
+                )),
+            };
+            return reply.map(|mut v| {
+                v.deduped = Some(true);
+                v
+            });
+        }
+        RefreshAdmission::Run(answered) => answered,
+    };
+    let mut finish = FinishInFlight {
+        host,
+        key: &key,
+        answered: Some(answered),
+    };
+    let reply = execute(host, frame, arrived).await;
     {
         let mut dedupe = host.inner.dedupe.lock().expect("dedupe");
         if dedupe.len() >= DEDUPE_KEEP {
@@ -400,7 +507,7 @@ fn thread_value(id: &ThreadId) -> CommandValue {
     }
 }
 
-async fn execute(host: &Host, frame: Command) -> CommandReply {
+async fn execute(host: &Host, frame: Command, arrived: tokio::time::Instant) -> CommandReply {
     let store = host.inner.store.clone();
     match frame {
         Command::TerminalOpenTui {
@@ -821,29 +928,22 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
             })
         }
         Command::RefreshProviders { instance_id, .. } => {
-            // Probes can take long: they run in a task, never under the command lock; the
-            // subscription carries the new list (wire: refresh answers nothing). A probe always
-            // reads the model list, so `refreshModels` needs no separate path.
+            // Runs off the command lock (refresh_command). The refreshed list is published before the answer,
+            // within REFRESH_ANSWER_WITHIN; a slower check shows as timed out and finishes later.
+            // A probe always reads the model list, so `refreshModels` needs no separate path.
+            // A full refresh claims the initial probe once it holds the providers state (inside
+            // refresh_for_command), so a refresh that answers without probing never claims it.
             let only = instance_id.map(|i| i.to_string());
-            if let Some(id) = &only {
-                host.inner
-                    .providers
-                    .check_listed(id)
-                    .map_err(provider_refusal)?;
-            } else {
-                // A full refresh is the initial probe when it comes first: the first
-                // subscription must not probe every CLI again.
-                host.inner.providers.claim_initial_probe();
-            }
-            let probing = host.clone();
-            let task = tokio::spawn(async move {
-                let _ = probing
-                    .inner
-                    .providers
-                    .refresh(&probing, only.as_deref())
-                    .await;
-            });
-            host.track(&task);
+            host.inner
+                .providers
+                .refresh_for_command(
+                    host,
+                    only.as_deref(),
+                    arrived + host.inner.opts.refresh_answer_within,
+                    arrived + host.inner.opts.refresh_busy_within,
+                )
+                .await
+                .map_err(provider_refusal)?;
             Ok(CommandValue::default())
         }
         Command::SetProviderInstance {
@@ -1180,29 +1280,27 @@ fn provider_change(
     let current = card.engine.provider_instance_id.to_string();
     let wanted = selection.instance_id.to_string();
     if wanted == current {
+        // G9c: a model another provider lists and this instance does not would run under the
+        // wrong driver too; ids nobody lists (custom models) stay allowed.
+        if let Some(other) = host
+            .inner
+            .providers
+            .model_elsewhere(&current, &selection.model)
+        {
+            let (thing, replacement) = if card.kind == goat2_contracts::ThreadKind::Bot {
+                ("bot", "Create a new bot")
+            } else {
+                ("thread", "Start a new thread")
+            };
+            let (own, theirs) = provider_names(host, &current, &other);
+            return Err(command_error(
+                Reason::InvalidRequest,
+                format!("This {thing} runs on {own}. {replacement} to use {theirs}."),
+            ));
+        }
         return Ok(None);
     }
-    let providers = &host.inner.providers;
-    let (from_instance, to_instance) = (providers.instance(&current), providers.instance(&wanted));
-    let driver = |instance: &Option<ProviderInstance>, id: &str| {
-        instance
-            .as_ref()
-            .map_or_else(|| id.to_owned(), |i| i.driver.clone())
-    };
-    let (from, to) = (
-        driver(&from_instance, &current),
-        driver(&to_instance, &wanted),
-    );
-    // Two instances of one driver: "Codex (Account 2)" by the name given in Settings > Providers,
-    // else by id; the driver's default instance (id = driver) is just "Codex".
-    let label = |instance: &Option<ProviderInstance>, id: &str, driver: &str| {
-        let shown = driver_display_name(driver);
-        match instance.as_ref().and_then(|i| i.display_name.as_deref()) {
-            Some(name) => format!("{shown} ({name})"),
-            None if id == driver => shown.to_owned(),
-            None => format!("{shown} ({id})"),
-        }
-    };
+    let to_instance = host.inner.providers.instance(&wanted);
     // The store's own condition (lane C, goat2_contracts_g9): no input and no run yet, and no
     // engine session recorded.
     let fold = host.inner.store.fold(thread_id);
@@ -1229,25 +1327,42 @@ fn provider_change(
     } else {
         ("thread", "Start a new thread")
     };
-    let message = if from == to {
-        format!(
-            "This {thing} runs on {}. {replacement} to use {}.",
-            label(&from_instance, &current, &from),
-            label(&to_instance, &wanted, &to)
-        )
-    } else {
-        format!(
-            "This {thing} runs on {}. {replacement} to use {}.",
-            driver_display_name(&from),
-            driver_display_name(&to)
-        )
-    };
+    let (own, theirs) = provider_names(host, &current, &wanted);
+    let message = format!("This {thing} runs on {own}. {replacement} to use {theirs}.");
     Err(command_error(Reason::InvalidRequest, message))
+}
+
+/// How the provider lock names two instances: by driver ("Codex", "Claude") when the drivers
+/// differ; two instances of one driver by the name given in Settings > Providers ("Codex
+/// (Account 2)"), else by id, the driver's default instance (id = driver) as just "Codex".
+pub(crate) fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
+    let instance = |id: &str| host.inner.providers.instance(id);
+    let (own_i, other_i) = (instance(own), instance(other));
+    let driver = |i: &Option<ProviderInstance>, id: &str| {
+        i.as_ref()
+            .map_or_else(|| id.to_owned(), |i| i.driver.clone())
+    };
+    let (own_d, other_d) = (driver(&own_i, own), driver(&other_i, other));
+    if own_d != other_d {
+        return (
+            driver_display_name(&own_d).to_owned(),
+            driver_display_name(&other_d).to_owned(),
+        );
+    }
+    let label = |i: &Option<ProviderInstance>, id: &str, d: &str| {
+        let shown = driver_display_name(d);
+        match i.as_ref().and_then(|i| i.display_name.as_deref()) {
+            Some(name) => format!("{shown} ({name})"),
+            None if id == d => shown.to_owned(),
+            None => format!("{shown} ({id})"),
+        }
+    };
+    (label(&own_i, own, &own_d), label(&other_i, other, &other_d))
 }
 
 /// v1 PROVIDER_DISPLAY_NAMES (packages/contracts/src/model.ts:196 @916b5ccc1b2); other kinds
 /// show as their slug.
-fn driver_display_name(driver: &str) -> &str {
+pub(crate) fn driver_display_name(driver: &str) -> &str {
     match driver {
         "antigravity" => "Antigravity",
         "codex" => "Codex",
@@ -1531,12 +1646,20 @@ impl WsHost for Host {
         Some(self.watch_admission())
     }
 
+    fn current_providers(&self) -> crate::providers::ProviderList {
+        self.inner.providers.current()
+    }
+
     fn stalled_ms_since(&self, since: std::time::Instant) -> u64 {
         self.inner.stall.stalled_ms_since(since)
     }
 
     fn terminals(&self) -> Option<Arc<crate::terminal::TerminalService>> {
         Some(self.inner.terminals.clone())
+    }
+
+    fn checkpoints(&self) -> Option<Arc<crate::checkpoint::CheckpointService>> {
+        Some(self.inner.checkpoints.clone())
     }
 
     fn cards_caught_up(&self) {
