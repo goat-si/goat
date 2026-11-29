@@ -725,3 +725,32 @@ pub mod provider_set_names {
         Ok(v)
     }
 }
+
+/// A pin order key (v1 orchestrationV2.ts:2998, :3009 `orderKey: TrimmedNonEmptyString`), bounded
+/// here to 128 UTF-16 units like the other v1 operation ids: serde trims ECMAScript whitespace and
+/// returns the trimmed key; the schema describes the trimmed form.
+pub mod pin_order_key {
+    pub use super::auth_operation_id::{deserialize, serialize};
+}
+
+/// [pin_order_key] for an optional field: absent or null reads as no key (the crate's rule for
+/// Option-backed optional fields, packages/contracts-rs/README.md); a present key is validated.
+pub mod pin_order_key_opt {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+    pub fn serialize<S: Serializer>(v: &Option<String>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(key) => super::auth_operation_id::serialize(key, s),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+        let Some(raw) = Option::<String>::deserialize(d)? else {
+            return Ok(None);
+        };
+        let key = raw.trim_matches(super::is_ecmascript_whitespace).to_owned();
+        if key.is_empty() || key.encode_utf16().count() > 128 {
+            return Err(de::Error::custom("invalid pin order key"));
+        }
+        Ok(Some(key))
+    }
+}

@@ -198,6 +198,24 @@ pub struct ThreadChanged {
     #[ts(optional)]
     #[schemars(with = "Option<String>")]
     pub archived_at: Option<Option<String>>,
+    /// Pin timestamp; null clears it (v1 orchestrationV2.ts:2061).
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub pinned_at: Option<Option<String>>,
+    /// Client-created pin sort key; null clears it (v1 orchestrationV2.ts:2063).
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "Option<String>")]
+    pub pin_order_key: Option<Option<String>>,
 }
 
 /// Who put an input in the mailbox.

@@ -396,6 +396,62 @@ async fn execute(host: &Host, frame: Command) -> CommandReply {
                 ..thread_value(&thread_id)
             })
         }
+        Command::PinThread {
+            thread_id,
+            order_key,
+            ..
+        } => {
+            let card = host
+                .inner
+                .store
+                .card(&thread_id)
+                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+            if card.pinned_at.is_some() {
+                Ok(thread_value(&thread_id))
+            } else {
+                change(
+                    host,
+                    &thread_id,
+                    ThreadChanged {
+                        pinned_at: Some(Some(crate::util::now_rfc3339())),
+                        pin_order_key: order_key.map(Some),
+                        ..Default::default()
+                    },
+                )
+            }
+        }
+        Command::UnpinThread { thread_id, .. } => {
+            let card = host
+                .inner
+                .store
+                .card(&thread_id)
+                .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
+            if card.pinned_at.is_none() {
+                Ok(thread_value(&thread_id))
+            } else {
+                change(
+                    host,
+                    &thread_id,
+                    ThreadChanged {
+                        pinned_at: Some(None),
+                        pin_order_key: Some(None),
+                        ..Default::default()
+                    },
+                )
+            }
+        }
+        Command::ReorderPinnedThread {
+            thread_id,
+            order_key,
+            ..
+        } => change(
+            host,
+            &thread_id,
+            ThreadChanged {
+                pin_order_key: Some(Some(order_key)),
+                ..Default::default()
+            },
+        ),
         Command::ArchiveThread {
             thread_id,
             archived,
