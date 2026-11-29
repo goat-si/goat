@@ -141,6 +141,13 @@ type Server struct {
 	// meterMu guards accounts and each account's rooms; it is taken under s.mu, never the reverse.
 	meterMu  sync.Mutex
 	accounts map[string]*account
+	// pruned is when a full account map was last scanned (prunes counts the scans, for tests);
+	// maxAccounts overrides MaxAccounts in tests. Guarded by meterMu.
+	pruned      time.Time
+	prunes      int
+	maxAccounts int
+	// meterDirty is set whenever an account is charged; MeterSnapshot clears it.
+	meterDirty atomic.Bool
 }
 
 // Default caps.

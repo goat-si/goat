@@ -22,6 +22,9 @@ const (
 	DefaultControlBurst = 32 << 20
 	// MaxAccounts bounds the accounts the relay keeps; one past it gets no metered session (4429).
 	MaxAccounts = 1 << 20
+	// PruneEvery is how often a full account map is scanned for idle accounts: a full map then
+	// costs each new room one map lookup, never a scan under the relay's lock.
+	PruneEvery = time.Minute
 )
 
 // Meter turns metering on; the zero value meters nothing. Set it before the relay serves.
@@ -68,10 +71,16 @@ func (s *Server) accountLocked(nodeID string) *account {
 	defer s.meterMu.Unlock()
 	a := s.accounts[nodeID]
 	if a == nil {
-		if len(s.accounts) >= MaxAccounts {
+		max := MaxAccounts
+		if s.maxAccounts > 0 {
+			max = s.maxAccounts
+		}
+		if now := s.traffic.clock(); len(s.accounts) >= max && (s.pruned.IsZero() || now.Sub(s.pruned) >= PruneEvery) {
+			s.pruned = now
+			s.prunes++
 			s.pruneAccountsLocked()
 		}
-		if len(s.accounts) >= MaxAccounts {
+		if len(s.accounts) >= max {
 			return nil
 		}
 		if s.accounts == nil {
@@ -301,6 +310,10 @@ func (rm *room) forwarded(c *sock, n int, toNode bool) {
 	}
 	now := s.traffic.clock()
 	reached, over := rm.acct.charge(now, uint64(n), c.control, toNode, s.Meter)
+	// Load first: a store on every message would bounce the flag's cache line between all cores.
+	if !s.meterDirty.Load() {
+		s.meterDirty.Store(true)
+	}
 	if over && !c.controlOver {
 		c.controlOver = true
 		s.traffic.controlOver(rm.nodeID, s.TrafficNodes[rm.nodeID], now)

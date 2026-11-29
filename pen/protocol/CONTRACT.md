@@ -132,10 +132,14 @@ relay sees only ciphertext, so the dialer declares the channel outside Noise.
   right after accept, before any OPEN reaches the node. Control sessions stay open and keep forwarding while their
   allowance lasts; a control message past both the allowance and the cap ends its session 4430. The next month opens
   metered sessions again.
-- Counts are kept in the relay's memory per account and survive the node's sockets: a reconnect resets neither the
-  month's bytes nor the control allowance. An account that metered nothing this month and whose allowance is full is
-  dropped when its last socket goes. A relay restart starts every count at zero (so metering stays off by default until
-  counts persist). The relay keeps at most 2^20 accounts, forgetting idle ones first; while it has no room for a node's
+- Counts are kept per account and survive the node's sockets: a reconnect resets neither the month's bytes nor the
+  control allowance. An account that metered nothing this month and whose allowance is full is dropped when its last
+  socket goes. With `--meter-state <file>` the relay saves every other account (month, day, bytes, allowance left) to a
+  0600 file every minute when they changed and once more at shutdown, and restores it at start, so a clean restart
+  loses nothing and a crash at most a minute of counts; a file it cannot read whole stops the relay instead of
+  starting from zero. Without it a restart starts every count at zero and the relay says so on stderr.
+  The relay keeps at most 2^20 accounts, forgetting idle ones first (a full map is scanned for them at most once a
+  minute); while it has no room for a node's
   account, that node's metered sessions are refused 4429 and its control is not counted, and each new session asks again.
 
 ## Sessions

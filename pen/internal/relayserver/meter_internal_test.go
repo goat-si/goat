@@ -204,6 +204,39 @@ func TestANewMonthOpensMeteredSessionsAgain(t *testing.T) {
 }
 
 // An account's counts outlive its node's sockets, so reconnecting resets neither the cap nor the
+// Review round 2 P2: node ids are free to mint, so the account map can be filled with accounts
+// that metered a byte. A full map then refuses new nodes' metered sessions (4429) but scans for
+// idle accounts at most once per PruneEvery, so new rooms never each scan it under the relay lock.
+func TestAFullAccountMapIsScannedAtMostOncePerPruneInterval(t *testing.T) {
+	lv, clk := meterLive(t, 1<<20)
+	lv.s.maxAccounts = 2
+	for range 2 {
+		lv.answered(t, lv.uplink(newID(t), true), false, 1)
+	}
+	for range 5 {
+		n := lv.uplink(newID(t), true)
+		if got := readClose(t, lv.dialChannel(t, n, false)); got != int(wire.CodeCaps) {
+			t.Fatalf("a metered session with no room for its account closed %d, want %d", got, wire.CodeCaps)
+		}
+		lv.answered(t, n, true, 1)
+	}
+	lv.s.meterMu.Lock()
+	prunes := lv.s.prunes
+	lv.s.meterMu.Unlock()
+	if prunes != 1 {
+		t.Fatalf("%d scans of the full map within one interval, want 1", prunes)
+	}
+	clk.Add(PruneEvery)
+	lv.uplink(newID(t), true)
+	lv.s.meterMu.Lock()
+	prunes = lv.s.prunes
+	lv.s.meterMu.Unlock()
+	if prunes != 2 {
+		t.Fatalf("%d scans after the interval, want 2", prunes)
+	}
+}
+
+// An account's counts outlive its node's sockets, so reconnecting resets neither the cap nor the
 // control allowance; an account that used nothing is forgotten once its node's sockets are gone.
 func TestUsageOutlivesTheNodesSockets(t *testing.T) {
 	lv, _ := meterLive(t, 100)
