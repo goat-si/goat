@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AcpRegistrySearchAgent, AcpRegistrySearchResult, ServerProviderEntry } from "./wire.ts";
 import { useAction, useProviderCall } from "./context.tsx";
-import { catalog, enableBody, type CatalogFilter, type CatalogItem } from "./view.ts";
+import { catalog, enableBody, registryInstanceId, type CatalogFilter, type CatalogItem } from "./view.ts";
 import { Button, ErrorLine, FAINT, INK, LINE, Logo, MUTED, Plus, text } from "./ui.tsx";
 import { openUrl } from "./ProviderDetail.tsx";
 
@@ -43,7 +43,7 @@ export function Catalog({ entries, keptOff, hidden, onAdded }: { entries: Server
       onAdded(a.instanceId);
     } else if (a.kind === "registry") {
       await call("server.prepareAcpRegistryAgent", { agentId: a.agentId });
-      const instanceId = `acp-${a.agentId}`;
+      const instanceId = registryInstanceId(entries, a.agentId, a.name);
       await call("goat2.setProviderInstance", { instanceId, driver: "acpRegistry", acpAgentId: a.agentId, enabled: true, displayName: a.name });
       onAdded(instanceId);
     } else if (a.kind === "copy") {

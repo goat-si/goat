@@ -2,7 +2,7 @@
 // dot and next step, the catalog's sections and actions, the first-run list.
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
-import { addedProviders, catalog, detected, enableBody, nextInstanceId, providerState, readyNote, rowLine, unchecked } from "./view.ts";
+import { addedProviders, catalog, detected, enableBody, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 
 const AT = "2026-11-29T00:00:00.000Z";
@@ -114,3 +114,20 @@ describe("first run and accounts", () => {
   });
 });
 
+
+describe("registry instance ids", () => {
+  const HOST_RULE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/; // goat2-host providers/mod.rs valid_instance_id
+  it("names a new agent after v1's rule and always passes the host's id rule", () => {
+    expect(registryInstanceId(demo(), "qwen-code", "Qwen Code")).toBe("acpRegistry_qwen_code");
+    // Registry ids may hold '.' and run to 128 characters; the instance id never copies them.
+    const long = registryInstanceId(demo(), `dev.example.${"x".repeat(116)}`, "Example Agent v2.1 ".repeat(8));
+    expect(long).toMatch(HOST_RULE);
+    expect(registryInstanceId(demo(), "zh.agent", "通义灵码")).toBe("acpRegistry_zh_agent"); // no latin name: the agent id
+    expect(registryInstanceId(demo(), "日本", "日本")).toBe("acpRegistry_agent");
+  });
+  it("keeps an agent's existing instance and avoids taken ids, ignoring letter case", () => {
+    expect(registryInstanceId(demo(), "kimi-code", "Kimi Code")).toBe("acp-kimi-code");
+    const taken = [...demo(), { ...byId(demo(), "acp-kilo"), instanceId: "ACPREGISTRY_KIRO_CLI", acpAgentId: "other" }];
+    expect(registryInstanceId(taken, "kiro", "Kiro CLI")).toBe("acpRegistry_kiro_cli_2");
+  });
+});

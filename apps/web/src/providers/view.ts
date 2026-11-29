@@ -3,6 +3,7 @@
 // without React. Inputs are the approved wire entries (docs/part2/provider-wire.md).
 import type { AcpRegistrySearchAgent, ServerProviderEntry } from "./wire.ts";
 import { CLOUD, DRIVERS, PRESETS, driverLabel } from "./catalogMeta.ts";
+import { deriveAvailableInstanceId, deriveInstanceId } from "../v1/packages/client-runtime/src/providerInstanceIds.ts";
 
 /** Board colours: green ready, blue needs you, red broken, amber update; grey for off or unknown. */
 export type Dot = "green" | "blue" | "red" | "amber" | "grey";
@@ -232,6 +233,23 @@ export function enableBody(e: ServerProviderEntry) {
 
 /** A switched-off instance gets a status-only row (probe status "disabled"): its install state is not known. */
 export const installKnown = (e: ServerProviderEntry) => e.probe.status !== "disabled";
+
+/**
+ * The instance id for a registry agent being added. An agent that already has an instance (e.g. removed from the list
+ * earlier) keeps it. A new one gets v1's id (AddProviderInstanceDialog handleAcpPrepared): acpRegistry_<slug of its
+ * name>, slug cut to 48 characters, _2, _3, ... while taken. Registry agent ids may hold '.' or run to 128 characters,
+ * which the host's instance-id rule refuses, so the id is never built from the agent id. Taken is compared without
+ * letter case, as the host refuses ids that differ only in case.
+ */
+export function registryInstanceId(entries: ReadonlyArray<ServerProviderEntry>, agentId: string, name: string): string {
+  const existing = entries.find((e) => e.driver === "acpRegistry" && e.acpAgentId === agentId);
+  if (existing) return existing.instanceId;
+  const taken = new Set(entries.map((e) => e.instanceId.toLowerCase()));
+  const caseless = { has: (id: string) => taken.has(id.toLowerCase()) } as ReadonlySet<string>;
+  // A name with no latin letters or digits slugs to nothing: fall back to the agent id, then to "agent".
+  const label = [name, agentId].find((l) => deriveInstanceId("acpRegistry", l) !== "") ?? "agent";
+  return deriveAvailableInstanceId((l) => deriveInstanceId("acpRegistry", l), label, caseless);
+}
 
 /** The next free instance id for another account of a driver: codex-2, codex-3, ... */
 export function nextInstanceId(entries: ReadonlyArray<ServerProviderEntry>, driver: string): string {

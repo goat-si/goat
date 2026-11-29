@@ -225,6 +225,12 @@ export class FakeProviders {
         return { ok: true, value: { registryPrepare: { agentId: a.id, version: a.version, distribution: a.distribution, prepared: true } } };
       }
       case "set_provider_instance": {
+        // The real host's instance-id rule (crates/goat2-host/src/providers/mod.rs valid_instance_id) and its
+        // refusal of a new id that differs from an existing one only in letter case.
+        if (!/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(f.instanceId))
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `instance id ${f.instanceId} must start with a letter and use only letters, digits, _ or - (at most 64)`, retryable: false } };
+        if (!this.entry(f.instanceId) && this.entries.some((e) => e.instanceId.toLowerCase() === f.instanceId.toLowerCase()))
+          return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: `instance id ${f.instanceId} differs only in letter case from an existing instance`, retryable: false } };
         const prev = this.entry(f.instanceId);
         const a = f.acpAgentId ? this.registry.find((x) => x.id === f.acpAgentId) : undefined;
         if (f.acpAgentId && !a && !prev) return { ok: false, error: { code: "not_found", reason: "agent_not_found", message: `${f.acpAgentId} is not in the ACP registry.`, retryable: false } };

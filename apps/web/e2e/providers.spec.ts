@@ -164,17 +164,18 @@ test("catalog: Add an installed provider, Install and add a missing one, install
   await item("muse").getByRole("button", { name: "Install and add" }).click();
   await expect(row(page, "muse")).toContainText("Installing");
   expect(await sent(page, "provider_install_start")).toEqual([expect.objectContaining({ instanceId: "muse" })]);
-  for (const [id, name] of [["kiro", "Kiro CLI"], ["qwen-code", "Qwen Code"]] as const) {
+  // Instance ids follow v1's rule (acpRegistry_<slug of the name>), never the raw agent id.
+  for (const [id, name, instanceId] of [["kiro", "Kiro CLI", "acpRegistry_kiro_cli"], ["qwen-code", "Qwen Code", "acpRegistry_qwen_code"]] as const) {
     await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
     await main(page).getByLabel("Search providers and agents").fill(name.split(" ")[0]!);
     await item(`acp:${id}`).getByRole("button", { name: "Install and add" }).click();
-    await expect(row(page, `acp-${id}`)).toContainText(name);
+    await expect(row(page, instanceId)).toContainText(name);
   }
   expect((await sent(page, "prepare_acp_registry_agent")).map((f) => f.agentId)).toEqual(["kiro", "qwen-code"]);
   expect(await sent(page, "set_provider_instance")).toEqual([
     expect.objectContaining({ instanceId: "grok", enabled: true }), expect.objectContaining({ instanceId: "muse", enabled: true }),
-    expect.objectContaining({ instanceId: "acp-kiro", driver: "acpRegistry", acpAgentId: "kiro", enabled: true }),
-    expect.objectContaining({ instanceId: "acp-qwen-code", driver: "acpRegistry", acpAgentId: "qwen-code", enabled: true }),
+    expect.objectContaining({ instanceId: "acpRegistry_kiro_cli", driver: "acpRegistry", acpAgentId: "kiro", enabled: true }),
+    expect.objectContaining({ instanceId: "acpRegistry_qwen_code", driver: "acpRegistry", acpAgentId: "qwen-code", enabled: true }),
   ]);
   await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
   await main(page).getByRole("button", { name: "Cloud", exact: true }).click();
