@@ -150,6 +150,12 @@ export class FakeHost implements Transport {
       case "resync_item":
       case "pong":
         return;
+      case "subscribe_terminal":
+      case "terminal_input":
+      case "terminal_resize":
+        // The demo host has no terminals yet (lane P3-T's drawer brings a fake shell).
+        this.emit({ type: "error", ...("subId" in frame ? { subId: frame.subId } : {}), code: "terminal_error", message: `${frame.terminalId}: terminals are not available in the demo host.` });
+        return;
       default:
         this.command(frame);
     }
@@ -191,6 +197,10 @@ export class FakeHost implements Transport {
   private run(frame: Extract<ClientFrame, { reqId: string; clientRequestId: string }>): Omit<CommandResult, "reqId"> {
     const now = this.opts.now();
     switch (frame.type) {
+      case "terminal_open":
+      case "terminal_list":
+      case "terminal_close":
+        return this.unavailable("not_available", "unavailable", "Terminals are not available in the demo host yet.");
       case "send_input": {
         const t = this.world.threads[frame.threadId];
         if (!t) return this.fail("thread_not_found", "No such thread.");
