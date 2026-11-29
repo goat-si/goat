@@ -26,7 +26,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
     CardCursor, ClientFrame, Epoch, HostFrame, ItemId, LogLine, ResetReason, ThreadCursor,
-    ThreadId, limits,
+    ThreadId, TurnItem, limits,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -814,6 +814,34 @@ async fn do_replay(
     );
     Some(last)
 }
+
+// Same wire shape as HostFrame::ItemStarted, borrowed to avoid cloning an item's body per
+// subscriber. Only the serialized frame is allocated by `send`.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemStartedFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    sub_id: &'a str,
+    thread_id: &'a ThreadId,
+    item: &'a TurnItem,
+}
+fn send_started(tx: &Tx, sub: &str, id: &ThreadId, item: &TurnItem) {
+    send(
+        tx,
+        ItemStartedFrame {
+            kind: "item_started",
+            sub_id: sub,
+            thread_id: id,
+            item,
+        },
+    );
+}
+fn send_running(tx: &Tx, sub: &str, id: &ThreadId, items: Vec<Arc<TurnItem>>) {
+    for item in items {
+        send_started(tx, sub, id, &item);
+    }
+}
 async fn thread(
     host: Arc<dyn WsHost>,
     tx: Tx,
@@ -830,6 +858,7 @@ async fn thread(
     };
     let mut streams = Streams::default();
     streams.load(&full, &sub, &id, snapshot);
+    send_running(&full, &sub, &id, host.running_items(&id));
     // The agent cursor (P3-K): after the snapshot and in the same burst, the latest snapshot of each
     // live target; then the host's coalesced snapshots. Ephemeral: never part of the replayed log.
     let (cursors, mut cursor_rx) = host.watch_cursor(&id);
@@ -902,6 +931,12 @@ async fn thread(
                             streams.flush(&tx, &full, &sub, &id);
                         }
                     }
+                    Ok(ThreadLive::ItemStarted(item)) => {
+                        if host.item_is_running(&id, &item) {
+                            streams.flush(&tx, &full, &sub, &id);
+                            send_started(&tx, &sub, &id, &item);
+                        }
+                    }
                     Ok(ThreadLive::Usage { usage, updated_at }) => {
                         streams.flush(&tx, &full, &sub, &id);
                         send(&tx, HostFrame::ThreadUsage {
@@ -936,6 +971,7 @@ async fn thread(
             };
             last = seq;
             streams.load(&full, &sub, &id, items);
+            send_running(&full, &sub, &id, host.running_items(&id));
             // The client drops what it showed on thread_reset: resend the live cursors in the burst.
             let (cursors, new_cursor_rx) = host.watch_cursor(&id);
             cursor_rx = new_cursor_rx;
@@ -1226,6 +1262,12 @@ mod tests {
                     text: "hello".into(),
                 }],
             )
+        }
+        fn running_items(&self, _: &ThreadId) -> Vec<Arc<TurnItem>> {
+            vec![]
+        }
+        fn item_is_running(&self, _: &ThreadId, _: &Arc<TurnItem>) -> bool {
+            false
         }
         fn stalled_ms_since(&self, _: Instant) -> u64 {
             self.stalled_ms.load(std::sync::atomic::Ordering::SeqCst)

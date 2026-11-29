@@ -1396,3 +1396,9 @@ Lifted from v1 `502ef3875c5` or later, not `916b5ccc1b2` (multi-machine window-r
 `apps/web/src/.../wakeups.ts`, `desktopWakeups.ts`, `platform.ts`, `shell.ts`, `threadFamilies.ts`,
 `remoteLauncherFamilies.ts`, `RemoteLauncherReads.tsx`, `threadShell.ts`. None is lifted yet (checked at goat2 b2822c3).
 
+
+### Timeline additions (lane P3-R, 2026-11-29)
+
+| GOAT 2 path | v1 source @916b5ccc1b2 | How / why |
+|---|---|---|
+| crates/goat2-host/src/core/{actor.rs,mod.rs}, src/api.rs, src/ws/mod.rs | packages/client-runtime/src/state/threadDetail.ts:62-82 | New host live channel and bounded running-item snapshot supports v1's distinction between running and completed tool items; GOAT 2 keeps starts ephemeral and lets the completed log item supersede them. |

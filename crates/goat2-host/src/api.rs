@@ -54,6 +54,8 @@ pub enum ThreadLive {
         stream_kind: goat2_contracts::ContentStreamKind,
         text: String,
     },
+    /// A running item, never written to the thread log.
+    ItemStarted(Arc<goat2_contracts::TurnItem>),
     /// The item finished (its `item.completed` line follows or preceded); drop its buffer.
     TextDone { item_id: ItemId },
     /// A live usage snapshot, never stored as a frame.
@@ -90,6 +92,10 @@ pub trait WsHost: Send + Sync + 'static {
         &self,
         thread_id: &ThreadId,
     ) -> (broadcast::Receiver<ThreadLive>, Vec<StreamingItem>);
+    /// Running items captured after replay under the host's publication fence.
+    fn running_items(&self, thread_id: &ThreadId) -> Vec<Arc<goat2_contracts::TurnItem>>;
+    /// Whether a queued start still names the currently running item.
+    fn item_is_running(&self, thread_id: &ThreadId, item: &Arc<goat2_contracts::TurnItem>) -> bool;
     /// Run one UI command (a [Command] frame for which [is_command] is true). Deduped by
     /// `clientRequestId`; the caller answers with the current frame's `reqId`.
     async fn command(&self, command: Command) -> CommandReply;
