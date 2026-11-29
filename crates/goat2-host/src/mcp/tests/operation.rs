@@ -160,10 +160,9 @@ async fn signature_identity_expiry_and_missing_are_distinct() {
         p["t"] = json!(keys::now_ms() - keys::KEY_LIFETIME_MS - 1);
         p["n"] = json!(uuid::Uuid::new_v4().to_string());
     });
-    assert_eq!(
-        invoke(&url, "good", "operation.read", json!({"operationId":old})).await["error"]["reason"],
-        "expired"
-    );
+    let expired = invoke(&url, "good", "operation.read", json!({"operationId":old})).await;
+    assert_eq!(expired["error"]["reason"], "expired");
+    assert_eq!(expired["error"]["code"], "expired");
     let missing = resign(dir.path(), op, |p| {
         p["n"] = json!(uuid::Uuid::new_v4().to_string())
     });
@@ -420,11 +419,15 @@ async fn oversized_result_becomes_unknown_and_does_not_leak() {
     let _store = keys::KeyStore::open(dir.path(), keys::now_ms()).unwrap();
     let registry = operations::OperationRegistry::new(Some(dir.path().into()));
     let accepted = registry
-        .start(operations::Kind::WorktreeCleanup, "good", async {
-            SurfaceResult::ok(json!("x".repeat(keys::MAX_RESULT_BYTES + 1)))
-        })
+        .start(
+            operations::Kind::WorktreeCleanup,
+            "good",
+            Arc::new(Fake::default()),
+            None,
+            async { SurfaceResult::ok(json!("x".repeat(keys::MAX_RESULT_BYTES + 1))) },
+        )
         .await;
-    let accepted = serde_json::to_value(accepted).unwrap();
+    let accepted = serde_json::to_value(accepted.0).unwrap();
     let observed = registry.wait("good", token(&accepted), Some(1000)).await;
     let observed = serde_json::to_value(observed).unwrap();
     assert_eq!(observed["value"]["operation"]["state"], "unknown");
@@ -465,16 +468,22 @@ async fn uncertain_dispatch_is_unknown_with_its_bounded_result() {
     let _store = keys::KeyStore::open(dir.path(), keys::now_ms()).unwrap();
     let registry = operations::OperationRegistry::new(Some(dir.path().into()));
     let accepted = registry
-        .start(operations::Kind::ProjectClone, "good", async {
-            SurfaceResult::err(
-                ErrorCode::UnknownOutcome,
-                "outcome_unknown",
-                "The outcome is uncertain",
-                false,
-            )
-        })
+        .start(
+            operations::Kind::ProjectClone,
+            "good",
+            Arc::new(Fake::default()),
+            None,
+            async {
+                SurfaceResult::err(
+                    ErrorCode::UnknownOutcome,
+                    "outcome_unknown",
+                    "The outcome is uncertain",
+                    false,
+                )
+            },
+        )
         .await;
-    let accepted = serde_json::to_value(accepted).unwrap();
+    let accepted = serde_json::to_value(accepted.0).unwrap();
     let observed =
         serde_json::to_value(registry.wait("good", token(&accepted), Some(1000)).await).unwrap();
     assert_eq!(observed["value"]["operation"]["state"], "unknown");
@@ -483,4 +492,278 @@ async fn uncertain_dispatch_is_unknown_with_its_bounded_result() {
         "outcome_unknown"
     );
     assert!(observed["value"].get("timedOut").is_none());
+}
+
+#[tokio::test]
+async fn keyed_producer_settles_only_after_work_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_producer(Some(dir.path().into())).await;
+    let args = json!({"task":"gated_retry","clientRequestId":"retry-key"});
+    let first = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        invoke(&url, "good", "thread.start", args.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["value"]["accepted"], true);
+    assert_eq!(
+        invoke(&url, "good", "thread.start", args.clone()).await,
+        first
+    );
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    let store = keys::KeyStore::open(dir.path(), keys::now_ms()).unwrap();
+    let persisted: String = store
+        .with_db(|db| {
+            db.query_row(
+                "SELECT state FROM mcp_keys WHERE client_request_id = 'retry-key'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(persisted, "running");
+    let running = invoke(
+        &url,
+        "good",
+        "operation.read",
+        json!({"operationId":token(&first)}),
+    )
+    .await;
+    assert!(matches!(
+        running["value"]["operation"]["state"].as_str(),
+        Some("queued" | "running")
+    ));
+    host.gate.notify_one();
+    let failed = invoke(
+        &url,
+        "good",
+        "operation.wait",
+        json!({"operationId":token(&first),"timeoutMs":1000}),
+    )
+    .await;
+    assert_eq!(failed["value"]["operation"]["state"], "failed");
+    let second = invoke(&url, "good", "thread.start", args.clone()).await;
+    assert!(
+        token(&first) != token(&second),
+        "retry must issue a new handle"
+    );
+    let succeeded = invoke(
+        &url,
+        "good",
+        "operation.wait",
+        json!({"operationId":token(&second),"timeoutMs":1000}),
+    )
+    .await;
+    assert_eq!(succeeded["value"]["operation"]["state"], "succeeded");
+    assert_eq!(
+        invoke(&url, "good", "thread.start", args.clone()).await,
+        second
+    );
+    let (restarted, next_host) = serve_producer(Some(dir.path().into())).await;
+    assert_eq!(
+        invoke(&restarted, "good", "thread.start", args).await,
+        second
+    );
+    assert_eq!(next_host.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(host.calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn uncertain_and_interrupted_keyed_work_never_reexecutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_producer(Some(dir.path().into())).await;
+    let args = json!({"task":"gated_uncertain","clientRequestId":"uncertain-key"});
+    let accepted = invoke(&url, "good", "thread.start", args.clone()).await;
+    assert_eq!(
+        invoke(&url, "good", "thread.start", args.clone()).await,
+        accepted
+    );
+    host.gate.notify_one();
+    let done = invoke(
+        &url,
+        "good",
+        "operation.wait",
+        json!({"operationId":token(&accepted),"timeoutMs":1000}),
+    )
+    .await;
+    assert_eq!(done["value"]["operation"]["state"], "unknown");
+    assert_eq!(done["value"]["result"]["error"]["reason"], "append_failed");
+    assert_eq!(
+        invoke(&url, "good", "thread.start", args.clone()).await["error"]["reason"],
+        "outcome_unknown"
+    );
+    let store = keys::KeyStore::open(dir.path(), keys::now_ms()).unwrap();
+    store
+        .prune(keys::now_ms() + keys::KEY_LIFETIME_MS * 2)
+        .unwrap();
+    let (restarted, new_host) = serve_producer(Some(dir.path().into())).await;
+    assert_eq!(
+        invoke(&restarted, "good", "thread.start", args).await["error"]["reason"],
+        "outcome_unknown"
+    );
+    assert_eq!(new_host.calls.load(Ordering::SeqCst), 0);
+    let still_running = json!({"task":"blocked","clientRequestId":"interrupted"});
+    let started = invoke(&url, "good", "thread.start", still_running.clone()).await;
+    assert_eq!(started["value"]["accepted"], true);
+    let (restarted, new_host) = serve_producer(Some(dir.path().into())).await;
+    assert_eq!(
+        invoke(&restarted, "good", "thread.start", still_running).await["error"]["reason"],
+        "outcome_unknown"
+    );
+    assert_eq!(new_host.calls.load(Ordering::SeqCst), 0);
+    host.gate.notify_one();
+}
+
+#[tokio::test]
+async fn nonretryable_keyed_failure_replays_the_accepted_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_producer(Some(dir.path().into())).await;
+    let args = json!({"task":"refused", "clientRequestId":"permanent"});
+    let accepted = invoke(&url, "good", "thread.start", args.clone()).await;
+    let done = invoke(
+        &url,
+        "good",
+        "operation.wait",
+        json!({"operationId":token(&accepted),"timeoutMs":1000}),
+    )
+    .await;
+    assert_eq!(done["value"]["operation"]["state"], "failed");
+    assert_eq!(done["value"]["result"]["error"]["reason"], "not_empty");
+    assert!(invoke(&url, "good", "thread.start", args.clone()).await == accepted);
+    let (restarted, second) = serve_producer(Some(dir.path().into())).await;
+    assert!(invoke(&restarted, "good", "thread.start", args).await == accepted);
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn handoff_observes_rejection_and_approval_without_rerunning_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, host) = serve_producer(Some(dir.path().into())).await;
+    for (caller, next, want) in [
+        ("good", api::HandoffObservation::Cancelled, "cancelled"),
+        ("worker", api::HandoffObservation::Unknown, "unknown"),
+        (
+            "parent",
+            api::HandoffObservation::Result(Box::new(SurfaceResult::ok(json!({"executed":true})))),
+            "succeeded",
+        ),
+    ] {
+        let first = invoke(&url, caller, "thread.start", json!({"task":"handoff"})).await;
+        let pending = invoke(
+            &url,
+            caller,
+            "operation.wait",
+            json!({"operationId":token(&first),"timeoutMs":100}),
+        )
+        .await;
+        assert_eq!(pending["value"]["operation"]["state"], "waiting_human");
+        assert_eq!(pending["value"]["operation"]["handoffId"], "handoff-1");
+        assert_eq!(pending["value"]["timedOut"], true);
+        host.handoffs.lock().unwrap().insert(caller.into(), next);
+        let done = invoke(
+            &url,
+            caller,
+            "operation.wait",
+            json!({"operationId":token(&first),"timeoutMs":5000}),
+        )
+        .await;
+        assert_eq!(done["value"]["operation"]["state"], want);
+        assert!(done["value"].get("timedOut").is_none());
+        if want == "succeeded" {
+            assert_eq!(done["value"]["result"]["value"]["executed"], true);
+        }
+    }
+    assert_eq!(host.calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn all_live_record_states_expire_at_handle_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let _store = keys::KeyStore::open(dir.path(), keys::now_ms()).unwrap();
+    let registry = operations::OperationRegistry::new(Some(dir.path().into()));
+    let host = Arc::new(Fake::default());
+    host.handoffs
+        .lock()
+        .unwrap()
+        .insert("good".into(), api::HandoffObservation::Pending);
+    let (accepted, _) = registry
+        .start(
+            operations::Kind::ProjectClone,
+            "good",
+            host.clone(),
+            None,
+            std::future::pending(),
+        )
+        .await;
+    assert!(accepted.is_ok());
+    let (unknown, _) = registry
+        .start(
+            operations::Kind::ProjectClone,
+            "good",
+            host.clone(),
+            None,
+            async {
+                SurfaceResult::err(
+                    ErrorCode::UnknownOutcome,
+                    "outcome_unknown",
+                    "unknown",
+                    false,
+                )
+            },
+        )
+        .await;
+    let (panic, _) = registry
+        .start(
+            operations::Kind::ProjectClone,
+            "good",
+            host.clone(),
+            None,
+            async { panic!("test worker panic") },
+        )
+        .await;
+    let (oversized, _) = registry
+        .start(
+            operations::Kind::ProjectClone,
+            "good",
+            host.clone(),
+            None,
+            async { SurfaceResult::ok("x".repeat(keys::MAX_RESULT_BYTES + 1)) },
+        )
+        .await;
+    let (handoff, _) = registry
+        .start(operations::Kind::ProjectClone, "good", host, None, async {
+            SurfaceResult::NeedsHuman {
+                handoff: api::Handoff {
+                    handoff_id: "handoff-1".into(),
+                    kind: "approval".into(),
+                    title: "Approve".into(),
+                    state: "open".into(),
+                    expires_at: None,
+                    target_path: "thread.start".into(),
+                },
+                next: None,
+            }
+        })
+        .await;
+    for result in [unknown, panic, oversized] {
+        let accepted = serde_json::to_value(result).unwrap();
+        let observed =
+            serde_json::to_value(registry.wait("good", token(&accepted), Some(1000)).await)
+                .unwrap();
+        assert_eq!(observed["value"]["operation"]["state"], "unknown");
+    }
+    let handoff = serde_json::to_value(handoff).unwrap();
+    let pending =
+        serde_json::to_value(registry.wait("good", token(&handoff), Some(10)).await).unwrap();
+    assert_eq!(pending["value"]["operation"]["state"], "waiting_human");
+    let now = keys::now_ms();
+    assert_eq!(
+        registry.expire_records_for_test(now - keys::KEY_LIFETIME_MS, now),
+        5
+    );
+    assert_eq!(
+        registry.expire_records_for_test(now - keys::KEY_LIFETIME_MS - 1, now),
+        0
+    );
 }
