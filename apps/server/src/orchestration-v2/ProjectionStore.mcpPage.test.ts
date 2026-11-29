@@ -85,7 +85,7 @@ it.effect("thread-list pages count and order active threads before decoding thei
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.live("filtered batches share a reader snapshot while a writer changes a title", () =>
+it.live("filtered batches retain their snapshot while a writer reorders a candidate", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -119,7 +119,7 @@ it.live("filtered batches share a reader snapshot while a writer changes a title
         `;
             if (++batches === 1) {
               writer.exec(
-                "UPDATE orchestration_v2_projection_threads SET title = 'changed' WHERE thread_id = 'thread:snapshot-000'",
+                "UPDATE orchestration_v2_projection_threads SET title = 'changed', updated_at = '2027-01-01T00:00:00.000Z' WHERE thread_id = 'thread:snapshot-000'",
               );
             }
             return Effect.succeed({
@@ -295,14 +295,12 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect(
-  "a database reorder between filtered batches does not duplicate or omit a candidate",
-  () =>
-    Effect.gen(function* () {
-      const store = yield* ProjectionStore.ProjectionStoreV2;
-      const sql = yield* SqlClient.SqlClient;
-      const original = yield* createD10Thread("batch-000");
-      yield* sql`
+it.effect("a reorder after a filtered scan does not change its completed page", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const original = yield* createD10Thread("batch-000");
+    yield* sql`
       INSERT INTO orchestration_v2_projection_threads
         (thread_id, project_id, title, default_provider, provider_instance_id,
          runtime_mode, interaction_mode, created_at, updated_at, payload_json)
@@ -313,36 +311,36 @@ it.effect(
           '$.lineage.rootThreadId', 'thread:batch-' || printf('%03d', i))
       FROM orchestration_v2_projection_threads, n WHERE thread_id = ${original}
     `;
-      let moved = false;
-      const move = () => {
-        if (moved) return Effect.void;
-        moved = true;
-        return sql`
+    let moved = false;
+    const move = () => {
+      if (moved) return Effect.void;
+      moved = true;
+      return sql`
           UPDATE orchestration_v2_projection_threads
           SET updated_at = '2027-01-01T00:00:00.000Z',
               payload_json = json_set(payload_json, '$.updatedAt', '2027-01-01T00:00:00.000Z')
           WHERE thread_id = ${original}`;
-      };
-      const threads = {
-        listMcpThreadPage: (input: Parameters<typeof store.listMcpThreadPage>[0]) =>
-          store
-            .listMcpThreadPage(input)
-            .pipe(Effect.tap(() => (input.limit > 0 ? move() : Effect.void))),
-        getShellSnapshot: (options: Parameters<typeof store.getShellSnapshot>[0]) =>
-          store.getShellSnapshot(options).pipe(Effect.tap(move)),
-      } as unknown as ThreadManagementService.ThreadManagementService["Service"];
-      const result = yield* listThreadPage(
-        threads,
-        { titleContains: "fixture" },
-        { includeSubagents: true, offset: 498, limit: 3 },
-        0,
-      );
-      assert.equal(result.total, 501);
-      assert.deepEqual(
-        result.threads.map((thread) => thread.id),
-        ["thread:batch-002", "thread:batch-001", "thread:batch-000"],
-      );
-    }).pipe(Effect.provide(layerTest)),
+    };
+    const threads = {
+      listMcpThreadPage: (input: Parameters<typeof store.listMcpThreadPage>[0]) =>
+        store
+          .listMcpThreadPage(input)
+          .pipe(Effect.tap(() => (input.limit > 0 ? move() : Effect.void))),
+      getShellSnapshot: (options: Parameters<typeof store.getShellSnapshot>[0]) =>
+        store.getShellSnapshot(options).pipe(Effect.tap(move)),
+    } as unknown as ThreadManagementService.ThreadManagementService["Service"];
+    const result = yield* listThreadPage(
+      threads,
+      { titleContains: "fixture" },
+      { includeSubagents: true, offset: 498, limit: 3 },
+      0,
+    );
+    assert.equal(result.total, 501);
+    assert.deepEqual(
+      result.threads.map((thread) => thread.id),
+      ["thread:batch-002", "thread:batch-001", "thread:batch-000"],
+    );
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect.each([
