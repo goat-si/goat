@@ -2115,6 +2115,8 @@ mod tests {
         then: std::sync::Mutex<Option<Vec<LogEvent>>>,
         /// Epochs to answer first, in order (a recreate seen between reads), then the real one.
         epochs: std::sync::Mutex<Vec<Epoch>>,
+        /// When set, the store's native history answer (as lane A's store gives it).
+        native: Option<(u64, goat2_thread_store::NativeAgents)>,
     }
 
     impl crate::store::ThreadStore for Racing {
@@ -2192,7 +2194,10 @@ mod tests {
             &self,
             id: &ThreadId,
         ) -> crate::store::StoreResult<Option<(u64, goat2_thread_store::NativeAgents)>> {
-            self.inner.native_agents(id)
+            match &self.native {
+                Some(native) => Ok(Some(native.clone())),
+                None => self.inner.native_agents(id),
+            }
         }
         fn latest_run_started(
             &self,
@@ -2257,6 +2262,7 @@ mod tests {
                 json!({"type": "run.finished", "runId": "r2", "outcome": "completed"}),
             )])),
             epochs: std::sync::Mutex::new(Vec::new()),
+            native: None,
         };
         let replay = super::replay(&racing, &id, Some(cursor), None).unwrap();
         let mut subs: Vec<String> = replay
@@ -2268,6 +2274,47 @@ mod tests {
         subs.sort();
         assert_eq!(subs, ["earlier", "running"]);
         assert_eq!(replay.native.from, Some(1));
+    }
+
+    /// Lane A's plan: checkpoints may stop carrying the history, so the replay takes it from
+    /// the store, as of the head it reports, and sends lines only up to that head.
+    #[test]
+    fn the_history_and_the_cursor_come_from_the_stores_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(LaneAStore::open(dir.path()).unwrap().0);
+        let id = ThreadId::from("t");
+        store.create(&id, created()).unwrap();
+        store
+            .append(&id, vec![LogEvent::ThreadChanged(Box::default()); 3])
+            .unwrap();
+        let summary: goat2_contracts::NativeAgentSummary = serde_json::from_value(json!({
+            "driver": "codex", "subagentId": "from-store", "runId": "r", "status": "completed",
+            "firstSeq": 2, "lastSeq": 2, "firstAt": "2026-11-30T00:00:00Z",
+            "lastAt": "2026-11-30T00:00:00Z"
+        }))
+        .unwrap();
+        let racing = Racing {
+            inner: store.clone(),
+            trigger: u64::MAX,
+            then: std::sync::Mutex::new(None),
+            epochs: std::sync::Mutex::new(Vec::new()),
+            // The store's history is as of seq 3; line 4 exists but is newer than it.
+            native: Some((
+                3,
+                goat2_thread_store::NativeAgents {
+                    agents: vec![summary],
+                    truncated: 0,
+                    from: Some(1),
+                },
+            )),
+        };
+        let replay = super::replay(&racing, &id, None, None).unwrap();
+        assert_eq!(replay.native.agents[0].subagent_id, "from-store");
+        assert_eq!(replay.last, 3, "cursor at the history's head");
+        assert!(
+            replay.lines.iter().all(|line| line.seq <= 3),
+            "no line past it"
+        );
     }
 
     /// Review P3: an epoch that moved between the reads (a recreate under the same id) makes
@@ -2285,6 +2332,7 @@ mod tests {
             then: std::sync::Mutex::new(None),
             // The first read sees an old epoch; the check after it sees the real one.
             epochs: std::sync::Mutex::new(vec![Epoch::new("old")]),
+            native: None,
         };
         let replay = super::replay(&racing, &id, None, None).unwrap();
         assert_eq!(
