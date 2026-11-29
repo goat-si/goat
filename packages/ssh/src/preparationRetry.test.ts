@@ -177,6 +177,40 @@ describe("SSH preparation retry policy", () => {
       yield* Scope.close(scope, Exit.void);
     }),
   );
+  it.effect("a superseded failure cannot cancel a newer retry", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      let attempts = 0;
+      const retries = makePreparationRetries({
+        scope,
+        wanted: () => true,
+        attempt: () => Effect.sync(() => attempts++),
+      });
+      yield* retries.failed("devbox", 1, timedOut, uploadTarget);
+      yield* retries.failed("devbox", 1, denied, uploadTarget, () => false);
+      assert.isDefined(retries.refusal("devbox", "devbox"));
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(attempts, 1);
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
+  it.effect("a superseded disconnect cannot cancel a newer retry", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      let attempts = 0;
+      const retries = makePreparationRetries({
+        scope,
+        wanted: () => true,
+        attempt: () => Effect.sync(() => attempts++),
+      });
+      yield* retries.failed("devbox", 1, timedOut, uploadTarget);
+      yield* retries.cancel("devbox", () => false);
+      assert.isDefined(retries.refusal("devbox", "devbox"));
+      yield* TestClock.adjust("2 seconds");
+      assert.equal(attempts, 1);
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
   it.effect("disconnect during retry replacement prevents the old request scheduling again", () =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();

@@ -58,6 +58,7 @@ export function makeTargetAdmission(
       () => targetLocks.withLock(key, effect),
       () => releaseLockUser(key),
     );
+  // Session issuance takes this lock before admission, so preparations must use the same order.
   const withAdmittedTargetLock = <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) =>
     withTargetLock(
       key,

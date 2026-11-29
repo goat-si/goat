@@ -65,8 +65,9 @@ export function makePreparationRetries<E, R>(options: {
   readonly attempt: (target: DesktopSshEnvironmentTarget) => Effect.Effect<unknown, E, R>;
 }) {
   const loops = new Map<string, RetryLoop>();
-  const cancel = (key: string) =>
+  const cancel = (key: string, stillWanted: () => boolean = () => true) =>
     Effect.suspend(() => {
+      if (!stillWanted()) return Effect.void;
       const loop = loops.get(key);
       loops.delete(key);
       return loop?.fiber === undefined ? Effect.void : Fiber.interrupt(loop.fiber);
@@ -125,7 +126,7 @@ export function makePreparationRetries<E, R>(options: {
     stillWanted: () => boolean = () => true,
   ) {
     if (yield* SshAutomaticRetry) return;
-    yield* cancel(key);
+    yield* cancel(key, stillWanted);
     if (!isTransientPreparationFailure(error) || !options.wanted(key, generation) || !stillWanted())
       return;
     const loop: RetryLoop = { generation };

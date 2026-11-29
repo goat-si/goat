@@ -3736,7 +3736,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
       { concurrency: "unbounded", discard: true },
     );
   });
-
   const disconnectEnvironment = Effect.fn("ssh/tunnel.disconnectEnvironment")(function* (
     target: DesktopSshEnvironmentTarget,
   ): Effect.fn.Return<void, SshEnvironmentEffectError, SshEnvironmentEffectContext> {
@@ -3744,7 +3743,7 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     yield* Effect.logInfo("ssh.environment.disconnect.start", sshTargetLogFields(target));
     // Stored resolution also covers a launch in flight and aliases removed from ssh config.
     const requestKey = targetConnectionKey(target);
-    yield* retries.cancel(requestKey);
+    yield* retries.cancel(requestKey, () => !disconnectSuperseded(ticket));
     const stored =
       resolvedTargets.get(requestKey) ??
       [...resolvedTargets.values()].find((value) => targetConnectionKey(value) === requestKey);
@@ -4422,7 +4421,6 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
     validateManagedPin,
     runWithSshAuth,
   });
-
   const beginSetupOperation: SshEnvironmentManagerShape["beginSetupOperation"] = Effect.fn(
     "ssh/tunnel.beginSetupOperation",
   )(function* (target, operationId) {
@@ -4561,9 +4559,11 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   )(function* (target, forgetOptions) {
     const ticket = yield* takeRequestTicket(target, "disconnect");
     const requestKey = targetConnectionKey(target);
-    yield* retries.cancel(requestKey);
+    yield* retries.cancel(requestKey, () => !disconnectSuperseded(ticket));
+    if (disconnectSuperseded(ticket)) return yield* supersededPreparation();
     const resolvedTarget =
       resolvedTargets.get(requestKey) ?? (yield* resolveManagedTarget(target)).resolvedTarget;
+    if (disconnectSuperseded(ticket)) return yield* supersededPreparation();
     const key = targetConnectionKey(resolvedTarget);
     const generation = (generations.get(key) ?? 0) + 1;
     generations.set(key, generation);
