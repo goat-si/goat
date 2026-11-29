@@ -160,7 +160,7 @@ Harness work shared by several scenarios:
 
 ## Open questions
 
-1. **Archived threads.** v1 drops an archived thread's items from the feed and the count (R4). The PRD inbox rules and structure/71 keep them and present that as v1 behaviour. Is keeping them a deliberate difference, or should GOAT 2 follow v1?
+1. **Settled 2026-11-29, see Owner decisions.** **Archived threads.** v1 drops an archived thread's items from the feed and the count (R4). The PRD inbox rules and structure/71 keep them and present that as v1 behaviour. Is keeping them a deliberate difference, or should GOAT 2 follow v1?
 2. **Bell number.** v1's bell counts Priority rows (R13). GOAT 2's bell shows the needs-you count, recorded only in provenance. Should this go into the decisions table?
 3. **Rail cap.** v1 shows "99+" above 99; GOAT 2 shows the raw number. Follow v1?
 4. **Non-blocking questions.** v1 does not flag a non-blocking question while the run works (R8). GOAT 2 requests have no such field. Is the difference intended?
