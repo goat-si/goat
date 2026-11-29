@@ -102,6 +102,40 @@ fn validator(root: &str) -> jsonschema::Validator {
 }
 
 #[test]
+fn request_secret_input_schema_and_serde_reject_the_same_inputs() {
+    use serde_json::json;
+    let schema = validator("request_secret_input");
+    for bad in [
+        json!({"reason": "r"}),
+        json!({"label": " ", "reason": "r"}),
+        json!({"label": "l", "reason": ""}),
+        json!({"label": "l", "reason": "r", "placeholder": "  "}),
+        json!({"label": "l", "reason": "r", "timeoutMs": 999}),
+        json!({"label": "l", "reason": "r", "timeoutMs": 3_600_001}),
+        json!({"label": "l", "reason": "r", "origin": "a".repeat(2049)}),
+        json!({"label": "l", "reason": "r", "origin": " "}),
+        json!({"label": "l", "reason": "r", "clientRequestId": "a".repeat(257)}),
+        json!({"label": "l", "reason": "r", "kind": "future"}),
+        json!({"label": "l", "reason": "r", "delivery": "env"}),
+    ] {
+        assert!(!schema.is_valid(&bad), "schema accepts {bad}");
+        assert!(
+            serde_json::from_value::<RequestSecretInput>(bad.clone()).is_err(),
+            "serde accepts {bad}"
+        );
+    }
+    for good in [
+        json!({"label": "l", "reason": "r", "timeoutMs": 1000}),
+        json!({"label": "l", "reason": "r", "timeoutMs": 3_600_000}),
+        json!({"label": "l", "reason": "r", "origin": "a".repeat(2048),
+            "clientRequestId": "a".repeat(256), "kind": "secret", "delivery": "secretRef"}),
+    ] {
+        assert!(schema.is_valid(&good), "schema rejects {good}");
+        assert!(serde_json::from_value::<RequestSecretInput>(good).is_ok());
+    }
+}
+
+#[test]
 fn canonical_and_derived_round_trip_and_validate() {
     let fixtures = common::fixtures();
     let roots: BTreeSet<_> = fixtures.iter().map(|f| f.root.as_str()).collect();

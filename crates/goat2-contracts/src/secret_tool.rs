@@ -43,10 +43,13 @@ pub struct RequestSecretInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub kind: Option<SecretRequestKindKnown>,
+    #[schemars(length(min = 1), regex(pattern = r"\S"))]
     pub label: String,
+    #[schemars(length(min = 1), regex(pattern = r"\S"))]
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(length(min = 1), regex(pattern = r"\S"))]
     pub placeholder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -54,6 +57,7 @@ pub struct RequestSecretInput {
     /// The sign-in page's origin, e.g. `https://github.com`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(length(min = 1, max = 2048), regex(pattern = r"\S"))]
     pub origin: Option<String>,
     #[serde(
         default,
@@ -65,6 +69,7 @@ pub struct RequestSecretInput {
     pub timeout_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    #[schemars(length(min = 1, max = 256), regex(pattern = r"\S"))]
     pub client_request_id: Option<String>,
     /// `false`: return `pending` at once; call again with the same `clientRequestId` to collect.
     #[serde(default, skip_serializing_if = "Option::is_none")]

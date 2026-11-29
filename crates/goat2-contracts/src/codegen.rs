@@ -231,23 +231,35 @@ pub fn render_limits() -> String {
 }
 
 /// Bound every `uint64` to `maximum: 2^53-1` and every `int64` to `+/-(2^53-1)`, matching serde_util.
+/// A tighter bound a type declares (`#[schemars(range(..))]`) is kept.
 fn safe_integer(schema: &mut Schema) {
     let Some(obj) = schema.as_object_mut() else {
         return;
     };
+    fn tighten(obj: &mut serde_json::Map<String, serde_json::Value>, key: &str, bound: i128) {
+        let keep = obj.get(key).and_then(|v| {
+            v.as_i64()
+                .map(i128::from)
+                .or_else(|| v.as_u64().map(i128::from))
+                .or_else(|| v.as_f64().map(|f| f as i128))
+        });
+        let tighter = match keep {
+            Some(existing) if key == "maximum" => existing.min(bound),
+            Some(existing) => existing.max(bound),
+            None => bound,
+        };
+        obj.insert(key.into(), serde_json::Value::from(tighter as i64));
+    }
     match obj.get("format").and_then(|f| f.as_str()) {
         Some("uint64") => {
-            obj.insert("maximum".into(), limits::MAX_SAFE_WIRE_INTEGER.into());
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
         }
         Some("uint32") => {
-            obj.insert("maximum".into(), u32::MAX.into());
+            tighten(obj, "maximum", u32::MAX as i128);
         }
         Some("int64") => {
-            obj.insert("maximum".into(), limits::MAX_SAFE_WIRE_INTEGER.into());
-            obj.insert(
-                "minimum".into(),
-                (-(limits::MAX_SAFE_WIRE_INTEGER as i64)).into(),
-            );
+            tighten(obj, "maximum", limits::MAX_SAFE_WIRE_INTEGER as i128);
+            tighten(obj, "minimum", -(limits::MAX_SAFE_WIRE_INTEGER as i128));
         }
         _ => {}
     }
