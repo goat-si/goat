@@ -2242,3 +2242,214 @@ async fn consuming_a_value_also_removes_a_temporary_link_a_crash_left() {
         }
     }
 }
+
+// Final review 5 regressions (17e3c98).
+
+/// A ledger that holds the first two loads until both arrived (or 300 ms passed), so two answers
+/// read the request as pending together unless something serializes them; its first record can
+/// be made to fail after a pause.
+struct GatedLedger {
+    inner: FakeLedgerHandle,
+    loads: AtomicUsize,
+    gate: tokio::sync::Barrier,
+    fail_first_record: AtomicBool,
+}
+
+impl GatedLedger {
+    fn new(kind: SecretRequestKind) -> Self {
+        let inner = FakeLedgerHandle::new();
+        inner.0.request.lock().unwrap().kind = kind;
+        Self {
+            inner,
+            loads: AtomicUsize::new(0),
+            gate: tokio::sync::Barrier::new(2),
+            fail_first_record: AtomicBool::new(false),
+        }
+    }
+
+    fn status(&self) -> SecretRequestStatus {
+        self.inner.0.request.lock().unwrap().status.clone()
+    }
+}
+
+#[async_trait]
+impl SecretRequestLedger for GatedLedger {
+    async fn load(
+        &self,
+        thread_id: &ThreadId,
+        request_id: &RequestId,
+    ) -> Result<Option<LedgerRequest>, LedgerError> {
+        // Read first, then wait: both answers hold a pending snapshot before either moves on.
+        let loaded = self.inner.load(thread_id, request_id).await;
+        if self.loads.fetch_add(1, Ordering::SeqCst) < 2 {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_millis(300), self.gate.wait()).await;
+        }
+        loaded
+    }
+    async fn scope(&self, thread_id: &ThreadId) -> Result<String, LedgerError> {
+        self.inner.scope(thread_id).await
+    }
+    async fn record(
+        &self,
+        thread_id: &ThreadId,
+        record: &SecretRequest,
+    ) -> Result<(), LedgerError> {
+        if self.fail_first_record.swap(false, Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            return Err(LedgerError("orchestrator unavailable".into()));
+        }
+        self.inner.record(thread_id, record).await
+    }
+}
+
+fn answer_input(answer: SecretRequestAnswer) -> SecretRequestAnswerInput {
+    SecretRequestAnswerInput {
+        thread_id: thread(),
+        request_id: request_id(),
+        answer,
+    }
+}
+
+#[tokio::test]
+async fn a_late_answer_cannot_bring_back_a_ref_that_was_already_used() {
+    let ledger = Arc::new(GatedLedger::new(SecretRequestKind::Secret));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let held = release.clone();
+    let reader: Arc<dyn ReferenceReader> = Arc::new(FnReader(Box::new(move |_| {
+        let held = held.clone();
+        Box::pin(async move {
+            held.notified().await;
+            Ok(SecretValue::new("CANARY-late-reference"))
+        })
+    })));
+    let service = Arc::new(
+        SecretRequests::with_admission(
+            Arc::new(MemoryStore::default()),
+            ledger.clone(),
+            Some(reader),
+            Arc::new(|| START),
+            Arc::new(ReadAdmission::new()),
+        )
+        .unwrap(),
+    );
+    let first = tokio::spawn({
+        let service = service.clone();
+        async move { service.answer(answer_input(save("first-value"))).await }
+    });
+    while ledger.loads.load(Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    // Reads the request as pending with the first answer, then pauses in its provider read.
+    let late = tokio::spawn({
+        let service = service.clone();
+        async move { service.answer(answer_input(reference())).await }
+    });
+    first.await.unwrap().unwrap();
+    let secret_ref = service.saved_ref(&thread(), &request_id()).unwrap();
+    assert_eq!(
+        service.consume(&secret_ref, SCOPE).unwrap().expose(),
+        "first-value"
+    );
+    release.notify_one();
+    assert_eq!(reason(late.await.unwrap()), Reason::AlreadyAnswered);
+    assert!(service.saved_ref(&thread(), &request_id()).is_none());
+    assert_eq!(
+        reason(service.consume(&secret_ref, SCOPE)),
+        Reason::RefUnavailable
+    );
+}
+
+#[tokio::test]
+async fn a_failed_recording_never_deletes_the_value_a_concurrent_answer_saved() {
+    let ledger = Arc::new(GatedLedger::new(SecretRequestKind::Secret));
+    ledger.fail_first_record.store(true, Ordering::SeqCst);
+    let service = Arc::new(
+        SecretRequests::new(
+            Arc::new(MemoryStore::default()),
+            ledger.clone(),
+            None,
+            Arc::new(|| START),
+        )
+        .unwrap(),
+    );
+    let answers: Vec<_> = ["CANARY-a", "CANARY-b"]
+        .into_iter()
+        .map(|value| {
+            let service = service.clone();
+            tokio::spawn(async move { service.answer(answer_input(save(value))).await })
+        })
+        .collect();
+    let mut results = Vec::new();
+    for answer in answers {
+        results.push(answer.await.unwrap());
+    }
+    assert_eq!(
+        results.iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{results:?}"
+    );
+    assert!(
+        results
+            .iter()
+            .any(|r| matches!(r, Err(e) if e.reason == Reason::RecordFailed))
+    );
+    assert_eq!(ledger.status(), SecretRequestStatus::Saved);
+    let secret_ref = service
+        .saved_ref(&thread(), &request_id())
+        .expect("the saved request still has its value");
+    assert!(
+        service
+            .consume(&secret_ref, SCOPE)
+            .unwrap()
+            .expose()
+            .starts_with("CANARY-")
+    );
+}
+
+#[tokio::test]
+async fn replacing_a_used_login_password_also_removes_a_temporary_link_holding_it() {
+    let directory = temp_dir();
+    let root = directory.path().join("secrets");
+    let store = Arc::new(FileSecretStore::open(&root).unwrap());
+    let ledger = FakeLedgerHandle::new();
+    {
+        let mut request = ledger.0.request.lock().unwrap();
+        request.kind = SecretRequestKind::Login;
+        request.site_origin = Some(ORIGIN.into());
+    }
+    let service = SecretRequests::new(store, Arc::new(ledger), None, Arc::new(|| START)).unwrap();
+    service
+        .answer(answer_input(login(
+            "user",
+            "CANARY-used-password",
+            Some(KEY),
+        )))
+        .await
+        .unwrap();
+    let secret_ref = service.saved_ref(&thread(), &request_id()).unwrap();
+    let hex = secret_ref.as_str().strip_prefix("secret-ref:").unwrap();
+    let published = root.join(format!("secret-request-{hex}.bin"));
+    // What create leaves when its unlink fails: a second name for the same envelope.
+    let leftover = root.join(format!(
+        "secret-request-{hex}.bin.{}.tmp",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::hard_link(&published, &leftover).unwrap();
+    let me = thread();
+    service
+        .use_login(target(&secret_ref, &me, ORIGIN), |_| {
+            done(LoginDelivery::Complete)
+        })
+        .await
+        .unwrap();
+    // The ref stays for the one-time code, without the password, and no copy keeps it.
+    assert!(published.exists());
+    assert!(!leftover.exists());
+    for entry in std::fs::read_dir(&root).unwrap().flatten() {
+        if entry.path().is_file() {
+            let bytes = std::fs::read(entry.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("CANARY-used-password"));
+        }
+    }
+}

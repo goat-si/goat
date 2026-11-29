@@ -13,6 +13,7 @@
 //! [SecretValue], [LoginItem], [CardDetails] and [AuthenticatorSetup], whose `Debug` is redacted, and
 //! no log line or error text carries one.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -335,6 +336,44 @@ impl Drop for Waiting<'_> {
     }
 }
 
+/// The per-request answer lock (see [SecretRequests::answer]). Process-wide and keyed by the
+/// value's store name, which includes the store's salt, so services sharing a store share it.
+/// An entry lives only while an answer holds or waits for it.
+struct AnswerSlot {
+    name: String,
+    lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+fn answer_slots() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
+    static SLOTS: std::sync::OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        std::sync::OnceLock::new();
+    SLOTS.get_or_init(Default::default)
+}
+
+impl AnswerSlot {
+    fn take(name: String) -> Self {
+        let lock = answer_slots()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(name.clone())
+            .or_default()
+            .clone();
+        Self { name, lock }
+    }
+}
+
+impl Drop for AnswerSlot {
+    fn drop(&mut self) {
+        let mut slots = answer_slots()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // The map's and this slot's handles only: nobody else holds or waits for it.
+        if Arc::strong_count(&self.lock) == 2 {
+            slots.remove(&self.name);
+        }
+    }
+}
+
 /// The stored envelope (v1 `StoredSecret`, :52-73). `Debug` is redacted.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -644,6 +683,24 @@ impl SecretRequests {
             _ => None,
         };
         let name = self.name_of(&thread_id, &item.request_id);
+        // One answer per request at a time from here to the recording and its cleanup (final
+        // review 5), with the status checked again under the lock: a second answer then sees the
+        // first one's status, so it can neither recreate a value already handed out nor delete a
+        // value another answer recorded. Provider reads above stay concurrent (v1 admission).
+        let slot = AnswerSlot::take(name.clone());
+        let _answering = slot.lock.lock().await;
+        let current = self
+            .ledger
+            .load(&thread_id, &item.request_id)
+            .await
+            .map_err(|_| Reason::LoadFailed)?
+            .ok_or(Reason::NotFound)?;
+        if current.request.status != SecretRequestStatus::Pending {
+            return Err(Reason::AlreadyAnswered.into());
+        }
+        if !current.asker_active {
+            return Err(Reason::AgentStopped.into());
+        }
         let declined = matches!(answer, SecretRequestAnswer::Decline);
         // Created before recording, so racing answers cannot overwrite values or show saved before
         // storage; a value already there finishes an earlier save whose recording failed (:244-245).
