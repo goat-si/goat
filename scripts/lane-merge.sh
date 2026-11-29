@@ -167,7 +167,8 @@ echo "MERGED $BR -> goat2 ${PUSHED:0:11}${FAST:+ (fast path: origin moved withou
 
 if [ -n "$FAST" ] && [ -z "$SKIP" ]; then
   echo "post-push compile check on ${PUSHED:0:11}"
-  if ! { cargo check --workspace --all-targets && pnpm -r typecheck; }; then
+  BASE=$NEW; post_scope=$(rust_scope)
+  if ! { { [ -z "$post_scope" ] || cargo check --workspace --all-targets; } && pnpm -r typecheck; }; then
     echo "POST-PUSH CHECK RED: goat2 ${PUSHED:0:11} is broken by this merge. Fix forward NOW (top priority) and tell the owner."
     exit 2
   fi

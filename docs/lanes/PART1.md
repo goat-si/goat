@@ -174,6 +174,16 @@ Pages: `index`, `perf` (GOAT v1 bottlenecks), `cases` (ADE survey), `model`, `st
   tests on a Mac too (`ssh mac-studio`, scratch worktree of its branch under GOAT's managed worktrees), and a lane on a
   Mac that touches OS-facing code (file watching, sockets, processes, paths) runs them on lidge. P3-F's file watcher
   passed on Linux and turned goat2 red on every Mac (FSEvents), blocking all Mac gates and the Dev build.
+- **Token-free lane machines (owner 2026-11-30):** `pen-linux` (32 cores, Linux), `pen-cc-01`..`05` (4 cores each,
+  Linux), `macmini` and `macbookair` have no GitHub token. Their `~/Developer/goat2` and `~/Developer/goat2-design`
+  `origin` is the git relay on lidge (`goat2-relay:goat2-relay/goat.git`, reached through Pen); the relay's
+  pre-receive hook pushes every update to GitHub first and accepts it only if GitHub did (goat2 plain, other refs
+  with a lease), so fetch, push and `lane-merge.sh` work unchanged. Only `goat2*` branches and the merge lock go
+  through it. v1 is a blobless clone at `~/Developer/goat`; `~/Developer/codex` is not there (ask the owner).
+  `macbookair` cannot link Rust (Command Line Tools older than its SDK): TS-only lanes there. These machines reach
+  `juns-macbook-pro-origin`, `mac-studio`, `macbookpro2` and `lidge` by those ssh names (Pen).
+- **Model mix (owner 2026-11-30):** lanes on the token-free machines run on Kimi K3.1 Pro at effort `max`
+  (`kimi/k3.1-pro`) and send implementation, research and review subagents to `gpt-6.1-terra`.
 - **Lanes run on several machines (owner rule 2026-11-28 ~23:45 KST):** this Mac was overloaded (load 57 on 18
   cores), so lanes are spread over `mac-studio` and `macbookpro2` (both have `~/Developer/goat2`,
   `~/Developer/goat2-design`, `~/Developer/goat` with v1 `916b5ccc`). Each machine merges in its own
