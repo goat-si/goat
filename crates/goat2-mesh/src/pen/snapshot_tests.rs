@@ -85,9 +85,21 @@ async fn a_refusal_a_bad_line_and_a_close_each_end_the_watch_with_their_reason()
 
 #[tokio::test]
 async fn a_reader_that_falls_16_lines_behind_ends_the_watch_as_lagged() {
-    let (s, _h) = node((1..=20).map(line).collect()).await;
-    let (tx, _rx) = mpsc::channel(16); // nobody reads
+    // 16 lines wait in order; the 17th finds the reader 16 behind (review of 211cd9fa2b9, P3 4)
+    let (s, _h) = node((1..=17).map(line).collect()).await;
+    let (tx, mut rx) = mpsc::channel(16); // nobody reads
     assert_eq!(run_watch(s, tx).await, WatchStale::Lagged);
+    for g in 1..=16 {
+        assert_eq!(rx.recv().await.unwrap().generation, g);
+    }
+    assert!(rx.recv().await.is_none());
+    let (s, _h) = node((1..=16).map(line).collect()).await;
+    let (tx, _rx) = mpsc::channel(16);
+    assert_eq!(
+        run_watch(s, tx).await,
+        WatchStale::Closed,
+        "16 behind is not lagged yet"
+    );
 }
 
 #[tokio::test]
@@ -107,5 +119,100 @@ async fn a_watch_on_the_other_channels_folder_is_refused_before_connecting() {
         watch_snapshots(&dev).await.err(),
         Some(ControlError::Node(NodeError::OtherChannel { .. }))
     ));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn sized(g: u64, len: usize) -> String {
+    let l = line(g);
+    let pad = len - 1 - l.len(); // the LF is the last byte
+    l.replacen(
+        "\"members\"",
+        &format!("\"pad\":\"{}\",\"members\"", "x".repeat(pad - 9)),
+        1,
+    )
+}
+
+#[tokio::test]
+async fn the_1_mib_cap_counts_the_lf() {
+    let at = sized(1, SNAPSHOT_LINE_CAP);
+    assert_eq!(at.len() + 1, SNAPSHOT_LINE_CAP);
+    let (s, _h) = node(vec![at]).await;
+    let (tx, mut rx) = mpsc::channel(16);
+    assert_eq!(run_watch(s, tx).await, WatchStale::Closed);
+    assert_eq!(rx.recv().await.unwrap().generation, 1);
+    let (s, _h) = node(vec![sized(1, SNAPSHOT_LINE_CAP + 1)]).await;
+    let (tx, mut rx) = mpsc::channel(16);
+    assert_eq!(run_watch(s, tx).await, WatchStale::Line);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn entry_counts_and_text_lengths_hold_their_v1_limits() {
+    let member = |i: usize| {
+        format!(
+            r#"{{"nodeId":"{}","noisePub":"k","name":"m"}}"#,
+            format!("{i:a>26}").replace(|c: char| c.is_ascii_digit(), "b")
+        )
+    };
+    let with = |n: usize| {
+        let list = (0..n).map(member).collect::<Vec<_>>().join(",");
+        format!(
+            r#"{{"t":"snapshot","gen":1,"mesh":"{M}","self":"{S}","members":[{list}],"revoked":[]}}"#
+        )
+    };
+    assert_eq!(parse_snapshot(&with(4096)).unwrap().members.len(), 4096);
+    assert_eq!(parse_snapshot(&with(4097)), None);
+    // 32 emoji are 64 UTF-16 units (v1's limit), 33 are 66
+    let named =
+        |n: usize| line(1).replace(r#""name":"a""#, &format!(r#""name":"{}""#, "😀".repeat(n)));
+    assert!(parse_snapshot(&named(32)).is_some());
+    assert_eq!(parse_snapshot(&named(33)), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_public_watch_delivers_ends_stale_on_close_and_closes_its_socket_when_dropped() {
+    use tokio::net::UnixListener;
+    // a short folder: a Unix socket path must fit in 104 bytes (macOS temp_dir is longer); removed below
+    let dir = std::path::Path::new("/tmp").join(format!("g2w{}", rand::random::<u32>()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("channel"), "release\n").unwrap();
+    let node_dir = PenNode {
+        dir: dir.clone(),
+        channel: PenChannel::Release,
+    };
+    let listener = UnixListener::bind(node_dir.socket_path()).unwrap();
+
+    // 1: two snapshots, then the node closes: both arrive, then stale = Closed
+    let mut w = watch_snapshots(&node_dir).await.unwrap();
+    let (peer, _) = listener.accept().await.unwrap();
+    let mut peer = BufReader::new(peer);
+    let mut req = String::new();
+    peer.read_line(&mut req).await.unwrap();
+    assert_eq!(req, "{\"op\":\"watch.snapshot\"}\n");
+    peer.get_mut()
+        .write_all(format!("{}\n{}\n", line(1), line(2)).as_bytes())
+        .await
+        .unwrap();
+    drop(peer);
+    assert_eq!(w.snapshots.recv().await.unwrap().generation, 1);
+    assert_eq!(w.snapshots.recv().await.unwrap().generation, 2);
+    assert_eq!((&mut w.stale).await.unwrap(), WatchStale::Closed);
+
+    // 2: dropping a live watch closes its socket, freeing the node's watcher place
+    let w = watch_snapshots(&node_dir).await.unwrap();
+    let (mut peer, _) = listener.accept().await.unwrap();
+    let mut first = vec![0u8; 24];
+    peer.read_exact(&mut first).await.unwrap();
+    drop(w);
+    let mut rest = Vec::new();
+    let n = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        peer.read_to_end(&mut rest),
+    )
+    .await
+    .expect("the watch socket closes when the watch is dropped")
+    .unwrap();
+    assert_eq!(n, 0);
     std::fs::remove_dir_all(&dir).unwrap();
 }

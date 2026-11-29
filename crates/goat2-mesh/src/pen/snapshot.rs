@@ -72,11 +72,12 @@ fn is_id(v: &Value) -> Option<&str> {
     })
 }
 fn is_name(v: &Value) -> Option<&str> {
-    v.as_str().filter(|s| s.chars().count() <= 64)
+    // v1 measures JavaScript string length, in UTF-16 units (review of 211cd9fa2b9, P3 3)
+    v.as_str().filter(|s| s.encode_utf16().count() <= 64)
 }
 fn is_key(v: &Value) -> Option<&str> {
     v.as_str()
-        .filter(|s| !s.is_empty() && s.chars().count() <= 128)
+        .filter(|s| !s.is_empty() && s.encode_utf16().count() <= 128)
 }
 
 /// snapshot.ts:30-74. Unknown members are ignored; a missing `online` reads false.
@@ -197,13 +198,12 @@ where
             Ok(0) => return WatchStale::Closed,
             Ok(_) => {}
         }
+        // The cap counts the LF, as v1 does (snapshot.ts:133-139; review of 211cd9fa2b9, P3 2).
+        if line.len() > SNAPSHOT_LINE_CAP {
+            return WatchStale::Line;
+        }
         if line.last() != Some(&b'\n') {
-            // over the cap, or EOF in the middle of a line
-            return if line.len() > SNAPSHOT_LINE_CAP {
-                WatchStale::Line
-            } else {
-                WatchStale::Closed
-            };
+            return WatchStale::Closed; // EOF in the middle of a line
         }
         let text = String::from_utf8_lossy(&line[..line.len() - 1]);
         let Some(snapshot) = parse_snapshot(&text) else {

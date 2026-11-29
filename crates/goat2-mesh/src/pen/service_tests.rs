@@ -3,6 +3,9 @@
 use super::*;
 use crate::pen::{PenChannel, ServiceKey, decode_key32};
 
+const M: &str = "mmmmmmmmmmmmmmmmmmmmmmmmmm";
+const S: &str = "ssssssssssssssssssssssssss";
+
 pub(crate) const VECTORS: &str = include_str!("../../../../pen/protocol/vectors/service.json");
 
 pub(crate) fn vectors() -> serde_json::Value {
@@ -78,13 +81,52 @@ fn every_malformed_or_misdirected_line3_and_every_client_or_pairing_line_is_refu
 }
 
 #[test]
-fn the_dev_channel_neither_answers_nor_accepts_the_release_proof() {
-    let v = vectors();
-    with_pin(PenChannel::Dev, |pin| {
-        let answer = service_answer(pin.channel, pin.key, pin.name, &pin.nd, &pin.ng);
-        assert_ne!(answer, line(&v["line2"]));
+fn each_channel_proves_its_own_go_vector_and_refuses_the_others() {
+    // vectors/service-dev.json comes from a Dev build of the Go node (scripts/gen-dev-service-vector.sh)
+    let dev: serde_json::Value =
+        serde_json::from_str(include_str!("vectors/service-dev.json")).unwrap();
+    let release = vectors();
+    let key = ServiceKey::from_bytes(k(&dev, "key"));
+    let pin = |channel, v: &serde_json::Value| ServicePin {
+        channel,
+        key: &key,
+        name: "goat2",
+        nd: k(v, "nd"),
+        ng: k(v, "ng"),
+        mesh: M,
+        self_id: S,
+    };
+    let dev_pin = pin(PenChannel::Dev, &dev);
+    assert_eq!(
+        parse_service_hello(line(&dev["line1"])).unwrap(),
+        dev_pin.nd
+    );
+    assert_eq!(
+        service_answer(PenChannel::Dev, &key, "goat2", &dev_pin.nd, &dev_pin.ng),
+        line(&dev["line2"])
+    );
+    let id = verify_service_identity(line(&dev["line3"]), &dev_pin).unwrap();
+    assert_eq!(
+        (id.caller.name.as_str(), id.stream.as_str()),
+        ("caller-1", "goat2")
+    );
+    // the release program answers differently and refuses the Dev node's line 3, and the other way round
+    let release_pin = pin(PenChannel::Release, &dev);
+    assert_ne!(
+        service_answer(PenChannel::Release, &key, "goat2", &dev_pin.nd, &dev_pin.ng),
+        line(&dev["line2"])
+    );
+    assert_eq!(
+        verify_service_identity(line(&dev["line3"]), &release_pin),
+        Err(ServiceLineError::WrongProof)
+    );
+    with_pin(PenChannel::Dev, |p| {
+        assert_ne!(
+            service_answer(p.channel, p.key, p.name, &p.nd, &p.ng),
+            line(&release["line2"])
+        );
         assert_eq!(
-            verify_service_identity(line(&v["line3"]), pin),
+            verify_service_identity(line(&release["line3"]), p),
             Err(ServiceLineError::WrongProof)
         );
     });

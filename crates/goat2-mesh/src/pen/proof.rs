@@ -50,28 +50,31 @@ pub enum ProofError {
     Io(#[from] std::io::Error),
 }
 
-/// Proves one delivery with a fresh Ng (penHandshake.ts:81-111).
+/// Proves one delivery with a fresh Ng (penHandshake.ts:81-111). `accepted` is when the connection was
+/// accepted: the 3 s run from there, however late this is first polled (review of 37a4ab2d923, P2 1).
 pub async fn prove_delivery<S>(
     stream: &mut S,
     pin: &DeliveryPin,
+    accepted: tokio::time::Instant,
 ) -> Result<ProvenDelivery, ProofError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut ng = [0u8; 32];
     rand::rng().fill_bytes(&mut ng);
-    prove_with_nonce(stream, pin, ng).await
+    prove_with_nonce(stream, pin, ng, accepted).await
 }
 
 pub(crate) async fn prove_with_nonce<S>(
     stream: &mut S,
     pin: &DeliveryPin,
     ng: [u8; 32],
+    accepted: tokio::time::Instant,
 ) -> Result<ProvenDelivery, ProofError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    tokio::time::timeout(DELIVERY_DEADLINE, prove(stream, pin, ng))
+    tokio::time::timeout_at(accepted + DELIVERY_DEADLINE, prove(stream, pin, ng))
         .await
         .map_err(|_| ProofError::Deadline)?
 }
