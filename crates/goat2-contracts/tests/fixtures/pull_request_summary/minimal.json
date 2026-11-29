@@ -1,0 +1,13 @@
+{
+  "host": "github.com",
+  "repository": "goat-si/goat",
+  "number": 1,
+  "url": "https://github.com/goat-si/goat/pull/1",
+  "state": "merged",
+  "title": "Example",
+  "headBranch": "a",
+  "baseBranch": "b",
+  "isDraft": false,
+  "updatedAt": null,
+  "syncedAt": "2026-11-29T01:00:05Z"
+}

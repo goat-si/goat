@@ -5,7 +5,11 @@ import { createContext, use } from "react";
 
 export interface ComposerHandle {
   readonly focusAtEnd: () => void;
+  /** v1 composerReplyTarget (wp7): GOAT 2 has no reply-to-response, so no handle ever exists to take one. */
+  readonly replyToResponse: (response: unknown) => boolean;
 }
+
+export type ComposerHandleRef = { readonly current: ComposerHandle | null };
 
 export const ComposerHandleContext = createContext<{ readonly current: ComposerHandle | null } | null>(null);
 

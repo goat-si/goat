@@ -1,0 +1,17 @@
+{
+  "identity": {
+    "environmentId": "juns-macbook-pro",
+    "runId": "run-1",
+    "turnId": "turn-1",
+    "targetId": "tab-1",
+    "generation": 2,
+    "sequence": 7
+  },
+  "phase": "acting",
+  "point": {
+    "fx": 0.25,
+    "fy": 0.75
+  },
+  "label": "GOAT",
+  "needsYou": false
+}

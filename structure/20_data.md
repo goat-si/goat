@@ -8,7 +8,8 @@
   bots/<botId>.json            BotProfile {botId, name, purpose, face{shape,color,goat}, role main|member, sessionThreadId, defaultModelSelection}; main bot GOAT created on first start
   logs/stalls.ndjson           event-loop / blocking stall records
   threads/<threadId>/
-    goat.jsonl                 ONLY source of truth, append-only, line = {v, seq, at, ...event}
+    goat.jsonl                 ONLY source of truth, append-only (compaction swaps it for header + checkpoint + tail), line = {v, seq, at, ...event}
+    goat.<first>-<last>.jsonl.zst  sealed older lines of a compacted goat.jsonl (zstd); goat.jsonl then starts at a checkpoint
     card.json                  {"v":1,"card":ThreadCard,"fold":Fold}, atomic replace
     blobs/<itemId>.txt         bodies > 64 KB
 ```
@@ -20,6 +21,9 @@ a frozen v1 sample log + card.json fixture guards it. `cards.sqlite` is a cache 
 Rules (PRD storage.md): append-only log, completed items only, `run.started` written before sending to
 the engine, card index writes batched only during a run (dirty mark first, write-through otherwise),
 no "read every thread body" API, no log migrations (per-line `v`), index epoch new per host start.
+Compaction (perf finding 9): past 64 MiB, the lines before the next checkpoint written after `run.finished`
+move into a sealed segment; seqs and epoch stay the same, replay never decompresses (stale cursors get a
+snapshot), `read_page` pages back into segments; see `crates/goat2-thread-store/DESIGN.md` (Compaction).
 
 ## The 15 log events — `crates/goat2-contracts/src/log.rs`
 

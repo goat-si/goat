@@ -86,3 +86,11 @@ string_id!(
     /// A plan id carried by plan and todo TurnItems.
     PlanId
 );
+string_id!(
+    /// A turn checkpoint (v1 `CheckpointId`).
+    CheckpointId
+);
+string_id!(
+    /// The scope a checkpoint chain belongs to (v1 `CheckpointScopeId`).
+    CheckpointScopeId
+);

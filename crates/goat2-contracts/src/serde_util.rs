@@ -126,6 +126,41 @@ pub mod safe_i64 {
 }
 
 /// [safe_u64] for `Option<u64>` fields (combine with `default` and `skip_serializing_if`).
+macro_rules! bounded_f64 {
+    ($(#[$meta:meta])* $module:ident, $min:expr, $max:expr) => {
+        $(#[$meta])*
+        pub mod $module {
+            use serde::{Deserialize, Deserializer, Serializer, de::Error, ser};
+
+            fn check(value: f64) -> Result<f64, String> {
+                if value.is_finite() && ($min..=$max).contains(&value) {
+                    Ok(value)
+                } else {
+                    Err(format!("expected a number from {} to {}, got {value}", $min, $max))
+                }
+            }
+
+            pub fn serialize<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_f64(check(*value).map_err(<S::Error as ser::Error>::custom)?)
+            }
+
+            pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+                check(f64::deserialize(deserializer)?).map_err(D::Error::custom)
+            }
+        }
+    };
+}
+
+bounded_f64!(
+    /// A finite fraction from 0 to 1 in both directions (v1 `Fraction`, `computerUseOverlay.ts:20`).
+    fraction, 0.0, 1.0
+);
+bounded_f64!(
+    /// A finite percentage from 0 to 100 in both directions (v1 `usedPercent`).
+    percent, 0.0, 100.0
+);
+
+/// [safe_u64] for `Option<u64>` fields (combine with `default` and `skip_serializing_if`).
 pub mod safe_u64_opt {
     use serde::{Deserialize, Deserializer, Serializer};
 

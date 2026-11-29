@@ -1,0 +1,209 @@
+//! `screen_run` cell results and browser engine choice (Part 3, lane P3-S).
+//!
+//! Source: GOAT v1 `packages/contracts/src/screenCode.ts:391-445,495-527` @ 916b5ccc1b2
+//! (`ScreenRunError`, `ScreenSurfaceAvailability`, `ScreenRunResult`). This first cut carries the
+//! fields the timeline row and the agent need; v1's receipts journal, images and window lists are
+//! added by P3-S as optional fields. Engine choice, attempts and diagnosis are new in GOAT 2 (PRD
+//! `part3/engines.md`, contract row).
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::ids::RunId;
+
+crate::open_enum! {
+    /// v1 `ScreenRunResult.status`.
+    pub enum ScreenRunStatus {
+    Completed => "completed",
+    Failed => "failed",
+    Stopped => "stopped",
+    Deadline => "deadline",
+    ResourceExhausted => "resource_exhausted",
+    }
+}
+
+crate::open_enum! {
+    /// v1 `ScreenSurfaceAvailability.kind`.
+    pub enum ScreenSurfaceKind {
+    App => "app",
+    Tab => "tab",
+    }
+}
+
+crate::open_enum! {
+    /// v1 `ScreenSurfaceAvailability.reason`.
+    pub enum ScreenSurfaceUnavailableReason {
+    NoLease => "no_lease",
+    Paused => "paused",
+    Private => "private",
+    HelperUnavailable => "helper_unavailable",
+    NoHost => "no_host",
+    }
+}
+
+/// v1 `ScreenSurfaceAvailability`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenSurfaceAvailability {
+    pub kind: ScreenSurfaceKind,
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<ScreenSurfaceUnavailableReason>,
+}
+
+crate::open_enum! {
+    /// v1 `ScreenRunError.code`.
+    pub enum ScreenRunErrorCode {
+    InvalidArgument => "invalid_argument",
+    Unsupported => "unsupported",
+    Unavailable => "unavailable",
+    TargetMissing => "target_missing",
+    TargetAmbiguous => "target_ambiguous",
+    StaleReference => "stale_reference",
+    PermissionDenied => "permission_denied",
+    UserInteracting => "user_interacting",
+    ScreenLocked => "screen_locked",
+    BlockedUrl => "blocked_url",
+    BrowserSurfaceRequired => "browser_surface_required",
+    StoppedByPerson => "stopped_by_person",
+    UserIntervened => "user_intervened",
+    Stopped => "stopped",
+    Deadline => "deadline",
+    ResourceExhausted => "resource_exhausted",
+    RuntimeUnavailable => "runtime_unavailable",
+    DownstreamFailure => "downstream_failure",
+    UnknownOutcome => "unknown_outcome",
+    SourceLimit => "source_limit",
+    WallLimit => "wall_limit",
+    CallLimit => "call_limit",
+    PendingLimit => "pending_limit",
+    OutputLimit => "output_limit",
+    TextLimit => "text_limit",
+    TreeLimit => "tree_limit",
+    ImageLimit => "image_limit",
+    LiveChildrenLimit => "live_children_limit",
+    StaleRun => "stale_run",
+    StaleTarget => "stale_target",
+    Paused => "paused",
+    Private => "private",
+    CleanupFailed => "cleanup_failed",
+    ContextReset => "context_reset",
+    /// An earlier call in the same cell failed, so this one was never dispatched.
+    NotRun => "not_run",
+    }
+}
+
+/// v1 `ScreenRunError` (subset). `nextStep` tells the agent what to do next; a surface that is
+/// not ready answers with it instead of being hidden (PRD `part3/engines.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenRunError {
+    pub code: ScreenRunErrorCode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub message: Option<String>,
+    /// Some input of this call may have reached the target.
+    pub effect_started: bool,
+    pub next_step: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub call_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cell_id: Option<String>,
+}
+
+crate::open_enum! {
+    /// GOAT 2: the browser engine a tab runs in. Order of choice: aside, ego, builtin; localhost
+    /// pages use builtin first (PRD `part3/engines.md`).
+    pub enum BrowserEngine => BrowserEngineKnown {
+    Aside => "aside",
+    Ego => "ego",
+    /// GOAT's own browser ("in GOAT browser").
+    Builtin => "builtin",
+    }
+}
+
+/// GOAT 2: one engine tried while choosing, with why it was not used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineAttempt {
+    pub engine: BrowserEngine,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+}
+
+/// GOAT 2: the engine picked for a cell and every attempt before it. Shown on the control pill
+/// and the work row; the host never switches engines without recording it here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineChoice {
+    /// The machine the engine runs on.
+    pub device: String,
+    pub engine: BrowserEngine,
+    pub reason: String,
+    pub attempts: Vec<EngineAttempt>,
+}
+
+crate::open_enum! {
+    /// GOAT 2: per-device engine readiness, checked the first time a device uses a browser.
+    pub enum EngineDiagnosisState {
+    Ready => "ready",
+    NotInstalled => "not_installed",
+    NotRunning => "not_running",
+    NotSignedIn => "not_signed_in",
+    Busy => "busy",
+    }
+}
+
+/// GOAT 2: one engine's readiness on one device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineDiagnosis {
+    pub device: String,
+    pub engine: BrowserEngine,
+    pub state: EngineDiagnosisState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_step: Option<String>,
+    /// When the check ran (ISO 8601).
+    pub checked_at: String,
+}
+
+/// v1 `ScreenRunResult` (subset) plus the GOAT 2 engine choice.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenRunResult {
+    pub run_id: RunId,
+    pub turn_id: String,
+    pub cell_id: String,
+    pub status: ScreenRunStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<ScreenRunError>,
+    /// The cell's return value. Absent when the cell returned nothing; an explicit `null` stays.
+    #[serde(
+        default,
+        deserialize_with = "crate::serde_util::present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[ts(optional)]
+    pub value: Option<serde_json::Value>,
+    pub console: Vec<String>,
+    pub availability: Vec<ScreenSurfaceAvailability>,
+    /// Set when the cell used a browser tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub engine: Option<EngineChoice>,
+    /// The cell API version (v1 `SCREEN_TARGET_CONTRACT_VERSION`), so a stale copy is noticed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub contract_version: Option<String>,
+}

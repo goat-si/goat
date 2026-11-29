@@ -1,14 +1,14 @@
 // React access to the HostClient (useSyncExternalStore). Host choice: preload `window.goat2Host` or
 // `?host=&token=` → real host; `?fake=<scene>` → fake host (verification); otherwise, only in the browser
 // prototype, the fake host in demo mode with a visible "Demo" tag.
-import { createContext, useContext, useEffect, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { HostClient, localStorageCache, type HostSnapshot } from "./client.ts";
 import { localStorageOutbox, memoryStorage } from "./outbox.ts";
 import { OfflineTransport, WebSocketTransport } from "./transport.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { FakeProviders, demoProviderEntries, firstRunProviderEntries } from "./fakeProviders.ts";
 import { DEMO_NOW, demoWorld, withInterruptedRun, withPlanAndCompaction, withQueue } from "./demoWorld.ts";
-import { deriveThread, type DerivedThread, type ThreadView } from "./store.ts";
+import { deriveThread, streamingEntries, type DerivedThread, type ThreadView } from "./store.ts";
 
 export interface Goat2HostConfig { wsUrl: string | null; token: string; build?: { commit: string; branch: string; builtAt: string; dirty?: boolean } }
 declare global { interface Window { goat2Host?: Goat2HostConfig } }
@@ -67,23 +67,73 @@ export function useHostContext(): HostContextValue {
   if (!v) throw new Error("HostProvider missing");
   return v;
 }
+/** The whole snapshot: re-renders on every host change. Prefer useHostSelector. */
 export function useHost(): HostSnapshot {
   const { client } = useHostContext();
   return useSyncExternalStore(client.subscribe, client.getSnapshot);
 }
+
+/** One level deep equality: same keys with identical values (arrays compared item by item). */
+export function shallowEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) if (!Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  return true;
+}
+
+/**
+ * A slice of the host snapshot: the component re-renders only when the slice changes (shallow compare by default).
+ * The client already wakes listeners at most once per animation frame.
+ */
+export function useHostSelector<T>(select: (s: HostSnapshot) => T, equal: (a: T, b: T) => boolean = shallowEqual): T {
+  const { client } = useHostContext();
+  const last = useRef<{ value: T } | null>(null);
+  // The selection is recomputed on every read (cheap), so a selector whose inputs changed (another threadId) never
+  // returns the previous one's value; an equal result keeps the previous object, so nothing re-renders for it.
+  const read = () => {
+    const value = select(client.getSnapshot());
+    const prev = last.current;
+    if (prev && equal(prev.value, value)) return prev.value;
+    last.current = { value };
+    return value;
+  };
+  return useSyncExternalStore(client.subscribe, read);
+}
 export function useClient(): HostClient { return useHostContext().client; }
+
+// deriveThread folds the finished log lines (and the checkpoint fold), then appends live answer text. The store keeps a
+// thread's lines array while text streams, so the line fold is computed once per new line and cached by that array;
+// each delta only appends the current streaming entries to it (no refold).
+const foldByLines = new WeakMap<object, { fold: ThreadView["checkpointFold"]; base: DerivedThread; live: { streaming: object; derived: DerivedThread } | null }>();
+const derivedEmpty = deriveThread(undefined);
+export function deriveThreadCached(view: ThreadView | undefined): DerivedThread {
+  if (!view) return derivedEmpty;
+  let hit = foldByLines.get(view.lines);
+  if (!hit || hit.fold !== view.checkpointFold) {
+    hit = { fold: view.checkpointFold, base: deriveThread({ ...view, streaming: {}, streamKinds: {} }), live: null };
+    foldByLines.set(view.lines, hit);
+  }
+  if (Object.keys(view.streaming).length === 0) return hit.base;
+  if (hit.live?.streaming === view.streaming) return hit.live.derived;
+  const derived = { ...hit.base, entries: [...hit.base.entries, ...streamingEntries(view)] };
+  hit.live = { streaming: view.streaming, derived };
+  return derived;
+}
 
 /** Subscribe to a thread while mounted; returns its derived view. */
 export function useThread(threadId: string | null): DerivedThread & { caughtUp: boolean; hasOlder: boolean } {
   const { client } = useHostContext();
-  const snap = useHost();
   useEffect(() => (threadId ? client.watchThread(threadId) : undefined), [client, threadId]);
-  const view = threadId ? snap.state.threads[threadId] : undefined;
-  return { ...deriveThread(view), caughtUp: view?.caughtUp ?? false, hasOlder: view?.hasOlder ?? false };
+  const view = useThreadView(threadId);
+  const derived = deriveThreadCached(view);
+  return { ...derived, caughtUp: view?.caughtUp ?? false, hasOlder: view?.hasOlder ?? false };
 }
 
 /** The raw view of a thread (log lines, streaming text) for the v1 timeline; subscribe with useThread. */
 export function useThreadView(threadId: string | null): ThreadView | undefined {
-  const snap = useHost();
-  return threadId ? snap.state.threads[threadId] : undefined;
+  // Only this thread's changes re-render (the store replaces a thread's view only when that thread changes).
+  return useHostSelector((s) => (threadId ? s.state.threads[threadId] : undefined), Object.is);
 }

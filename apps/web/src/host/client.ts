@@ -33,10 +33,15 @@ export interface HostSnapshot {
 let seq = 0;
 export const newId = () => `${Date.now().toString(36)}-${(++seq).toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
+/** How many closed threads keep their transcript in memory (perf budget, PRD perf). */
+export const CLOSED_THREADS_KEPT = 5;
+
 export class HostClient {
   private transport: Transport;
   private snapshot: HostSnapshot;
   private listeners = new Set<() => void>();
+  /** Threads no view shows any more, oldest first (their lines are dropped past CLOSED_THREADS_KEPT). */
+  private closedThreads: string[] = [];
   private watched = new Map<string, number>();
   private pending = new Map<string, (r: CommandResult) => void>();
   private subCounter = 0;
@@ -47,6 +52,11 @@ export class HostClient {
   readonly outbox: Outbox;
   private readonly cache: CacheStorage | null;
   commandTimeoutMs = 15000;
+  /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
+   * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
+   * a host crash the index starts a new epoch whose cardSeqs begin low again), and cached cards and bots it does not
+   * send are dropped at cards_caught_up. */
+  private fullSync: { subId: string; cards: Set<string>; bots: Set<string> } | null = null;
 
   constructor(transport: Transport, opts: { outbox: OutboxStorage; cache: CacheStorage | null; demo: string | null }) {
     this.transport = transport;
@@ -62,6 +72,10 @@ export class HostClient {
         state.threads[threadId] = { ...emptyThread(threadId, null), lines, hasOlder: (lines[0]?.seq ?? 1) > 1,
           cursor: card && last ? { epoch: card.epoch, seq: last.seq } : null };
       }
+      // Cached transcripts are closed threads too: newest by card time are kept, the rest dropped (and not re-saved).
+      const byAge = Object.keys(state.threads).sort((a, b) => (cached.cards[a]?.updatedAt ?? "").localeCompare(cached.cards[b]?.updatedAt ?? ""));
+      for (const id of byAge.slice(0, Math.max(0, byAge.length - CLOSED_THREADS_KEPT))) delete state.threads[id];
+      this.closedThreads = byAge.slice(-CLOSED_THREADS_KEPT);
     }
     this.snapshot = { state, connection: transport.state, fromCache: cached !== null, outbox: this.outbox.list(), demo: opts.demo };
     this.outbox.subscribe(() => this.set({ outbox: this.outbox.list() }));
@@ -73,8 +87,18 @@ export class HostClient {
   getSnapshot = () => this.snapshot;
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => { this.listeners.delete(cb); }; };
 
+  private notifyScheduled = false;
   private set(patch: Partial<HostSnapshot>) {
     this.snapshot = { ...this.snapshot, ...patch };
+    // At most one wake-up per animation frame (perf budget: a streamed answer sends many deltas per frame).
+    // getSnapshot always returns the latest state; only the listeners wait. Without requestAnimationFrame (tests),
+    // listeners run at once.
+    if (typeof requestAnimationFrame !== "function") { this.notify(); return; }
+    if (this.notifyScheduled) return;
+    this.notifyScheduled = true;
+    requestAnimationFrame(() => { this.notifyScheduled = false; this.notify(); });
+  }
+  private notify() {
     for (const cb of this.listeners) cb();
   }
   private setState(state: HostState) { this.set({ state }); }
@@ -94,7 +118,9 @@ export class HostClient {
       }
       state = { ...state, threads };
       this.setState(state);
-      this.send({ type: "subscribe_cards", subId: cardsSubId, after: this.snapshot.fromCache ? null : state.cardCursor });
+      const after = this.snapshot.fromCache ? null : state.cardCursor;
+      this.fullSync = after === null ? { subId: cardsSubId, cards: new Set(), bots: new Set() } : null;
+      this.send({ type: "subscribe_cards", subId: cardsSubId, after });
       for (const t of Object.values(threads)) {
         if (this.watched.has(t.threadId) && t.subId) this.send({ type: "subscribe_thread", subId: t.subId, threadId: t.threadId, after: t.cursor });
       }
@@ -130,6 +156,7 @@ export class HostClient {
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId && this.snapshot.fromCache) {
       this.set({ fromCache: false });
     }
+    if (this.applyFullSync(frame)) return;
     const { state, outgoing } = apply(this.snapshot.state, frame);
     if (state !== this.snapshot.state) this.setState(state);
     for (const f of outgoing) this.send(f);
@@ -141,6 +168,37 @@ export class HostClient {
       this.set({ fromCache: false });
       this.saveCache();
       this.flushOutbox();
+    }
+  }
+
+  /** The no-cursor subscription's answer (see fullSync). True when the frame is handled here. */
+  private applyFullSync(frame: HostFrame): boolean {
+    const full = this.fullSync;
+    if (!full || !("subId" in frame) || frame.subId !== full.subId) return false;
+    const s = this.snapshot.state;
+    switch (frame.type) {
+      case "card_changed":
+        full.cards.add(frame.card.id);
+        this.setState({ ...s, cards: { ...s.cards, [frame.card.id]: frame.card } });
+        return true;
+      case "bot_changed":
+        full.bots.add(frame.bot.botId);
+        return false;
+      case "cards_reset":
+        full.cards.clear();
+        full.bots.clear();
+        return false;
+      case "cards_caught_up": {
+        const cards = Object.fromEntries(Object.entries(s.cards).filter(([id]) => full.cards.has(id)));
+        const bots = Object.fromEntries(Object.entries(s.bots).filter(([id]) => full.bots.has(id)));
+        this.fullSync = null;
+        // The host's answer is complete: the cached view is replaced (the real host sends no cards_reset here, which
+        // is what cleared fromCache before, so the "Updating" line would never go away).
+        this.set({ state: { ...s, cards, bots }, fromCache: false });
+        return false;
+      }
+      default:
+        return false;
     }
   }
 
@@ -199,6 +257,7 @@ export class HostClient {
   watchThread(threadId: string): () => void {
     const n = this.watched.get(threadId) ?? 0;
     this.watched.set(threadId, n + 1);
+    this.closedThreads = this.closedThreads.filter((id) => id !== threadId);
     if (n === 0) {
       const subId = `thread-${threadId}-${++this.subCounter}`;
       const prev = this.snapshot.state.threads[threadId];
@@ -212,7 +271,15 @@ export class HostClient {
       this.watched.delete(threadId);
       const t = this.snapshot.state.threads[threadId];
       if (t?.subId && this.snapshot.connection === "open") this.send({ type: "unsubscribe", subId: t.subId });
-      if (t) this.setState({ ...this.snapshot.state, threads: { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } } });
+      if (!t) return;
+      // Closed threads keep their lines (reopening is instant) for the CLOSED_THREADS_KEPT most recently closed only.
+      this.closedThreads = [...this.closedThreads.filter((id) => id !== threadId), threadId];
+      const threads = { ...this.snapshot.state.threads, [threadId]: { ...t, subId: null } };
+      while (this.closedThreads.length > CLOSED_THREADS_KEPT) {
+        const evicted = this.closedThreads.shift()!;
+        if (!this.watched.has(evicted)) delete threads[evicted];
+      }
+      this.setState({ ...this.snapshot.state, threads });
     };
   }
 
