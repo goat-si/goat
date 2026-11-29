@@ -53,8 +53,10 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
     const THREADS: usize = 5; // one more than GOAT2_MAX_RUNS
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeEngine::new(FakeScript {
-        auto_finish: true,
-        turn_ms: 400,
+        // Turns finish only after the round saw 4 running + 1 queued: self-finishing turns could
+        // all end before the fifth thread queued on a loaded machine, so the state never showed
+        // and the frame wait timed out (admission2 review, 2 of 14 runs at load 29-41).
+        auto_finish: false,
         ..FakeScript::default()
     });
     let cfg = HostConfig {
@@ -119,9 +121,11 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
             if frame["type"] == "command_result" {
                 assert_eq!(frame["ok"], true, "{frame}");
                 ids.push(frame["value"]["threadId"].as_str().unwrap().to_owned());
-                continue;
+                // Checked below too: the last thread's card can arrive before its command result,
+                // and with held turns no later frame would come to trigger the check.
+            } else {
+                merge(&mut cards, &frame);
             }
-            merge(&mut cards, &frame);
             if ids.len() < THREADS {
                 continue;
             }
@@ -134,7 +138,8 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
                 break;
             }
         }
-        // Let every turn finish (auto_finish) before the next round.
+        // Finish every turn before the next round: the four running first, then the one that
+        // waited, once it got its slot (finish_turn is a no-op for a thread with no active turn).
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while !ids
             .iter()
@@ -144,8 +149,16 @@ async fn a_thread_waiting_for_a_run_slot_reads_queued_on_the_cards_stream() {
                 tokio::time::Instant::now() < deadline,
                 "round {round}: turns did not finish"
             );
-            let frame = next_json(&mut ws).await;
-            merge(&mut cards, &frame);
+            for id in &ids {
+                fake.finish_turn(&goat2_contracts::ThreadId::new(id.clone()), "done");
+            }
+            // Poll briefly: the waiting thread's turn may be accepted with no card frame after
+            // this round's finish_turn calls, so the next pass must not wait for a frame.
+            if let Ok(Some(Ok(Message::Text(text)))) =
+                tokio::time::timeout(Duration::from_millis(100), ws.next()).await
+            {
+                merge(&mut cards, &serde_json::from_str(&text).unwrap());
+            }
         }
     }
     drop(running);
