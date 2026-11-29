@@ -49,7 +49,7 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
  * config, so no environment reports pull requests and a pull request tab asks for no detail (until P3-G). */
 export function useServerConfigs(): ReadonlyMap<
   EnvironmentId,
-  { readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean } } }
+  { readonly environment: { readonly capabilities: { readonly pullRequests?: boolean; readonly threadPullRequests?: boolean; readonly commandOutputStreaming?: boolean } } }
 > {
   return NO_SERVER_CONFIGS;
 }

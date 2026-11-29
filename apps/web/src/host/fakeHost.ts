@@ -13,7 +13,12 @@ import type {
 
 type Ev = LogLine extends infer L ? (L extends LogLine ? Omit<L, "v" | "seq" | "at"> : never) : never;
 
-export interface FakeThread { card: ThreadCard; lines: LogLine[] }
+export interface FakeThread {
+  card: ThreadCard;
+  lines: LogLine[];
+  /** What the engine would read back for an item whose log line omits its output (get_turn_item, P3-R 2b). */
+  details?: Record<string, TurnItem>;
+}
 export interface FakeWorld {
   epoch: string;
   bots: BotProfile[];
@@ -526,7 +531,7 @@ export class FakeHost implements Transport {
         if (!t) return this.fail("thread_not_found", "No such thread.");
         const item = t.lines.flatMap((l) => (l.type === "item.completed" && l.item.id === frame.itemId ? [l.item] : []))[0];
         if (!item) return this.unavailable("item_not_found", "not_found", "No such item.");
-        return this.ok({ threadId: t.card.id, turnItem: item });
+        return this.ok({ threadId: t.card.id, turnItem: t.details?.[item.id] ?? item });
       }
       // The demo host keeps no read state (the real host stores lastReadSeq in ui-state.json),
       // so mark_read is refused like the other commands it does not serve.

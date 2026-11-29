@@ -181,3 +181,45 @@ export function withExploredReads(w: FakeWorld): FakeWorld {
   t.lines = t.lines.map((l, i) => ({ ...l, seq: i + 1 }));
   return w;
 }
+
+/** Verification scene "v1-minimap" (P3-R): the billing thread gets two more finished turns before its running one, so
+ * v1's timeline minimap (shown from 2 user messages, timelineMinimapGeometry.ts:2) is checked end to end
+ * (e2e/minimap.spec.ts). Not a Paper board. */
+export function withMinimapTurns(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const B = "t-billing";
+  const runB2 = t.lines.findIndex((l) => l.type === "run.started" && l.runId === "run-b2");
+  const turns = [
+    { n: 2, ask: "Also check the thread list on narrow windows.", say: "Narrow windows reuse the same keyed rows, so they no longer flicker either." },
+    { n: 3, ask: "Can you add a test for the keyed rows?", say: "Added a sidebar test that switches threads twenty times and checks no row remounts." },
+  ];
+  const extra = turns.flatMap(({ n, ask, say }, i) => {
+    const runId = "run-m" + n; const t0 = at(15, 35 + i * 2);
+    return [
+      line(0, t0, userIn("in-m" + n, ask)),
+      line(0, t0, { type: "run.started", runId, inputIds: ["in-m" + n], generation: 1, engineRef: null }),
+      line(0, at(15, 36 + i * 2), { type: "item.completed", runId, engineLocator: null,
+        item: item(B, runId, "m" + n + "-a", at(15, 36 + i * 2), { type: "assistant_message", messageId: "m" + n + "-a", text: say, streaming: false }) }),
+      line(0, at(15, 36 + i * 2), { type: "run.finished", runId, outcome: "completed" }),
+    ];
+  });
+  t.lines.splice(runB2, 0, ...extra);
+  t.lines = t.lines.map((l, i) => ({ ...l, seq: i + 1 }));
+  return w;
+}
+
+/** Verification scene "v1-inspector" (P3-R 2b): the billing thread's failed test run is logged without its output
+ * (outputOmitted, as the host logs tool output) and the demo host answers get_turn_item with the output the engine would
+ * read back, so v1's expanded inspector reading through get_turn_item is checked end to end (e2e/inspector.spec.ts). */
+export const OMITTED_OUTPUT_LINES = Array.from({ length: 60 }, (_, i) => i === 59 ? "FAIL sidebar.test.ts > keyed rows > keeps rows mounted" : "  ok " + (i + 1) + " sidebar case");
+export function withOmittedOutput(w: FakeWorld): FakeWorld {
+  const t = w.threads["t-billing"]!;
+  const i = t.lines.findIndex((l) => l.type === "item.completed" && l.item.id === "b1-4");
+  const l = t.lines[i]!;
+  if (l.type !== "item.completed") return w;
+  const { output: _dropped, ...rest } = l.item as typeof l.item & { output?: string };
+  const logged = { ...rest, outputOmitted: true } as unknown as typeof l.item;
+  t.lines[i] = { ...l, item: logged };
+  t.details = { "b1-4": { ...l.item, output: OMITTED_OUTPUT_LINES.join("\n") } as typeof l.item };
+  return w;
+}

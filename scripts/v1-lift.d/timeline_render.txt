@@ -1,2 +1,9 @@
 # lane P3-R (goat2_timeline_render): timeline additions on lane F's lift (docs/lanes/PART3.md P3-R)
 apps/web/src/components/settings/ToolCallVisibilityRow.tsx
+apps/web/src/components/chat/V2ItemInspector.tsx
+apps/web/src/components/chat/CommandOutputPanel.tsx
+apps/web/src/components/chat/ToolCallCard.tsx
+apps/web/src/components/chat/V2ItemInspector.logic.ts
+apps/web/src/components/chat/ShellCommandBlock.tsx
+apps/web/src/components/chat/HighlightedTokens.tsx
+pkg:@goat/client-runtime/state/item-support
