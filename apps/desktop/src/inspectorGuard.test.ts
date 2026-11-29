@@ -3,14 +3,29 @@ import { EventEmitter } from "node:events";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
-import { inspectorAllowed, installInspectorGuard } from "./inspectorGuard.ts";
+import { inspectorAllowed, installInspectorGuard, publishInspectorDecision } from "./inspectorGuard.ts";
 
 describe("inspector guard", () => {
-  it("allows the inspector only for a debugging build or GOAT2_DEV_INSPECT=1 at run time", () => {
-    assert.equal(inspectorAllowed({}, {}), false);
-    assert.equal(inspectorAllowed({ GOAT2_DEV_INSPECT: "0" }, { inspect: false }), false);
-    assert.equal(inspectorAllowed({}, { inspect: true }), true);
-    assert.equal(inspectorAllowed({ GOAT2_DEV_INSPECT: "1" }, {}), true);
+  it("allows the inspector in a packaged app only when the build kept it", () => {
+    assert.equal(inspectorAllowed({}, {}, true), false);
+    assert.equal(inspectorAllowed({ GOAT2_DEV_INSPECT: "0" }, { inspect: false }, true), false);
+    assert.equal(inspectorAllowed({}, { inspect: true }, true), true);
+    // The fuse is off: a run-time opt-in cannot open an inspector, so it must not drop the guard either.
+    assert.equal(inspectorAllowed({ GOAT2_DEV_INSPECT: "1" }, { inspect: false }, true), false);
+    assert.equal(inspectorAllowed({ GOAT2_DEV_INSPECT: "1" }, {}, true), false);
+  });
+
+  it("follows GOAT2_DEV_INSPECT=1 in an unpackaged run", () => {
+    assert.equal(inspectorAllowed({}, {}, false), false);
+    assert.equal(inspectorAllowed({ GOAT2_DEV_INSPECT: "1" }, {}, false), true);
+  });
+
+  it("publishes the decision for the host and its helpers", () => {
+    const env: NodeJS.ProcessEnv = { GOAT2_DEV_INSPECT: "1" };
+    publishInspectorDecision(env, false);
+    assert.equal(env.GOAT2_DEV_INSPECT, undefined);
+    publishInspectorDecision(env, true);
+    assert.equal(env.GOAT2_DEV_INSPECT, "1");
   });
 
   it("installs no SIGUSR1 handler when the inspector is allowed", () => {

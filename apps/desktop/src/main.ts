@@ -63,7 +63,7 @@ import { installPreviewEventForwarding, installPreviewIpc } from "./preview/ipc.
 import { createPreviewManager } from "./preview/Manager.ts";
 import { GOAT2_BROWSER_PARTITION } from "./preview/previewContracts.ts";
 import { installGuestContextMenu } from "./window/guestContextMenu.ts";
-import { inspectorAllowed, installInspectorGuard } from "./inspectorGuard.ts";
+import { inspectorAllowed, installInspectorGuard, publishInspectorDecision } from "./inspectorGuard.ts";
 
 /** Shown in the menu, About and the title bar. */
 const DISPLAY_NAME = "GOAT 2 (Dev)";
@@ -165,7 +165,11 @@ const hostLog = new RotatingLogFile(join(logsDir, "host.log"), { maxFiles: 4 });
 const log = (line: string) => desktopLog.write(`${new Date().toISOString()} ${line}\n`);
 
 // No inspector from other processes (owner 2026-11-30): see inspectorGuard.ts.
-installInspectorGuard(process, inspectorAllowed(process.env, build), log);
+{
+  const inspectorOk = inspectorAllowed(process.env, build, app.isPackaged);
+  installInspectorGuard(process, inspectorOk, log);
+  publishInspectorDecision(process.env, inspectorOk);
+}
 
 // Lane P3-B: the built-in browser (structure/10_processes.md proposal: main also runs the browser manager, and
 // each open browser tab is one sandboxed <webview> guest with preview/guestPreload.cjs). Guests run only in the
