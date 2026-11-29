@@ -47,6 +47,11 @@ export class HostClient {
   readonly outbox: Outbox;
   private readonly cache: CacheStorage | null;
   commandTimeoutMs = 15000;
+  /** The current subscribe_cards was sent without a cursor (a cold start from the cache): the host answers "from the
+   * start" with every current card and no cards_reset. Its cards replace the cached ones whatever their cardSeq (after
+   * a host crash the index starts a new epoch whose cardSeqs begin low again), and cached cards and bots it does not
+   * send are dropped at cards_caught_up. */
+  private fullSync: { subId: string; cards: Set<string>; bots: Set<string> } | null = null;
 
   constructor(transport: Transport, opts: { outbox: OutboxStorage; cache: CacheStorage | null; demo: string | null }) {
     this.transport = transport;
@@ -94,7 +99,9 @@ export class HostClient {
       }
       state = { ...state, threads };
       this.setState(state);
-      this.send({ type: "subscribe_cards", subId: cardsSubId, after: this.snapshot.fromCache ? null : state.cardCursor });
+      const after = this.snapshot.fromCache ? null : state.cardCursor;
+      this.fullSync = after === null ? { subId: cardsSubId, cards: new Set(), bots: new Set() } : null;
+      this.send({ type: "subscribe_cards", subId: cardsSubId, after });
       for (const t of Object.values(threads)) {
         if (this.watched.has(t.threadId) && t.subId) this.send({ type: "subscribe_thread", subId: t.subId, threadId: t.threadId, after: t.cursor });
       }
@@ -130,6 +137,7 @@ export class HostClient {
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId && this.snapshot.fromCache) {
       this.set({ fromCache: false });
     }
+    if (this.applyFullSync(frame)) return;
     const { state, outgoing } = apply(this.snapshot.state, frame);
     if (state !== this.snapshot.state) this.setState(state);
     for (const f of outgoing) this.send(f);
@@ -141,6 +149,35 @@ export class HostClient {
       this.set({ fromCache: false });
       this.saveCache();
       this.flushOutbox();
+    }
+  }
+
+  /** The no-cursor subscription's answer (see fullSync). True when the frame is handled here. */
+  private applyFullSync(frame: HostFrame): boolean {
+    const full = this.fullSync;
+    if (!full || !("subId" in frame) || frame.subId !== full.subId) return false;
+    const s = this.snapshot.state;
+    switch (frame.type) {
+      case "card_changed":
+        full.cards.add(frame.card.id);
+        this.setState({ ...s, cards: { ...s.cards, [frame.card.id]: frame.card } });
+        return true;
+      case "bot_changed":
+        full.bots.add(frame.bot.botId);
+        return false;
+      case "cards_reset":
+        full.cards.clear();
+        full.bots.clear();
+        return false;
+      case "cards_caught_up": {
+        const cards = Object.fromEntries(Object.entries(s.cards).filter(([id]) => full.cards.has(id)));
+        const bots = Object.fromEntries(Object.entries(s.bots).filter(([id]) => full.bots.has(id)));
+        this.fullSync = null;
+        this.setState({ ...s, cards, bots });
+        return false;
+      }
+      default:
+        return false;
     }
   }
 
